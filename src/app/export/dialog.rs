@@ -1340,15 +1340,65 @@ fn image_sizing_rows(
         ui.add_enabled_ui(s.resize && !later, |ui| {
             let fit = &mut s.fit;
             let unit = fit.unit;
-            fn length(value: &mut f64, unit: SizeUnit, ppi: u32) -> egui::DragValue<'_> {
+            fn add_length(
+                ui: &mut egui::Ui,
+                value: &mut f64,
+                unit: SizeUnit,
+                ppi: u32,
+                name: &str,
+            ) {
+                let mut draft = *value;
+                let min = 1.0 / unit.pixels_per(ppi);
                 let max = f64::from(MAX_EDGE) / unit.pixels_per(ppi);
                 // Not clamped as drawn: a size that a higher Resolution takes past
                 // the limit stays as typed, and the row below says why it can't export.
-                let drag = egui::DragValue::new(value).clamp_existing_to_range(false);
-                if unit == SizeUnit::Pixels {
+                let drag = egui::DragValue::new(&mut draft).clamp_existing_to_range(false);
+                let drag = if unit == SizeUnit::Pixels {
                     drag.range(1.0..=max).speed(1.).fixed_decimals(0)
                 } else {
-                    drag.range(0.01..=max).speed(0.05).max_decimals(2)
+                    // Show extra precision for tiny print lengths (down to 1 px at
+                    // 10,000 ppi) without cluttering ordinary print sizes.
+                    let decimals = if *value < 0.05 { 4 } else { 2 };
+                    drag.range(min..=max).speed(0.05).max_decimals(decimals)
+                };
+                let response = named(ui.add(drag), name);
+                let edited_id = response.id.with("length-edited");
+                if response.gained_focus() {
+                    ui.data_mut(|d| d.insert_temp(edited_id, false));
+                }
+                let enter_commit = response.lost_focus()
+                    && ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) && !i.key_pressed(egui::Key::Tab)
+                    });
+                let had_text_edit = (response.has_focus() || enter_commit)
+                    && ui.input(|i| {
+                        i.events.iter().any(|e| {
+                            matches!(
+                                e,
+                                egui::Event::Text(_)
+                                    | egui::Event::Paste(_)
+                                    | egui::Event::Cut
+                                    | egui::Event::Key {
+                                        key: egui::Key::Backspace | egui::Key::Delete,
+                                        pressed: true,
+                                        ..
+                                    }
+                            )
+                        })
+                    });
+                if had_text_edit {
+                    ui.data_mut(|d| d.insert_temp(edited_id, true));
+                }
+                let edited = ui.data(|d| d.get_temp::<bool>(edited_id).unwrap_or(false));
+                // Leaving a focused DragValue without typing re-parses the rounded
+                // display text; only commit actual drags or typed edits so stored
+                // print lengths survive focus changes intact.
+                if response.dragged() || (response.changed() && (edited || !response.lost_focus()))
+                {
+                    *value = draft;
+                }
+                if response.lost_focus() {
+                    ui.data_mut(|d| d.remove::<bool>(edited_id));
                 }
             }
             let tone = palette.tone(if s.resize {
@@ -1362,16 +1412,16 @@ fn image_sizing_rows(
             match fit.mode {
                 FitMode::WidthHeight | FitMode::Dimensions => {
                     small(ui, "W");
-                    named(ui.add(length(&mut fit.width, unit, ppi)), "Width");
+                    add_length(ui, &mut fit.width, unit, ppi, "Width");
                     ui.add_space(space::S);
                     small(ui, "H");
-                    named(ui.add(length(&mut fit.height, unit, ppi)), "Height");
+                    add_length(ui, &mut fit.height, unit, ppi, "Height");
                 }
                 FitMode::LongEdge => {
-                    named(ui.add(length(&mut fit.long_edge, unit, ppi)), "Long Edge");
+                    add_length(ui, &mut fit.long_edge, unit, ppi, "Long Edge");
                 }
                 FitMode::ShortEdge => {
-                    named(ui.add(length(&mut fit.short_edge, unit, ppi)), "Short Edge");
+                    add_length(ui, &mut fit.short_edge, unit, ppi, "Short Edge");
                 }
                 FitMode::Megapixels => {
                     named(
@@ -1604,5 +1654,227 @@ fn output_sharpening_rows(
 
     if s.output_sharpening != before {
         s.clear_later_output_sharpening();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::export_settings::{ExportSettings, Fit, FitMode, SizeUnit};
+
+    #[test]
+    fn print_length_field_preserves_small_value_on_unmodified_focus_loss() {
+        let ctx = egui::Context::default();
+        let palette = theme::palette(&ctx);
+        let mut s = ExportSettings {
+            resize: true,
+            ppi: 300,
+            fit: Fit::long_edge(1),
+            ..ExportSettings::default()
+        };
+        s.fit.mode = FitMode::LongEdge;
+        s.fit.set_unit(SizeUnit::Inches, 300);
+        let original = s.fit.long_edge;
+
+        let mut field_rect = egui::Rect::NOTHING;
+        let run = |ctx: &egui::Context,
+                   s: &mut ExportSettings,
+                   input: egui::RawInput,
+                   rect: &mut egui::Rect| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    image_sizing_rows(ui, s, &palette);
+                });
+            });
+            out.textures_delta.clear();
+            // Locate the Long Edge DragValue via its AccessKit node label if not yet found.
+            if *rect == egui::Rect::NOTHING {
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        image_sizing_rows(ui, s, &palette);
+                    });
+                });
+                out.textures_delta.clear();
+                if let Some(update) = out.platform_output.accesskit_update {
+                    for (_, node) in update.nodes {
+                        if node.label() == Some("Long Edge")
+                            && let Some(b) = node.bounds()
+                        {
+                            *rect = egui::Rect::from_min_max(
+                                egui::pos2(b.x0 as f32, b.y0 as f32),
+                                egui::pos2(b.x1 as f32, b.y1 as f32),
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        run(&ctx, &mut s, egui::RawInput::default(), &mut field_rect);
+        assert_ne!(field_rect, egui::Rect::NOTHING, "Long Edge field not found");
+
+        // Click into the field to focus it in text-edit mode.
+        let click_at = |pos: egui::Pos2| egui::RawInput {
+            events: vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        run(&ctx, &mut s, click_at(field_rect.center()), &mut field_rect);
+        // Click outside without typing to blur the field.
+        run(
+            &ctx,
+            &mut s,
+            click_at(egui::pos2(
+                field_rect.right() + 200.,
+                field_rect.bottom() + 200.,
+            )),
+            &mut field_rect,
+        );
+        assert_eq!(
+            s.fit.long_edge, original,
+            "leaving a print length field without editing must keep 1/300 in intact"
+        );
+        assert_eq!(s.fit.long_edge_pixels(300), 1);
+
+        // Now focus, type a new length, and press Enter: the edit must commit.
+        run(&ctx, &mut s, click_at(field_rect.center()), &mut field_rect);
+        let type_and_enter = egui::RawInput {
+            events: vec![
+                egui::Event::Text("2.5".into()),
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+        run(&ctx, &mut s, type_and_enter, &mut field_rect);
+        assert!(
+            (s.fit.long_edge - 2.5).abs() < 1e-9,
+            "got {}",
+            s.fit.long_edge
+        );
+    }
+
+    #[test]
+    fn print_length_field_ignores_text_delivered_with_tab_blur() {
+        let ctx = egui::Context::default();
+        let palette = theme::palette(&ctx);
+        let mut s = ExportSettings {
+            resize: true,
+            ppi: 300,
+            fit: Fit {
+                mode: FitMode::WidthHeight,
+                unit: SizeUnit::Inches,
+                width: 1.2345,
+                height: 2.0,
+                ..Fit::default()
+            },
+            ..ExportSettings::default()
+        };
+
+        let mut width_rect = egui::Rect::NOTHING;
+        let run = |ctx: &egui::Context,
+                   s: &mut ExportSettings,
+                   input: egui::RawInput,
+                   rect: &mut egui::Rect| {
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    image_sizing_rows(ui, s, &palette);
+                });
+            });
+            out.textures_delta.clear();
+            if *rect == egui::Rect::NOTHING {
+                ctx.enable_accesskit();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        image_sizing_rows(ui, s, &palette);
+                    });
+                });
+                out.textures_delta.clear();
+                if let Some(update) = out.platform_output.accesskit_update {
+                    for (_, node) in update.nodes {
+                        if node.label() == Some("Width")
+                            && let Some(b) = node.bounds()
+                        {
+                            *rect = egui::Rect::from_min_max(
+                                egui::pos2(b.x0 as f32, b.y0 as f32),
+                                egui::pos2(b.x1 as f32, b.y1 as f32),
+                            );
+                        }
+                    }
+                }
+            }
+        };
+
+        run(&ctx, &mut s, egui::RawInput::default(), &mut width_rect);
+        assert_ne!(width_rect, egui::Rect::NOTHING, "Width field not found");
+
+        // Focus Width without editing.
+        let pos = width_rect.center();
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+
+        // Deliver Tab and text for the next field in the same frame: Width must stay 1.2345.
+        run(
+            &ctx,
+            &mut s,
+            egui::RawInput {
+                events: vec![
+                    egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::Text("5".into()),
+                ],
+                ..Default::default()
+            },
+            &mut width_rect,
+        );
+        assert_eq!(
+            s.fit.width, 1.2345,
+            "Tab+Text in one frame must not commit Width's rounded display value"
+        );
     }
 }

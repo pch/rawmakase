@@ -1034,11 +1034,7 @@ impl ExportSettings {
             .filter(|hdr| Option::<crate::color::hdr_output::HdrOutput>::deserialize(*hdr).is_err())
             .cloned();
         let later_output_sharpening = match saved.get("output_sharpening") {
-            Some(v) if OutputSharpening::deserialize(v).is_err() => LaterOutputSharpening {
-                whole: Some(v.clone()),
-                extra: serde_json::Map::new(),
-            },
-            Some(serde_json::Value::Object(map)) => {
+            Some(v) => {
                 const KNOWN: [&str; 6] = [
                     "enabled",
                     "media",
@@ -1047,14 +1043,17 @@ impl ExportSettings {
                     "custom_radius",
                     "custom_threshold",
                 ];
-                let extra = map
-                    .iter()
+                let extra = v
+                    .as_object()
+                    .into_iter()
+                    .flatten()
                     .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
-                LaterOutputSharpening { whole: None, extra }
+                let whole = OutputSharpening::deserialize(v).is_err().then(|| v.clone());
+                LaterOutputSharpening { whole, extra }
             }
-            _ => LaterOutputSharpening::default(),
+            None => LaterOutputSharpening::default(),
         };
         let mut saved = saved;
         let (fit, later_fit) = fit::read(&mut saved);
@@ -1259,6 +1258,18 @@ impl ExportSettings {
         } else {
             0
         }
+    }
+    /// Like [`Self::max_edge_for`], refusing a derived resize edge above
+    /// [`MAX_EDGE`] (such as Short Edge or Percentage on an oversized
+    /// panorama) while keeping `0` for original-size output. A failure is
+    /// [`rawmakase_model::error::Invalid`].
+    pub fn checked_max_edge_for(&self, width: u32, height: u32) -> Result<u32> {
+        let edge = self.max_edge_for(width, height);
+        require!(
+            edge <= MAX_EDGE,
+            "Export edge ({edge} pixels) must not exceed {MAX_EDGE} pixels"
+        );
+        Ok(edge)
     }
     /// The size such a photo is exported at.
     pub fn size_for(&self, width: u32, height: u32) -> (u32, u32) {
@@ -2082,7 +2093,23 @@ mod tests {
         assert!(loaded_nested.output_sharpening.enabled);
         let saved_nested = loaded_nested.to_value()?;
         assert_eq!(saved_nested["output_sharpening"]["future_parameter"], 42);
-        assert_eq!(saved_nested["output_sharpening"]["media"], "Screen");
+        // Unknown nested fields inside an unrecognized output_sharpening object
+        // survive even after the user replaces the unknown medium.
+        let future_with_extra = serde_json::json!({
+            "quality": 90,
+            "output_sharpening": {
+                "enabled": true,
+                "media": "HolographicPaper",
+                "amount": "Ultra",
+                "future_parameter": 42
+            }
+        });
+        let mut loaded_future = ExportSettings::from_value(future_with_extra)?;
+        loaded_future.output_sharpening.enabled = true;
+        loaded_future.clear_later_output_sharpening();
+        let saved_future = loaded_future.to_value()?;
+        assert_eq!(saved_future["output_sharpening"]["media"], "Screen");
+        assert_eq!(saved_future["output_sharpening"]["future_parameter"], 42);
         Ok(())
     }
 }

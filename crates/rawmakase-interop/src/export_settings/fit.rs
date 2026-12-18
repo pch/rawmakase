@@ -172,7 +172,7 @@ impl Fit {
     fn scale(&self, width: u32, height: u32, ppi: u32) -> f64 {
         let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
         let (long, short) = (w.max(h), w.min(h));
-        let px = |v: f64| v * self.unit.pixels_per(ppi);
+        let px = |v: f64| (v * self.unit.pixels_per(ppi)).round();
         let scale = match self.mode {
             FitMode::WidthHeight => (px(self.width) / w).min(px(self.height) / h),
             FitMode::Dimensions => {
@@ -268,13 +268,13 @@ impl Fit {
                 px.is_finite() && px >= 1. - 1e-6,
                 "The export size must be at least 1 pixel"
             );
-            if px > f64::from(MAX_EDGE) + 0.5 {
+            let rounded = px.round();
+            if rounded > f64::from(MAX_EDGE) {
                 if self.unit == SizeUnit::Pixels {
                     refuse!("Export edge must not exceed {MAX_EDGE} pixels");
                 }
                 refuse!(
-                    "At {ppi} ppi that is {} pixels; an export edge must not exceed {MAX_EDGE}",
-                    px.round()
+                    "At {ppi} ppi that is {rounded} pixels; an export edge must not exceed {MAX_EDGE}"
                 );
             }
         }
@@ -347,15 +347,16 @@ pub(super) fn read(saved: &mut serde_json::Value) -> (Fit, LaterFit) {
     // Changed since by a release that knows only Long Edge, which then wins,
     // whatever the object holds.
     let changed = saved_fit.get("over").and_then(|v| v.as_u64()) != Some(u64::from(edge));
+    let extra: serde_json::Map<String, serde_json::Value> = saved_fit
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     let Ok(mut fit) = Fit::deserialize(&saved_fit) else {
-        if changed {
-            return (Fit::long_edge(edge), LaterFit::default());
-        }
-        let later = LaterFit {
-            whole: Some(saved_fit),
-            extra: serde_json::Map::new(),
-        };
-        return (Fit::long_edge(edge), later);
+        let whole = (!changed).then_some(saved_fit);
+        return (Fit::long_edge(edge), LaterFit { whole, extra });
     };
     if changed {
         // In pixels, so the size that release saved is the size exported.
@@ -363,13 +364,6 @@ pub(super) fn read(saved: &mut serde_json::Value) -> (Fit, LaterFit) {
         fit.mode = FitMode::LongEdge;
         fit.long_edge = f64::from(edge);
     }
-    let extra = saved_fit
-        .as_object()
-        .into_iter()
-        .flatten()
-        .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
     (fit, LaterFit { whole: None, extra })
 }
 
@@ -691,5 +685,113 @@ mod saved_tests {
         s.resize = false;
         assert_eq!(s.size_for(5000, 4000), (5000, 4000));
         assert_eq!(s.max_edge_for(5000, 4000), 0);
+    }
+
+    #[test]
+    fn fractional_print_length_rounds_before_scaling() {
+        // 2.01 in at 240 ppi is 482.4 px, which rounds to 482 px (not 483 px).
+        let box_fit = Fit {
+            mode: FitMode::WidthHeight,
+            unit: SizeUnit::Inches,
+            width: 4.,
+            height: 2.01,
+            ..Fit::default()
+        };
+        assert_eq!(box_fit.size(6000, 4000, 240), (723, 482));
+
+        let dim_fit = Fit {
+            mode: FitMode::Dimensions,
+            unit: SizeUnit::Inches,
+            width: 4.,
+            height: 2.01,
+            ..Fit::default()
+        };
+        assert_eq!(dim_fit.size(6000, 4000, 240), (723, 482));
+
+        let short_fit = Fit {
+            mode: FitMode::ShortEdge,
+            unit: SizeUnit::Inches,
+            short_edge: 2.01,
+            ..Fit::default()
+        };
+        assert_eq!(short_fit.size(6000, 4000, 240), (723, 482));
+    }
+
+    #[test]
+    fn length_rounding_above_max_edge_is_rejected() {
+        // 120.002 in at 250 ppi is 30,000.5 px, which rounds to 30,001 px.
+        let over = Fit {
+            mode: FitMode::LongEdge,
+            unit: SizeUnit::Inches,
+            long_edge: 120.002,
+            ..Fit::default()
+        };
+        assert!(over.validate(250).is_err());
+
+        // 120 in at 250 ppi is exactly 30,000 px and remains valid.
+        let exact = Fit {
+            mode: FitMode::LongEdge,
+            unit: SizeUnit::Inches,
+            long_edge: 120.,
+            ..Fit::default()
+        };
+        assert!(exact.validate(250).is_ok());
+    }
+
+    #[test]
+    fn checked_max_edge_refuses_derived_edge_above_max_edge() {
+        // Short Edge of 800 px on a 40,000x1,000 panorama derives 32,000 px.
+        let mut s = ExportSettings {
+            resize: true,
+            fit: Fit {
+                mode: FitMode::ShortEdge,
+                short_edge: 800.,
+                ..Fit::default()
+            },
+            ..ExportSettings::default()
+        };
+        assert!(s.check_size().is_ok());
+        let err = s.checked_max_edge_for(40_000, 1_000).unwrap_err();
+        assert!(err.is::<rawmakase_model::error::Invalid>());
+        assert!(err.to_string().contains("32000"), "{err}");
+
+        // Original-size output (resize off or scale >= 1) keeps the 0 sentinel.
+        s.resize = false;
+        assert_eq!(s.checked_max_edge_for(40_000, 1_000).unwrap(), 0);
+        s.resize = true;
+        s.fit = Fit {
+            mode: FitMode::ShortEdge,
+            short_edge: 1_000.,
+            ..Fit::default()
+        };
+        assert_eq!(s.checked_max_edge_for(40_000, 1_000).unwrap(), 0);
+    }
+
+    #[test]
+    fn later_extra_fields_survive_legacy_override_and_mode_change() {
+        // Legacy override over an unknown mode keeps unknown fields.
+        let s = read(json!({
+            "resize": true,
+            "long_edge": 900,
+            "fit": { "mode": "Fill", "over": 1600, "future_parameter": 42 }
+        }));
+        assert!(!s.later_fit.is_later());
+        assert_eq!(s.fit, Fit::long_edge(900));
+        let saved = s.to_value().unwrap();
+        assert_eq!(saved["fit"]["mode"], "LongEdge");
+        assert_eq!(saved["fit"]["long_edge"], 900.);
+        assert_eq!(saved["fit"]["future_parameter"], 42);
+
+        // Replacing an unknown mode in this release also keeps unknown fields.
+        let mut s = read(json!({
+            "resize": true,
+            "long_edge": 1600,
+            "fit": { "mode": "Fill", "over": 1600, "future_parameter": 42 }
+        }));
+        s.fit.mode = FitMode::ShortEdge;
+        s.clear_later_fit();
+        let saved = s.to_value().unwrap();
+        assert_eq!(saved["fit"]["mode"], "ShortEdge");
+        assert_eq!(saved["fit"]["future_parameter"], 42);
     }
 }

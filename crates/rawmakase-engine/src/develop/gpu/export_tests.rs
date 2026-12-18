@@ -3262,9 +3262,23 @@ fn output_sharpening_cpu_gpu_and_banded_parity() -> Result<()> {
                 params,
                 Cancel::NEVER,
             )?;
-            if !backend.status().gpu_active {
+            let status = backend.status();
+            if !status.gpu_active {
                 backend.set_band_height_override(None);
-                eprintln!("skipping GPU parity for {label}: no hardware adapter");
+                assert!(
+                    matches!(
+                        status.fallback_kind,
+                        Some(
+                            ExportFallbackKind::NoHardwareAdapter
+                                | ExportFallbackKind::ConfiguredCpu
+                        )
+                    ),
+                    "{label} ({cap_label}): GPU export failed unexpectedly: {status:?}"
+                );
+                eprintln!(
+                    "skipping GPU parity for {label}: {:?}",
+                    status.fallback_kind
+                );
                 break;
             }
             let (gpu_8, _) = backend.render_export_with_sharpening(
