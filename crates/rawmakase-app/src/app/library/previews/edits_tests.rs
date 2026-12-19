@@ -1404,14 +1404,36 @@ fn invalidate_file_and_validate_stamp_run_ahead_of_lookups_and_notify_on_mismatc
             describe(&other)
         ),
     }
-    assert_eq!(tx.take_invalidated(), vec![path.clone()]);
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), true)]);
     assert!(
         previews.open()?.load_cached(&path)?.is_none(),
         "stale embedded thumbnail row should also be purged"
     );
 
-    // Explicit `invalidate_file` (e.g. Edit In) drops cached rows ahead of
-    // lookups without emitting a duplicate notification.
+    // `invalidate_rewritten` spares rows matching `keep_stamp` and always
+    // notifies after the purge completes (with `renew_thumb = false` because
+    // the caller already marked thumbnails for renewal).
+    let fresh_thumb = image::RgbImage::from_pixel(14, 10, image::Rgb([5, 6, 7]));
+    previews
+        .open()?
+        .store_unchecked(&path, &new_stamp, &fresh_thumb)?;
+    tx.invalidate_rewritten(path.clone(), Some(new_stamp));
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected cached live-stamp row after invalidate_rewritten, got {}",
+            describe(&other)
+        ),
+    }
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), false)]);
+    assert!(
+        previews.open()?.load_cached(&path)?.is_some(),
+        "live-stamp thumbnail written after Edit In must be spared"
+    );
+
+    // Explicit `invalidate_file` purges unconditionally and notifies post-purge
+    // with `renew_thumb = false`.
     tx.invalidate_file(path.clone());
     tx.send(render_job(1, &path, false))?;
     match rx.recv_timeout(Duration::from_secs(5))? {
@@ -1421,9 +1443,58 @@ fn invalidate_file_and_validate_stamp_run_ahead_of_lookups_and_notify_on_mismatc
             describe(&other)
         ),
     }
-    assert!(tx.take_invalidated().is_empty());
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), false)]);
 
+    // Queued invalidations drain before shutdown when `close()` is called.
+    tx.invalidate_file(path.clone());
     tx.close();
     thread.join().unwrap();
+    assert!(
+        previews
+            .open()?
+            .load_tagged_cached(&path, &source.preview_tag(plain_of(source)))?
+            .is_none(),
+        "queued invalidation should complete before worker exits"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalidate_reopens_missing_cache_connection_and_flushes_touches_on_idle() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("previews.sqlite3");
+    let previews = Previews::new(db);
+    let path = edited_png(dir.path(), "photo.png")?;
+    let stamp = Stamp::read(&path)?;
+    {
+        let mut cache = previews.open()?;
+        let im = image::RgbImage::new(8, 8);
+        cache.store(&path, &stamp, &im)?;
+    }
+    let shared = Arc::<Shared>::default();
+    let (mut renders, _rx) = counting(&shared, None, Wanted::default());
+    renders.previews = previews.clone();
+    // Even if `renders.cache` started as `None`, `invalidate` reopens it and
+    // purges the stale row.
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    assert!(
+        previews.open()?.load_cached(&path)?.is_none(),
+        "invalidate should reopen missing cache connection and purge"
+    );
+
+    // After a cache hit sets `dirty_touches`, `next_step` yields
+    // `Step::FlushTouches` before blocking idle.
+    shared.lock().dirty_touches = true;
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::FlushTouches
+    ));
+    assert!(!shared.lock().dirty_touches);
     Ok(())
 }

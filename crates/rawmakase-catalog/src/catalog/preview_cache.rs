@@ -605,7 +605,7 @@ impl PreviewCache {
     /// Writes buffered `last_used` timestamps in one transaction, best effort.
     /// Drains the buffer even if another connection holds the write lock so
     /// repeated hits never accumulate unboundedly in memory.
-    fn flush_touches(&self) {
+    pub fn flush_touches(&self) {
         let (previews, sized) = {
             let mut buf = self.touches.borrow_mut();
             if buf.is_empty() {

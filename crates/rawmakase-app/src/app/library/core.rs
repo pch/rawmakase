@@ -2244,8 +2244,8 @@ impl LibraryCore {
         self.poll_reread_batch();
         self.poll_sidecar_writer();
         self.cache.poll();
-        for path in self.cache.take_invalidated_files() {
-            self.refresh_in_memory_file(&path);
+        for (path, renew_thumb) in self.cache.take_invalidated_files() {
+            self.refresh_in_memory_file(&path, renew_thumb);
         }
         self.ui_signals.gpu_prune_previews = true;
         self.screen.poll();
@@ -2517,10 +2517,35 @@ impl LibraryCore {
     /// compression can take a while to decode.
     pub fn file_rewritten(&mut self, path: &std::path::Path) {
         self.cache.invalidate_file(path.to_path_buf());
-        self.refresh_in_memory_file(path);
+        self.refresh_in_memory_file(path, true);
     }
-    fn refresh_in_memory_file(&mut self, path: &std::path::Path) {
+    /// Like [`Self::file_rewritten`], when the caller (`Edit In`) already
+    /// knows the rewritten file's live stamp (when it changed): marks
+    /// thumbnails to bypass the cache immediately and purges stale rows off
+    /// the UI thread before signalling separate-connection readers (Loupe,
+    /// Compare, magnifier, edited previews) to re-read.
+    pub fn file_rewritten_at(
+        &mut self,
+        path: &std::path::Path,
+        live: Option<crate::catalog::preview_cache::Stamp>,
+    ) {
         self.cache.renew_file(path);
+        for id in self
+            .session
+            .photos()
+            .iter()
+            .filter(|p| p.path == path)
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+        {
+            self.refusal_probe.invalidate_photo(id);
+        }
+        self.cache.invalidate_rewritten(path.to_path_buf(), live);
+    }
+    fn refresh_in_memory_file(&mut self, path: &std::path::Path, renew_thumb: bool) {
+        if renew_thumb {
+            self.cache.renew_file(path);
+        }
         self.ui_signals.renewed_files.push(path.to_path_buf());
         let ids: Vec<PhotoId> = self
             .session

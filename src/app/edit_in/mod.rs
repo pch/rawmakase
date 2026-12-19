@@ -980,7 +980,8 @@ impl Editor {
                 .session
                 .follow_rewritten_files(&ids, was, now)
                 .map_err(|e| NotFollowed::Later(format!("its edit could not follow it: {e:#}")))?;
-            library.file_rewritten(path);
+            let keep = (was.stamp() != now.stamp()).then(|| now.stamp());
+            library.file_rewritten_at(path, keep);
             self.refresh_previews(&ids);
         }
         let shown = self.core.document.path.as_deref() == Some(path.as_path())

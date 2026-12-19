@@ -187,15 +187,8 @@ pub fn spawn_with(
                             })
                     };
                     let mut image = cached.or_else(|| {
-                        let generated = Stamp::read(&path)
-                            .ok()
-                            .and_then(|stamp| thumbnail(&path).ok().map(|image| (stamp, image)));
-                        let Some((stamp, image)) = generated else {
-                            if renew && let Some(cache) = cache.as_mut() {
-                                let _ = cache.invalidate_file(&path);
-                            }
-                            return None;
-                        };
+                        let stamp = Stamp::read(&path).ok()?;
+                        let image = thumbnail(&path).ok()?;
                         if let Some(cache) = cache.as_mut()
                             && let Err(error) = cache.store_unchecked(&path, &stamp, &image)
                         {
@@ -263,6 +256,15 @@ pub fn spawn_with(
                                     let mut q = queue
                                         .lock()
                                         .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    if q.jobs.is_empty() && !q.closed {
+                                        drop(q);
+                                        if let Some((Some(cache), _)) = opened.as_ref() {
+                                            cache.flush_touches();
+                                        }
+                                        q = queue
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                    }
                                     while q.jobs.is_empty() && !q.closed {
                                         q = not_empty
                                             .wait(q)
@@ -467,20 +469,31 @@ mod tests {
     }
 
     #[test]
-    fn renew_job_bypasses_cache_and_invalidates_stale_row_on_failure() -> anyhow::Result<()> {
+    fn renew_job_bypasses_cache_and_preserves_other_previews_when_offline_or_failed()
+    -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let previews = Previews::new(dir.path().join("previews.sqlite3"));
         let path = dir.path().join("photo.ARW");
         std::fs::write(&path, b"v1")?;
         {
             let mut cache = previews.open()?;
+            let stamp = Stamp::read(&path)?;
             let old = image::RgbImage::from_pixel(10, 8, image::Rgb([10, 20, 30]));
-            cache.store(&path, &Stamp::read(&path)?, &old)?;
+            cache.store(&path, &stamp, &old)?;
+            cache.store_tagged(&path, "edit-1", "edit-1", &stamp, &old)?;
+            cache.store_sized(
+                &path,
+                "edit-1",
+                crate::catalog::preview_cache::PreviewKind::OneToOne,
+                &stamp,
+                0,
+                &old,
+            )?;
         }
         std::fs::write(&path, b"v2-updated")?;
         fn decode(p: &Path) -> anyhow::Result<image::RgbImage> {
             let bytes = std::fs::read(p)?;
-            anyhow::ensure!(bytes == b"v2-updated", "broken file");
+            anyhow::ensure!(bytes == b"v2-updated", "unreadable embedded preview");
             Ok(image::RgbImage::from_pixel(
                 20,
                 14,
@@ -508,9 +521,10 @@ mod tests {
         let cached = rx.recv_timeout(Duration::from_secs(5))?;
         assert_eq!(cached.image.expect("cached image").dimensions(), (20, 14));
 
-        // If renewing fails (broken rewritten file), the stale row is dropped
-        // from SQLite so later lookups do not serve outdated pixels.
-        std::fs::write(&path, b"corrupted")?;
+        // If renewing fails online (e.g. a file without a decodable embedded
+        // preview) or once the file goes offline, existing edited and 1:1
+        // previews must remain intact.
+        std::fs::write(&path, b"no embedded preview")?;
         tx.send(ThumbJob {
             path: path.clone(),
             display: DisplayProfile::default(),
@@ -518,7 +532,41 @@ mod tests {
         })?;
         let failed = rx.recv_timeout(Duration::from_secs(5))?;
         assert!(failed.image.is_none());
-        assert!(previews.open()?.load_cached(&path)?.is_none());
+        {
+            let cache = previews.open()?;
+            assert!(cache.load_tagged_cached(&path, "edit-1")?.is_some());
+            assert!(
+                cache
+                    .load_sized_cached(
+                        &path,
+                        "edit-1",
+                        crate::catalog::preview_cache::PreviewKind::OneToOne,
+                    )?
+                    .is_some()
+            );
+        }
+
+        std::fs::remove_file(&path)?;
+        tx.send(ThumbJob {
+            path: path.clone(),
+            display: DisplayProfile::default(),
+            renew: true,
+        })?;
+        let offline = rx.recv_timeout(Duration::from_secs(5))?;
+        assert!(offline.image.is_none());
+        {
+            let cache = previews.open()?;
+            assert!(cache.load_tagged_cached(&path, "edit-1")?.is_some());
+            assert!(
+                cache
+                    .load_sized_cached(
+                        &path,
+                        "edit-1",
+                        crate::catalog::preview_cache::PreviewKind::OneToOne,
+                    )?
+                    .is_some()
+            );
+        }
 
         drop(tx);
         drop(rx);

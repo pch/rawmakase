@@ -621,15 +621,24 @@ impl PreviewTextures {
     pub(crate) fn invalidate_file(&self, path: PathBuf) {
         self.edit_tx.invalidate_file(path);
     }
+    /// Drops disk-cached previews for a rewritten `path` (sparing rows already
+    /// at `keep_stamp` when known) and notifies [`Self::take_invalidated_files`]
+    /// once the purge completes.
+    pub(crate) fn invalidate_rewritten(
+        &self,
+        path: PathBuf,
+        keep_stamp: Option<crate::catalog::preview_cache::Stamp>,
+    ) {
+        self.edit_tx.invalidate_rewritten(path, keep_stamp);
+    }
     /// Drops disk-cached previews for `path` whose recorded stamp differs from
     /// `live`, reporting `path` via [`Self::take_invalidated_files`] if stale
     /// rows were removed.
     pub(crate) fn validate_stamp(&self, path: PathBuf, live: crate::catalog::preview_cache::Stamp) {
         self.edit_tx.validate_stamp(path, live);
     }
-    /// Drains paths whose disk-cached previews were found stale by
-    /// [`Self::validate_stamp`].
-    pub(crate) fn take_invalidated_files(&self) -> Vec<PathBuf> {
+    /// Drains `(path, renew_thumb)` entries whose disk invalidation finished.
+    pub(crate) fn take_invalidated_files(&self) -> Vec<(PathBuf, bool)> {
         self.edit_tx.take_invalidated()
     }
     /// Forgets a removed photo's previews, so a later photo given its id
