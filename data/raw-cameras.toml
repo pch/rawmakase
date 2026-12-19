@@ -301,6 +301,14 @@ source = "adobe-dng"
 
 [[camera]]
 make = "Panasonic"
+model = "DC-S5D"
+dng = false
+bits = 14
+white = 16380
+source = "adobe-dng"
+
+[[camera]]
+make = "Panasonic"
 model = "DC-GH5M2"
 dng = false
 white = 4088

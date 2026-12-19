@@ -49,6 +49,12 @@ adobe = "Panasonic DC-G99"
 why = "the Lumix G99 II is the G97 sold in Japan; Adobe profiles it as a G99"
 
 [[camera]]
+make = "Panasonic"
+model = "DC-S5D"
+adobe = "Panasonic DC-S5"
+why = "the Lumix S5D has the S5's sensor; Adobe DNG Converter writes UniqueCameraModel Panasonic DC-S5 and profiles it as one"
+
+[[camera]]
 make = "Samsung"
 model = "SM-G965F"
 adobe = "Samsung Galaxy S9+"

@@ -483,4 +483,13 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn lumix_dc_s5d_uses_adobes_baseline_exposure() {
+        let b = baseline_exposure("Panasonic", "DC-S5D");
+        assert_eq!(
+            (b.ev, b.origin),
+            (0.0, BaselineOrigin::Listed(Source::AdobeDng))
+        );
+    }
 }
