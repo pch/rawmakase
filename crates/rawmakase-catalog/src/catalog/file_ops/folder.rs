@@ -84,21 +84,23 @@ pub fn folder_name_problem(name: &str) -> Option<&'static str> {
 
 /// The catalog folders that hold logical path `logical` of `root`, or a
 /// path below it, as `sidecar::caseless` compares names, offline or
-/// missing ones included; and those of any root that resolve there on
-/// `computer`.
+/// missing ones included; and those of any root that resolve to any of
+/// `paths` (or below one) on `computer`.
 pub(super) fn in_catalog(
     db: &impl Reads,
     computer: &str,
     root: RootId,
     logical: &str,
-    path: &Path,
+    paths: &[&Path],
 ) -> Result<Vec<(FolderId, String)>> {
     let key = caseless(OsStr::new(logical));
     let below = |k: &str| k == key || k.starts_with(&format!("{key}/"));
-    let at = caseless(path.as_os_str());
+    let targets: Vec<String> = paths.iter().map(|p| caseless(p.as_os_str())).collect();
     let resolves = |p: &Path| {
         let k = caseless(p.as_os_str());
-        k == at || Path::new(&k).starts_with(&at)
+        targets
+            .iter()
+            .any(|at| k == *at || Path::new(&k).starts_with(at))
     };
     Ok(locate_folders(db, computer)?
         .into_iter()
@@ -133,7 +135,16 @@ pub(super) fn taken(
         )));
     }
     let logical = join(&new.state.parent, &new.state.name);
-    if !in_catalog(db, computer, new.state.root, &logical, &new.path)?.is_empty() {
+    let resolved = new.state.parent_path.join(&new.state.name);
+    if !in_catalog(
+        db,
+        computer,
+        new.state.root,
+        &logical,
+        &[&new.path, &resolved],
+    )?
+    .is_empty()
+    {
         return Ok(Some(format!(
             "The catalog has a folder named {} there, though it may be missing.",
             new.state.name
@@ -239,14 +250,13 @@ fn add(
         .and_then(OsStr::to_str)
         .context("not a name the catalog keeps")?;
     let logical = join(&state.parent, name);
-    if logical_location(w, computer, state.root, &logical)?.as_deref()
-        != Some(&state.parent_path.join(name))
-    {
+    let resolved = state.parent_path.join(name);
+    if logical_location(w, computer, state.root, &logical)?.as_deref() != Some(resolved.as_path()) {
         return Ok(Err(
             "the catalog places a folder of that name elsewhere".into()
         ));
     }
-    let there = in_catalog(w, computer, state.root, &logical, at)?;
+    let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
     match there.as_slice() {
         [] => Ok(Ok(super::super::ingest::folder_id(
             w, state.root, &logical,
@@ -423,7 +433,8 @@ pub(super) fn decide(
             Presence::Here => {
                 let name = at.file_name().and_then(OsStr::to_str).unwrap_or_default();
                 let logical = join(&state.parent, name);
-                let there = in_catalog(w, computer, state.root, &logical, at)?;
+                let resolved = state.parent_path.join(name);
+                let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
                 if matches!(there.as_slice(), [(_, l)] if *l == logical) {
                     complete(w, computer, disk, item)
                 } else {

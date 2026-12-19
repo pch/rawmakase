@@ -240,7 +240,7 @@ impl TreeState {
                 "The catalog locates a folder of that name elsewhere.".into(),
             ));
         }
-        let there: Vec<_> = in_catalog(db, computer, self.to_root(), &self.to, &self.to_path)?
+        let there: Vec<_> = in_catalog(db, computer, self.to_root(), &self.to, &[&self.to_path])?
             .into_iter()
             .filter(|(id, _)| !ids.contains(id))
             .collect();

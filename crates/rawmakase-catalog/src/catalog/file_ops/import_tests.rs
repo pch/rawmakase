@@ -2077,3 +2077,211 @@ fn relocating_existing_intermediate_folder_mid_import_stops_creating_child() -> 
     assert!(!fx.root.join("2026/2026-12-20").exists());
     Ok(())
 }
+
+/// Synchronize Folder leaves out files of an unresolved import even when the
+/// root is stored under an alternate spelling, so recovery can commit them
+/// with their import facts and metadata intact.
+#[test]
+fn synchronize_folder_leaves_out_unresolved_import_on_alternate_spelling_root() -> Result<()> {
+    use crate::catalog::folder_sync::{SyncScope, scan};
+
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "sync-reserved-link")?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+    let req = request(
+        &spelled,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+    let inputs = fx.cat.sync_inputs(SyncScope::All)?;
+    let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+    let applied = fx.cat.apply_folder_sync(
+        &plan,
+        &plan.default_accepted(),
+        &|_| true,
+        None,
+        &Default::default(),
+    )?;
+    assert_eq!(applied.added, 0, "{applied:?}");
+    assert!(
+        applied.skipped.iter().any(|n| n.reason == "being imported"),
+        "{applied:?}"
+    );
+    let recovered = fx.recover(&Faulty::default());
+    assert!(recovered.unfinished.is_empty(), "{recovered:?}");
+    let (photos, _) = items(&fx);
+    assert_eq!(photos[0].state, ItemState::Done);
+    Ok(())
+}
+
+/// Planning refuses a new subfolder when another root has a missing catalog
+/// folder resolving to that alternate-spelling path.
+#[test]
+fn plan_refuses_missing_folder_of_another_root_under_alternate_spelling() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "overlap-root-link")?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+    let missing_other = spelled.join("2026-12-19");
+    fx.add_row(&missing_other, "", "OLD.ARW");
+    let req = request(
+        &spelled,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    let plan = import::plan_with(&fx.cat, &Faulty::default(), &req)?;
+    assert!(!plan.can_run(), "{plan:?}");
+    assert!(
+        plan.photos[0]
+            .skipped
+            .as_deref()
+            .is_some_and(|s| s.contains("missing")),
+        "{plan:?}"
+    );
+    Ok(())
+}
+
+/// If an existing intermediate folder is moved aside and replaced with a
+/// symbolic link mid-import, `make_folders` refuses it rather than copying
+/// through the symlink.
+#[cfg(unix)]
+#[test]
+fn intermediate_folder_replaced_by_symlink_mid_import_is_rejected() -> Result<()> {
+    let mut fx = fixture(&["2026/2026-12-19/keep.dng", "2026/2026-12-20/keep2.dng"]);
+    let dir = card(&fx, &["A.ARW", "B.ARW"]);
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere-2026");
+    let req = request(
+        &fx.root,
+        vec![
+            source(&dir.join("A.ARW"), Some("2026-12-19T10:00:00.000")),
+            source(&dir.join("B.ARW"), Some("2026-12-20T10:00:00.000")),
+        ],
+        Organize::ByDate(DateFolders::YearThenDate),
+    );
+    let disk = Faulty::default();
+    let plan = import::plan_with(&fx.cat, &disk, &req)?;
+    let mut swapped = false;
+    let outcome = import::execute_telling(
+        &mut fx.cat,
+        &req,
+        &plan,
+        &NoTrash,
+        Cancel::NEVER,
+        &disk,
+        &mut |step| {
+            if matches!(step, ImportStep::Decided { .. }) && !swapped {
+                swapped = true;
+                std::fs::rename(fx.root.join("2026"), &elsewhere).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, fx.root.join("2026")).unwrap();
+            }
+        },
+    )?;
+    let (imported, skipped) = ran(outcome);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(skipped.len(), 1);
+    assert!(!elsewhere.join("2026-12-20/B.ARW").exists());
+    Ok(())
+}
+
+/// Lightroom catalogs store roots with forward slashes and a trailing slash
+/// (e.g. `F:/PhotoDownload/` on Windows); importing by date still succeeds.
+#[test]
+fn lightroom_trailing_slash_root_imports_by_date() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "lr-root-link")?;
+    let mut lr_path = spelled.to_string_lossy().replace('\\', "/");
+    if !lr_path.ends_with('/') {
+        lr_path.push('/');
+    }
+    fx.cat
+        .db_for_tests()
+        .execute("UPDATE roots SET original_path=?", [&lr_path])?;
+    let req = request(
+        &spelled,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    let (imported, skipped) = ran(import_on(&mut fx, &req, &Faulty::default()));
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(imported.len(), 1);
+    assert!(fx.root.join("2026-12-19/DSC00561.ARW").is_file());
+    Ok(())
+}
+
+/// Recovery finishes a pre-change journalled `Role::Photos` item whose JSON
+/// omits the `resolved` field.
+#[test]
+fn recovery_handles_legacy_journal_row_without_resolved_field() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let library = fx.root.join("imports");
+    std::fs::create_dir(&library)?;
+    let req = request(
+        &library,
+        vec![source(&dir.join("DSC00561.ARW"), None)],
+        into_one(),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+    // Verify the serialized JSON omits `"resolved"` when it equals `dir`.
+    let json: String = fx.cat.db_for_tests().query_row(
+        "SELECT preconditions FROM file_operations WHERE kind='import_copy' AND preconditions LIKE '%\"photos\"%'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert!(!json.contains("\"resolved\""), "{json}");
+    let recovered = fx.recover(&Faulty::default());
+    assert!(recovered.unfinished.is_empty(), "{recovered:?}");
+    fx.photo("imports/DSC00561.ARW");
+    Ok(())
+}
+
+/// An existing intermediate folder with an alternate-spelling override in
+/// `folder_locations` still lets a new child date folder be created and
+/// imported into.
+#[test]
+fn existing_intermediate_folder_with_alternate_spelling_override_imports_child() -> Result<()> {
+    let mut fx = fixture(&["2026/keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let override_spelled = alternate_spelling(&fx, &fx.root.join("2026"), "override-2026-link")?;
+    let root_id = fx.cat.roots()?[0].0;
+    fx.cat.relink_folder_at(
+        root_id,
+        "2026",
+        &override_spelled,
+        crate::catalog::Overrides::Keep,
+    )?;
+    let req = request(
+        &fx.root,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::YearThenDate),
+    );
+    let (imported, skipped) = ran(import_on(&mut fx, &req, &Faulty::default()));
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(imported.len(), 1);
+    assert_eq!(
+        path_of(&fx, imported[0]),
+        override_spelled.join("2026-12-19/DSC00561.ARW")
+    );
+    Ok(())
+}

@@ -609,15 +609,14 @@ struct Planned {
     items: Vec<PlannedItem>,
 }
 
-/// Whether `resolved` (as the catalog stores a location on this computer)
-/// resolves on disk to the same directory as canonical `dir`.
+/// Whether `dir` still canonicalizes to itself (no component replaced by a
+/// symbolic link) and `resolved` (as the catalog stores a location on this
+/// computer) resolves on disk to that same directory.
 fn same_dir(disk: &dyn Disk, resolved: &Path, dir: &Path) -> bool {
-    resolved == dir
-        || disk
-            .canonical(resolved)
-            .ok()
-            .zip(disk.canonical(dir).ok())
-            .is_some_and(|(a, b)| a == b)
+    let Ok(canon_dir) = disk.canonical(dir) else {
+        return false;
+    };
+    canon_dir == dir && (resolved == dir || disk.canonical(resolved).is_ok_and(|c| c == canon_dir))
 }
 
 /// The suspected duplicate of each of `sources` (Lightroom's rule: the
@@ -1009,7 +1008,7 @@ fn plan_on(
                             computer,
                             *root,
                             &step_logical,
-                            &at,
+                            &[&at, &next_resolved],
                         )?
                         .is_empty()
                         {
@@ -1288,9 +1287,19 @@ pub(in crate::catalog) fn reserved(db: &impl Reads, computer: &str) -> Result<Ha
         if item.kind != Kind::ImportCopy {
             continue;
         }
+        let resolved_dir = match &item.subject {
+            Subject::Import(ImportState {
+                role: Role::Photos { resolved, .. },
+                ..
+            }) => resolved.as_deref(),
+            _ => None,
+        };
         for m in &item.members {
             if let Some(d) = &m.destination {
                 paths.insert(caseless(d.as_os_str()));
+                if let (Some(dir), Some(name)) = (resolved_dir, d.file_name()) {
+                    paths.insert(caseless(dir.join(name).as_os_str()));
+                }
             }
         }
     }
@@ -1614,6 +1623,7 @@ fn make_folders(
             Err(FsError::NotFound) => {
                 if logical_location(&catalog.db, batch.1, root, &logical)?.as_deref()
                     != Some(parent_resolved)
+                    || !same_dir(disk, parent_resolved, &at)
                 {
                     return Ok(Some(super::preconditions::RELOCATED.into()));
                 }
@@ -1639,10 +1649,17 @@ fn make_folders(
                     }));
                 }
             }
-            Ok(e) if e.kind == EntryKind::Directory && !same_dir(disk, step_resolved, &next) => {
-                return Ok(Some(super::preconditions::RELOCATED.into()));
+            Ok(e) if e.kind == EntryKind::Directory => {
+                if !same_dir(disk, step_resolved, &next) {
+                    return Ok(Some(super::preconditions::RELOCATED.into()));
+                }
             }
-            _ => {}
+            Ok(_) => {
+                return Ok(Some(format!(
+                    "A file named {name} is where its folder goes."
+                )));
+            }
+            Err(e) => return Ok(Some(e.to_string())),
         }
         logical = next_logical;
         at = next;
