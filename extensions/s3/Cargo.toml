@@ -2,7 +2,7 @@
 name = "rawmakase-s3-upload"
 # The bundled extension's manifest carries the app's version, and so does this
 # program (a test compares them).
-version = "0.13.1"
+version = "0.14.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "Sends RAWmakase exports to S3-compatible storage, as a bundled extension"

@@ -4,7 +4,7 @@
 [extension]
 id = "rawmakase.s3"
 name = "S3 Upload"
-version = "0.13.1"
+version = "0.14.0"
 rawmakase = "*"
 api = 6
 authors = ["RAWmakase"]
