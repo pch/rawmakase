@@ -340,10 +340,16 @@ pub fn synchronize_with(
     // that cancellation and file-identity checks have passed and these edits are
     // about to be written. Track newly inserted entries with their publish token
     // so a failed save discards them only if no concurrent edit also claimed the
-    // same content ID.
+    // same content ID. Each ID is published once: publishing it again for a
+    // second photo with the same raster would move its token on, and the
+    // failed save would then keep the entry it inserted.
+    let mut seen = std::collections::HashSet::new();
     let mut published = Vec::new();
     for p in &mut prepared {
         for asset in p.pending_assets.drain(..) {
+            if !seen.insert(asset.id().to_string()) {
+                continue;
+            }
             let (id, token) = crate::storage::mask_assets::publish_tracked(asset);
             if let Some(token) = token {
                 published.push((id, token));
@@ -3500,6 +3506,103 @@ mod tests {
         assert!(
             !mask_assets::is_held(&id),
             "rejected compound mask's raster must not enter global mask_assets"
+        );
+        Ok(())
+    }
+
+    /// Two targets that generate the same raster publish it once, so when the
+    /// catalog refuses the batch's save, the raster is discarded rather than
+    /// kept unsaved in the global `mask_assets` store.
+    #[test]
+    fn sync_ai_mask_failed_save_discards_a_raster_two_targets_share() -> Result<()> {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SUBJECT, MaskComponent, MaskGroup,
+            MaskShape,
+        };
+        use crate::model::settings_groups::{GeneratedRaster, GroupInclusion, SettingGroup};
+        use crate::storage::bitmaps::Bitmap;
+        use crate::storage::mask_assets;
+
+        let mut f = catalog()?;
+        let png = scenes(&mut f, &["p1.png", "p2.png"])?;
+        let source = Settings {
+            recipe: Recipe {
+                masks: vec![MaskGroup {
+                    name: "Subject".into(),
+                    components: vec![MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                        id: format!("sha256:{}", "f".repeat(64)),
+                        width: 4,
+                        height: 4,
+                        sampling: BITMAP_SAMPLING,
+                        source: Some(BitmapSource {
+                            feature: FEATURE_SUBJECT.into(),
+                            model: "src".into(),
+                            input: "1".into(),
+                        }),
+                    }))],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        };
+        let mut masking = GroupSelection::none();
+        masking.set(SettingGroup::Masking, GroupInclusion::Included);
+        let shared_id = Arc::new(Mutex::new(String::new()));
+        let shared_id_for_fake = shared_id.clone();
+        let client = BatchMaskClient::fake(move |feature, _img, _recipe, _cancel| {
+            assert_eq!(feature, FEATURE_SUBJECT);
+            // Unique pixel pattern so no other parallel test shares this ID;
+            // every target gets the same bytes.
+            let prepared = mask_assets::prepare(Bitmap {
+                width: 4,
+                height: 4,
+                channels: 1,
+                depth: 1,
+                data: vec![
+                    31, 167, 2, 249, 118, 53, 190, 77, 9, 222, 140, 61, 199, 14, 103, 236,
+                ],
+            })?;
+            let id = prepared.id().to_string();
+            *shared_id_for_fake.lock().unwrap() = id.clone();
+            Ok(sync_masks::GeneratedMask {
+                raster: GeneratedRaster::Ready(BitmapMask {
+                    id,
+                    width: 4,
+                    height: 4,
+                    sampling: BITMAP_SAMPLING,
+                    source: Some(BitmapSource {
+                        feature: FEATURE_SUBJECT.into(),
+                        model: "fake".into(),
+                        input: "sub".into(),
+                    }),
+                }),
+                asset: Some(prepared),
+                note: None,
+            })
+        });
+        f.catalog.db_for_tests().execute_batch(
+            "CREATE TEMP TRIGGER refuse BEFORE UPDATE OF recipe ON photos
+             BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )?;
+        let targets: Vec<_> = png.iter().map(|(id, path)| target(*id, path)).collect();
+        let result = synchronize_with(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source))),
+            &BatchChange::Settings(masking),
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &BatchProgress::new("Sync Settings", targets.len()),
+            Some(&client),
+        );
+        assert!(result.synced.is_empty());
+        assert_eq!(result.failed.len(), 2, "{:?}", result.failed);
+        let id = shared_id.lock().unwrap().clone();
+        assert!(!id.is_empty());
+        assert!(
+            !mask_assets::is_held(&id),
+            "a raster published for a save that failed must be discarded"
         );
         Ok(())
     }
