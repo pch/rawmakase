@@ -338,15 +338,15 @@ pub fn synchronize_with(
     }
     // Publish newly generated mask rasters into the global asset store only now
     // that cancellation and file-identity checks have passed and these edits are
-    // about to be written. Track newly inserted IDs so a failed save can discard
-    // them without touching rasters already held by another edit.
+    // about to be written. Track newly inserted entries with their publish token
+    // so a failed save discards them only if no concurrent edit also claimed the
+    // same content ID.
     let mut published = Vec::new();
     for p in &mut prepared {
         for asset in p.pending_assets.drain(..) {
-            let fresh = !crate::storage::mask_assets::is_held(asset.id());
-            let id = crate::storage::mask_assets::publish(asset);
-            if fresh {
-                published.push(id);
+            let (id, token) = crate::storage::mask_assets::publish_tracked(asset);
+            if let Some(token) = token {
+                published.push((id, token));
             }
         }
     }
@@ -359,8 +359,8 @@ pub fn synchronize_with(
             result.synced = prepared.into_iter().map(|p| p.synced).collect();
         }
         Err(e) => {
-            for id in &published {
-                crate::storage::mask_assets::discard_unsaved(id);
+            for (id, token) in &published {
+                crate::storage::mask_assets::discard_tracked(id, *token);
             }
             result.failed.extend(prepared.iter().map(|p| SyncFailure {
                 name: p.name.clone(),
