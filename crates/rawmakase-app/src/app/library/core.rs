@@ -1151,6 +1151,15 @@ impl LibraryCore {
     /// date. A failure to note it is not worth stopping for: the copy is
     /// still checked against the file whenever the file is there.
     pub fn note_original(&mut self, id: PhotoId, now: &crate::storage::Identity) {
+        if let Some(photo) = self.photo(id) {
+            self.cache.validate_stamp(
+                photo.path.clone(),
+                crate::catalog::preview_cache::Stamp {
+                    size: now.size,
+                    modified_ns: now.modified_ns,
+                },
+            );
+        }
         let before = self.editable_preview(id).map(|copy| copy.out_of_date);
         if let Ok(after) = self.session.note_original(id, now)
             && after.map(|copy| copy.out_of_date) != before
@@ -2235,6 +2244,9 @@ impl LibraryCore {
         self.poll_reread_batch();
         self.poll_sidecar_writer();
         self.cache.poll();
+        for path in self.cache.take_invalidated_files() {
+            self.refresh_in_memory_file(&path);
+        }
         self.ui_signals.gpu_prune_previews = true;
         self.screen.poll();
         self.ui_signals.gpu_prune_screen = true;
@@ -2504,6 +2516,10 @@ impl LibraryCore {
     /// until the new ones come, as a file saved with another program's
     /// compression can take a while to decode.
     pub fn file_rewritten(&mut self, path: &std::path::Path) {
+        self.cache.invalidate_file(path.to_path_buf());
+        self.refresh_in_memory_file(path);
+    }
+    fn refresh_in_memory_file(&mut self, path: &std::path::Path) {
         self.cache.renew_file(path);
         self.ui_signals.renewed_files.push(path.to_path_buf());
         let ids: Vec<PhotoId> = self

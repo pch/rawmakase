@@ -10,7 +10,7 @@ use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome}
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -126,10 +126,21 @@ struct Shared {
     changed: Condvar,
     wanted: Wanted,
 }
+struct Invalidation {
+    path: PathBuf,
+    keep_stamp: Option<Stamp>,
+    notify: bool,
+}
 #[derive(Default)]
 struct State {
     /// Jobs not started, oldest first.
     jobs: Vec<Queued>,
+    /// Cache invalidations queued from `file_rewritten` or Develop opening an
+    /// original with a live `Stamp`, drained ahead of cache lookups.
+    invalidations: VecDeque<Invalidation>,
+    /// Paths whose cached rows differed from a live `Stamp` and were purged;
+    /// drained on the UI thread so in-memory previews renew.
+    invalidated: Vec<PathBuf>,
     pace: Pace,
     /// Embedded thumbnails are still queued on the thumbnail workers: hold off
     /// starting Library edited-preview renders (still serving cache hits) so
@@ -198,6 +209,8 @@ impl Shared {
     fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        state.invalidations.clear();
+        state.invalidated.clear();
         for running in &state.running {
             running.cancel.store(true, Ordering::Relaxed);
         }
@@ -226,6 +239,41 @@ impl EditQueue {
         });
         self.0.changed.notify_all();
         Ok(())
+    }
+    /// Drops cached previews for `path` off the UI thread (e.g. after
+    /// `Edit In` rewrote the file).
+    pub(crate) fn invalidate_file(&self, path: PathBuf) {
+        let mut state = self.0.lock();
+        if state.closed {
+            return;
+        }
+        state.invalidations.push_back(Invalidation {
+            path,
+            keep_stamp: None,
+            notify: false,
+        });
+        self.0.changed.notify_all();
+    }
+    /// Drops cached previews for `path` whose recorded stamp differs from
+    /// `live`, recording `path` for [`Self::take_invalidated`] if any stale
+    /// rows were purged.
+    pub(crate) fn validate_stamp(&self, path: PathBuf, live: Stamp) {
+        let mut state = self.0.lock();
+        if state.closed {
+            return;
+        }
+        state.invalidations.push_back(Invalidation {
+            path,
+            keep_stamp: Some(live),
+            notify: true,
+        });
+        self.0.changed.notify_all();
+    }
+    /// Drains paths whose cached rows were found stale by
+    /// [`Self::validate_stamp`].
+    pub(crate) fn take_invalidated(&self) -> Vec<PathBuf> {
+        let mut state = self.0.lock();
+        std::mem::take(&mut state.invalidated)
     }
     fn cancel_offscreen_ahead_locked(state: &State, wanted: &Wanted) {
         let wanted = wanted
@@ -415,6 +463,8 @@ fn renders_at(pace: Pace, full_renders: usize) -> usize {
 }
 /// What the worker does next.
 enum Step {
+    /// Drop stale cached previews for a file before any subsequent lookup.
+    Invalidate(Invalidation),
     /// Keep a preview: of the file, under the edit family and tag.
     Store(PathBuf, String, String, Stamp, image::RgbImage),
     /// Convert a preview to show to the monitor.
@@ -565,6 +615,7 @@ where
                 renders.thumb_stall_timeout,
             ) {
                 Step::Exit => break,
+                Step::Invalidate(inv) => renders.invalidate(inv),
                 Step::Skip(id, ticket) => renders.results.send(EditResult::Skipped(id, ticket)),
                 Step::Kept(id, ticket) => renders.results.send(EditResult::Kept(id, ticket)),
                 Step::RefreshLocality => renders.refresh_locality(&mut locality),
@@ -627,6 +678,34 @@ fn reopen(at: &Mutex<Option<PreviewCache>>, previews: &Previews) {
     *cache(at) = previews.open().ok();
 }
 impl Renders {
+    /// Drops cached rows for a rewritten file or a file whose live `Stamp`
+    /// differs from the cache. Runs ahead of subsequent cache lookups so
+    /// re-queued previews never see stale rows.
+    fn invalidate(&self, inv: Invalidation) {
+        let purged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut cache = cache(&self.cache);
+            let Some(cache) = cache.as_mut() else {
+                return Ok(false);
+            };
+            match inv.keep_stamp {
+                Some(live) => cache.invalidate_if_stamp_differs(&inv.path, &live),
+                None => cache.invalidate_file(&inv.path).map(|()| true),
+            }
+        }));
+        match purged {
+            Ok(Ok(true)) if inv.notify => {
+                let mut state = self.results.shared.lock();
+                if !state.closed && !state.invalidated.contains(&inv.path) {
+                    state.invalidated.push(inv.path);
+                }
+                drop(state);
+                (self.results.wake)();
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => self.results.send(EditResult::CacheError(error.to_string())),
+            Err(_) => reopen(&self.cache, &self.previews),
+        }
+    }
     /// Keeps `image`, rendered from the file at `path` as `stamp` gives it,
     /// as its preview under `tag`, a variant of the edit `family`. A file
     /// changed, removed or unreachable since gets none of it
@@ -791,7 +870,7 @@ impl Renders {
             let cache = cache(&self.cache);
             let cache = cache.as_ref()?;
             tags.iter()
-                .find_map(|(at, tag)| cache.load_tagged(at, tag).ok().flatten())
+                .find_map(|(at, tag)| cache.load_tagged_cached(at, tag).ok().flatten())
         }))
         .unwrap_or_else(|_| {
             reopen(&self.cache, &self.previews);
@@ -1048,6 +1127,11 @@ fn next_step(
                 .wait(state)
                 .unwrap_or_else(|e| e.into_inner());
             continue;
+        }
+        // Cache invalidations first so re-queued lookups for a rewritten file
+        // never hit stale rows.
+        if let Some(inv) = state.invalidations.pop_front() {
+            return Step::Invalidate(inv);
         }
         // Stores and conversions first: they are cheap and keep and show
         // Develop's renders.

@@ -70,7 +70,7 @@ fn reader(
             cache = previews.open().ok();
         }
         let Some(image) = cache.as_ref().and_then(|c| {
-            c.load_sized(
+            c.load_sized_cached(
                 &job.wanted.path,
                 &job.wanted.identity,
                 PreviewKind::Standard,
@@ -177,5 +177,60 @@ impl StandIns {
     #[cfg(any(test, feature = "test-support"))]
     pub fn prepared_len(&self) -> usize {
         self.prepared.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::preview_cache::Stamp;
+    use std::time::Duration;
+
+    #[test]
+    fn stand_in_reads_cached_standard_preview_without_statting_original() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("photo.ARW");
+        std::fs::write(&path, b"original raw")?;
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        {
+            let mut cache = previews.open()?;
+            let im = image::RgbImage::from_pixel(32, 20, image::Rgb([100, 110, 120]));
+            cache.store_sized(
+                &path,
+                "edit-id",
+                PreviewKind::Standard,
+                &Stamp::read(&path)?,
+                2048,
+                &im,
+            )?;
+        }
+        // Rewrite the file on disk: StandIns should serve the cached Standard
+        // preview without `stat`ting the original.
+        std::fs::write(&path, b"rewritten raw with different size")?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut stand_ins = StandIns::new(
+            move |stand_in| {
+                let _ = tx.send(stand_in);
+            },
+            crate::app::shell::host::noop_wake(),
+            previews,
+        );
+        let wanted = Wanted {
+            photo: PhotoId(1),
+            path,
+            identity: "edit-id".into(),
+            monitor: None,
+        };
+        assert!(stand_ins.take_or_request(7, wanted.clone()).is_none());
+        let ready = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(ready.load, Some(7));
+        assert_eq!(ready.wanted, wanted);
+        assert_eq!(ready.image.into_parts().0, [32, 20]);
+        let waited = crate::app::task::lifecycle::wait_for(
+            stand_ins.stop().into_iter().collect(),
+            Duration::from_secs(5),
+        );
+        assert_eq!(waited.detached, 0);
+        Ok(())
     }
 }

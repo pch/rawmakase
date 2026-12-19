@@ -648,7 +648,7 @@ impl Editor {
         let kept = |kind| {
             cache
                 .as_ref()
-                .and_then(|cache| cache.sized_fresh(&path, &identity, kind, 0).ok())
+                .and_then(|cache| cache.sized_cached(&path, &identity, kind, 0).ok())
                 .unwrap_or(false)
         };
         let kept = [kept(PreviewKind::OneToOne), kept(PreviewKind::Standard)];

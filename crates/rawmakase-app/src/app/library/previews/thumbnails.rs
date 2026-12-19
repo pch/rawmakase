@@ -18,15 +18,25 @@ use std::{
 pub struct ThumbJob {
     pub path: PathBuf,
     pub display: DisplayProfile,
+    /// The file was rewritten since its cached thumbnail was made: bypass the
+    /// cache and regenerate from disk.
+    pub(crate) renew: bool,
+}
+#[cfg(any(test, feature = "test-support"))]
+impl ThumbJob {
+    pub fn new(path: PathBuf, display: DisplayProfile) -> Self {
+        Self {
+            path,
+            display,
+            renew: false,
+        }
+    }
 }
 #[cfg(any(test, feature = "test-support"))]
 impl From<PathBuf> for ThumbJob {
     /// Shown as sRGB.
     fn from(path: PathBuf) -> Self {
-        Self {
-            path,
-            display: DisplayProfile::default(),
-        }
+        Self::new(path, DisplayProfile::default())
     }
 }
 
@@ -134,7 +144,11 @@ pub fn spawn_with(
             });
             let not_empty = Condvar::new();
             let not_full = Condvar::new();
-            let process = |ThumbJob { path, display }: ThumbJob,
+            let process = |ThumbJob {
+                               path,
+                               display,
+                               renew,
+                           }: ThumbJob,
                            opened: &mut Option<(Option<PreviewCache>, Option<String>)>,
                            result_tx: &mpsc::SyncSender<PreviewResult>|
              -> bool {
@@ -159,18 +173,31 @@ pub fn spawn_with(
                 let (cache, open_error) = opened.get_or_insert_with(open);
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut cache_error = open_error.clone();
-                    let cached = cache.as_ref().and_then(|cache| match cache.load(&path) {
-                        Ok(image) => image,
-                        Err(error) => {
-                            cache_error = Some(error.to_string());
-                            None
-                        }
-                    });
+                    let cached = if renew {
+                        None
+                    } else {
+                        cache
+                            .as_ref()
+                            .and_then(|cache| match cache.load_cached(&path) {
+                                Ok(image) => image,
+                                Err(error) => {
+                                    cache_error = Some(error.to_string());
+                                    None
+                                }
+                            })
+                    };
                     let mut image = cached.or_else(|| {
-                        let stamp = Stamp::read(&path).ok()?;
-                        let image = thumbnail(&path).ok()?;
+                        let generated = Stamp::read(&path)
+                            .ok()
+                            .and_then(|stamp| thumbnail(&path).ok().map(|image| (stamp, image)));
+                        let Some((stamp, image)) = generated else {
+                            if renew && let Some(cache) = cache.as_mut() {
+                                let _ = cache.invalidate_file(&path);
+                            }
+                            return None;
+                        };
                         if let Some(cache) = cache.as_mut()
-                            && let Err(error) = cache.store(&path, &stamp, &image)
+                            && let Err(error) = cache.store_unchecked(&path, &stamp, &image)
                         {
                             cache_error = Some(error.to_string());
                         }
@@ -353,6 +380,7 @@ mod tests {
             let _ = tx.try_send(ThumbJob {
                 path: dir.path().join(format!("{i}.png")),
                 display: DisplayProfile::default(),
+                renew: false,
             });
         }
         // Drain delivered results until every worker has unwound and the
@@ -378,5 +406,123 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("thumbnail dispatcher hung after all workers unwound");
+    }
+
+    #[test]
+    fn warm_cache_hit_and_uncached_store_do_not_stat_original_again() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        let cached_path = dir.path().join("cached.ARW");
+        std::fs::write(&cached_path, b"original raw")?;
+        {
+            let mut cache = previews.open()?;
+            let im = image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]));
+            cache.store(&cached_path, &Stamp::read(&cached_path)?, &im)?;
+        }
+        // Rewrite the original on disk: a warm cache hit that skips `stat` must
+        // serve the cached image without noticing the rewrite or invoking the
+        // thumbnail decoder.
+        std::fs::write(&cached_path, b"rewritten raw with different size")?;
+        let uncached_path = dir.path().join("uncached.ARW");
+        std::fs::write(&uncached_path, b"initial raw")?;
+        fn make_thumb(path: &Path) -> anyhow::Result<image::RgbImage> {
+            assert!(
+                !path.ends_with("cached.ARW"),
+                "warm cache hit must not stat-invalidate and re-decode the original"
+            );
+            // Mutate the file mid-decode: if `store` performs a second
+            // `Stamp::read` on the uncached path, it fails with a cache error.
+            std::fs::write(path, b"mutated mid-decode to detect second stat")?;
+            Ok(image::RgbImage::from_pixel(
+                16,
+                10,
+                image::Rgb([40, 50, 60]),
+            ))
+        }
+        let (tx, rx, thread) = spawn_with(
+            previews,
+            crate::app::shell::host::noop_wake(),
+            make_thumb,
+            ShownFiles::default(),
+        );
+        tx.send(cached_path.clone().into())?;
+        let hit = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(hit.path, cached_path);
+        assert_eq!(hit.image.expect("cached image").dimensions(), (12, 8));
+        assert!(hit.cache_error.is_none());
+
+        tx.send(uncached_path.clone().into())?;
+        let miss = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(miss.path, uncached_path);
+        assert_eq!(miss.image.expect("uncached image").dimensions(), (16, 10));
+        assert!(
+            miss.cache_error.is_none(),
+            "uncached thumbnail store should not re-stat the source: {:?}",
+            miss.cache_error
+        );
+        drop(tx);
+        drop(rx);
+        thread.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn renew_job_bypasses_cache_and_invalidates_stale_row_on_failure() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        let path = dir.path().join("photo.ARW");
+        std::fs::write(&path, b"v1")?;
+        {
+            let mut cache = previews.open()?;
+            let old = image::RgbImage::from_pixel(10, 8, image::Rgb([10, 20, 30]));
+            cache.store(&path, &Stamp::read(&path)?, &old)?;
+        }
+        std::fs::write(&path, b"v2-updated")?;
+        fn decode(p: &Path) -> anyhow::Result<image::RgbImage> {
+            let bytes = std::fs::read(p)?;
+            anyhow::ensure!(bytes == b"v2-updated", "broken file");
+            Ok(image::RgbImage::from_pixel(
+                20,
+                14,
+                image::Rgb([90, 80, 70]),
+            ))
+        }
+        let (tx, rx, thread) = spawn_with(
+            previews.clone(),
+            crate::app::shell::host::noop_wake(),
+            decode,
+            ShownFiles::default(),
+        );
+        // Renewing bypasses the cached 10x8 thumbnail and stores the new 20x14 one.
+        tx.send(ThumbJob {
+            path: path.clone(),
+            display: DisplayProfile::default(),
+            renew: true,
+        })?;
+        let renewed = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(renewed.image.expect("renewed image").dimensions(), (20, 14));
+        assert!(renewed.cache_error.is_none());
+
+        // Subsequent non-renew lookup sees the newly stored 20x14 row.
+        tx.send(path.clone().into())?;
+        let cached = rx.recv_timeout(Duration::from_secs(5))?;
+        assert_eq!(cached.image.expect("cached image").dimensions(), (20, 14));
+
+        // If renewing fails (broken rewritten file), the stale row is dropped
+        // from SQLite so later lookups do not serve outdated pixels.
+        std::fs::write(&path, b"corrupted")?;
+        tx.send(ThumbJob {
+            path: path.clone(),
+            display: DisplayProfile::default(),
+            renew: true,
+        })?;
+        let failed = rx.recv_timeout(Duration::from_secs(5))?;
+        assert!(failed.image.is_none());
+        assert!(previews.open()?.load_cached(&path)?.is_none());
+
+        drop(tx);
+        drop(rx);
+        thread.join().unwrap();
+        Ok(())
     }
 }

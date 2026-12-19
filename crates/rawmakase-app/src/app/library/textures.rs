@@ -617,6 +617,21 @@ impl PreviewTextures {
         self.renew
             .insert(path.to_path_buf(), self.pending.contains(path));
     }
+    /// Drops disk-cached previews for `path` off the UI thread.
+    pub(crate) fn invalidate_file(&self, path: PathBuf) {
+        self.edit_tx.invalidate_file(path);
+    }
+    /// Drops disk-cached previews for `path` whose recorded stamp differs from
+    /// `live`, reporting `path` via [`Self::take_invalidated_files`] if stale
+    /// rows were removed.
+    pub(crate) fn validate_stamp(&self, path: PathBuf, live: crate::catalog::preview_cache::Stamp) {
+        self.edit_tx.validate_stamp(path, live);
+    }
+    /// Drains paths whose disk-cached previews were found stale by
+    /// [`Self::validate_stamp`].
+    pub(crate) fn take_invalidated_files(&self) -> Vec<PathBuf> {
+        self.edit_tx.take_invalidated()
+    }
     /// Forgets a removed photo's previews, so a later photo given its id
     /// starts afresh.
     pub fn forget(&mut self, id: PhotoId) {
@@ -772,6 +787,7 @@ impl PreviewTextures {
         let job = ThumbJob {
             path: path.to_path_buf(),
             display: self.display.clone(),
+            renew: self.renew.contains_key(path),
         };
         if !self.pending.contains(path) {
             match self.thumb_tx.try_send(job) {

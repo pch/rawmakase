@@ -1296,3 +1296,134 @@ fn describe(result: &EditResult) -> String {
         EditResult::CacheError(error) => format!("CacheError({error})"),
     }
 }
+
+#[test]
+fn cached_edited_preview_hits_without_statting_original() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = edited_png(dir.path(), "cached.png")?;
+    let job = render_job(1, &path, false);
+    let EditJob::Render { source, .. } = &job else {
+        unreachable!();
+    };
+    let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+    let im = image::RgbImage::from_pixel(10, 8, image::Rgb([70, 80, 90]));
+    cache.store_tagged(
+        &path,
+        &source.tag(),
+        &source.preview_tag(plain_of(source)),
+        &Stamp::read(&path)?,
+        &im,
+    )?;
+    // Rewrite the original on disk: `Renders::look` should trust the cached
+    // row without `stat`ting the source file.
+    std::fs::write(&path, b"rewritten file with different size")?;
+    let shared = Arc::<Shared>::default();
+    shared.lock().jobs.push(queued_job(job));
+    let wanted = Wanted::default();
+    wanted.lock().unwrap().insert(PhotoId(1));
+    fn panic_render(
+        _: &Path,
+        _: &crate::libraries::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
+        panic!("warm edited preview hit must not stat-invalidate and re-render")
+    }
+    let (renders, rx) = rendering_with(&shared, Some(cache), wanted, panic_render);
+    renders.look(0, true);
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (10, 8)),
+        other => panic!(
+            "expected cached edited preview hit, got {}",
+            describe(&other)
+        ),
+    }
+    Ok(())
+}
+
+#[test]
+fn invalidate_file_and_validate_stamp_run_ahead_of_lookups_and_notify_on_mismatch()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("previews.sqlite3");
+    let previews = Previews::new(db);
+    let path = edited_png(dir.path(), "photo.png")?;
+    let job = render_job(1, &path, false);
+    let EditJob::Render { source, .. } = &job else {
+        unreachable!();
+    };
+    let old_stamp = Stamp::read(&path)?;
+    {
+        let mut cache = previews.open()?;
+        let old = image::RgbImage::from_pixel(10, 8, image::Rgb([10, 20, 30]));
+        cache.store(&path, &old_stamp, &old)?;
+        cache.store_tagged(
+            &path,
+            &source.tag(),
+            &source.preview_tag(plain_of(source)),
+            &old_stamp,
+            &old,
+        )?;
+    }
+    let wanted = Wanted::default();
+    wanted.lock().unwrap().insert(PhotoId(1));
+    fn fresh_render(
+        _: &Path,
+        _: &crate::libraries::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
+        Ok(image::RgbImage::from_pixel(22, 16, image::Rgb([1, 2, 3])))
+    }
+    let (tx, rx, thread) = spawn_edited_with(
+        previews.clone(),
+        wanted,
+        crate::app::shell::host::noop_wake(),
+        fresh_render,
+    );
+
+    // Matching live stamp purges nothing and does not notify.
+    tx.validate_stamp(path.clone(), old_stamp);
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (10, 8)),
+        other => panic!("expected old cached hit, got {}", describe(&other)),
+    }
+    assert!(tx.take_invalidated().is_empty());
+
+    // Mismatched live stamp (e.g. Develop opened a silently overwritten file)
+    // purges stale rows ahead of the next lookup and notifies the UI.
+    std::fs::write(&path, b"externally rewritten file")?;
+    let new_stamp = Stamp::read(&path)?;
+    tx.validate_stamp(path.clone(), new_stamp);
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected fresh render after validate_stamp, got {}",
+            describe(&other)
+        ),
+    }
+    assert_eq!(tx.take_invalidated(), vec![path.clone()]);
+    assert!(
+        previews.open()?.load_cached(&path)?.is_none(),
+        "stale embedded thumbnail row should also be purged"
+    );
+
+    // Explicit `invalidate_file` (e.g. Edit In) drops cached rows ahead of
+    // lookups without emitting a duplicate notification.
+    tx.invalidate_file(path.clone());
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected render after invalidate_file, got {}",
+            describe(&other)
+        ),
+    }
+    assert!(tx.take_invalidated().is_empty());
+
+    tx.close();
+    thread.join().unwrap();
+    Ok(())
+}

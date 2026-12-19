@@ -10026,3 +10026,48 @@ fn virtual_copy_reload_marks_concurrently_added_photos_online_and_keeps_offline_
     );
     Ok(())
 }
+
+/// Opening an externally overwritten photo in Develop calls `note_original`
+/// with the live file identity: mismatched rows in the preview cache are
+/// purged off the UI thread and in-memory previews are marked for renewal.
+#[test]
+fn note_original_with_changed_stamp_purges_cached_previews_and_renews_in_memory() -> Result<()> {
+    let (dir, mut library) = library_of(&["a.png"])?;
+    let photo = library.session.photos()[0].clone();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30])).save(&photo.path)?;
+    let previews =
+        crate::catalog::preview_cache::Previews::new(dir.path().join("previews.sqlite3"));
+    {
+        let mut cache = previews.open()?;
+        let old_stamp = crate::catalog::preview_cache::Stamp::read(&photo.path)?;
+        let old_img = image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]));
+        cache.store(&photo.path, &old_stamp, &old_img)?;
+    }
+    library.cache = crate::app::library::textures::PreviewTextures::with_cache(
+        crate::app::shell::host::noop_wake(),
+        previews.clone(),
+    );
+    library
+        .cache
+        .insert_thumb(photo.path.clone(), &image::RgbImage::new(12, 8));
+
+    // Silently overwrite the file on disk outside RAWmakase.
+    image::RgbImage::from_pixel(24, 16, image::Rgb([120, 140, 160])).save(&photo.path)?;
+    let live = crate::storage::Identity::read(&photo.path)?;
+    library.note_original(photo.id, &live);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !library.cache.renew.contains_key(&photo.path) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "note_original did not renew in-memory preview after stamp mismatch"
+        );
+        library.poll_previews();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        previews.open()?.load_cached(&photo.path)?.is_none(),
+        "stale cached thumbnail row should be purged"
+    );
+    Ok(())
+}
