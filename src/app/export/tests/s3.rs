@@ -214,6 +214,79 @@ fn a_target_renamed_while_its_program_starts_gets_nothing() -> anyhow::Result<()
     Ok(())
 }
 
+/// What was queued behind a beginning refused at `hello` isn't sent either: the
+/// program never heard of that delivery. Another delivery still goes.
+#[test]
+fn nothing_queued_behind_a_refused_beginning_is_sent() -> anyhow::Result<()> {
+    use crate::app::extensions::Outcome;
+    use crate::app::extensions::destinations::{FileFacts, Step};
+    use rawmakase_extensions::protocol::ErrorCode;
+    let (dir, mut e, ..) = editor()?;
+    let (endpoint, keys) = bucket();
+    let data = dir.path().join("data");
+    set_up(&mut e, &data, &endpoint, Arc::new(MemoryStore::default()));
+    until(&mut e, "the key", secret_set);
+    let file = dir.path().join("a.jpg");
+    std::fs::write(&file, b"jpeg")?;
+    let host = &mut e.core.extensions;
+    let queue = |host: &mut crate::app::extensions::Host, delivery: &str| {
+        let begin = rawmakase_extensions::protocol::method::ExportBegin {
+            delivery: delivery.into(),
+            destination: String::new(),
+            folder: Some(dir.path().to_path_buf()),
+            count: 1,
+            options: Default::default(),
+        };
+        let (to, begin) = host.prepare_delivery(BUCKET, begin, None).unwrap();
+        host.begin_delivery(&to, begin).unwrap();
+        let sent = FileFacts::default().file(delivery, 0, &file, (1, 1));
+        host.send_file(&to, sent).unwrap();
+        host.end_delivery(&to, delivery, 1, false).unwrap();
+    };
+    queue(host, "renamed");
+    host.set_setting(S3, "name", "Someone else".into()).unwrap();
+    queue(host, "current");
+    let starting = host.get(S3).and_then(|x| x.run.as_ref());
+    assert!(starting.is_some_and(|r| !r.ready()), "all of it waits");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut settled = Vec::new();
+    while settled.len() < 6 {
+        assert!(std::time::Instant::now() < deadline, "{settled:?}");
+        let (outcomes, _) = e.extensions_poll(std::time::Instant::now());
+        settled.extend(outcomes.into_iter().filter_map(|o| match o {
+            Outcome::Delivery {
+                delivery,
+                step,
+                result,
+            } => Some((delivery, step, result.err().map(|e| e.code))),
+            _ => None,
+        }));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let of = |d: &str| -> Vec<_> {
+        let mine = settled.iter().filter(|(delivery, ..)| delivery == d);
+        mine.map(|(_, step, code)| (*step, code.clone())).collect()
+    };
+    assert_eq!(
+        of("renamed"),
+        [
+            (Step::Begin, Some(ErrorCode::InvalidRequest)),
+            (Step::File(0), Some(ErrorCode::Cancelled)),
+            (Step::End, Some(ErrorCode::Cancelled)),
+        ]
+    );
+    assert_eq!(
+        of("current"),
+        [
+            (Step::Begin, None),
+            (Step::File(0), None),
+            (Step::End, None)
+        ]
+    );
+    assert_eq!(keys.lock().unwrap().len(), 1);
+    Ok(())
+}
+
 /// An export waiting its turn isn't sent once its target is another's: the
 /// program reads its settings only when the delivery begins.
 #[test]

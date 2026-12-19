@@ -128,9 +128,8 @@ pub(super) fn still_admitted(
         return Ok(());
     };
     let all = &e.manifest.export_destinations;
-    let Some(declared) = all.iter().find(|d| d.id == begin.destination) else {
-        return Ok(());
-    };
+    let declared = (all.iter().find(|d| d.id == begin.destination))
+        .ok_or_else(|| format!("{} no longer has that destination", e.name()))?;
     let now = receiver(e, declared)?;
     match now == *name {
         true => Ok(()),
