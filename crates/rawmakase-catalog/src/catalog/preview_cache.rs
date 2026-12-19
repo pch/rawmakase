@@ -705,6 +705,45 @@ impl PreviewCache {
         buf.sized.retain(|(s, _, _), _| s != &source);
         Ok(())
     }
+    fn stale_preview_keys(
+        db: &Connection,
+        source: &str,
+        live_size: i64,
+        live_modified: &str,
+    ) -> Result<Vec<String>> {
+        let mut stale_previews = Vec::new();
+        if let Some((size, modified)) = db
+            .query_row(
+                "SELECT source_size,modified_ns FROM previews WHERE source_path=?1",
+                [source],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            && (size != live_size || modified != live_modified)
+        {
+            stale_previews.push(source.to_string());
+        }
+        let mut stmt = db.prepare(
+            "SELECT source_path,prefix_hash,source_size,modified_ns FROM previews WHERE source_path>=?1 AND source_path<?2",
+        )?;
+        let rows = stmt.query_map(params![format!("{source}#"), format!("{source}$")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (row_key, family, size, modified) = row?;
+            if row_kind(&row_key, &family).path == source
+                && (size != live_size || modified != live_modified)
+            {
+                stale_previews.push(row_key);
+            }
+        }
+        Ok(stale_previews)
+    }
     /// Drops cached rows for `path` whose recorded stamp differs from `live`,
     /// sparing rows already written for `live` and sibling files whose names
     /// begin with `path#`. Performs no write transaction when every cached row
@@ -713,41 +752,8 @@ impl PreviewCache {
         let source = key(path);
         let live_size = live.size as i64;
         let live_modified = live.modified_ns.to_string();
-        let mut stale_previews = Vec::new();
-        if let Some((size, modified)) = self
-            .db
-            .query_row(
-                "SELECT source_size,modified_ns FROM previews WHERE source_path=?1",
-                [&source],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
-            )
-            .optional()?
-            && (size != live_size || modified != live_modified)
-        {
-            stale_previews.push(source.clone());
-        }
-        {
-            let mut stmt = self.db.prepare(
-                "SELECT source_path,prefix_hash,source_size,modified_ns FROM previews WHERE source_path>=?1 AND source_path<?2",
-            )?;
-            let rows =
-                stmt.query_map(params![format!("{source}#"), format!("{source}$")], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                        r.get::<_, String>(3)?,
-                    ))
-                })?;
-            for row in rows {
-                let (row_key, family, size, modified) = row?;
-                if row_kind(&row_key, &family).path == source
-                    && (size != live_size || modified != live_modified)
-                {
-                    stale_previews.push(row_key);
-                }
-            }
-        }
+        let stale_previews =
+            Self::stale_preview_keys(&self.db, &source, live_size, &live_modified)?;
         let has_stale_sized = self
             .db
             .query_row(
@@ -763,6 +769,9 @@ impl PreviewCache {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Re-scan inside the write transaction so any old-stamp row committed
+        // by another connection before we acquired the write lock is included.
+        let stale_previews = Self::stale_preview_keys(&tx, &source, live_size, &live_modified)?;
         let mut deleted = 0usize;
         if !stale_previews.is_empty() {
             let mut delete = tx.prepare(
@@ -772,18 +781,17 @@ impl PreviewCache {
                 deleted += delete.execute(params![row_key, live_size, &live_modified])?;
             }
         }
-        if has_stale_sized {
-            deleted += tx.execute(
-                "DELETE FROM sized_previews WHERE source_path=?1 AND (source_size!=?2 OR modified_ns!=?3)",
-                params![&source, live_size, &live_modified],
-            )?;
-        }
+        let deleted_sized = tx.execute(
+            "DELETE FROM sized_previews WHERE source_path=?1 AND (source_size!=?2 OR modified_ns!=?3)",
+            params![&source, live_size, &live_modified],
+        )?;
+        deleted += deleted_sized;
         tx.commit()?;
         let mut buf = self.touches.borrow_mut();
         for row_key in &stale_previews {
             buf.previews.remove(row_key);
         }
-        if has_stale_sized {
+        if deleted_sized > 0 {
             buf.sized.retain(|(s, _, _), _| s != &source);
         }
         Ok(deleted > 0)

@@ -96,6 +96,7 @@ impl AppCore {
             }
             self.messages.absorb(&mut library.messages);
         }
+        self.sync_stand_in_renewals();
         if availability_waiting {
             self.schedule_after(Duration::from_millis(250));
         }

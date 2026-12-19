@@ -259,6 +259,24 @@ impl EditQueue {
         self.0.changed.notify_all();
         Ok(())
     }
+    fn push_invalidation(state: &mut State, mut inv: Invalidation) {
+        // Supersede any older queued invalidation for the same path so a newer
+        // stamp or unconditional purge is never overwritten or followed by an
+        // older one, while preserving stronger notification/renewal flags.
+        let mut i = 0;
+        while i < state.invalidations.len() {
+            if state.invalidations[i].path == inv.path {
+                let old = state.invalidations.remove(i).unwrap();
+                if old.notify == Notify::Always {
+                    inv.notify = Notify::Always;
+                }
+                inv.renew_thumb |= old.renew_thumb;
+            } else {
+                i += 1;
+            }
+        }
+        state.invalidations.push_back(inv);
+    }
     /// Drops cached previews for `path` off the UI thread (e.g. after
     /// `file_rewritten`), notifying [`Self::take_invalidated`] if stale rows
     /// were purged so separate-connection readers refresh after the purge.
@@ -267,13 +285,16 @@ impl EditQueue {
         if state.closed {
             return;
         }
-        state.invalidations.push_back(Invalidation {
-            path,
-            keep_stamp: None,
-            notify: Notify::OnPurge,
-            renew_thumb: false,
-            attempts: 0,
-        });
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp: None,
+                notify: Notify::OnPurge,
+                renew_thumb: false,
+                attempts: 0,
+            },
+        );
         self.0.changed.notify_all();
     }
     /// Drops cached previews for a rewritten `path` (sparing rows already
@@ -285,13 +306,16 @@ impl EditQueue {
         if state.closed {
             return;
         }
-        state.invalidations.push_back(Invalidation {
-            path,
-            keep_stamp,
-            notify: Notify::Always,
-            renew_thumb: false,
-            attempts: 0,
-        });
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp,
+                notify: Notify::Always,
+                renew_thumb: false,
+                attempts: 0,
+            },
+        );
         self.0.changed.notify_all();
     }
     /// Drops cached previews for `path` whose recorded stamp differs from
@@ -302,13 +326,16 @@ impl EditQueue {
         if state.closed {
             return;
         }
-        state.invalidations.push_back(Invalidation {
-            path,
-            keep_stamp: Some(live),
-            notify: Notify::OnPurge,
-            renew_thumb: true,
-            attempts: 0,
-        });
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp: Some(live),
+                notify: Notify::OnPurge,
+                renew_thumb: true,
+                attempts: 0,
+            },
+        );
         self.0.changed.notify_all();
     }
     /// Drains `(path, renew_thumb)` entries whose disk cache invalidation
@@ -767,6 +794,20 @@ impl Renders {
             drop(state);
             (self.results.wake)();
         };
+        let requeue_retry = |inv: Invalidation| {
+            let mut state = self.results.shared.lock();
+            // If a newer invalidation for the same path is already queued, let
+            // it supersede this retry (preserving stronger notification/renewal
+            // flags) so an older stamp never runs after a newer validation.
+            if let Some(newer) = state.invalidations.iter_mut().find(|q| q.path == inv.path) {
+                if inv.notify == Notify::Always {
+                    newer.notify = Notify::Always;
+                }
+                newer.renew_thumb |= inv.renew_thumb;
+            } else {
+                state.invalidations.push_front(inv);
+            }
+        };
         match purged {
             Ok(Ok(did_purge)) => {
                 if did_purge || inv.notify == Notify::Always {
@@ -776,8 +817,7 @@ impl Renders {
             Ok(Err(error)) => {
                 inv.attempts += 1;
                 if inv.attempts < MAX_INVALIDATE_ATTEMPTS {
-                    let mut state = self.results.shared.lock();
-                    state.invalidations.push_back(inv);
+                    requeue_retry(inv);
                 } else {
                     self.results.send(EditResult::CacheError(error.to_string()));
                     if inv.notify == Notify::Always {
@@ -789,8 +829,7 @@ impl Renders {
                 reopen(&self.cache, &self.previews);
                 inv.attempts += 1;
                 if inv.attempts < MAX_INVALIDATE_ATTEMPTS {
-                    let mut state = self.results.shared.lock();
-                    state.invalidations.push_back(inv);
+                    requeue_retry(inv);
                 } else if inv.notify == Notify::Always {
                     notify_ui(inv.path, inv.renew_thumb);
                 }

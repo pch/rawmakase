@@ -4,7 +4,7 @@ use crate::app::preferences::display_profile::DisplayProfile;
 use crate::app::shell::host::Wake;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -65,6 +65,34 @@ fn wanted(shown: &ShownFiles, path: &Path) -> bool {
         .is_none_or(|shown| shown.contains(path))
 }
 
+/// Per-path invalidation generations shared between
+/// [`crate::app::library::textures::PreviewTextures`] and the thumbnail
+/// workers. Empty until a file is renewed or invalidated; a worker whose file's
+/// generation advanced while decoding skips writing the stale pre-rewrite
+/// thumbnail back to SQLite.
+#[derive(Clone, Default)]
+pub(crate) struct ThumbEpochs(Arc<Mutex<HashMap<PathBuf, u64>>>);
+
+impl ThumbEpochs {
+    pub(crate) fn current(&self, path: &Path) -> u64 {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn bump(&self, path: &Path) {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = map.entry(path.to_path_buf()).or_default();
+        *entry = entry.wrapping_add(1);
+    }
+}
+
 /// A preview worker: where its jobs go, where its results come back, and its thread.
 pub type Worker<J, R> = (J, Receiver<R>, JoinHandle<()>);
 
@@ -77,11 +105,26 @@ pub fn spawn(
     wake: Wake,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
-    spawn_with(
+    spawn_with_epochs(
         previews,
         wake,
         crate::app::library::thumbnails::thumbnail,
         shown,
+        ThumbEpochs::default(),
+    )
+}
+pub(crate) fn spawn_with_default_thumbnail(
+    previews: Previews,
+    wake: Wake,
+    shown: ShownFiles,
+    epochs: ThumbEpochs,
+) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
+    spawn_with_epochs(
+        previews,
+        wake,
+        crate::app::library::thumbnails::thumbnail,
+        shown,
+        epochs,
     )
 }
 /// Thumbnails made side by side: enough to keep a disk and a few cores busy,
@@ -94,6 +137,15 @@ pub fn spawn_with(
     wake: Wake,
     thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
     shown: ShownFiles,
+) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
+    spawn_with_epochs(previews, wake, thumbnail, shown, ThumbEpochs::default())
+}
+pub(crate) fn spawn_with_epochs(
+    previews: Previews,
+    wake: Wake,
+    thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
+    shown: ShownFiles,
+    epochs: ThumbEpochs,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
     let (tx, rx) = mpsc::sync_channel::<ThumbJob>(24);
     let (result_tx, result_rx) = mpsc::sync_channel(24);
@@ -187,9 +239,11 @@ pub fn spawn_with(
                             })
                     };
                     let mut image = cached.or_else(|| {
+                        let epoch = epochs.current(&path);
                         let stamp = Stamp::read(&path).ok()?;
                         let image = thumbnail(&path).ok()?;
-                        if let Some(cache) = cache.as_mut()
+                        if epochs.current(&path) == epoch
+                            && let Some(cache) = cache.as_mut()
                             && let Err(error) = cache.store_unchecked(&path, &stamp, &image)
                         {
                             cache_error = Some(error.to_string());
@@ -568,6 +622,42 @@ mod tests {
             );
         }
 
+        drop(tx);
+        drop(rx);
+        thread.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn bumped_epoch_mid_decode_skips_writing_stale_thumbnail_to_cache() -> anyhow::Result<()> {
+        use std::sync::OnceLock;
+        static EPOCHS: OnceLock<ThumbEpochs> = OnceLock::new();
+        let epochs = EPOCHS.get_or_init(ThumbEpochs::default).clone();
+
+        let dir = tempfile::tempdir()?;
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        let path = dir.path().join("in-flight.ARW");
+        std::fs::write(&path, b"old bytes")?;
+
+        fn decode_and_bump(p: &Path) -> anyhow::Result<image::RgbImage> {
+            // Simulate a rewrite/purge happening while this thumbnail was decoding.
+            EPOCHS.get().unwrap().bump(p);
+            Ok(image::RgbImage::from_pixel(12, 8, image::Rgb([1, 2, 3])))
+        }
+        let (tx, rx, thread) = spawn_with_epochs(
+            previews.clone(),
+            crate::app::shell::host::noop_wake(),
+            decode_and_bump,
+            ShownFiles::default(),
+            epochs,
+        );
+        tx.send(path.clone().into())?;
+        let res = rx.recv_timeout(Duration::from_secs(5))?;
+        assert!(res.image.is_some());
+        assert!(
+            previews.open()?.load_cached(&path)?.is_none(),
+            "stale pre-rewrite thumbnail must not be written back after epoch bump"
+        );
         drop(tx);
         drop(rx);
         thread.join().unwrap();

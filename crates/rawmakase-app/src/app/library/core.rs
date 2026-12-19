@@ -213,6 +213,9 @@ pub struct LibraryCore {
     pub defaults: PreviewDefaults,
     /// Deferred invalidation signals for frontend UI adapters.
     pub ui_signals: LibraryUiSignals,
+    /// Paths whose cached previews were rewritten or purged and whose prepared
+    /// Develop stand-ins should be forgotten by [`crate::app::core::AppCore`].
+    stand_in_renewed: Vec<PathBuf>,
     /// Finding people: the scan and grouping.
     pub people: super::people::People,
     /// Shared extension filter host for Library edited previews, badges, and usage counts.
@@ -348,6 +351,7 @@ impl LibraryCore {
             reread_left_out: Default::default(),
             sidecar_writer,
             ui_signals: Default::default(),
+            stand_in_renewed: Vec::new(),
             people: Default::default(),
             extension_filters: crate::app::extensions::filters::FilterHost::new(),
             extension_filters_gen: 0,
@@ -2511,6 +2515,9 @@ impl LibraryCore {
         }
         self.ui_signals.gpu_prune_screen = true;
     }
+    pub(crate) fn take_stand_in_renewed(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.stand_in_renewed)
+    }
     /// The file at `path` was saved again by another program: its photos'
     /// thumbnails and previews are made again from it, those shown staying
     /// until the new ones come, as a file saved with another program's
@@ -2529,6 +2536,7 @@ impl LibraryCore {
         path: &std::path::Path,
         live: Option<crate::catalog::preview_cache::Stamp>,
     ) {
+        self.stand_in_renewed.push(path.to_path_buf());
         self.cache.renew_file(path);
         for id in self
             .session
@@ -2546,6 +2554,7 @@ impl LibraryCore {
         if renew_thumb {
             self.cache.renew_file(path);
         }
+        self.stand_in_renewed.push(path.to_path_buf());
         self.ui_signals.renewed_files.push(path.to_path_buf());
         let ids: Vec<PhotoId> = self
             .session

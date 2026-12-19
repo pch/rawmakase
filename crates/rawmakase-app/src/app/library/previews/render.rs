@@ -105,8 +105,9 @@ pub(crate) fn preview_tags(path: &Path, source: &EditSource, ai: Option<&AiCache
 /// The file at `path` as it is now and the key of a finished AI Denoise result
 /// for it in `cache`, if there is one.
 fn finished_ai(path: &Path, ai: Option<&AiCache>) -> Option<(crate::storage::Identity, String)> {
+    let ai = ai?;
     let file = crate::storage::Identity::read(path).ok()?;
-    let key = crate::ai_denoise::finished(ai?, &file)?;
+    let key = crate::ai_denoise::finished(ai, &file)?;
     Some((file, key))
 }
 /// `path` developed with `source` for a preview, as large as `within` allows, and what it

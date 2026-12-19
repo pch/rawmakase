@@ -124,6 +124,7 @@ impl Editor {
             Some(load) => {
                 if load == self.core.document.load_id()
                     && self.core.document.catalog_photo == Some(stand_in.wanted.photo)
+                    && self.core.stand_ins.is_current(&stand_in)
                     && !self.preview.live()
                 {
                     self.show_stand_in(ctx, stand_in.image);

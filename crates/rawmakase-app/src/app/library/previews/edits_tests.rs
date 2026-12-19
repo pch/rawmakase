@@ -1496,5 +1496,99 @@ fn invalidate_reopens_missing_cache_connection_and_flushes_touches_on_idle() -> 
         Step::FlushTouches
     ));
     assert!(!shared.lock().dirty_touches);
+
+    // Deterministic drain-on-close: even when `closed` is already set,
+    // `next_step` drains queued invalidations before returning `Step::Exit`.
+    shared.lock().invalidations.push_back(Invalidation {
+        path,
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    shared.close();
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::Invalidate(_)
+    ));
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::Exit
+    ));
+    Ok(())
+}
+
+#[test]
+fn invalidation_retries_supersede_older_stamp_and_notify_on_terminal_failure() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = edited_png(dir.path(), "photo.png")?;
+    let stamp_a = Stamp {
+        size: 10,
+        modified_ns: 1,
+    };
+    let stamp_b = Stamp {
+        size: 20,
+        modified_ns: 2,
+    };
+
+    // Enqueueing a newer invalidation for the same path supersedes the older
+    // one while preserving `Notify::Always` and `renew_thumb`.
+    let (queue, _sent) = EditQueue::detached();
+    queue.validate_stamp(path.clone(), stamp_a);
+    queue.invalidate_rewritten(path.clone(), Some(stamp_b));
+    {
+        let state = queue.0.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        let inv = &state.invalidations[0];
+        assert_eq!(inv.keep_stamp, Some(stamp_b));
+        assert_eq!(inv.notify, Notify::Always);
+        assert!(inv.renew_thumb);
+    }
+
+    // A failing retry for stamp A does not get queued behind a newer stamp B
+    // that arrived while A was running; B supersedes it.
+    let bad_db = dir.path().join("not-a-preview-cache.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&bad_db)?;
+        conn.execute("CREATE TABLE other(x INTEGER)", [])?;
+    }
+    let shared = Arc::<Shared>::default();
+    let (mut renders, rx) = counting(&shared, None, Wanted::default());
+    renders.previews = Previews::new(bad_db);
+    shared.lock().invalidations.push_back(Invalidation {
+        path: path.clone(),
+        keep_stamp: Some(stamp_b),
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: Some(stamp_a),
+        notify: Notify::Always,
+        renew_thumb: true,
+        attempts: 0,
+    });
+    {
+        let state = shared.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        assert_eq!(state.invalidations[0].keep_stamp, Some(stamp_b));
+        assert_eq!(state.invalidations[0].notify, Notify::Always);
+        assert!(state.invalidations[0].renew_thumb);
+    }
+
+    // Driving an unopenable cache through all `MAX_INVALIDATE_ATTEMPTS` emits
+    // one `CacheError` and still delivers the `Notify::Always` UI wake.
+    for _ in 0..MAX_INVALIDATE_ATTEMPTS {
+        let inv = shared.lock().invalidations.pop_front().expect("queued");
+        renders.invalidate(inv);
+    }
+    assert!(shared.lock().invalidations.is_empty());
+    assert!(matches!(rx.try_recv(), Ok(EditResult::CacheError(_))));
+    assert_eq!(
+        std::mem::take(&mut shared.lock().invalidated),
+        vec![(path, true)]
+    );
     Ok(())
 }
