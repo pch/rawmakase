@@ -81,6 +81,12 @@ impl Editor {
     /// Every job in progress stops at its next check.
     fn cancel_jobs(&mut self) {
         self.core.cancel_core_jobs();
+        if let Some(progress) = self.core.activity.batch() {
+            progress.cancel();
+        }
+        if let Some(mut masks) = self.batch_masks.take() {
+            masks.cancel(&mut self.core.extensions);
+        }
         self.preview.task.invalidate();
         self.preview.before.task.invalidate();
         self.preview.reference.task.invalidate();

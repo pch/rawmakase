@@ -107,6 +107,10 @@ struct Entry {
     blob: Option<Arc<Vec<u8>>>,
     saved: bool,
     used: u64,
+    /// Store-wide monotonic generation stamped on every [`publish`] call for
+    /// this ID (never resets across deletion/recreation), so [`discard_tracked`]
+    /// removes an entry only when no later caller also published or recreated it.
+    publish_gen: u64,
 }
 #[derive(Default)]
 struct Store {
@@ -233,24 +237,44 @@ pub fn prepare(bitmap: Bitmap) -> Result<Prepared> {
 
 /// Puts a [`prepare`]d raster in the store as unsaved and returns its content ID.
 pub fn publish(prepared: Prepared) -> String {
+    publish_tracked(prepared).0
+}
+
+/// Like [`publish`], also returning a token when this call inserted a new entry
+/// so [`discard_tracked`] can remove it on a failed save only if no later caller
+/// also published the same content ID.
+pub fn publish_tracked(prepared: Prepared) -> (String, Option<u64>) {
     let Prepared { id, raster, blob } = prepared;
     let mut store = lock();
     store.clock += 1;
     let used = store.clock;
-    let entry = store.entries.entry(id.clone()).or_insert_with(|| Entry {
-        raster,
-        blob: Some(blob.clone()),
-        saved: false,
-        used,
-    });
-    entry.used = used;
-    // Saved before, perhaps in another catalog: whichever catalog this edit is saved
-    // to next must be able to store it, so it is unsaved again until it is.
-    if entry.saved {
-        entry.saved = false;
-        entry.blob = Some(blob);
+    let mut inserted_token = None;
+    match store.entries.get_mut(&id) {
+        Some(entry) => {
+            entry.used = used;
+            entry.publish_gen = used;
+            // Saved before, perhaps in another catalog: whichever catalog this edit is saved
+            // to next must be able to store it, so it is unsaved again until it is.
+            if entry.saved {
+                entry.saved = false;
+                entry.blob = Some(blob);
+            }
+        }
+        None => {
+            store.entries.insert(
+                id.clone(),
+                Entry {
+                    raster,
+                    blob: Some(blob),
+                    saved: false,
+                    used,
+                    publish_gen: used,
+                },
+            );
+            inserted_token = Some(used);
+        }
     }
-    id
+    (id, inserted_token)
 }
 
 /// Installs the reader for the catalog just opened; readers of catalogs opened
@@ -314,6 +338,7 @@ pub fn resolve(id: &str) -> Result<Arc<Bitmap>, AssetError> {
             blob: None,
             saved: true,
             used,
+            publish_gen: 0,
         });
     let out = entry.raster.clone();
     evict(&mut store);
@@ -412,6 +437,19 @@ fn check_shape(
 pub fn discard_unsaved(id: &str) {
     let mut store = lock();
     if store.entries.get(id).is_some_and(|e| !e.saved) {
+        store.entries.remove(id);
+    }
+}
+
+/// Forgets an unsaved raster inserted by [`publish_tracked`] with `token`, only
+/// if it is still unsaved and no later [`publish`] call claimed the same ID.
+pub fn discard_tracked(id: &str, token: u64) {
+    let mut store = lock();
+    if store
+        .entries
+        .get(id)
+        .is_some_and(|e| !e.saved && e.publish_gen == token)
+    {
         store.entries.remove(id);
     }
 }
@@ -657,6 +695,43 @@ mod tests {
             data: vec![0; (MAX_PATCH_SIDE as usize + 1) * 6],
         };
         assert!(register(wide).is_err());
+
+        // `publish_tracked` + `discard_tracked` removes an exclusive entry,
+        // but leaves it intact if a concurrent caller also published the same ID.
+        let unique = Bitmap {
+            width: 2,
+            height: 2,
+            channels: 1,
+            depth: 1,
+            data: vec![11, 22, 33, 44],
+        };
+        let (id1, tok1) = publish_tracked(prepare(unique.clone()).unwrap());
+        let tok1 = tok1.expect("fresh entry returns a token");
+        discard_tracked(&id1, tok1);
+        assert!(!is_held(&id1));
+
+        let (id2, tok2) = publish_tracked(prepare(unique.clone()).unwrap());
+        let tok2 = tok2.expect("fresh entry returns a token");
+        let (id2_again, tok2_again) = publish_tracked(prepare(unique.clone()).unwrap());
+        assert_eq!(id2, id2_again);
+        assert!(tok2_again.is_none());
+        discard_tracked(&id2, tok2);
+        assert!(
+            is_held(&id2),
+            "later publisher must protect entry from earlier caller's discard"
+        );
+
+        // Stale token after deletion and recreation must not delete the new entry.
+        discard_unsaved(&id2);
+        assert!(!is_held(&id2));
+        let (id3, tok3) = publish_tracked(prepare(unique).unwrap());
+        assert_eq!(id2, id3);
+        assert_ne!(Some(tok2), tok3);
+        discard_tracked(&id3, tok2);
+        assert!(
+            is_held(&id3),
+            "stale token from before deletion must not discard recreated entry"
+        );
         reset();
     }
 }

@@ -56,6 +56,9 @@ impl Editor {
     /// [`Self::extensions_frame`] evaluated at `now`, recording any next poll
     /// deadline into the editor's schedule accumulator.
     pub(in crate::app) fn extensions_frame_at(&mut self, now: Instant) {
+        if let Some(batch_masks) = &mut self.batch_masks {
+            batch_masks.poll(&mut self.core.extensions);
+        }
         let lost = self.core.extensions.take_lost_deliveries();
         self.extension_outcomes(lost);
         if !self.core.extensions.active() {
@@ -137,7 +140,15 @@ impl Editor {
                     ticket,
                     result,
                     buffers,
-                } => self.mask_answered(&extension, ticket, result, buffers),
+                } => {
+                    let unhandled = match &mut self.batch_masks {
+                        Some(batch) => batch.answer(&extension, ticket, result, buffers),
+                        None => Some((result, buffers)),
+                    };
+                    if let Some((result, buffers)) = unhandled {
+                        self.mask_answered(&extension, ticket, result, buffers);
+                    }
+                }
                 Outcome::MaskSetup {
                     extension,
                     generator,

@@ -4741,3 +4741,254 @@ fn infrared_dust_removal_is_part_of_what_the_model_is_given() {
     assert_ne!(on, super::content(&with(InfraredDust::new(true, 80.))));
     assert_eq!(off, super::content(&with(InfraredDust::new(false, 80.))));
 }
+
+/// Writes an 8×6 RGB PNG of uniform shade `shade` for real decode + AI mask
+/// generation in end-to-end Sync/Paste tests.
+fn write_png(path: &Path, shade: u8) {
+    let img = image::RgbImage::from_pixel(8, 6, image::Rgb([shade, shade, shade]));
+    img.save(path).unwrap();
+}
+
+/// Sync Now and Develop single-photo Paste both generate missing Background
+/// (Subject) masks through the bundled `rawmakase.ai-masks` extension over
+/// shared memory, persist the new rasters in the catalog, and release all
+/// leased buffers.
+#[test]
+fn sync_and_develop_paste_generate_background_masks_through_extension() {
+    use crate::model::masks::LocalAdjust;
+    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
+
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let p1 = photos.join("p1.png");
+    let p2 = photos.join("p2.png");
+    let p3 = photos.join("p3.png");
+    write_png(&p1, 90);
+    write_png(&p2, 130);
+    write_png(&p3, 170);
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog_path).unwrap();
+    c.add_folder(&photos).unwrap();
+    drop(c);
+
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
+    let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 3);
+
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.set_library(library);
+    let data = dir.path().join("data");
+    let local = dir.path().join("local");
+    rawmakase_ai_masks::fake::install_all(&local);
+    e.core.extensions = Host::with_bundled_for_tests(
+        &data,
+        ID,
+        program(&local, None, None),
+        rawmakase_extensions::session::QUEUE,
+    );
+
+    // Open p1 in Develop and give it a Background mask with cooler white balance.
+    e.core.module = crate::app::Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(p1);
+    let img1 = image(0.35);
+    e.core.document.metadata = Some(img1.metadata.clone());
+    e.core.document.set_image(img1);
+    let src_raster = mask_assets::register(Bitmap {
+        width: 8,
+        height: 6,
+        channels: 1,
+        depth: 1,
+        data: vec![180u8; 48],
+    })
+    .unwrap();
+    let mut bg = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+        id: src_raster.clone(),
+        width: 8,
+        height: 6,
+        sampling: BITMAP_SAMPLING,
+        source: Some(BitmapSource {
+            feature: FEATURE_SUBJECT.into(),
+            model: "src".into(),
+            input: "src-input".into(),
+        }),
+    }));
+    bg.invert = true;
+    let mut r = e.core.document.edit.recipe().clone();
+    r.masks.push(MaskGroup {
+        name: "Background".into(),
+        components: vec![bg],
+        adjust: LocalAdjust {
+            temperature: -0.25,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    e.replace_edit(r, None);
+
+    // Select p1 and p2, scope to Masking, and click Sync Now.
+    let mut masking = GroupSelection::none();
+    masking.set(SettingGroup::Masking, GroupInclusion::Included);
+    e.set_sync_groups(masking.clone());
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select_range_to(ids[1]);
+    e.sync_now();
+    assert!(e.core.activity.is_syncing());
+    pump(
+        &mut e,
+        "Sync batch with AI mask generation to finish",
+        |e| !e.core.activity.is_syncing(),
+    );
+    pump(&mut e, "Sync mask buffers to be released", |e| {
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
+    });
+
+    // p2 now has a saved Background mask with its own generated raster.
+    let c = crate::catalog::Catalog::open(&catalog_path).unwrap();
+    let p2_edit = c.load_edit(ids[1], &p2).unwrap().expect("p2 saved");
+    assert_eq!(p2_edit.recipe.masks.len(), 1);
+    assert_eq!(p2_edit.recipe.masks[0].name, "Background");
+    assert!(p2_edit.recipe.masks[0].components[0].invert);
+    assert_eq!(p2_edit.recipe.masks[0].adjust.temperature, -0.25);
+    match &p2_edit.recipe.masks[0].components[0].shape {
+        MaskShape::Bitmap(b) => {
+            assert_ne!(b.id, src_raster);
+            assert_eq!(
+                b.source.as_ref().map(|s| s.feature.as_str()),
+                Some(FEATURE_SUBJECT)
+            );
+            assert!(mask_assets::resolve(&b.id).is_ok());
+        }
+        other => panic!("expected bitmap mask on p2, got {other:?}"),
+    }
+
+    // Copy settings from p1, switch to p3 alone in Develop, and Paste.
+    e.copy_settings(masking);
+    e.core.document.catalog_photo = Some(ids[2]);
+    e.core.document.opened_at(p3.clone());
+    let img3 = image(0.67);
+    e.core.document.metadata = Some(img3.metadata.clone());
+    e.core.document.set_image(img3);
+    e.core.document.edit.forget_unsaved_changes();
+    e.replace_edit(crate::model::recipe::Recipe::default(), None);
+    e.core.library.as_mut().unwrap().select(Some(ids[2]));
+    e.paste_settings();
+    assert!(
+        e.core.activity.is_syncing(),
+        "Develop Paste with a missing AI mask runs through the async batch"
+    );
+    pump(&mut e, "Develop Paste batch with AI mask generation", |e| {
+        !e.core.activity.is_syncing()
+    });
+    pump(&mut e, "Paste mask buffers to be released", |e| {
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
+    });
+    let p3_edit = c.load_edit(ids[2], &p3).unwrap().expect("p3 saved");
+    assert_eq!(p3_edit.recipe.masks.len(), 1);
+    assert_eq!(p3_edit.recipe.masks[0].name, "Background");
+    assert!(p3_edit.recipe.masks[0].components[0].invert);
+    assert_eq!(p3_edit.recipe.masks[0].adjust.temperature, -0.25);
+}
+
+/// When the AI model pack is not installed, Sync reports that once and leaves
+/// the mask off without leaking buffers or failing the batch.
+#[test]
+fn sync_ai_mask_without_installed_model_warns_cleanly() {
+    use crate::model::settings_groups::{GroupInclusion, GroupSelection, SettingGroup};
+
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    let p1 = photos.join("p1.png");
+    let p2 = photos.join("p2.png");
+    write_png(&p1, 100);
+    write_png(&p2, 140);
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut c = crate::catalog::Catalog::create(&catalog_path).unwrap();
+    c.add_folder(&photos).unwrap();
+    drop(c);
+
+    let ctx = egui::Context::default();
+    let library = crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
+    let ids: Vec<_> = library.session.photos().iter().map(|p| p.id).collect();
+
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.set_library(library);
+    let data = dir.path().join("data");
+    let local = dir.path().join("local");
+    // Models intentionally not installed in `local`.
+    e.core.extensions = Host::with_bundled_for_tests(
+        &data,
+        ID,
+        program(&local, None, None),
+        rawmakase_extensions::session::QUEUE,
+    );
+
+    e.core.module = crate::app::Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.document.opened_at(p1);
+    let img1 = image(0.39);
+    e.core.document.metadata = Some(img1.metadata.clone());
+    e.core.document.set_image(img1);
+    let src_raster = mask_assets::register(Bitmap {
+        width: 8,
+        height: 6,
+        channels: 1,
+        depth: 1,
+        data: vec![190u8; 48],
+    })
+    .unwrap();
+    let mut bg = MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+        id: src_raster,
+        width: 8,
+        height: 6,
+        sampling: BITMAP_SAMPLING,
+        source: Some(BitmapSource {
+            feature: FEATURE_SUBJECT.into(),
+            model: "src".into(),
+            input: "src-input".into(),
+        }),
+    }));
+    bg.invert = true;
+    let mut r = e.core.document.edit.recipe().clone();
+    r.masks.push(MaskGroup {
+        name: "Background".into(),
+        components: vec![bg],
+        ..Default::default()
+    });
+    e.replace_edit(r, None);
+
+    let mut masking = GroupSelection::none();
+    masking.set(SettingGroup::Masking, GroupInclusion::Included);
+    e.set_sync_groups(masking);
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+    e.core.library.as_mut().unwrap().select_range_to(ids[1]);
+    e.sync_now();
+    pump(&mut e, "Sync without model to finish", |e| {
+        !e.core.activity.is_syncing()
+    });
+    pump(&mut e, "buffers to be released", |e| {
+        e.core.extensions.mask_ledger(ID).unwrap().in_use() == 0
+    });
+    let c = crate::catalog::Catalog::open(&catalog_path).unwrap();
+    assert!(c.load_edit(ids[1], &p2).unwrap().is_none());
+    let line = e.core.messages.line();
+    assert!(
+        line.contains("Background left off 1 photo"),
+        "expected left-off warning, got: {line}"
+    );
+}

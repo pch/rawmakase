@@ -207,13 +207,48 @@ impl Editor {
                     }
                     return;
                 }
-                if self.paste_others().is_empty() {
+                if self.open_paste_needs_model(&settings, &groups) {
+                    self.start_paste_with_open_in_batch(settings, groups);
+                } else if self.paste_others().is_empty() {
                     self.apply_settings(&settings, &groups, "Paste Settings");
                 } else {
                     self.start_paste(settings, groups, true);
                 }
             }
         }
+    }
+    /// Whether pasting `settings` in `groups` onto the photo open in Develop
+    /// needs an automatic AI mask (`Subject`/`Sky`) that an enabled extension
+    /// can generate, so the open photo should run through the async Paste batch
+    /// instead of the synchronous UI-thread path. Offline editable previews and
+    /// protected edits stay on the local path so other settings still paste.
+    fn open_paste_needs_model(&self, settings: &Settings, groups: &GroupSelection) -> bool {
+        if self.core.document.catalog_photo.is_none()
+            || self.core.library.is_none()
+            || self.core.document.opened_from_copy()
+            || self.core.document.edit.save_state().is_protected()
+        {
+            return false;
+        }
+        let Some(meta) = self.document_metadata() else {
+            return false;
+        };
+        settings_groups::needed_mask_features(
+            Source {
+                recipe: &settings.recipe,
+                metadata: &settings.metadata,
+            },
+            self.core.document.edit.recipe(),
+            groups,
+            &meta,
+        )
+        .into_iter()
+        .any(|f| {
+            self.core
+                .extensions
+                .mask_generator(f, false)
+                .is_ok_and(|offer| offer.takes_none())
+        })
     }
     /// Lightroom's Paste Settings from Previous: the settings of the photo open before
     /// this one, with the groups Paste uses by default.

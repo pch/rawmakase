@@ -163,8 +163,10 @@ lock for its analysis and healing, about a second on 18 MP; a newer sensitivity'
 heal, another image in the document or the document being dropped sets its cancel
 flag, which it takes between rows and between pieces of at most 128 samples square
 and their margin), the onboarding scan, catalog open and import, file
-dialogs, bulk import, the preset scan, batch edits (Sync Settings, Auto Settings, Auto
-Negative Levels or a preset on the Library's selection; their Cancel is taken between photos and right
+dialogs, bulk import, the preset scan, batch edits (Sync Settings, Paste Settings, Auto Settings, Auto
+Negative Levels or a preset on the Library's selection; their Cancel is taken between photos, while
+waiting on the UI-owned `BatchMaskHost` for an automatic AI mask — polled every 50 ms and also
+unblocked when `Editor::cancel_jobs` cancels the batch and drops the bridge — and right
 before saving, discards the whole batch, and the batch ends only when its worker
 reports back, a panic included), an extension's read and proposal of photos not
 open and a source's report (their rows above), folder relink and move, the
