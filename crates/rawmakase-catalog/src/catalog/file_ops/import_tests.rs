@@ -1823,3 +1823,257 @@ fn what_a_crash_left_is_told_of_before_the_run_begins() -> Result<()> {
     assert!(fx.cat.photos()?.iter().any(|p| p.id == recovered));
     Ok(())
 }
+
+/// Another spelling of `dir` than `std::fs::canonicalize` returns: a symbolic
+/// link on Unix, and the unprefixed drive path (without `\\?\`) on Windows, as
+/// Lightroom catalog imports and Locate Folder store roots (#1682).
+fn alternate_spelling(fx: &Fx, dir: &Path, name: &str) -> Result<PathBuf> {
+    #[cfg(unix)]
+    let spelled = {
+        let link = fx.dir.path().join(name);
+        std::os::unix::fs::symlink(dir, &link)?;
+        link
+    };
+    #[cfg(windows)]
+    let spelled = {
+        let _ = (fx, name);
+        PathBuf::from(
+            dir.to_string_lossy()
+                .strip_prefix(r"\\?\")
+                .expect("a canonical path")
+                .to_string(),
+        )
+    };
+    assert_ne!(spelled, dir);
+    Ok(spelled)
+}
+
+/// Issue #1682: importing into a root whose stored location differs in
+/// spelling from its canonical path (on Windows without `\\?\`, or through a
+/// symbolic link on Unix) succeeds for both new date subfolders and existing
+/// folders, whether the spelling lives on `roots.original_path` or in
+/// `folder_locations`.
+#[test]
+fn a_root_stored_under_another_spelling_imports_by_date_and_into_existing_folder() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW", "DSC00561.JPG", "DSC00562.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "photo-download-link")?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+
+    // 1. New date subfolder under the alternate-spelling root.
+    let by_date = request(
+        &spelled,
+        vec![
+            source(&dir.join("DSC00561.ARW"), Some("2026-12-19T17:30:00.000")),
+            source(&dir.join("DSC00561.JPG"), Some("2026-12-19T17:30:00.000")),
+        ],
+        Organize::ByDate(DateFolders::Date),
+    );
+    let (imported, skipped) = ran(import_on(&mut fx, &by_date, &Faulty::default()));
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert_eq!(imported.len(), 2);
+    assert_eq!(
+        path_of(&fx, imported[0]),
+        spelled.join("2026-12-19/DSC00561.ARW")
+    );
+    assert_eq!(
+        path_of(&fx, imported[1]),
+        spelled.join("2026-12-19/DSC00561.JPG")
+    );
+    assert!(fx.root.join("2026-12-19/DSC00561.ARW").is_file());
+
+    // 2. Existing subfolder under a `folder_locations` override with another
+    // spelling (as Locate Root Folder stores on Windows).
+    let relinked = alternate_spelling(&fx, &fx.root, "relinked-download-link")?;
+    let root_id = fx.cat.roots()?[0].0;
+    fx.cat.relink_root(root_id, &relinked)?;
+    let into_existing = request(
+        &relinked.join("2026-12-19"),
+        vec![source(
+            &dir.join("DSC00562.ARW"),
+            Some("2026-12-19T17:31:00.000"),
+        )],
+        into_one(),
+    );
+    let (imported2, skipped2) = ran(import_on(&mut fx, &into_existing, &Faulty::default()));
+    assert!(skipped2.is_empty(), "{skipped2:?}");
+    assert_eq!(imported2.len(), 1);
+    assert_eq!(
+        path_of(&fx, imported2[0]),
+        relinked.join("2026-12-19/DSC00562.ARW")
+    );
+    Ok(())
+}
+
+/// Crash recovery carries on and commits an import into a root stored under
+/// another spelling instead of rejecting it as relocated (#1682).
+#[test]
+fn crash_recovery_completes_import_into_root_with_another_spelling() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "recover-link")?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+    let req = request(
+        &spelled,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+    let recovered = fx.recover(&Faulty::default());
+    assert!(recovered.unfinished.is_empty(), "{recovered:?}");
+    let (photos, finish) = items(&fx);
+    assert_eq!(photos[0].state, ItemState::Done);
+    assert_eq!(finish[0].state, ItemState::Done);
+    assert!(
+        fx.cat
+            .photos()?
+            .iter()
+            .any(|p| p.path == spelled.join("2026-12-19/DSC00561.ARW"))
+    );
+    Ok(())
+}
+
+/// Actually relocating the destination root (or an existing intermediate folder)
+/// after an import is journalled still stops remaining items with `RELOCATED`,
+/// and retargeting a symlinked root before recovery stops recovery too.
+#[test]
+fn relocating_destination_mid_import_still_stops_remaining_items() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["A.ARW", "B.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "mid-import-link")?;
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere");
+    std::fs::create_dir(&elsewhere)?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+    let root_id = fx.cat.roots()?[0].0;
+    let req = request(
+        &spelled,
+        vec![
+            source(&dir.join("A.ARW"), Some("2026-12-19T10:00:00.000")),
+            source(&dir.join("B.ARW"), Some("2026-12-20T10:00:00.000")),
+        ],
+        Organize::ByDate(DateFolders::Date),
+    );
+    let disk = Faulty::default();
+    let plan = import::plan_with(&fx.cat, &disk, &req)?;
+    let mut other = Catalog::open(fx.cat.location())?;
+    let mut relocated = false;
+    let outcome = import::execute_telling(
+        &mut fx.cat,
+        &req,
+        &plan,
+        &NoTrash,
+        Cancel::NEVER,
+        &disk,
+        &mut |step| {
+            if matches!(step, ImportStep::Decided { .. }) && !relocated {
+                relocated = true;
+                other.relink_root(root_id, &elsewhere).unwrap();
+            }
+        },
+    )?;
+    let (imported, skipped) = ran(outcome);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].1, super::preconditions::RELOCATED);
+    assert!(!fx.root.join("2026-12-20").exists());
+    Ok(())
+}
+
+/// On Unix, if a root stored through a symbolic link is retargeted to another
+/// directory on disk after a crash and before recovery, recovery rejects the
+/// item as relocated rather than committing into the old target directory.
+#[cfg(unix)]
+#[test]
+fn retargeting_symlinked_root_before_recovery_rejects_as_relocated() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "retarget-link")?;
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("2026-12-19"))?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [spelled.to_string_lossy()],
+    )?;
+    let req = request(
+        &spelled,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+    std::fs::remove_file(&spelled)?;
+    std::os::unix::fs::symlink(&elsewhere, &spelled)?;
+    fx.recover(&Faulty::default());
+    let (photos, _) = items(&fx);
+    assert_eq!(photos[0].state, ItemState::NeedsRecovery);
+    assert_eq!(
+        photos[0].error.as_deref(),
+        Some(super::preconditions::RELOCATED)
+    );
+    assert!(
+        fx.cat
+            .photos()?
+            .iter()
+            .all(|p| p.path.file_name() != Some(std::ffi::OsStr::new("DSC00561.ARW")))
+    );
+    Ok(())
+}
+
+/// Relocating an existing intermediate folder after journalling stops
+/// `make_folders` from creating a new child folder under the old disk path.
+#[test]
+fn relocating_existing_intermediate_folder_mid_import_stops_creating_child() -> Result<()> {
+    let mut fx = fixture(&["2026/keep.dng"]);
+    let dir = card(&fx, &["A.ARW", "B.ARW"]);
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere-2026");
+    std::fs::create_dir(&elsewhere)?;
+    let req = request(
+        &fx.root,
+        vec![
+            source(&dir.join("A.ARW"), Some("2026-12-19T10:00:00.000")),
+            source(&dir.join("B.ARW"), Some("2026-12-20T10:00:00.000")),
+        ],
+        Organize::ByDate(DateFolders::YearThenDate),
+    );
+    let disk = Faulty::default();
+    let plan = import::plan_with(&fx.cat, &disk, &req)?;
+    let root_id = fx.cat.roots()?[0].0;
+    let mut other = Catalog::open(fx.cat.location())?;
+    let mut relocated = false;
+    let outcome = import::execute_telling(
+        &mut fx.cat,
+        &req,
+        &plan,
+        &NoTrash,
+        Cancel::NEVER,
+        &disk,
+        &mut |step| {
+            if matches!(step, ImportStep::Decided { .. }) && !relocated {
+                relocated = true;
+                other
+                    .relink_folder_at(root_id, "2026", &elsewhere, crate::catalog::Overrides::Keep)
+                    .unwrap();
+            }
+        },
+    )?;
+    let (imported, skipped) = ran(outcome);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].1, super::preconditions::RELOCATED);
+    assert!(!fx.root.join("2026/2026-12-20").exists());
+    Ok(())
+}
