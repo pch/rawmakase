@@ -1095,6 +1095,19 @@ fn needed_features_respects_reuse_left_out_frame_shape_and_room() {
             outcome: MaskOutcome::LeftOff(LeftOff::NeedsModel("Subject")),
         }]
     );
+
+    // Putting a single Sky component before two Subject components must not
+    // request Sky when the later repeated Subject makes the mask untransferable.
+    let sky_plus_two_subjects = MaskGroup {
+        name: "Sky and Two Subjects".into(),
+        components: vec![
+            MaskComponent::new(raster('b', Some(FEATURE_SKY))),
+            MaskComponent::new(raster('a', Some(FEATURE_SUBJECT))),
+            MaskComponent::new(raster('d', Some(FEATURE_SUBJECT))),
+        ],
+        ..Default::default()
+    };
+    assert!(needed_features(&[sky_plus_two_subjects], &[], masking().masks(), same).is_empty());
 }
 
 /// Supplied generated rasters populate Ready masks, report NothingFound on

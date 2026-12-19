@@ -220,9 +220,14 @@ impl Editor {
     /// Whether pasting `settings` in `groups` onto the photo open in Develop
     /// needs an automatic AI mask (`Subject`/`Sky`) that an enabled extension
     /// can generate, so the open photo should run through the async Paste batch
-    /// instead of the synchronous UI-thread path.
+    /// instead of the synchronous UI-thread path. Offline editable previews and
+    /// protected edits stay on the local path so other settings still paste.
     fn open_paste_needs_model(&self, settings: &Settings, groups: &GroupSelection) -> bool {
-        if self.core.document.catalog_photo.is_none() || self.core.library.is_none() {
+        if self.core.document.catalog_photo.is_none()
+            || self.core.library.is_none()
+            || self.core.document.opened_from_copy()
+            || self.core.document.edit.save_state().is_protected()
+        {
             return false;
         }
         let Some(meta) = self.document_metadata() else {
@@ -238,7 +243,12 @@ impl Editor {
             &meta,
         )
         .into_iter()
-        .any(|f| self.core.extensions.mask_generator(f, false).is_ok())
+        .any(|f| {
+            self.core
+                .extensions
+                .mask_generator(f, false)
+                .is_ok_and(|offer| offer.takes_none())
+        })
     }
     /// Lightroom's Paste Settings from Previous: the settings of the photo open before
     /// this one, with the groups Paste uses by default.

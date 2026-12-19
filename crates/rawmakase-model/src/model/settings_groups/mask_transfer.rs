@@ -629,7 +629,7 @@ fn whole(
     matched: Option<&MaskGroup>,
     to: &[MaskGroup],
     generated: &BTreeMap<&'static str, GeneratedRaster>,
-    mut needed: Option<&mut BTreeSet<&'static str>>,
+    needed: Option<&mut BTreeSet<&'static str>>,
 ) -> Result<MaskGroup, LeftOff> {
     let mut copy = source.clone();
     copy.name = name.to_string();
@@ -640,6 +640,7 @@ fn whole(
         }
     }
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
+    let mut local_needed: Vec<&'static str> = Vec::new();
     let mut missing = None;
     for c in &mut copy.components {
         let Some(f) = feature(c).map(str::to_string) else {
@@ -668,13 +669,14 @@ fn whole(
         }
         // Multiple components of the same feature (e.g. Add Subject A minus
         // Subtract Subject B) cannot share one automatic raster; without an
-        // ordinal match on the target, leave the mask off.
+        // ordinal match on the target, leave the mask off without requesting
+        // any other features for it.
         if !single {
             return Err(LeftOff::NeedsModel(model_kind(&f)));
         }
         let canon = canonical_feature(&f);
-        if let Some(set) = needed.as_deref_mut() {
-            set.insert(canon);
+        if needed.is_some() {
+            local_needed.push(canon);
             missing.get_or_insert(LeftOff::NeedsModel(model_kind(&f)));
             continue;
         }
@@ -687,6 +689,9 @@ fn whole(
         }
     }
     if let Some(why) = missing {
+        if let Some(set) = needed {
+            set.extend(local_needed);
+        }
         return Err(why);
     }
     Ok(copy)

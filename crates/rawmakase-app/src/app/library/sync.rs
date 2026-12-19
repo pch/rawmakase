@@ -338,10 +338,16 @@ pub fn synchronize_with(
     }
     // Publish newly generated mask rasters into the global asset store only now
     // that cancellation and file-identity checks have passed and these edits are
-    // about to be written.
+    // about to be written. Track newly inserted IDs so a failed save can discard
+    // them without touching rasters already held by another edit.
+    let mut published = Vec::new();
     for p in &mut prepared {
         for asset in p.pending_assets.drain(..) {
-            crate::storage::mask_assets::publish(asset);
+            let fresh = !crate::storage::mask_assets::is_held(asset.id());
+            let id = crate::storage::mask_assets::publish(asset);
+            if fresh {
+                published.push(id);
+            }
         }
     }
     let edits: Vec<EditToSave> = prepared.iter().map(PreparedEdit::to_save).collect();
@@ -352,10 +358,15 @@ pub fn synchronize_with(
             }
             result.synced = prepared.into_iter().map(|p| p.synced).collect();
         }
-        Err(e) => result.failed.extend(prepared.iter().map(|p| SyncFailure {
-            name: p.name.clone(),
-            reason: format!("{e:#}"),
-        })),
+        Err(e) => {
+            for id in &published {
+                crate::storage::mask_assets::discard_unsaved(id);
+            }
+            result.failed.extend(prepared.iter().map(|p| SyncFailure {
+                name: p.name.clone(),
+                reason: format!("{e:#}"),
+            }));
+        }
     }
     result
 }
@@ -932,22 +943,30 @@ fn prepare_record(
                     // failure recorded by an earlier worker skips decoding.
                     runnable.retain(|&f| client.can_try(f));
                     if !runnable.is_empty() {
-                        let image = photo.image(decoding, cancel)?;
-                        for feature in runnable {
-                            if !client.can_try(feature) {
-                                continue;
+                        match photo.image(decoding, cancel) {
+                            Ok(image) => {
+                                for feature in runnable {
+                                    if !client.can_try(feature) {
+                                        continue;
+                                    }
+                                    let mask = client.generate(feature, image, &start, cancel)?;
+                                    if let Some(note) = mask.note {
+                                        gen_notes.push(note);
+                                    }
+                                    if let Some(asset) = mask.asset {
+                                        prepared_assets.push(asset);
+                                    }
+                                    generated.insert(feature, mask.raster);
+                                }
+                                // Release decoded pixels once the selection inputs have been rendered.
+                                photo.image = None;
                             }
-                            let mask = client.generate(feature, image, &start, cancel)?;
-                            if let Some(note) = mask.note {
-                                gen_notes.push(note);
+                            Err(e) => {
+                                cancel.check("Batch cancelled")?;
+                                gen_notes
+                                    .push(format!("could not decode photo for AI mask: {e:#}"));
                             }
-                            if let Some(asset) = mask.asset {
-                                prepared_assets.push(asset);
-                            }
-                            generated.insert(feature, mask.raster);
                         }
-                        // Release decoded pixels once the selection inputs have been rendered.
-                        photo.image = None;
                     }
                 }
             }

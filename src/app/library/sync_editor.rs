@@ -113,9 +113,21 @@ impl Editor {
         };
         let _ = self.run_batch(change, Some(source), targets);
     }
+    /// Whether an async job is still going to land on the photo open in
+    /// Develop, which a batch that reloads the open photo would discard.
+    fn open_document_busy(&self) -> bool {
+        self.core.document.pending_lightroom.is_some()
+            || self.core.document.auto.is_running()
+            || self.core.document.straighten.is_running()
+            || self.selection.running().is_some()
+            || self.ai_remove.running().is_some()
+            || self.core.document.camera_look.is_running()
+            || self.core.document.film_dust_detect.is_running()
+    }
     /// Whether a batch can change the selected photos now. The open photo's settings
-    /// are not final until its Lightroom edit is in, or while an Auto estimate or an
-    /// Auto Straighten is still to land on them: the photo opens again after the
+    /// are not final until its Lightroom edit is in, or while an Auto estimate,
+    /// Auto Straighten, interactive AI selection, AI Remove, Camera Look fit or
+    /// AI Film Dust detection is still to land on them: the photo opens again after the
     /// batch, so what landed meanwhile would be lost, or saved over what it wrote. Profiles still being imported would resolve
     /// differently photo to photo, and while Read Metadata from Files runs, which
     /// photos have a Lightroom edit can still change.
@@ -128,10 +140,7 @@ impl Editor {
             .document
             .catalog_photo
             .is_some_and(|id| library.is_selected(id));
-        !(open_selected
-            && (self.core.document.pending_lightroom.is_some()
-                || self.core.document.auto.is_running()
-                || self.core.document.straighten.is_running()))
+        !(open_selected && self.open_document_busy())
             && self.core.importing.is_none()
             && !library.rereading()
     }
@@ -343,10 +352,7 @@ impl Editor {
         };
         let mut targets = vec![open_target];
         targets.extend(self.paste_others());
-        let open_busy = self.core.document.auto.is_running()
-            || self.core.document.straighten.is_running()
-            || self.core.document.pending_lightroom.is_some();
-        if self.core.activity.is_busy() || !self.batch_ready() || open_busy {
+        if self.core.activity.is_busy() || !self.batch_ready() || self.open_document_busy() {
             self.core
                 .messages
                 .note("Paste waits for the current work to finish: try again in a moment");
