@@ -578,6 +578,13 @@ impl Projected {
 struct PlannedItem {
     /// The folder below the destination it goes into, by name.
     folders: Vec<String>,
+    /// Where each step of `folders` resolves in the catalog on this computer
+    /// ([`logical_location`]), parallel to `folders`.
+    resolved_steps: Vec<PathBuf>,
+    /// Where the item's destination folder resolves in the catalog on this
+    /// computer ([`logical_location`]), which may differ in spelling from `dir`
+    /// (without Windows' `\\?\` prefix, or through a symbolic link).
+    resolved: PathBuf,
     dir: PathBuf,
     /// The destination folder's file object, when it is there already.
     dir_id: Option<FileId>,
@@ -595,8 +602,21 @@ struct Planned {
     view: ImportPlan,
     base: Base,
     destination: PathBuf,
+    /// Where `destination` resolves in the catalog on this computer
+    /// ([`logical_location`]), or `destination` itself for a new root.
+    resolved_destination: PathBuf,
     copies: Proof,
     items: Vec<PlannedItem>,
+}
+
+/// Whether `dir` still canonicalizes to itself (no component replaced by a
+/// symbolic link) and `resolved` (as the catalog stores a location on this
+/// computer) resolves on disk to that same directory.
+fn same_dir(disk: &dyn Disk, resolved: &Path, dir: &Path) -> bool {
+    let Ok(canon_dir) = disk.canonical(dir) else {
+        return false;
+    };
+    canon_dir == dir && (resolved == dir || disk.canonical(resolved).is_ok_and(|c| c == canon_dir))
 }
 
 /// The suspected duplicate of each of `sources` (Lightroom's rule: the
@@ -770,6 +790,7 @@ fn plan_on(
             view,
             base: Base::NewRoot,
             destination: PathBuf::new(),
+            resolved_destination: PathBuf::new(),
             copies: Proof::Ids,
             items: Vec::new(),
         }
@@ -835,6 +856,27 @@ fn plan_on(
         }
     };
     let computer = &catalog.opener.computer.id;
+    let resolved_destination = match &base {
+        Base::Folder(root, logical) => {
+            let Some(path) = logical_location(&catalog.db, computer, *root, logical)? else {
+                return Ok(refused(
+                    view,
+                    format!(
+                        "{} isn't located on this computer.",
+                        request.destination.display()
+                    ),
+                ));
+            };
+            if !same_dir(disk, &path, &destination) {
+                return Ok(refused(
+                    view,
+                    format!("The catalog places {} elsewhere.", destination.display()),
+                ));
+            }
+            path
+        }
+        Base::NewRoot => destination.clone(),
+    };
     let located = catalog.db.snapshot(|s| locate_folders(s, computer))?;
     let folders = Folders::index(&located);
     let order = plan_order(&request.sources);
@@ -905,9 +947,18 @@ fn plan_on(
         // Its folders: each there already, or made by the run.
         let mut problem = None;
         let mut at = destination.clone();
+        let mut step_logical = match &base {
+            Base::Folder(_, logical) => logical.clone(),
+            Base::NewRoot => String::new(),
+        };
+        let mut resolved_at = resolved_destination.clone();
+        let mut resolved_steps = Vec::with_capacity(names.len());
         for name in &names {
             at = at.join(name);
+            step_logical = join(&step_logical, name);
             if made.contains(&at) {
+                resolved_at = resolved_at.join(name);
+                resolved_steps.push(resolved_at.clone());
                 continue;
             }
             match disk.entry(&at) {
@@ -915,13 +966,7 @@ fn plan_on(
                     // One the catalog may not have yet: adopted, if the
                     // catalog would place it where this run does.
                     let expected = match &base {
-                        Base::Folder(root, logical) => {
-                            let rest = at.strip_prefix(&destination).unwrap_or(Path::new(""));
-                            Some((
-                                *root,
-                                join(logical, &super::super::locations::logical_from_os(rest)),
-                            ))
-                        }
+                        Base::Folder(root, _) => Some((*root, step_logical.clone())),
                         Base::NewRoot => None,
                     };
                     let placed = matcher.place(&at, &destination, &request.choices);
@@ -936,24 +981,53 @@ fn plan_on(
                         problem = Some(format!("The catalog places {} elsewhere.", at.display()));
                         break;
                     }
+                    resolved_at = match &base {
+                        Base::Folder(root, _) => {
+                            match logical_location(&catalog.db, computer, *root, &step_logical)? {
+                                Some(path) if same_dir(disk, &path, &at) => path,
+                                _ => {
+                                    problem = Some(format!(
+                                        "The catalog places {} elsewhere.",
+                                        at.display()
+                                    ));
+                                    break;
+                                }
+                            }
+                        }
+                        Base::NewRoot => at.clone(),
+                    };
+                    resolved_steps.push(resolved_at.clone());
                 }
                 Err(FsError::NotFound) => {
+                    let next_resolved = resolved_at.join(name);
                     // A folder the catalog has there, though missing on disk,
                     // is never made over: New Folder Inside refuses it too.
-                    if let Base::Folder(root, logical) = &base {
-                        let rest = at.strip_prefix(&destination).unwrap_or(Path::new(""));
-                        let logical =
-                            join(logical, &super::super::locations::logical_from_os(rest));
-                        if !super::folder::in_catalog(&catalog.db, computer, *root, &logical, &at)?
-                            .is_empty()
+                    if let Base::Folder(root, _) = &base {
+                        if !super::folder::in_catalog(
+                            &catalog.db,
+                            computer,
+                            *root,
+                            &step_logical,
+                            &[&at, &next_resolved],
+                        )?
+                        .is_empty()
                         {
                             problem = Some(format!(
                                 "The catalog has a folder named {name} there, though it is missing."
                             ));
                             break;
                         }
+                        if logical_location(&catalog.db, computer, *root, &step_logical)?.as_deref()
+                            != Some(next_resolved.as_path())
+                        {
+                            problem =
+                                Some(format!("The catalog places {} elsewhere.", at.display()));
+                            break;
+                        }
                     }
                     made.push(at.clone());
+                    resolved_at = next_resolved;
+                    resolved_steps.push(resolved_at.clone());
                 }
                 Ok(_) => {
                     problem = Some(format!("A file named {name} is where its folder goes."));
@@ -1116,6 +1190,8 @@ fn plan_on(
         };
         items.push(PlannedItem {
             folders: names,
+            resolved_steps,
+            resolved: resolved_at,
             dir_id,
             dir,
             members,
@@ -1129,6 +1205,7 @@ fn plan_on(
         view,
         base,
         destination,
+        resolved_destination,
         copies,
         items,
     })
@@ -1179,6 +1256,11 @@ pub(in crate::catalog) enum Role {
         root: RootId,
         logical: String,
         dir: PathBuf,
+        /// Where `(root, logical)` resolved on this computer when planned
+        /// ([`logical_location`]), when its spelling differs from canonical
+        /// `dir` (without Windows' `\\?\` prefix, or through a symbolic link).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved: Option<PathBuf>,
         /// The folder's file object, where the destination's volume keeps
         /// them: from the plan when it was there, else once it is made.
         #[serde(default)]
@@ -1315,10 +1397,13 @@ pub(super) fn execute_telling(
                     }
                 })
                 .collect();
+            let resolved =
+                (item.resolved.as_os_str() != item.dir.as_os_str()).then(|| item.resolved.clone());
             let role = Role::Photos {
                 root: root.0,
                 logical,
                 dir: item.dir.clone(),
+                resolved,
                 dir_id: item.dir_id.map(|id| id.to_string()),
                 photos,
             };
@@ -1411,7 +1496,7 @@ pub(super) fn execute_telling(
                 (&batch.0, &computer),
                 disk,
                 base,
-                &planned.destination,
+                (&planned.destination, &planned.resolved_destination),
                 item,
                 cancel,
             )? {
@@ -1506,43 +1591,70 @@ fn make_folders(
     batch: (&str, &str),
     disk: &dyn Disk,
     (root, base): (RootId, &str),
-    destination: &Path,
+    (destination, resolved_destination): (&Path, &Path),
     item: &PlannedItem,
     cancel: Cancel<'_>,
 ) -> Result<Option<String>> {
-    if logical_location(&catalog.db, batch.1, root, base)?.as_deref() != Some(destination) {
+    if logical_location(&catalog.db, batch.1, root, base)?.as_deref() != Some(resolved_destination)
+        || !same_dir(disk, resolved_destination, destination)
+    {
         return Ok(Some(super::preconditions::RELOCATED.into()));
     }
     let (mut at, mut logical) = (destination.to_path_buf(), base.to_string());
-    for name in &item.folders {
+    let mut parent_resolved = resolved_destination;
+    for (name, step_resolved) in item.folders.iter().zip(&item.resolved_steps) {
         let next = at.join(name);
-        if matches!(disk.entry(&next), Err(FsError::NotFound)) {
-            let parent_path = logical_location(&catalog.db, batch.1, root, &logical)?
-                .context("the destination isn't located here")?;
-            let new = NewFolder {
-                state: FolderState {
-                    root,
-                    parent: logical.clone(),
-                    parent_path,
-                    name: name.clone(),
-                    folder: None,
-                },
-                path: next.clone(),
-                rules: super::conflicts::Names(crate::fsops::probe(
-                    &at,
-                    &disk.list(&at).unwrap_or_default(),
-                )),
-            };
-            if super::folder::create(catalog, batch, disk, &new, cancel)?.is_none() {
-                // `create` makes nothing once Stop is asked for.
-                return Ok(Some(match cancel.is_cancelled() {
-                    true => "Stopped.".into(),
-                    false => format!("The folder {name} couldn't be made."),
-                }));
-            }
+        let next_logical = join(&logical, name);
+        if logical_location(&catalog.db, batch.1, root, &next_logical)?.as_deref()
+            != Some(step_resolved.as_path())
+        {
+            return Ok(Some(super::preconditions::RELOCATED.into()));
         }
-        logical = join(&logical, name);
+        match disk.entry(&next) {
+            Err(FsError::NotFound) => {
+                if logical_location(&catalog.db, batch.1, root, &logical)?.as_deref()
+                    != Some(parent_resolved)
+                    || !same_dir(disk, parent_resolved, &at)
+                {
+                    return Ok(Some(super::preconditions::RELOCATED.into()));
+                }
+                let new = NewFolder {
+                    state: FolderState {
+                        root,
+                        parent: logical.clone(),
+                        parent_path: parent_resolved.to_path_buf(),
+                        name: name.clone(),
+                        folder: None,
+                    },
+                    path: next.clone(),
+                    rules: super::conflicts::Names(crate::fsops::probe(
+                        &at,
+                        &disk.list(&at).unwrap_or_default(),
+                    )),
+                };
+                if super::folder::create(catalog, batch, disk, &new, cancel)?.is_none() {
+                    // `create` makes nothing once Stop is asked for.
+                    return Ok(Some(match cancel.is_cancelled() {
+                        true => "Stopped.".into(),
+                        false => format!("The folder {name} couldn't be made."),
+                    }));
+                }
+            }
+            Ok(e) if e.kind == EntryKind::Directory => {
+                if !same_dir(disk, step_resolved, &next) {
+                    return Ok(Some(super::preconditions::RELOCATED.into()));
+                }
+            }
+            Ok(_) => {
+                return Ok(Some(format!(
+                    "A file named {name} is where its folder goes."
+                )));
+            }
+            Err(e) => return Ok(Some(e.to_string())),
+        }
+        logical = next_logical;
         at = next;
+        parent_resolved = step_resolved.as_path();
     }
     Ok(None)
 }
@@ -1613,14 +1725,16 @@ fn destination_moved(
         root,
         logical,
         dir,
+        resolved,
         dir_id,
         ..
     } = &state.role
     else {
         return Ok(Some("not an import of photos".into()));
     };
+    let expected = resolved.as_deref().unwrap_or(dir.as_path());
     let now = logical_location(&catalog.db, cx.computer, *root, logical)?;
-    if now.as_deref() != Some(dir.as_path()) {
+    if now.as_deref() != Some(expected) {
         return Ok(Some(super::preconditions::RELOCATED.into()));
     }
     if !cx
@@ -1629,6 +1743,9 @@ fn destination_moved(
         .is_ok_and(|e| e.kind == EntryKind::Directory)
     {
         return Ok(Some(format!("{} isn't there.", dir.display())));
+    }
+    if !same_dir(cx.disk, expected, dir) {
+        return Ok(Some(super::preconditions::RELOCATED.into()));
     }
     // The folder planned, not another put at its path since: by its file
     // object where the volume keeps them (on FAT and exFAT, by its path).
@@ -1885,6 +2002,7 @@ fn commit(
         root,
         logical,
         dir,
+        resolved,
         photos,
         ..
     } = &state.role
@@ -1971,17 +2089,25 @@ fn commit(
     let computer = cx.computer.to_string();
     let batch_of = item.batch.clone();
     let id = item.id;
-    let (root, logical, dir) = (*root, logical.clone(), dir.clone());
+    let (root, logical, dir, expected) = (
+        *root,
+        logical.clone(),
+        dir.clone(),
+        resolved.clone().unwrap_or_else(|| dir.clone()),
+    );
     let state = state.clone();
     let added = catalog.write_new_photos(|w, writer| {
-        // Checked again inside, as Synchronize may have added a file since.
-        if logical_location(w, &computer, root, &logical)?.as_deref() != Some(dir.as_path()) {
+        // Checked again inside, as Synchronize may have added a file or a
+        // symlinked location may have moved while the copies were read.
+        if logical_location(w, &computer, root, &logical)?.as_deref() != Some(expected.as_path())
+            || !same_dir(cx.disk, expected.as_path(), dir.as_path())
+        {
             return Ok(Err(super::preconditions::RELOCATED.to_string()));
         }
         let arrival = super::preconditions::Arrival {
             root,
             logical: logical.clone(),
-            resolved: dir.clone(),
+            resolved: expected.clone(),
             added: false,
         };
         let folder = match super::folder::arrive(w, &computer, &arrival, &dir)? {
