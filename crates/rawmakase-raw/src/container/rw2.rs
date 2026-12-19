@@ -700,4 +700,48 @@ pub(crate) mod tests {
             Err(crate::Error::Unsupported(_))
         ));
     }
+
+    #[test]
+    fn lumix_dc_s5d_uses_s5_matrix_and_white_level() {
+        let word = (1000u128 << 114) | (2000u128 << 100);
+        let mut entries = header(6, 14, [11, 1]);
+        entries.retain(|(tag, _, _)| *tag != 272);
+        entries.extend([
+            short(0x0e, 16383),
+            short(0x0f, 16383),
+            short(0x10, 16383),
+            text(272, "DC-S5D"),
+        ]);
+        let file = rw2(&entries, &word.to_le_bytes());
+        let info = crate::open(&file).unwrap();
+        assert_eq!(
+            (info.make.as_str(), info.model.as_str()),
+            ("Panasonic", "DC-S5D")
+        );
+        assert_eq!(info.matrix_source, crate::MatrixSource::AdobeDng);
+        assert_eq!(
+            info.cam_xyz,
+            [
+                [0.9744, -0.3905, -0.0779],
+                [-0.4899, 1.2807, 0.2324],
+                [-0.0798, 0.1630, 0.5827],
+            ]
+        );
+        let s = crate::decode(&info, &file, Cancel::NEVER).unwrap();
+        assert_eq!(s.white, 16380);
+        // 12-bit burst RW2s keep their own 12-bit white level rather than taking the 14-bit override.
+        let mut entries_12 = header(6, 12, [11, 1]);
+        entries_12.retain(|(tag, _, _)| *tag != 272);
+        entries_12.extend([
+            short(0x0e, 4095),
+            short(0x0f, 4095),
+            short(0x10, 4095),
+            text(272, "DC-S5D"),
+        ]);
+        let file_12 = rw2(&entries_12, &word.to_le_bytes());
+        let info_12 = crate::open(&file_12).unwrap();
+        assert_eq!(info_12.matrix_source, crate::MatrixSource::AdobeDng);
+        let s_12 = crate::decode(&info_12, &file_12, Cancel::NEVER).unwrap();
+        assert_eq!(s_12.white, 4095);
+    }
 }

@@ -1833,10 +1833,11 @@ sample = "raw.pixls.us, 1 photo at ISO 3200; BaselineExposure +0.15"
 [[camera]]
 make = "Panasonic"
 model = "DC-S5"
+aliases = ["DC-S5D"]
 baseline_exposure = 0.0
 source = "adobe-dng"
-checked = "2026-10-05"
-sample = "raw.pixls.us, 1 photo at ISO 640; BaselineExposure +0.00"
+checked = "2026-12-19"
+sample = "raw.pixls.us, 1 DC-S5 photo at ISO 640 (+0.00); 2 DC-S5D photos at ISO 100 (+0.00)"
 
 [[camera]]
 make = "Panasonic"

@@ -558,6 +558,14 @@ fn profiles_fit_under_the_names_adobe_uses() {
             "{model}"
         );
     }
+    // The Lumix DC-S5D shares the DC-S5's Adobe profiles (#1683).
+    assert!(fits(
+        "Panasonic",
+        "DC-S5D",
+        ("Panasonic", "DC-S5D"),
+        0.,
+        "Panasonic DC-S5"
+    ));
     // The make Adobe spells otherwise, and the table.
     assert!(fits(
         "OM Digital",
