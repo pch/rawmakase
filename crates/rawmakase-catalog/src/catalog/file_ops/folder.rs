@@ -205,9 +205,9 @@ fn own_among(
 
 /// Why folder `new` can't be made now: a folder or file has its name there
 /// on disk (or one the folder takes for it), or the catalog has a folder
-/// there with photos ([`kept`]), or a photo of that name there, offline ones included. `None`
-/// when it can. Planning asks, and execution again in the transaction that
-/// journals the folder before it is made.
+/// there with photos ([`kept`]), or a photo of that name there, offline ones
+/// included. `None` when it can. Planning asks, and execution again in the
+/// transaction that journals the folder before it is made.
 pub(super) fn taken(
     db: &impl Reads,
     computer: &str,

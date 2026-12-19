@@ -150,6 +150,22 @@ fn another_destination_doesnt_wait_for_one_that_hangs() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Going back and forth between destinations that don't answer doesn't look at
+/// either twice at once: each look holds a thread until it is answered.
+#[test]
+fn a_destination_chosen_again_isnt_looked_at_twice() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF"])?;
+    assert!(frames_until(&mut e, |e| e.file_ops.import_plan().is_some()));
+    // Their plans never come back.
+    e.file_ops.hold_plans = true;
+    for name in ["share", "other", "share", "other"] {
+        e.file_ops.import_destination(&library.with_file_name(name));
+        frame(&mut e, Vec::new());
+    }
+    assert_eq!(e.file_ops.import_plans_under_way(), 2);
+    Ok(())
+}
+
 #[test]
 fn the_dialogs_choices_are_the_engines_request() -> anyhow::Result<()> {
     // `a.RAF` with the catalog's photo's bytes: a suspected duplicate.

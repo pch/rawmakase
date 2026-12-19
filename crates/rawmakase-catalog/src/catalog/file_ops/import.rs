@@ -814,9 +814,10 @@ fn plan_on(
             ));
         }
     };
-    let facts = disk
-        .volume_facts(&destination)
-        .map_err(|e| FileOpError::Destination(e.to_string()))?;
+    let facts = match disk.volume_facts(&destination) {
+        Ok(facts) => facts,
+        Err(e) => return Ok(refused(view, e.to_string())),
+    };
     view.available = facts.available;
     if facts.read_only {
         return Ok(refused(

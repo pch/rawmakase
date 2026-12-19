@@ -2569,3 +2569,65 @@ fn folder_create_rejects_retargeted_symlink_parent() -> Result<()> {
     assert!(!fx.root.join("2026-12-19").exists());
     Ok(())
 }
+
+/// A drive that can't say what it is (it was just taken away, or is coming
+/// back) refuses the import as a missing folder does, so the dialog looks at it
+/// again: an error would be the catalog's.
+#[test]
+fn a_destination_whose_drive_says_nothing_is_refused_until_it_does() -> Result<()> {
+    let fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSCF0001.RAF"]);
+    let photo = source(&dir.join("DSCF0001.RAF"), Some("2024-05-01T10:00:00.000"));
+    let request = request(&fx.root, vec![photo], Organize::IntoOneFolder);
+    let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let disk = Faulty {
+        elsewhere: Some(fx.root.clone()),
+        facts_fail: Some(fail.clone()),
+        ..Faulty::default()
+    };
+    let plan = import::plan_with(&fx.cat, &disk, &request).expect("a plan");
+    assert!(!plan.can_run());
+    let why = plan.refused.as_deref().unwrap_or_default();
+    assert!(why.contains("no facts"), "{why}");
+    fail.store(false, std::sync::atomic::Ordering::Relaxed);
+    let plan = import::plan_with(&fx.cat, &disk, &request).expect("a plan");
+    assert!(plan.can_run(), "{plan:?}");
+    Ok(())
+}
+
+/// An empty folder missing on disk is made again in a root stored under another
+/// spelling of its path too, as the catalog's own folder.
+#[test]
+fn an_empty_folder_of_a_root_spelled_otherwise_is_made_again() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSCF0001.RAF"]);
+    let spelled = alternate_spelling(&fx, &fx.root, "library-link")?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?1",
+        [spelled.to_string_lossy().into_owned()],
+    )?;
+    let of_day = || {
+        let photo = source(&dir.join("DSCF0001.RAF"), Some("2024-05-01T10:00:00.000"));
+        let by_date = Organize::ByDate(DateFolders::YearThenDate);
+        request(&spelled, vec![photo], by_date)
+    };
+    let first = of_day();
+    let (imported, skipped) = ran(import_on(&mut fx, &first, &Faulty::default()));
+    assert_eq!((imported.len(), skipped.len()), (1, 0), "{skipped:?}");
+    let count = |fx: &Fx| -> Result<i64> {
+        let db = fx.cat.db_for_tests();
+        Ok(db.query_row("SELECT count(*) FROM folders", [], |r| r.get(0))?)
+    };
+    let before = count(&fx)?;
+    let op = FileOp::RemoveFromCatalog { photos: imported };
+    let plan = super::plan::plan(&fx.cat, op)?;
+    let gone = super::execute(&mut fx.cat, plan.confirm(), &NoTrash, Cancel::NEVER)?;
+    assert_eq!(gone.stopped, None);
+    std::fs::remove_dir_all(fx.root.join("2024"))?;
+    let again = of_day();
+    let (imported, skipped) = ran(import_on(&mut fx, &again, &Faulty::default()));
+    assert_eq!((imported.len(), skipped.len()), (1, 0), "{skipped:?}");
+    assert!(fx.root.join("2024/2024-05-01/DSCF0001.RAF").is_file());
+    assert_eq!(count(&fx)?, before, "each folder once");
+    Ok(())
+}

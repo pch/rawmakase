@@ -153,8 +153,9 @@ pub(super) struct Importing {
     /// Answers to where the destination is in the catalog.
     choices: Vec<Choice>,
     planned: Option<Planned>,
-    /// The plan under way: its request, what it is of and when it was asked for.
-    planning: Option<(u64, Inputs, Instant)>,
+    /// The plans under way, one for each destination still looked at: its
+    /// request, what it is of and when it was asked for.
+    planning: Vec<(u64, Inputs, Instant)>,
     /// The catalog plans read, between plans.
     catalog_reader: Option<crate::catalog::Catalog>,
     /// The run found a plan other than the one shown, which is shown now.
@@ -614,7 +615,7 @@ impl Editor {
             saved: Library::load(),
             choices: Vec::new(),
             planned: None,
-            planning: None,
+            planning: Vec::new(),
             catalog_reader: None,
             changed: false,
             picking: false,
@@ -758,11 +759,11 @@ impl Editor {
         let Some(inputs) = d.inputs() else {
             return;
         };
-        // One destination at a time is looked at. Another chosen meanwhile
-        // doesn't wait: a share that hangs can take minutes to answer.
-        if let Some((_, under_way, _)) = &d.planning
-            && under_way.destination == inputs.destination
-        {
+        // A destination is looked at once at a time, also when another was
+        // chosen in between. Another doesn't wait for it: a share that hangs
+        // can take minutes to answer.
+        let mut under_way = d.planning.iter();
+        if under_way.any(|(_, i, _)| i.destination == inputs.destination) {
             return;
         }
         let elsewhere = d.picking || d.editor.is_some();
@@ -779,7 +780,7 @@ impl Editor {
             }
         }
         let request = next_task();
-        d.planning = Some((request, inputs.clone(), now));
+        d.planning.push((request, inputs.clone(), now));
         #[cfg(test)]
         if self.file_ops.hold_plans {
             return;
@@ -835,11 +836,11 @@ impl Editor {
         if d.id != done.dialog {
             return;
         }
-        let Some((_, inputs, asked)) =
-            (d.planning).take_if(|(request, ..)| *request == done.request)
+        let Some(at) = (d.planning.iter()).position(|(request, ..)| *request == done.request)
         else {
             return;
         };
+        let (_, inputs, asked) = d.planning.swap_remove(at);
         d.catalog_reader = done.reader;
         // A plan of an earlier scan says nothing of this one's photos.
         if let Ok(plan) = &done.plan
@@ -847,14 +848,18 @@ impl Editor {
         {
             d.mark_duplicates(plan);
         }
-        let took = now.saturating_duration_since(asked);
-        d.planned = Some(Planned {
-            inputs,
-            // Not after an error: the catalog can't be read, or planning
-            // panicked, which the crash log has each time.
-            again: (done.plan.as_ref().ok()).and_then(|plan| plan_again(plan, now, took)),
-            plan: done.plan,
-        });
+        // One of a destination no longer chosen doesn't take the place of the
+        // plan shown.
+        if d.settings.destination.as_ref() == Some(&inputs.destination) {
+            let took = now.saturating_duration_since(asked);
+            d.planned = Some(Planned {
+                inputs,
+                // Not after an error: the catalog can't be read, or planning
+                // panicked, which the crash log has each time.
+                again: (done.plan.as_ref().ok()).and_then(|plan| plan_again(plan, now, took)),
+                plan: done.plan,
+            });
+        }
         self.plan_import();
     }
 
@@ -864,9 +869,9 @@ impl Editor {
         let State::Importing(mut d) = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
-        // A plan in flight comes back while the run holds the dialog and is
-        // dropped: forgotten now, or a dialog shown again would wait on it.
-        d.planning = None;
+        // Plans in flight come back while the run holds the dialog and are
+        // dropped: forgotten now, or a dialog shown again would wait on them.
+        d.planning.clear();
         let (Some(inputs), Some(plan)) = (d.inputs(), d.runnable().cloned()) else {
             self.file_ops.state = State::Importing(d);
             return;
@@ -2570,7 +2575,11 @@ impl super::FileOps {
     }
     pub(in crate::app) fn import_scanning(&self) -> bool {
         matches!(&self.state, State::Importing(d) if matches!(d.scan, Scan::Reading { .. }))
-            || matches!(&self.state, State::Importing(d) if d.planning.is_some())
+            || matches!(&self.state, State::Importing(d) if !d.planning.is_empty())
+    }
+    /// How many plans are under way.
+    pub(in crate::app) fn import_plans_under_way(&mut self) -> usize {
+        self.importing().planning.len()
     }
     pub(in crate::app) fn import_generation(&mut self) -> u64 {
         self.importing().generation
