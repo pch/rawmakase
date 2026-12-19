@@ -16,6 +16,13 @@ compat:
     text: "Import the XMP presets you already own or bought, and apply them in one click."
   - name: "Camera profiles"
     text: "Import DCP and XMP camera profiles, so colors start from the rendering you're used to."
+film:
+  - name: "Color & B&W negative conversion"
+    text: "Convert camera scans (RAW), monochrome or color scanner DNGs, SilverFast linear-light HDR/HDRi TIFFs and rendered scans non-destructively on the GPU or CPU. Sample the clear film edge to remove the orange mask, crop out the holder and let Auto set each frame's levels — then finish with white balance, Basic, curves, HSL, grading and masks on a print-like positive."
+  - name: "Infrared & AI dust removal"
+    text: "Clean dust and hairs before conversion. Read the infrared channel from SilverFast 64-bit HDRi TIFFs and RAWmakase Scanner DNGs, or run our local, MIT-licensed AI Film Dust model on color and silver B&W negatives with no infrared channel required — with instant sensitivity adjustment and click-to-exclude overlays."
+  - name: "Whole-roll, scanner & CLI workflow"
+    text: "Sync the film type and picked base across a roll, then run Quick Develop's **Auto Negative Levels** so every frame gets its own exposure inside its own crop. Scanner photo-source extensions can convert frames on ingest, and `rawmakase-cli` handles headless batch rolls with `--negative` and `--auto-levels`."
 more:
   - name: "Develop"
     text: "White balance, Auto WB and tone, exposure, Shadows and Highlights, Clarity, Dehaze, curves, HSL, color grading, sharpening, crop, Transform and lens corrections."

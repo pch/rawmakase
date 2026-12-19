@@ -41,6 +41,7 @@
     <a class="brand" href="#top"><img src="{{ "rawmakase.svg" | relURL }}" alt="" width="28" height="28"> RAWmakase</a>
     <nav>
       <a href="#features">Features</a>
+      <a href="#film">Film</a>
       <a href="#headless">Headless</a>
       <a href="#download">Download</a>
       <a href="{{ $repo }}/releases">Changelog</a>
@@ -82,6 +83,26 @@
         <li><h3>{{ .name }}</h3><p>{{ .text }}</p></li>
         {{- end }}
       </ul>
+    </section>
+
+    <section class="feature wrap" id="film">
+      <header class="section-head">
+        <p class="kicker">Film &amp; scans</p>
+        <h2>Built-in film negative conversion.</h2>
+        <p>Camera scans, scanner DNGs and SilverFast HDR/HDRi TIFFs — inverted on the GPU into a clean, print-like positive before every Develop control runs.</p>
+      </header>
+      <div class="bento">
+        {{- range .Params.film }}
+        <article class="card">
+          <h3>{{ .name }}</h3>
+          <p>{{ .text | markdownify }}</p>
+        </article>
+        {{- end }}
+      </div>
+      <div class="headless-foot">
+        <a class="text-link" href="{{ $repo }}/blob/main/docs/negative-conversion.md">Read the negative conversion guide →</a>
+        <a class="text-link muted" href="{{ $repo }}/blob/main/docs/retouching.md#infrared-dust-removal">Infrared &amp; AI dust removal →</a>
+      </div>
     </section>
 
     <section class="feature wrap">

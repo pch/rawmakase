@@ -302,7 +302,7 @@ p code, dd code {
 }
 @media (max-width: 560px) {
   .nav nav { gap: 16px; font-size: 14px; }
-  .nav nav a:nth-child(-n + 3) { display: none; }
+  .nav nav a:nth-child(-n + 4) { display: none; }
   .platform { padding: 22px; }
   .terminal-bar { padding: 12px 14px 10px; }
   .tab { padding: 5px 10px; font-size: 12px; }
