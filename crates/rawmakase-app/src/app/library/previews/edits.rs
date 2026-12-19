@@ -267,6 +267,9 @@ impl EditQueue {
         while i < state.invalidations.len() {
             if state.invalidations[i].path == inv.path {
                 let old = state.invalidations.remove(i).unwrap();
+                if old.keep_stamp.is_none() {
+                    inv.keep_stamp = None;
+                }
                 if old.notify == Notify::Always {
                     inv.notify = Notify::Always;
                 }
@@ -800,6 +803,9 @@ impl Renders {
             // it supersede this retry (preserving stronger notification/renewal
             // flags) so an older stamp never runs after a newer validation.
             if let Some(newer) = state.invalidations.iter_mut().find(|q| q.path == inv.path) {
+                if inv.keep_stamp.is_none() {
+                    newer.keep_stamp = None;
+                }
                 if inv.notify == Notify::Always {
                     newer.notify = Notify::Always;
                 }

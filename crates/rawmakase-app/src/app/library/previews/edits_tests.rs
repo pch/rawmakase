@@ -1533,7 +1533,8 @@ fn invalidation_retries_supersede_older_stamp_and_notify_on_terminal_failure() -
     };
 
     // Enqueueing a newer invalidation for the same path supersedes the older
-    // one while preserving `Notify::Always` and `renew_thumb`.
+    // one while preserving `Notify::Always`, `renew_thumb`, and unconditional
+    // (`keep_stamp: None`) purges.
     let (queue, _sent) = EditQueue::detached();
     queue.validate_stamp(path.clone(), stamp_a);
     queue.invalidate_rewritten(path.clone(), Some(stamp_b));
@@ -1545,9 +1546,22 @@ fn invalidation_retries_supersede_older_stamp_and_notify_on_terminal_failure() -
         assert_eq!(inv.notify, Notify::Always);
         assert!(inv.renew_thumb);
     }
+    let (queue_none, _sent) = EditQueue::detached();
+    queue_none.invalidate_rewritten(path.clone(), None);
+    queue_none.validate_stamp(path.clone(), stamp_a);
+    {
+        let state = queue_none.0.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        let inv = &state.invalidations[0];
+        assert_eq!(inv.keep_stamp, None);
+        assert_eq!(inv.notify, Notify::Always);
+        assert!(inv.renew_thumb);
+    }
 
     // A failing retry for stamp A does not get queued behind a newer stamp B
-    // that arrived while A was running; B supersedes it.
+    // that arrived while A was running; B supersedes it. A failing
+    // unconditional (`keep_stamp: None`) retry preserves `None` when folded
+    // into a newer `Some(stamp)` entry.
     let bad_db = dir.path().join("not-a-preview-cache.sqlite3");
     {
         let conn = rusqlite::Connection::open(&bad_db)?;
@@ -1574,6 +1588,20 @@ fn invalidation_retries_supersede_older_stamp_and_notify_on_terminal_failure() -
         let state = shared.lock();
         assert_eq!(state.invalidations.len(), 1);
         assert_eq!(state.invalidations[0].keep_stamp, Some(stamp_b));
+        assert_eq!(state.invalidations[0].notify, Notify::Always);
+        assert!(state.invalidations[0].renew_thumb);
+    }
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    {
+        let state = shared.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        assert_eq!(state.invalidations[0].keep_stamp, None);
         assert_eq!(state.invalidations[0].notify, Notify::Always);
         assert!(state.invalidations[0].renew_thumb);
     }
