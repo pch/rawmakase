@@ -110,6 +110,7 @@ impl CatalogSession {
             todo,
             self.wake.clone(),
             self.backfill.control.clone(),
+            Some(|| BurstRead::Unreadable),
             move |path| {
                 let (stored, untimed) = asked
                     .get(path)

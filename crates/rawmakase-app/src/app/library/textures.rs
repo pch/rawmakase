@@ -912,7 +912,14 @@ impl PreviewTextures {
         edit: impl FnOnce() -> Option<EditSource>,
     ) {
         self.mark_photo_shown(slot, photo.id);
-        if self.edited_requested.contains_key(&photo.id) {
+        if let Some(&ticket) = self.edited_requested.get(&photo.id) {
+            // An off-screen `ahead` render just scrolled into view: promote it
+            // into `pending_edits` so background catalog readers yield to it.
+            if self.ahead.contains(&ticket) {
+                self.pending_edits
+                    .entry(ticket)
+                    .or_insert((photo.id, false));
+            }
             return;
         }
         let ticket = self.ticket();

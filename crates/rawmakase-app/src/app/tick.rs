@@ -83,9 +83,10 @@ impl AppCore {
         let loading = self.document.loading();
         let mut availability_waiting = false;
         if let Some(library) = self.library.as_mut() {
+            library.sync_background_pause(heavy_work, self.session.checksums_paused);
+            library.sync_availability_pause(loading);
             library.set_preview_pace(pace);
             library.poll_previews();
-            library.sync_background_pause(heavy_work, self.session.checksums_paused);
             library.sync_availability_pause(loading);
             availability_waiting = library.availability.checking()
                 && library.availability.checking_progress().is_none();
@@ -2297,6 +2298,56 @@ mod tests {
         assert!(
             core.has_unsaved_autosave_for(a),
             "protected open photo must not drop its retained failed autosave on retry/flush"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn tick_visible_core_keeps_checksums_paused_when_availability_finishes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        core.session.checksums_paused = true;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.library = Some(lib);
+
+        // Wait until the background availability worker has produced its result,
+        // then drive `tick_visible_core`, which polls availability and starts
+        // checksums inside `poll_previews()`. Because `checksums_paused` was
+        // seeded before `poll_previews()`, nothing may be checksummed.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while core.library.as_ref().unwrap().availability.checking() {
+            assert!(Instant::now() < deadline, "availability never finished");
+            core.tick_visible_core(true, false, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        core.tick_visible_core(true, false, false);
+        assert_eq!(
+            core.library.as_ref().unwrap().session.checksum_count(),
+            (0, 1),
+            "checksums started inside poll_previews() must stay paused when checksums_paused is set"
+        );
+
+        core.session.checksums_paused = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().session.reading_checksums() {
+            assert!(Instant::now() < deadline, "checksums did not resume");
+            core.tick_visible_core(true, false, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            core.library.as_ref().unwrap().session.checksum_count(),
+            (1, 1)
         );
         Ok(())
     }

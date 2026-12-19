@@ -85,7 +85,7 @@ impl CatalogSession {
             available,
             || {
                 let mut cache = LocalityCache::load();
-                move |dir: &Path| cache.classify(dir)
+                move |dir: &Path| cache.classify_for_background(dir)
             },
             REMOTE_FILE_YIELD,
         );
@@ -312,6 +312,8 @@ fn read_with<F, C>(
         return;
     }
     let mut classify = make_locality();
+    let mut dir_cache: std::collections::HashMap<PathBuf, DirLocality> =
+        std::collections::HashMap::new();
     let mut local = Vec::new();
     let mut remote = Vec::new();
     for w in wanted {
@@ -319,7 +321,14 @@ fn read_with<F, C>(
             return;
         }
         let dir = w.path.parent().unwrap_or(w.path.as_path());
-        match classify(dir) {
+        let locality = if let Some(&cached) = dir_cache.get(dir) {
+            cached
+        } else {
+            let got = classify(dir);
+            dir_cache.insert(dir.to_path_buf(), got);
+            got
+        };
+        match locality {
             DirLocality::Local => local.push(w),
             DirLocality::MountedRemote => remote.push(w),
             DirLocality::Unmounted => {}

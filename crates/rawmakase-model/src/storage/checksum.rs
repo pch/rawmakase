@@ -45,7 +45,11 @@ impl FileChecksum {
     /// The size and quick hash of `path`, without its full hash. `pace` is
     /// given the bytes read, as [`Self::read_full`]'s is.
     pub fn read_quick(path: &Path, mut pace: impl FnMut(usize) -> bool) -> Result<Outcome<Self>> {
-        let (_file, identity, quick, read) = open_and_quick(path)?;
+        let (file, identity, quick, read) = open_and_quick(path)?;
+        // Drop the handle before `pace`, which may block indefinitely while
+        // paused, so we never hold an open file descriptor across a pause or
+        // across `stable`'s fresh open (important on Windows and SMB).
+        drop(file);
         if !pace(read + stable_identity_read(identity.size)) {
             return Ok(Outcome::Cancelled);
         }
@@ -78,6 +82,7 @@ impl FileChecksum {
             }
         }
         let full = hex(&sha.finalize());
+        drop(file);
         stable(path, identity, |identity| Self {
             size: identity.size,
             quick,
@@ -337,5 +342,19 @@ mod tests {
         })
         .unwrap();
         assert_eq!(read, Outcome::Changed);
+    }
+
+    #[test]
+    fn read_quick_drops_file_handle_before_pace() {
+        let (_dir, path) = file(&vec![1u8; 2 * BLOCK as usize]);
+        // Removing the file inside `pace` succeeds on every OS (including
+        // Windows, where an open handle would fail with sharing violation)
+        // and causes `stable()` to fail cleanly rather than holding the fd
+        // open across an unbounded pause.
+        let res = FileChecksum::read_quick(&path, |_| {
+            std::fs::remove_file(&path).unwrap();
+            true
+        });
+        assert!(res.is_err());
     }
 }

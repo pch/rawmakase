@@ -2940,7 +2940,21 @@ mod priority_tests {
         let photo = library.session.photos()[0].clone();
         let recipe = crate::model::recipe::Recipe::default();
 
-        // Queue a visible edited preview for `photo`.
+        // 1. An off-screen `ahead` render must NOT pause background readers.
+        library.cache.set_pace(edits::Pace::Full);
+        library.cache.begin_slot(PreviewSlot::Grid);
+        library.cache.commit_slot(PreviewSlot::Grid, 0);
+        let photos = library.session.photos().to_vec();
+        library.cache.request_ahead(&photos, (1, &[0]), 0, |_| {
+            Some(EditSource::saved(recipe.clone()))
+        });
+        assert_eq!(library.cache.ahead.len(), 1);
+        assert!(
+            !library.cache.has_pending_visible_edits(),
+            "off-screen ahead render must not count as foreground preview work"
+        );
+
+        // 2. Promoting that in-flight `ahead` render into view DOES pause them.
         library.cache.begin_slot(PreviewSlot::Grid);
         library
             .cache
@@ -2948,6 +2962,10 @@ mod priority_tests {
                 Some(EditSource::saved(recipe.clone()))
             });
         library.cache.commit_slot(PreviewSlot::Grid, 1);
+        assert!(
+            library.cache.has_pending_visible_edits(),
+            "promoted ahead render scrolled into view must pause background readers"
+        );
         library.sync_availability_pause(false);
 
         library.start_checksums();
@@ -2957,9 +2975,10 @@ mod priority_tests {
             "checksums must stay paused while a visible edited preview is in flight"
         );
 
-        // Scrolling `photo` out of view clears foreground preview pressure even
+        // 3. Scrolling `photo` out of view clears foreground preview pressure even
         // while the old off-screen edit job is still in flight.
         library.cache.clear_slot(PreviewSlot::Grid);
+        assert!(!library.cache.has_pending_visible_edits());
         library.sync_availability_pause(false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while library.session.reading_checksums() {

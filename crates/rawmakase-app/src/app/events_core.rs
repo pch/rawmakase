@@ -19,6 +19,10 @@ impl AppCore {
     pub fn install_ready_catalog(&self, ready: ReadyCatalog) -> Box<LibraryCore> {
         let mut library = LibraryCore::from_ready(ready, self.wake.clone(), &self.libraries);
         library.set_extension_filters(self.extensions.filters.clone());
+        library.sync_background_pause(
+            self.core_work_pauses_checksums(),
+            self.session.checksums_paused,
+        );
         Box::new(library)
     }
 
@@ -29,6 +33,10 @@ impl AppCore {
         let mut library =
             LibraryCore::from_ready_deferred(ready, self.wake.clone(), &self.libraries);
         library.set_extension_filters(self.extensions.filters.clone());
+        library.sync_background_pause(
+            self.core_work_pauses_checksums(),
+            self.session.checksums_paused,
+        );
         Box::new(library)
     }
 

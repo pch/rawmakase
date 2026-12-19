@@ -563,12 +563,13 @@ impl Editor {
             // Over whatever is shown, an empty Library or Develop included:
             // while it is open it holds the keys (`workspace_modal`).
             library.smart_editor_window(&ctx);
+            library.sync_background_pause(heavy_work, user_checksums_paused);
+            library.sync_availability_pause(loading);
             library.set_preview_pace(pace);
             library.set_display(display);
             library.set_map(map_source);
             library.begin_egui_demand_pass();
             library.poll_previews();
-            library.sync_background_pause(heavy_work, user_checksums_paused);
             library.sync_availability_pause(loading);
             library.sync_textures(&ctx);
             let models = faces_dir
@@ -766,8 +767,11 @@ impl Editor {
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
         let loading = self.core.document.loading();
+        let heavy_work = self.work_pauses_checksums();
+        let user_checksums_paused = self.core.session.checksums_paused;
         if let Some(mut library) = self.library_host() {
             library.end_egui_demand_pass();
+            library.sync_background_pause(heavy_work, user_checksums_paused);
             library.sync_availability_pause(loading);
         }
         // The Profile menu went with the adjustments, its preview showing.

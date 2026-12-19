@@ -93,6 +93,7 @@ impl CatalogSession {
                 todo,
                 self.wake.clone(),
                 self.backfill.control.clone(),
+                None,
                 read_dates,
             ));
         }
@@ -246,6 +247,7 @@ impl CatalogSession {
                 todo,
                 self.wake.clone(),
                 self.backfill.control.clone(),
+                None,
                 move |path| read_info_and_sequence(path, &lenses),
             ));
         }

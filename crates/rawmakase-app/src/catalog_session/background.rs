@@ -140,21 +140,37 @@ impl BackfillControl {
         self.wake.notify_all();
     }
 
-    pub(super) fn is_foreground_paused(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .foreground_paused
-    }
-
-    /// Blocks while `foreground_paused` is set until unpaused or cancelled.
-    /// Returns `false` if cancelled.
-    pub(super) fn wait_foreground(&self, cancel: &AtomicBool) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while state.foreground_paused && !cancel.load(Ordering::Acquire) {
-            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+    /// Blocks while `foreground_paused` is set until unpaused or cancelled,
+    /// calling `on_wait` outside the lock before sleeping so callers can flush
+    /// partial work without a TOCTOU race. Returns `false` if cancelled or if
+    /// `on_wait` asks to stop.
+    pub(super) fn wait_foreground(
+        &self,
+        cancel: &AtomicBool,
+        mut on_wait: impl FnMut() -> bool,
+    ) -> bool {
+        loop {
+            {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if cancel.load(Ordering::Acquire) {
+                    return false;
+                }
+                if !state.foreground_paused {
+                    return true;
+                }
+            }
+            if !on_wait() {
+                return false;
+            }
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if cancel.load(Ordering::Acquire) {
+                return false;
+            }
+            if !state.foreground_paused {
+                return true;
+            }
+            drop(self.wake.wait(state).unwrap_or_else(|e| e.into_inner()));
         }
-        !cancel.load(Ordering::Acquire)
     }
 
     /// Marks an automatic backfill reader as potentially having remote files
@@ -166,31 +182,53 @@ impl BackfillControl {
     }
 
     /// Waits for foreground pause and the remote-volume slot to clear, then
-    /// claims the slot until the returned guard is dropped. Returns `None` if
-    /// cancelled.
+    /// claims the slot until the returned guard is dropped. Calls `on_wait`
+    /// outside the lock before blocking so callers flush partial batches.
+    /// Returns `None` if cancelled or if `on_wait` asks to stop.
     pub(super) fn acquire_remote_slot(
         self: &Arc<Self>,
         cancel: &AtomicBool,
+        mut on_wait: impl FnMut() -> bool,
     ) -> Option<RemoteSlotGuard> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        while (state.foreground_paused || state.remote_slot_busy) && !cancel.load(Ordering::Acquire)
-        {
-            state = self.wake.wait(state).unwrap_or_else(|e| e.into_inner());
+        loop {
+            {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if cancel.load(Ordering::Acquire) {
+                    return None;
+                }
+                if !state.foreground_paused && !state.remote_slot_busy {
+                    state.remote_slot_busy = true;
+                    return Some(RemoteSlotGuard(Arc::clone(self)));
+                }
+            }
+            if !on_wait() {
+                return None;
+            }
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if cancel.load(Ordering::Acquire) {
+                return None;
+            }
+            if !state.foreground_paused && !state.remote_slot_busy {
+                state.remote_slot_busy = true;
+                return Some(RemoteSlotGuard(Arc::clone(self)));
+            }
+            drop(self.wake.wait(state).unwrap_or_else(|e| e.into_inner()));
         }
-        if cancel.load(Ordering::Acquire) {
-            return None;
-        }
-        state.remote_slot_busy = true;
-        Some(RemoteSlotGuard(Arc::clone(self)))
     }
 
     /// Sleeps for `delay` (waking immediately on `cancel`), then waits out any
-    /// active foreground pause. Returns `false` if cancelled.
-    pub(super) fn yield_remote(&self, cancel: &AtomicBool, delay: Duration) -> bool {
+    /// active foreground pause (flushing via `on_wait` before blocking).
+    /// Returns `false` if cancelled or if `on_wait` asks to stop.
+    pub(super) fn yield_remote(
+        &self,
+        cancel: &AtomicBool,
+        delay: Duration,
+        on_wait: impl FnMut() -> bool,
+    ) -> bool {
         if !self.sleep_interruptible(cancel, delay) {
             return false;
         }
-        self.wait_foreground(cancel)
+        self.wait_foreground(cancel, on_wait)
     }
 
     /// Interruptible sleep for `delay` that wakes immediately if `cancel` is
@@ -311,14 +349,16 @@ impl<T: Send + 'static> Reader<T> {
         }
     }
     /// Reads `photos` in the background under `control`: pauses immediately
-    /// when foreground work runs, skips unmounted remote shares, processes
-    /// local files first without yielding, and serializes/yields between
-    /// remote files while holding `remote_backfill_active` so checksums do not
-    /// compete over SMB.
+    /// when foreground work runs, skips unmounted remote shares (or emits
+    /// `on_unmounted` when provided, as `import_stacks` needs so local batches
+    /// still complete), processes local files first without yielding, and
+    /// serializes/yields between remote files while holding
+    /// `remote_backfill_active` so checksums do not compete over SMB.
     pub(super) fn start_paced(
         photos: Vec<(PhotoId, PathBuf)>,
         wake: Wake,
         control: Arc<BackfillControl>,
+        on_unmounted: Option<fn() -> T>,
         read: impl Fn(&Path) -> T + Send + 'static,
     ) -> Self {
         Self::start_paced_with(
@@ -326,9 +366,10 @@ impl<T: Send + 'static> Reader<T> {
             wake,
             control,
             REMOTE_FILE_YIELD,
+            on_unmounted,
             || {
                 let mut cache = LocalityCache::load();
-                move |dir: &Path| cache.classify(dir)
+                move |dir: &Path| cache.classify_for_background(dir)
             },
             read,
         )
@@ -338,6 +379,7 @@ impl<T: Send + 'static> Reader<T> {
         wake: Wake,
         control: Arc<BackfillControl>,
         remote_yield: Duration,
+        on_unmounted: Option<fn() -> T>,
         make_locality: F,
         read: impl Fn(&Path) -> T + Send + 'static,
     ) -> Self
@@ -355,21 +397,35 @@ impl<T: Send + 'static> Reader<T> {
         let remote_guard = control.acquire_remote_backfill();
         crate::raw::spawn_background(move || {
             let mut remote_guard = Some(remote_guard);
-            if !thread_control.wait_foreground(&cancelled) {
+            if !thread_control.wait_foreground(&cancelled, || true) {
                 return;
             }
             let mut classify = make_locality();
+            let mut dir_cache: std::collections::HashMap<PathBuf, DirLocality> =
+                std::collections::HashMap::new();
             let mut local = Vec::new();
             let mut remote = Vec::new();
+            let mut unmounted = Vec::new();
             for (id, path) in photos {
                 if cancelled.load(Ordering::Acquire) {
                     return;
                 }
                 let dir = path.parent().unwrap_or(path.as_path());
-                match classify(dir) {
+                let locality = if let Some(&cached) = dir_cache.get(dir) {
+                    cached
+                } else {
+                    let got = classify(dir);
+                    dir_cache.insert(dir.to_path_buf(), got);
+                    got
+                };
+                match locality {
                     DirLocality::Local => local.push((id, path)),
                     DirLocality::MountedRemote => remote.push((id, path)),
-                    DirLocality::Unmounted => {}
+                    DirLocality::Unmounted => {
+                        if let Some(make) = on_unmounted {
+                            unmounted.push((id, make()));
+                        }
+                    }
                 }
             }
             if remote.is_empty() {
@@ -387,15 +443,12 @@ impl<T: Send + 'static> Reader<T> {
                 wake();
                 true
             };
+            if !unmounted.is_empty() && !flush(&mut unmounted) {
+                return;
+            }
             let mut batch = Vec::with_capacity(BATCH);
             for (id, path) in local {
-                if cancelled.load(Ordering::Acquire) {
-                    return;
-                }
-                if thread_control.is_foreground_paused() && !flush(&mut batch) {
-                    return;
-                }
-                if !thread_control.wait_foreground(&cancelled) {
+                if !thread_control.wait_foreground(&cancelled, || flush(&mut batch)) {
                     return;
                 }
                 batch.push((id, read(&path)));
@@ -408,13 +461,9 @@ impl<T: Send + 'static> Reader<T> {
             }
             let remote_len = remote.len();
             for (idx, (id, path)) in remote.into_iter().enumerate() {
-                if cancelled.load(Ordering::Acquire) {
-                    return;
-                }
-                if thread_control.is_foreground_paused() && !flush(&mut batch) {
-                    return;
-                }
-                let Some(slot) = thread_control.acquire_remote_slot(&cancelled) else {
+                let Some(slot) =
+                    thread_control.acquire_remote_slot(&cancelled, || flush(&mut batch))
+                else {
                     return;
                 };
                 let value = read(&path);
@@ -423,13 +472,10 @@ impl<T: Send + 'static> Reader<T> {
                 if batch.len() >= BATCH && !flush(&mut batch) {
                     return;
                 }
-                if idx + 1 < remote_len {
-                    if thread_control.is_foreground_paused() && !flush(&mut batch) {
-                        return;
-                    }
-                    if !thread_control.yield_remote(&cancelled, remote_yield) {
-                        return;
-                    }
+                if idx + 1 < remote_len
+                    && !thread_control.yield_remote(&cancelled, remote_yield, || flush(&mut batch))
+                {
+                    return;
                 }
             }
             if !flush(&mut batch) {
@@ -606,6 +652,7 @@ mod tests {
             Arc::new(|| {}),
             control.clone(),
             Duration::ZERO,
+            None,
             || |_| DirLocality::Local,
             move |path| {
                 if let Some(tx) = first_done_tx.lock().unwrap().take() {
@@ -663,6 +710,7 @@ mod tests {
             Arc::new(|| {}),
             control.clone(),
             Duration::from_secs(30),
+            None,
             || {
                 let _tx = done_tx;
                 |_| DirLocality::MountedRemote
@@ -694,6 +742,7 @@ mod tests {
             Arc::new(|| {}),
             control.clone(),
             Duration::from_secs(30),
+            None,
             || |_| DirLocality::MountedRemote,
             move |p| {
                 let _hold = &exit_tx;
@@ -744,6 +793,7 @@ mod tests {
                 Arc::new(|| {}),
                 control.clone(),
                 Duration::from_millis(20),
+                None,
                 || {
                     |dir: &Path| {
                         if dir.starts_with("/offline") {
@@ -795,5 +845,121 @@ mod tests {
         // Four serialized 15 ms remote reads take at least 60 ms.
         assert!(started.elapsed() >= Duration::from_millis(55));
         assert_eq!(control.state.lock().unwrap().remote_backfill_active, 0);
+    }
+
+    #[test]
+    fn paced_reader_emits_on_unmounted_and_memoizes_per_directory() {
+        use std::sync::atomic::AtomicUsize;
+
+        let control = Arc::new(BackfillControl::new(false, false));
+        let classify_calls = Arc::new(AtomicUsize::new(0));
+        let classify_calls_clone = classify_calls.clone();
+        let photos = vec![
+            (PhotoId(1), PathBuf::from("/local/dir/a.dng")),
+            (PhotoId(2), PathBuf::from("/local/dir/b.dng")),
+            (PhotoId(3), PathBuf::from("/offline/share/c.dng")),
+            (PhotoId(4), PathBuf::from("/offline/share/d.dng")),
+        ];
+        let reader = Reader::start_paced_with(
+            photos,
+            Arc::new(|| {}),
+            control,
+            Duration::ZERO,
+            Some(|| PathBuf::from("UNMOUNTED")),
+            move || {
+                move |dir: &Path| {
+                    classify_calls_clone.fetch_add(1, Ordering::SeqCst);
+                    if dir.starts_with("/offline") {
+                        DirLocality::Unmounted
+                    } else {
+                        DirLocality::Local
+                    }
+                }
+            },
+            |p| p.to_path_buf(),
+        );
+        let mut got = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (batch, done) = reader.poll();
+            got.extend(batch);
+            if done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "reader did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        got.sort_by_key(|(id, _)| id.0);
+        assert_eq!(
+            got,
+            vec![
+                (PhotoId(1), PathBuf::from("/local/dir/a.dng")),
+                (PhotoId(2), PathBuf::from("/local/dir/b.dng")),
+                (PhotoId(3), PathBuf::from("UNMOUNTED")),
+                (PhotoId(4), PathBuf::from("UNMOUNTED")),
+            ]
+        );
+        // Two unique directories across four photos: classify called once per dir.
+        assert_eq!(classify_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn paced_reader_flushes_partial_batch_when_paused_during_remote_yield() {
+        use std::sync::mpsc;
+
+        let control = Arc::new(BackfillControl::new(false, false));
+        let (first_done_tx, first_done_rx) = mpsc::channel();
+        let first_done_tx = Mutex::new(Some(first_done_tx));
+        let reader = Reader::start_paced_with(
+            vec![
+                (PhotoId(1), PathBuf::from("/nas/a.dng")),
+                (PhotoId(2), PathBuf::from("/nas/b.dng")),
+            ],
+            Arc::new(|| {}),
+            control.clone(),
+            Duration::from_millis(80),
+            None,
+            || |_| DirLocality::MountedRemote,
+            move |p| {
+                if let Some(tx) = first_done_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                p.to_path_buf()
+            },
+        );
+        first_done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first remote read did not finish");
+        // Pause while the worker is inside the 80 ms remote yield.
+        std::thread::sleep(Duration::from_millis(20));
+        control.set_foreground_paused(true);
+
+        // Once the yield ends and the worker blocks on pause, photo 1 must be
+        // flushed rather than held in memory while paused.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        while got.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "partial remote batch never flushed"
+            );
+            let (batch, done) = reader.poll();
+            assert!(!done);
+            got.extend(batch.into_iter().map(|(id, _)| id.0));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, [1]);
+        control.set_foreground_paused(false);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (batch, done) = reader.poll();
+            got.extend(batch.into_iter().map(|(id, _)| id.0));
+            if done {
+                break;
+            }
+            assert!(Instant::now() < deadline, "reader did not resume");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(got, [1, 2]);
     }
 }
