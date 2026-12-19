@@ -93,6 +93,20 @@ pub(super) fn in_catalog(
     logical: &str,
     paths: &[&Path],
 ) -> Result<Vec<(FolderId, RootId, String)>> {
+    Ok(located_in(db, computer, root, logical, paths)?
+        .into_iter()
+        .map(|(id, f)| (id, f.root, f.logical))
+        .collect())
+}
+
+/// [`in_catalog`]'s folders, with where each is.
+fn located_in(
+    db: &impl Reads,
+    computer: &str,
+    root: RootId,
+    logical: &str,
+    paths: &[&Path],
+) -> Result<Vec<(FolderId, super::super::folder_sync::Located)>> {
     let key = caseless(OsStr::new(logical));
     let below = |k: &str| k == key || k.starts_with(&format!("{key}/"));
     let targets: Vec<String> = paths.iter().map(|p| caseless(p.as_os_str())).collect();
@@ -108,13 +122,90 @@ pub(super) fn in_catalog(
             (f.root == root && below(&caseless(OsStr::new(&f.logical))))
                 || f.path.as_deref().is_some_and(resolves)
         })
-        .map(|(id, f)| (id, f.root, f.logical))
         .collect())
+}
+
+/// What is left of `logical` below `base`, spelled so: empty for `base`
+/// itself, `None` for another folder.
+fn within<'a>(logical: &'a str, base: &str) -> Option<&'a str> {
+    let rest = logical.strip_prefix(base)?;
+    match rest.is_empty() {
+        true => Some(rest),
+        false => rest.strip_prefix('/'),
+    }
+}
+
+/// Why the catalog keeps a folder missing on disk from being made there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// It has photos in it or below it, which may be elsewhere or on a drive
+    /// not attached.
+    Photos,
+    /// It is another folder: of another root, spelled otherwise, located
+    /// elsewhere, or there twice.
+    Another,
+}
+
+/// Whether the catalog keeps a folder from being made, and why ([`Kept`]).
+/// Empty ones, left by photos taken out of the catalog and a folder deleted on
+/// disk, don't: made again, the folder is the catalog's own ([`add`]).
+pub(super) fn kept(
+    db: &impl Reads,
+    computer: &str,
+    root: RootId,
+    logical: &str,
+    paths: &[&Path],
+) -> Result<Option<Kept>> {
+    let there = located_in(db, computer, root, logical, paths)?;
+    if there.is_empty() {
+        return Ok(None);
+    }
+    // Where the catalog would have it, built as `locate_folders` builds its
+    // paths: `paths` hold the canonical one too, which a root's own needn't be.
+    let (parent, leaf) = logical.rsplit_once('/').unwrap_or(("", logical));
+    let Some(expected) = logical_location(db, computer, root, parent)?.map(|p| p.join(leaf)) else {
+        return Ok(Some(Kept::Another));
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut photos = false;
+    for (id, f) in &there {
+        let own = f.root == root
+            && seen.insert(f.logical.as_str())
+            && within(&f.logical, logical).is_some_and(|rest| {
+                let at = (rest.split('/').filter(|n| !n.is_empty()))
+                    .fold(expected.clone(), |p, n| p.join(n));
+                f.path.as_deref() == Some(at.as_path())
+            });
+        if !own {
+            return Ok(Some(Kept::Another));
+        }
+        let held: i64 = db.read_one(sql!("SELECT count(*) FROM photos WHERE folder=?"), &[id])?;
+        photos |= held > 0;
+    }
+    Ok(photos.then_some(Kept::Photos))
+}
+
+/// The catalog's folder at exactly `logical` of `root`, among `there`, when it
+/// is there once and the others are below it.
+fn own_among(
+    there: &[(FolderId, super::super::folder_sync::Located)],
+    root: RootId,
+    logical: &str,
+) -> std::result::Result<Option<FolderId>, ()> {
+    let mut own = None;
+    for (id, f) in there {
+        match within(&f.logical, logical).filter(|_| f.root == root) {
+            Some("") if own.is_none() => own = Some(*id),
+            Some(rest) if !rest.is_empty() => {}
+            _ => return Err(()),
+        }
+    }
+    Ok(own)
 }
 
 /// Why folder `new` can't be made now: a folder or file has its name there
 /// on disk (or one the folder takes for it), or the catalog has a folder
-/// there, or a photo of that name there, offline ones included. `None`
+/// there with photos ([`kept`]), or a photo of that name there, offline ones included. `None`
 /// when it can. Planning asks, and execution again in the transaction that
 /// journals the folder before it is made.
 pub(super) fn taken(
@@ -136,15 +227,8 @@ pub(super) fn taken(
     }
     let logical = join(&new.state.parent, &new.state.name);
     let resolved = new.state.parent_path.join(&new.state.name);
-    if !in_catalog(
-        db,
-        computer,
-        new.state.root,
-        &logical,
-        &[&new.path, &resolved],
-    )?
-    .is_empty()
-    {
+    let paths = [new.path.as_path(), &resolved];
+    if kept(db, computer, new.state.root, &logical, &paths)?.is_some() {
         return Ok(Some(format!(
             "The catalog has a folder named {} there, though it may be missing.",
             new.state.name
@@ -263,13 +347,13 @@ fn add(
     if !same {
         return Ok(Err(RELOCATED.to_string()));
     }
-    let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
-    match there.as_slice() {
-        [] => Ok(Ok(super::super::ingest::folder_id(
+    let there = located_in(w, computer, state.root, &logical, &[at, &resolved])?;
+    match own_among(&there, state.root, &logical) {
+        Ok(None) => Ok(Ok(super::super::ingest::folder_id(
             w, state.root, &logical,
         )?)),
-        [(folder, r, l)] if *r == state.root && *l == logical => Ok(Ok(*folder)),
-        _ => Ok(Err(format!(
+        Ok(Some(folder)) => Ok(Ok(folder)),
+        Err(()) => Ok(Err(format!(
             "the catalog has another folder named {name} there"
         ))),
     }
@@ -446,8 +530,8 @@ pub(super) fn decide(
                 let name = at.file_name().and_then(OsStr::to_str).unwrap_or_default();
                 let logical = join(&state.parent, name);
                 let resolved = state.parent_path.join(name);
-                let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
-                if matches!(there.as_slice(), [(_, r, l)] if *r == state.root && *l == logical) {
+                let there = located_in(w, computer, state.root, &logical, &[at, &resolved])?;
+                if matches!(own_among(&there, state.root, &logical), Ok(Some(_))) {
                     complete(w, computer, disk, item)
                 } else {
                     unfinished(w, "The new folder isn't in the catalog yet.")

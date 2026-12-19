@@ -1000,21 +1000,30 @@ fn plan_on(
                 }
                 Err(FsError::NotFound) => {
                     let next_resolved = resolved_at.join(name);
-                    // A folder the catalog has there, though missing on disk,
-                    // is never made over: New Folder Inside refuses it too.
+                    // A folder the catalog has photos in, though missing on
+                    // disk, is never made over: New Folder Inside refuses it
+                    // too. An empty one is made again.
                     if let Base::Folder(root, _) = &base {
-                        if !super::folder::in_catalog(
+                        use super::folder::Kept;
+                        let kept = super::folder::kept(
                             &catalog.db,
                             computer,
                             *root,
                             &step_logical,
                             &[&at, &next_resolved],
-                        )?
-                        .is_empty()
-                        {
-                            problem = Some(format!(
-                                "The catalog has a folder named {name} there, though it is missing."
-                            ));
+                        )?;
+                        if let Some(why) = kept {
+                            problem = Some(match why {
+                                Kept::Photos => format!(
+                                    "The folder {name} is missing, and the catalog has photos \
+                                     in it. Make it again on the drive, or locate it in \
+                                     the Folders panel."
+                                ),
+                                Kept::Another => format!(
+                                    "The catalog has another folder named {name} there, though \
+                                     it is missing."
+                                ),
+                            });
                             break;
                         }
                         if logical_location(&catalog.db, computer, *root, &step_logical)?.as_deref()
