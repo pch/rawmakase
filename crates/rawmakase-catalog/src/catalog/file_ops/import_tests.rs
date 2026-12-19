@@ -2285,3 +2285,54 @@ fn existing_intermediate_folder_with_alternate_spelling_override_imports_child()
     );
     Ok(())
 }
+
+/// A root whose stored path differs from canonical only by a trailing slash
+/// (as Lightroom writes Unix/macOS roots) still journals `resolved` so
+/// `import::reserved` and `folder::arrive` see the exact stored spelling.
+#[test]
+fn trailing_slash_only_root_keeps_resolved_spelling_in_journal() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let mut with_slash = fx.root.to_string_lossy().into_owned();
+    if !with_slash.ends_with(std::path::MAIN_SEPARATOR) {
+        with_slash.push(std::path::MAIN_SEPARATOR);
+    }
+    fx.cat
+        .db_for_tests()
+        .execute("UPDATE roots SET original_path=?", [&with_slash])?;
+    let req = request(
+        &fx.root,
+        vec![source(&dir.join("DSC00561.ARW"), None)],
+        into_one(),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+    let reserved = import::reserved_paths(&fx.cat)?;
+    let expected = crate::catalog::sidecar::caseless(
+        PathBuf::from(&with_slash).join("DSC00561.ARW").as_os_str(),
+    );
+    assert!(reserved.contains(&expected), "{reserved:?}");
+    let recovered = fx.recover(&Faulty::default());
+    assert!(recovered.unfinished.is_empty(), "{recovered:?}");
+    Ok(())
+}
+
+/// `folder::in_catalog` carries each matched folder's `RootId`, so `folder::add`
+/// never mistakes another root's folder of the same logical name for its own.
+#[test]
+fn in_catalog_distinguishes_roots_with_same_logical_name() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let root1 = fx.cat.roots()?[0].0;
+    let spelled = alternate_spelling(&fx, &fx.root, "second-root-link")?;
+    fx.add_row(&spelled, "2026-12-19", "OTHER.ARW");
+    let found = super::folder::in_catalog(
+        &fx.cat.db,
+        &fx.cat.opener.computer.id,
+        root1,
+        "2026-12-19",
+        &[&fx.root.join("2026-12-19"), &spelled.join("2026-12-19")],
+    )?;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_ne!(found[0].1, root1);
+    assert_eq!(found[0].2, "2026-12-19");
+    Ok(())
+}

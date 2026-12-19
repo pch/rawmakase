@@ -92,7 +92,7 @@ pub(super) fn in_catalog(
     root: RootId,
     logical: &str,
     paths: &[&Path],
-) -> Result<Vec<(FolderId, String)>> {
+) -> Result<Vec<(FolderId, RootId, String)>> {
     let key = caseless(OsStr::new(logical));
     let below = |k: &str| k == key || k.starts_with(&format!("{key}/"));
     let targets: Vec<String> = paths.iter().map(|p| caseless(p.as_os_str())).collect();
@@ -108,7 +108,7 @@ pub(super) fn in_catalog(
             (f.root == root && below(&caseless(OsStr::new(&f.logical))))
                 || f.path.as_deref().is_some_and(resolves)
         })
-        .map(|(id, f)| (id, f.logical))
+        .map(|(id, f)| (id, f.root, f.logical))
         .collect())
 }
 
@@ -261,7 +261,7 @@ fn add(
         [] => Ok(Ok(super::super::ingest::folder_id(
             w, state.root, &logical,
         )?)),
-        [(folder, l)] if *l == logical => Ok(Ok(*folder)),
+        [(folder, r, l)] if *r == state.root && *l == logical => Ok(Ok(*folder)),
         _ => Ok(Err(format!(
             "the catalog has another folder named {name} there"
         ))),
@@ -435,7 +435,7 @@ pub(super) fn decide(
                 let logical = join(&state.parent, name);
                 let resolved = state.parent_path.join(name);
                 let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
-                if matches!(there.as_slice(), [(_, l)] if *l == logical) {
+                if matches!(there.as_slice(), [(_, r, l)] if *r == state.root && *l == logical) {
                     complete(w, computer, disk, item)
                 } else {
                     unfinished(w, "The new folder isn't in the catalog yet.")

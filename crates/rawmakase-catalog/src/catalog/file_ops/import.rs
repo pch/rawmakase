@@ -1407,7 +1407,8 @@ pub(super) fn execute_telling(
                     }
                 })
                 .collect();
-            let resolved = (item.resolved != item.dir).then(|| item.resolved.clone());
+            let resolved =
+                (item.resolved.as_os_str() != item.dir.as_os_str()).then(|| item.resolved.clone());
             let role = Role::Photos {
                 root: root.0,
                 logical,
