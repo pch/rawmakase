@@ -91,6 +91,65 @@ fn open_dialog(names: &[&str]) -> anyhow::Result<(tempfile::TempDir, Editor, Pat
     Ok((d, e, source, library))
 }
 
+/// A destination that isn't there is looked for again while the dialog is open:
+/// Import works once the folder is back, with no choice changed. What is wrong
+/// stays shown meanwhile.
+#[test]
+fn a_destination_made_again_can_be_imported_to() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    let gone = library.with_file_name("events");
+    e.file_ops.import_destination(&gone);
+    let can_run = |e: &mut Editor| {
+        let plan = e.file_ops.import_plan()?;
+        Some(plan.is_ok_and(|p| p.can_run()))
+    };
+    assert!(frames_until(&mut e, |e| can_run(e).is_some()));
+    assert_eq!(can_run(&mut e), Some(false), "there is no such folder");
+    std::fs::create_dir(&gone)?;
+    let until = Instant::now() + Duration::from_secs(8);
+    while can_run(&mut e) != Some(true) {
+        assert!(Instant::now() < until, "still refused");
+        assert!(can_run(&mut e).is_some(), "what is wrong stays shown");
+        let ctx = e.context.clone();
+        e.events(&ctx);
+        frame(&mut e, Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    e.press_import();
+    settle(&mut e);
+    let line = e.core.messages.line().to_string();
+    assert!(line.starts_with("Imported 1 photo into events"), "{line}");
+    Ok(())
+}
+
+/// A destination chosen while one before it is still looked at (a share that
+/// doesn't answer) is planned at once.
+#[test]
+fn another_destination_doesnt_wait_for_one_that_hangs() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    // Its plan never comes back.
+    e.file_ops.hold_plans = true;
+    e.file_ops
+        .import_destination(&library.with_file_name("share"));
+    frame(&mut e, Vec::new());
+    e.file_ops.hold_plans = false;
+    let other = library.with_file_name("other");
+    std::fs::create_dir(&other)?;
+    e.file_ops.import_destination(&other);
+    assert!(frames_until(&mut e, |e| {
+        e.file_ops
+            .import_plan()
+            .is_some_and(|p| p.is_ok_and(|p| p.can_run()))
+    }));
+    Ok(())
+}
+
 #[test]
 fn the_dialogs_choices_are_the_engines_request() -> anyhow::Result<()> {
     // `a.RAF` with the catalog's photo's bytes: a suspected duplicate.
