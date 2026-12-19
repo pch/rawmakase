@@ -2306,11 +2306,18 @@ fn trailing_slash_only_root_keeps_resolved_spelling_in_journal() -> Result<()> {
         into_one(),
     );
     crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
-    let reserved = import::reserved_paths(&fx.cat)?;
-    let expected = crate::catalog::sidecar::caseless(
-        PathBuf::from(&with_slash).join("DSC00561.ARW").as_os_str(),
+    let (photos, _) = items(&fx);
+    let Subject::Import(ImportState {
+        role: Role::Photos { resolved, .. },
+        ..
+    }) = &photos[0].subject
+    else {
+        panic!("expected photo import item");
+    };
+    assert_eq!(
+        resolved.as_deref().map(Path::as_os_str),
+        Some(std::ffi::OsStr::new(&with_slash))
     );
-    assert!(reserved.contains(&expected), "{reserved:?}");
     let recovered = fx.recover(&Faulty::default());
     assert!(recovered.unfinished.is_empty(), "{recovered:?}");
     Ok(())
