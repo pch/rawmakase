@@ -570,7 +570,6 @@ impl Editor {
             library.set_map(map_source);
             library.begin_egui_demand_pass();
             library.poll_previews();
-            library.sync_availability_pause(loading);
             library.sync_textures(&ctx);
             let models = faces_dir
                 .as_deref()
@@ -766,13 +765,8 @@ impl Editor {
         self.core.set_look_thumbnails_shown(views.look_thumbnails);
         self.core.set_curve_histogram_shown(views.curve_histogram);
         self.core.sync_hdr_preview_slots(views.hdr_slots);
-        let loading = self.core.document.loading();
-        let heavy_work = self.work_pauses_checksums();
-        let user_checksums_paused = self.core.session.checksums_paused;
         if let Some(mut library) = self.library_host() {
             library.end_egui_demand_pass();
-            library.sync_background_pause(heavy_work, user_checksums_paused);
-            library.sync_availability_pause(loading);
         }
         // The Profile menu went with the adjustments, its preview showing.
         if !views.look_menu {
@@ -913,9 +907,17 @@ impl Editor {
         if !busy {
             self.remember_zoom_level();
         }
-        // After the frame's clicks and keys: Develop opened or an export
-        // started slows the next photo, not one after the next pass.
+        // After the frame's clicks and keys: Develop opened, an export or build
+        // started, thumbnails queued, or Preferences › Pause checksums toggled
+        // take effect this frame rather than waiting for the next pass.
         self.pace_editable_builds();
+        let loading = self.core.document.loading();
+        let heavy_work = self.work_pauses_checksums();
+        let user_checksums_paused = self.core.session.checksums_paused;
+        if let Some(library) = &mut self.core.library {
+            library.sync_background_pause(heavy_work, user_checksums_paused);
+            library.sync_availability_pause(loading);
+        }
         // Last, so a message from anything above shows this frame, over it all.
         self.take_library_messages();
         crate::app::shell::lights::paint(

@@ -538,6 +538,14 @@ pub(crate) enum DirLocality {
     Unmounted,
 }
 
+/// Whether `path` is an existing, empty directory (e.g. an unmounted Unix
+/// mountpoint left behind on `/`, which cannot contain any live subfolder).
+fn is_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .ok()
+        .is_some_and(|mut entries| entries.next().is_none())
+}
+
 /// Whether `path` names a Windows UNC share (`\\server\share\...` or
 /// `\\?\UNC\server\share\...`).
 fn is_unc_path(path: &Path) -> bool {
@@ -692,7 +700,13 @@ impl LocalityCache {
     /// is reachable, while still classifying real local folders living under
     /// `/mnt/...` or `/media/...` as `Local`.
     pub(crate) fn classify_for_background(&mut self, dir: &Path) -> DirLocality {
-        self.classify_for_background_with(dir, is_local, probe_mount_attachment, is_unc_path)
+        self.classify_for_background_with(
+            dir,
+            is_local,
+            probe_mount_attachment,
+            is_unc_path,
+            is_empty_dir,
+        )
     }
 
     fn classify_for_background_with(
@@ -701,6 +715,7 @@ impl LocalityCache {
         probe: impl Fn(&Path) -> Option<bool>,
         mount_probe: impl Fn(&Path) -> MountProbe,
         is_unc: impl Fn(&Path) -> bool,
+        mount_empty: impl Fn(&Path) -> bool,
     ) -> DirLocality {
         let target = self.target(dir);
         if let Some(&local) = self.known.get(&target.key) {
@@ -754,7 +769,7 @@ impl LocalityCache {
                         Some(true) => DirLocality::Local,
                         Some(false) => DirLocality::MountedRemote,
                         None => {
-                            if probe(mount).is_none() {
+                            if probe(mount).is_none() || mount_empty(mount) {
                                 self.unmounted_mounts.insert(mount.to_path_buf());
                             }
                             DirLocality::Unmounted
@@ -1481,6 +1496,7 @@ broken line
                 MountProbe::Unmounted
             },
             |_| false,
+            |_| false,
         );
         let second = cache.classify_for_background_with(
             &sub_b,
@@ -1490,10 +1506,44 @@ broken line
                 MountProbe::Unmounted
             },
             |_| false,
+            |_| false,
         );
         assert_eq!(first, DirLocality::Unmounted);
         assert_eq!(second, DirLocality::Unmounted);
         assert_eq!(mount_probes.get(), 1);
+
+        // Empty leftover mountpoint directory on `/` (`probe(mount) == Some(true)`
+        // but empty dir): also cached as Unmounted across sibling folders.
+        let empty_mount_probes = std::cell::Cell::new(0);
+        let mut empty_cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        let empty_first = empty_cache.classify_for_background_with(
+            &sub_a,
+            |p| (p == mount).then_some(true),
+            |_| {
+                empty_mount_probes.set(empty_mount_probes.get() + 1);
+                MountProbe::Unmounted
+            },
+            |_| false,
+            |p| p == mount,
+        );
+        let empty_second = empty_cache.classify_for_background_with(
+            &sub_b,
+            |_| unreachable!("cached empty mountpoint must not re-probe"),
+            |_| unreachable!("cached empty mountpoint must not re-check attachment"),
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(empty_first, DirLocality::Unmounted);
+        assert_eq!(empty_second, DirLocality::Unmounted);
+        assert_eq!(empty_mount_probes.get(), 1);
 
         // Plain local directory living under a non-mounted external prefix
         // (`MountProbe::Unmounted` with `probe(dir) == Some(true)`): must stay Local.
@@ -1508,6 +1558,7 @@ broken line
             local_mount,
             |p| (p == local_mount).then_some(true),
             |_| MountProbe::Unmounted,
+            |_| false,
             |_| false,
         );
         assert_eq!(got, DirLocality::Local);
@@ -1538,6 +1589,7 @@ broken line
                 },
                 |_| MountProbe::Attached,
                 |_| false,
+                |_| false,
             );
             let r2 = gvfs_cache.classify_for_background_with(
                 gvfs_b,
@@ -1546,6 +1598,7 @@ broken line
                     None
                 },
                 |_| MountProbe::Attached,
+                |_| false,
                 |_| false,
             );
             assert_eq!(r1, DirLocality::Unmounted);
