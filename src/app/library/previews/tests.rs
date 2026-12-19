@@ -1338,10 +1338,7 @@ fn thumbnails_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow::Resu
     let expected = expected.get_pixel(0, 0).0;
     assert_ne!(expected, RED);
     for display in [p3.clone(), p3.clone(), DisplayProfile::default()] {
-        tx.try_send(ThumbJob {
-            path: path.clone(),
-            display: display.clone(),
-        })?;
+        tx.try_send(ThumbJob::new(path.clone(), display.clone()))?;
         let result = rx.recv_timeout(Duration::from_secs(10))?;
         assert_eq!(result.display, display);
         let got = result.image.unwrap().get_pixel(0, 0).0;

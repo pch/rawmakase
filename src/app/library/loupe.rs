@@ -431,10 +431,10 @@ impl Loupe {
 fn stored(path: &std::path::Path, identity: &str) -> anyhow::Result<image::RgbImage> {
     use crate::catalog::preview_cache::PreviewKind;
     let cache = crate::catalog_environment::previews().open()?;
-    match cache.load_sized(path, identity, PreviewKind::Standard)? {
+    match cache.load_sized_cached(path, identity, PreviewKind::Standard)? {
         Some(image) => Ok(image),
         None => cache
-            .load_sized(path, identity, PreviewKind::OneToOne)?
+            .load_sized_cached(path, identity, PreviewKind::OneToOne)?
             .ok_or_else(|| anyhow::anyhow!("No stored preview")),
     }
 }

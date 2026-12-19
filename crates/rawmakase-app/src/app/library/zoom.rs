@@ -460,7 +460,7 @@ fn region(
                 use crate::catalog::preview_cache::PreviewKind;
                 cache
                     .open()?
-                    .load_sized(&job.path, identity, PreviewKind::OneToOne)?
+                    .load_sized_cached(&job.path, identity, PreviewKind::OneToOne)?
                     .ok_or_else(|| {
                         anyhow::anyhow!("no 1:1 preview; build one while the photo is online")
                     })?
@@ -469,7 +469,7 @@ fn region(
                 use crate::catalog::preview_cache::PreviewKind;
                 cache
                     .open()?
-                    .load_sized(&job.path, identity, PreviewKind::Standard)?
+                    .load_sized_cached(&job.path, identity, PreviewKind::Standard)?
                     .ok_or_else(|| anyhow::anyhow!("no Standard preview"))?
             }
             Source::File => crate::raster::decode(&job.path)?,

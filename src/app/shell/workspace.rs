@@ -585,6 +585,7 @@ impl Editor {
             }
             people_due = library.poll_people(models, busy || changing, changing);
         }
+        self.core.sync_stand_in_renewals();
         if let Some(at) = people_due {
             self.schedule_at(at);
         }

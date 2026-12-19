@@ -218,6 +218,9 @@ pub struct LibraryCore {
     pub defaults: PreviewDefaults,
     /// Deferred invalidation signals for frontend UI adapters.
     pub ui_signals: LibraryUiSignals,
+    /// Paths whose cached previews were rewritten or purged and whose prepared
+    /// Develop stand-ins should be forgotten by [`crate::app::core::AppCore`].
+    stand_in_renewed: Vec<PathBuf>,
     /// Finding people: the scan and grouping.
     pub people: super::people::People,
     /// Shared extension filter host for Library edited previews, badges, and usage counts.
@@ -358,6 +361,7 @@ impl LibraryCore {
             reread_left_out: Default::default(),
             sidecar_writer,
             ui_signals: Default::default(),
+            stand_in_renewed: Vec::new(),
             people: Default::default(),
             extension_filters: crate::app::extensions::filters::FilterHost::new(),
             extension_filters_gen: 0,
@@ -1163,6 +1167,15 @@ impl LibraryCore {
     /// date. A failure to note it is not worth stopping for: the copy is
     /// still checked against the file whenever the file is there.
     pub fn note_original(&mut self, id: PhotoId, now: &crate::storage::Identity) {
+        if let Some(photo) = self.photo(id) {
+            self.cache.validate_stamp(
+                photo.path.clone(),
+                crate::catalog::preview_cache::Stamp {
+                    size: now.size,
+                    modified_ns: now.modified_ns,
+                },
+            );
+        }
         let before = self.editable_preview(id).map(|copy| copy.out_of_date);
         if let Ok(after) = self.session.note_original(id, now)
             && after.map(|copy| copy.out_of_date) != before
@@ -2276,6 +2289,9 @@ impl LibraryCore {
         self.poll_reread_batch();
         self.poll_sidecar_writer();
         self.cache.poll();
+        for (path, renew_thumb) in self.cache.take_invalidated_files() {
+            self.refresh_in_memory_file(&path, renew_thumb);
+        }
         self.ui_signals.gpu_prune_previews = true;
         self.screen.poll();
         self.ui_signals.gpu_prune_screen = true;
@@ -2540,12 +2556,47 @@ impl LibraryCore {
         }
         self.ui_signals.gpu_prune_screen = true;
     }
+    pub(crate) fn take_stand_in_renewed(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.stand_in_renewed)
+    }
     /// The file at `path` was saved again by another program: its photos'
     /// thumbnails and previews are made again from it, those shown staying
     /// until the new ones come, as a file saved with another program's
     /// compression can take a while to decode.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn file_rewritten(&mut self, path: &std::path::Path) {
+        self.cache.invalidate_file(path.to_path_buf());
+        self.refresh_in_memory_file(path, true);
+    }
+    /// Marks `path` as rewritten by another program (`Edit In`), with its live
+    /// stamp when the stamp changed: thumbnails bypass the cache immediately
+    /// and stale rows are purged off the UI thread before signalling
+    /// separate-connection readers (Loupe, Compare, magnifier, edited
+    /// previews) to re-read.
+    pub fn file_rewritten_at(
+        &mut self,
+        path: &std::path::Path,
+        live: Option<crate::catalog::preview_cache::Stamp>,
+    ) {
+        self.stand_in_renewed.push(path.to_path_buf());
         self.cache.renew_file(path);
+        for id in self
+            .session
+            .photos()
+            .iter()
+            .filter(|p| p.path == path)
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+        {
+            self.refusal_probe.invalidate_photo(id);
+        }
+        self.cache.invalidate_rewritten(path.to_path_buf(), live);
+    }
+    fn refresh_in_memory_file(&mut self, path: &std::path::Path, renew_thumb: bool) {
+        if renew_thumb {
+            self.cache.renew_file(path);
+        }
+        self.stand_in_renewed.push(path.to_path_buf());
         self.ui_signals.renewed_files.push(path.to_path_buf());
         let ids: Vec<PhotoId> = self
             .session

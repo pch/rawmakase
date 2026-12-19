@@ -9,10 +9,12 @@ use super::{CatalogLocation, PhotoId};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 const APP_ID: i64 = 0x4f4d5052;
 const VERSION: i64 = 1;
@@ -108,6 +110,11 @@ const RELEASE_STEP_TIME: Duration = Duration::from_millis(25);
 const RELEASE_PAUSE: Duration = Duration::from_millis(5);
 /// The thumbnails' budget when none is set, in bytes.
 pub const DEFAULT_THUMBNAIL_BUDGET: u64 = 512 * 1024 * 1024;
+/// Cached hits buffered on a connection before flushing `last_used` timestamps
+/// in one write transaction.
+const TOUCH_BATCH: usize = 64;
+/// Longest a buffered `last_used` touch waits before the next hit flushes it.
+const TOUCH_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The preview cache's file and the thumbnails' budget its connections prune
 /// to. Clones share the budget, so a change holds for every connection opened
@@ -222,6 +229,31 @@ pub enum StoreOutcome {
     /// cache.
     Stale,
 }
+struct TouchBuffer {
+    previews: HashMap<String, i64>,
+    sized: HashMap<(String, String, PreviewKind), i64>,
+    last_flush: Instant,
+}
+impl TouchBuffer {
+    fn new() -> Self {
+        Self {
+            previews: HashMap::new(),
+            sized: HashMap::new(),
+            last_flush: Instant::now(),
+        }
+    }
+    fn len(&self) -> usize {
+        self.previews.len() + self.sized.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.previews.is_empty() && self.sized.is_empty()
+    }
+    fn clear(&mut self) {
+        self.previews.clear();
+        self.sized.clear();
+        self.last_flush = Instant::now();
+    }
+}
 pub struct PreviewCache {
     db: Connection,
     /// The thumbnails' budget, in bytes, shared with the [`Previews`] it was
@@ -230,6 +262,14 @@ pub struct PreviewCache {
     writes: u32,
     /// Built previews stored, counted apart so thumbnails never delay their pruning.
     sized_writes: u32,
+    /// Buffered `last_used` timestamps from cache hits, flushed in batches so
+    /// warm lookups avoid one write transaction per hit.
+    touches: RefCell<TouchBuffer>,
+}
+impl Drop for PreviewCache {
+    fn drop(&mut self) {
+        self.flush_touches();
+    }
 }
 fn now() -> i64 {
     SystemTime::now()
@@ -448,6 +488,7 @@ impl PreviewCache {
             budget,
             writes: 0,
             sized_writes: 0,
+            touches: RefCell::new(TouchBuffer::new()),
         };
         cache.prune(cache.budget())?;
         for kind in PreviewKind::ALL {
@@ -463,8 +504,28 @@ impl PreviewCache {
     pub fn load(&self, path: &Path) -> Result<Option<image::RgbImage>> {
         self.load_tagged(path, "")
     }
-    /// A preview variant, e.g. rendered with an edit identified by `tag`.
+    /// Loads the file's cached thumbnail without `stat`ting `path`. Callers
+    /// rely on explicit invalidation ([`Self::invalidate_file`],
+    /// [`Self::invalidate_if_stamp_differs`]) when the file is rewritten.
+    pub fn load_cached(&self, path: &Path) -> Result<Option<image::RgbImage>> {
+        self.load_tagged_cached(path, "")
+    }
+    /// A preview variant, e.g. rendered with an edit identified by `tag`,
+    /// checking that the source file still matches the cached stamp.
     pub fn load_tagged(&self, path: &Path, tag: &str) -> Result<Option<image::RgbImage>> {
+        self.load_tagged_inner(path, tag, true)
+    }
+    /// Loads a cached preview variant without `stat`ting `path`, checking only
+    /// preview generation and JPEG integrity.
+    pub fn load_tagged_cached(&self, path: &Path, tag: &str) -> Result<Option<image::RgbImage>> {
+        self.load_tagged_inner(path, tag, false)
+    }
+    fn load_tagged_inner(
+        &self,
+        path: &Path,
+        tag: &str,
+        check_source: bool,
+    ) -> Result<Option<image::RgbImage>> {
         let key = tagged(path, tag);
         let row = self
             .db
@@ -484,11 +545,10 @@ impl PreviewCache {
         let Some((size, modified, generation, jpeg)) = row else {
             return Ok(None);
         };
-        // An offline original keeps its preview, as in Lightroom.
-        let stale = stale(path, size, &modified);
         // Maintenance is best effort, as another connection may hold the database, and
         // never changes the answer: a failed delete still misses, a failed touch hits.
         let forget = || {
+            self.touches.borrow_mut().previews.remove(&key);
             let _ = self
                 .db
                 .execute("DELETE FROM previews WHERE source_path=?", [&key]);
@@ -498,7 +558,9 @@ impl PreviewCache {
             family: None,
             tagged: !tag.is_empty(),
         };
-        if !fresh(&row, generation) || stale {
+        // Check generation before `stale` so an outdated row never `stat`s the
+        // original. An offline original keeps its preview, as in Lightroom.
+        if !fresh(&row, generation) || (check_source && stale(path, size, &modified)) {
             forget();
             return Ok(None);
         }
@@ -509,11 +571,73 @@ impl PreviewCache {
                 return Ok(None);
             }
         };
-        let _ = self.db.execute(
-            "UPDATE previews SET last_used=? WHERE source_path=?",
-            params![now(), &key],
-        );
+        self.record_preview_touch(key);
         Ok(Some(image))
+    }
+    fn record_preview_touch(&self, key: String) {
+        let used = now();
+        let flush = {
+            let mut buf = self.touches.borrow_mut();
+            buf.previews
+                .entry(key)
+                .and_modify(|prev| *prev = (*prev).max(used))
+                .or_insert(used);
+            buf.len() >= TOUCH_BATCH || buf.last_flush.elapsed() >= TOUCH_FLUSH_INTERVAL
+        };
+        if flush {
+            self.flush_touches();
+        }
+    }
+    fn record_sized_touch(&self, source: String, identity: String, kind: PreviewKind) {
+        let used = now();
+        let flush = {
+            let mut buf = self.touches.borrow_mut();
+            buf.sized
+                .entry((source, identity, kind))
+                .and_modify(|prev| *prev = (*prev).max(used))
+                .or_insert(used);
+            buf.len() >= TOUCH_BATCH || buf.last_flush.elapsed() >= TOUCH_FLUSH_INTERVAL
+        };
+        if flush {
+            self.flush_touches();
+        }
+    }
+    /// Writes buffered `last_used` timestamps in one transaction, best effort.
+    /// Drains the buffer even if another connection holds the write lock so
+    /// repeated hits never accumulate unboundedly in memory.
+    pub fn flush_touches(&self) {
+        let (previews, sized) = {
+            let mut buf = self.touches.borrow_mut();
+            if buf.is_empty() {
+                return;
+            }
+            buf.last_flush = Instant::now();
+            (
+                std::mem::take(&mut buf.previews),
+                std::mem::take(&mut buf.sized),
+            )
+        };
+        let _ = (|| -> rusqlite::Result<()> {
+            let tx = self.db.unchecked_transaction()?;
+            if !previews.is_empty() {
+                let mut update = tx.prepare(
+                    "UPDATE previews SET last_used=?1 WHERE source_path=?2 AND last_used<?1",
+                )?;
+                for (key, used) in previews {
+                    update.execute(params![used, key])?;
+                }
+            }
+            if !sized.is_empty() {
+                let mut update = tx.prepare(
+                    "UPDATE sized_previews SET last_used=?1 WHERE source_path=?2 AND identity=?3 AND kind=?4 AND last_used<?1",
+                )?;
+                for ((source, identity, kind), used) in sized {
+                    update.execute(params![used, source, identity, kind.code()])?;
+                }
+            }
+            tx.commit()?;
+            Ok(())
+        })();
     }
     /// Keeps `image` as the file's own thumbnail: a RAW's embedded preview, or
     /// a JPEG, PNG or TIFF as it is.
@@ -527,6 +651,150 @@ impl PreviewCache {
             "Source changed while generating preview"
         );
         self.put(path, "", "", stamp, image)
+    }
+    /// Keeps `image` as the file's own thumbnail under `stamp` without
+    /// `stat`ting `path` a second time. Used by thumbnail workers that already
+    /// read `stamp` immediately before extracting the embedded preview.
+    pub fn store_unchecked(
+        &mut self,
+        path: &Path,
+        stamp: &Stamp,
+        image: &image::RgbImage,
+    ) -> Result<()> {
+        ensure!(
+            image.width() <= 1024 && image.height() <= 1024,
+            "Preview exceeds cache size limit"
+        );
+        self.put(path, "", "", stamp, image)
+    }
+    /// Drops every thumbnail, edited preview and sized preview cached for
+    /// `path`, leaving other files whose names begin with `path#` alone.
+    pub fn invalidate_file(&mut self, path: &Path) -> Result<()> {
+        let source = key(path);
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut doomed = vec![source.clone()];
+        {
+            let mut stmt = tx.prepare(
+                "SELECT source_path,prefix_hash FROM previews WHERE source_path>=?1 AND source_path<?2",
+            )?;
+            let rows = stmt
+                .query_map(params![format!("{source}#"), format!("{source}$")], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+            for row in rows {
+                let (row_key, family) = row?;
+                if row_kind(&row_key, &family).path == source {
+                    doomed.push(row_key);
+                }
+            }
+        }
+        {
+            let mut delete = tx.prepare("DELETE FROM previews WHERE source_path=?1")?;
+            for row_key in &doomed {
+                delete.execute([row_key])?;
+            }
+        }
+        tx.execute("DELETE FROM sized_previews WHERE source_path=?1", [&source])?;
+        tx.commit()?;
+        let mut buf = self.touches.borrow_mut();
+        for row_key in &doomed {
+            buf.previews.remove(row_key);
+        }
+        buf.sized.retain(|(s, _, _), _| s != &source);
+        Ok(())
+    }
+    fn stale_preview_keys(
+        db: &Connection,
+        source: &str,
+        live_size: i64,
+        live_modified: &str,
+    ) -> Result<Vec<String>> {
+        let mut stale_previews = Vec::new();
+        if let Some((size, modified)) = db
+            .query_row(
+                "SELECT source_size,modified_ns FROM previews WHERE source_path=?1",
+                [source],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?
+            && (size != live_size || modified != live_modified)
+        {
+            stale_previews.push(source.to_string());
+        }
+        let mut stmt = db.prepare(
+            "SELECT source_path,prefix_hash,source_size,modified_ns FROM previews WHERE source_path>=?1 AND source_path<?2",
+        )?;
+        let rows = stmt.query_map(params![format!("{source}#"), format!("{source}$")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (row_key, family, size, modified) = row?;
+            if row_kind(&row_key, &family).path == source
+                && (size != live_size || modified != live_modified)
+            {
+                stale_previews.push(row_key);
+            }
+        }
+        Ok(stale_previews)
+    }
+    /// Drops cached rows for `path` whose recorded stamp differs from `live`,
+    /// sparing rows already written for `live` and sibling files whose names
+    /// begin with `path#`. Performs no write transaction when every cached row
+    /// matches `live` (or none exists). Returns whether any row was deleted.
+    pub fn invalidate_if_stamp_differs(&mut self, path: &Path, live: &Stamp) -> Result<bool> {
+        let source = key(path);
+        let live_size = live.size as i64;
+        let live_modified = live.modified_ns.to_string();
+        let stale_previews =
+            Self::stale_preview_keys(&self.db, &source, live_size, &live_modified)?;
+        let has_stale_sized = self
+            .db
+            .query_row(
+                "SELECT 1 FROM sized_previews WHERE source_path=?1 AND (source_size!=?2 OR modified_ns!=?3) LIMIT 1",
+                params![&source, live_size, &live_modified],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if stale_previews.is_empty() && !has_stale_sized {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Re-scan inside the write transaction so any old-stamp row committed
+        // by another connection before we acquired the write lock is included.
+        let stale_previews = Self::stale_preview_keys(&tx, &source, live_size, &live_modified)?;
+        let mut deleted = 0usize;
+        if !stale_previews.is_empty() {
+            let mut delete = tx.prepare(
+                "DELETE FROM previews WHERE source_path=?1 AND (source_size!=?2 OR modified_ns!=?3)",
+            )?;
+            for row_key in &stale_previews {
+                deleted += delete.execute(params![row_key, live_size, &live_modified])?;
+            }
+        }
+        let deleted_sized = tx.execute(
+            "DELETE FROM sized_previews WHERE source_path=?1 AND (source_size!=?2 OR modified_ns!=?3)",
+            params![&source, live_size, &live_modified],
+        )?;
+        deleted += deleted_sized;
+        tx.commit()?;
+        let mut buf = self.touches.borrow_mut();
+        for row_key in &stale_previews {
+            buf.previews.remove(row_key);
+        }
+        if deleted_sized > 0 {
+            buf.sized.retain(|(s, _, _), _| s != &source);
+        }
+        Ok(deleted > 0)
     }
     /// Keeps `image` as the file's thumbnail rendered with an edit: under
     /// `tag`, a variant of the edit `family` (`EditSource::tag`, of which
@@ -583,13 +851,21 @@ impl PreviewCache {
             image.height(),
             image::ExtendedColorType::Rgb8,
         )?;
+        // Flush buffered touches before `keep_edit_families` ranks edits by
+        // `last_used`, and drop any older buffered touch for the row being
+        // overwritten.
+        if !family.is_empty() {
+            self.flush_touches();
+        }
+        let row_key = tagged(path, tag);
+        self.touches.borrow_mut().previews.remove(&row_key);
         // prefix_hash held a hash of the file's first 64 KB, which no build
         // since 0.1.11 reads; it now holds an edited row's family, and is
         // empty for the file's own thumbnail.
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        tx.execute("INSERT INTO previews VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_path) DO UPDATE SET source_size=excluded.source_size,modified_ns=excluded.modified_ns,prefix_hash=excluded.prefix_hash,generation=excluded.generation,width=excluded.width,height=excluded.height,jpeg=excluded.jpeg,last_used=excluded.last_used",params![tagged(path, tag),stamp.size as i64,stamp.modified_ns.to_string(),family,generation(path),image.width(),image.height(),jpeg,now()])?;
+        tx.execute("INSERT INTO previews VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_path) DO UPDATE SET source_size=excluded.source_size,modified_ns=excluded.modified_ns,prefix_hash=excluded.prefix_hash,generation=excluded.generation,width=excluded.width,height=excluded.height,jpeg=excluded.jpeg,last_used=excluded.last_used",params![row_key,stamp.size as i64,stamp.modified_ns.to_string(),family,generation(path),image.width(),image.height(),jpeg,now()])?;
         if !family.is_empty() {
             keep_edit_families(&tx, &key(path), family)?;
         }
@@ -609,6 +885,25 @@ impl PreviewCache {
         path: &Path,
         identity: &str,
         kind: PreviewKind,
+    ) -> Result<Option<image::RgbImage>> {
+        self.load_sized_inner(path, identity, kind, true)
+    }
+    /// Loads a built preview of `path` for `identity` without `stat`ting
+    /// `path`, checking only preview generation and JPEG integrity.
+    pub fn load_sized_cached(
+        &self,
+        path: &Path,
+        identity: &str,
+        kind: PreviewKind,
+    ) -> Result<Option<image::RgbImage>> {
+        self.load_sized_inner(path, identity, kind, false)
+    }
+    fn load_sized_inner(
+        &self,
+        path: &Path,
+        identity: &str,
+        kind: PreviewKind,
+        check_source: bool,
     ) -> Result<Option<image::RgbImage>> {
         let source = key(path);
         let row = self
@@ -633,12 +928,16 @@ impl PreviewCache {
         };
         // Best effort, as for thumbnails: a failed delete still misses.
         let forget = || {
+            self.touches
+                .borrow_mut()
+                .sized
+                .remove(&(source.clone(), identity.to_string(), kind));
             let _ = self.db.execute(
                 "DELETE FROM sized_previews WHERE source_path=? AND identity=? AND kind=?",
                 params![&source, identity, kind.code()],
             );
         };
-        if generation != sized_generation(path) || stale(path, size, &modified) {
+        if generation != sized_generation(path) || (check_source && stale(path, size, &modified)) {
             forget();
             return Ok(None);
         }
@@ -649,10 +948,7 @@ impl PreviewCache {
                 return Ok(None);
             }
         };
-        let _ = self.db.execute(
-            "UPDATE sized_previews SET last_used=? WHERE source_path=? AND identity=? AND kind=?",
-            params![now(), &source, identity, kind.code()],
-        );
+        self.record_sized_touch(source, identity.to_string(), kind);
         Ok(Some(image))
     }
     /// Whether a usable preview exists without reading its pixels: the file is
@@ -665,6 +961,27 @@ impl PreviewCache {
         identity: &str,
         kind: PreviewKind,
         requested_edge: u32,
+    ) -> Result<bool> {
+        self.sized_fresh_inner(path, identity, kind, requested_edge, true)
+    }
+    /// Whether a cached preview exists for `path` at `identity` and at least
+    /// `requested_edge`, without `stat`ting `path`.
+    pub fn sized_cached(
+        &self,
+        path: &Path,
+        identity: &str,
+        kind: PreviewKind,
+        requested_edge: u32,
+    ) -> Result<bool> {
+        self.sized_fresh_inner(path, identity, kind, requested_edge, false)
+    }
+    fn sized_fresh_inner(
+        &self,
+        path: &Path,
+        identity: &str,
+        kind: PreviewKind,
+        requested_edge: u32,
+        check_source: bool,
     ) -> Result<bool> {
         let row = self
             .db
@@ -684,7 +1001,7 @@ impl PreviewCache {
         Ok(row.is_some_and(|(size, modified, generation, edge)| {
             generation == sized_generation(path)
                 && edge >= requested_edge
-                && !stale(path, size, &modified)
+                && (!check_source || !stale(path, size, &modified))
         }))
     }
     /// Stores a preview built from the file as it was at `stamp`, refusing it
@@ -713,10 +1030,15 @@ impl PreviewCache {
             image.height(),
             image::ExtendedColorType::Rgb8,
         )?;
+        let source = key(path);
+        self.touches
+            .borrow_mut()
+            .sized
+            .remove(&(source.clone(), identity.to_string(), kind));
         self.db.execute(
             "INSERT OR REPLACE INTO sized_previews VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             params![
-                key(path),
+                source,
                 identity,
                 kind.code(),
                 stamp.size as i64,
@@ -757,10 +1079,15 @@ impl PreviewCache {
     pub fn discard(&mut self, paths: &[PathBuf], kind: PreviewKind) -> Result<()> {
         let tx = self.db.transaction()?;
         for path in paths {
+            let source = key(path);
             tx.execute(
                 "DELETE FROM sized_previews WHERE source_path=? AND kind=?",
-                params![key(path), kind.code()],
+                params![&source, kind.code()],
             )?;
+            self.touches
+                .borrow_mut()
+                .sized
+                .retain(|(s, _, k), _| !(s == &source && *k == kind));
         }
         tx.commit()?;
         Ok(())
@@ -772,13 +1099,22 @@ impl PreviewCache {
         tx.execute("DELETE FROM sized_previews WHERE kind=?", [kind.code()])?;
         tx.execute("DELETE FROM preview_intent WHERE kind=?", [kind.code()])?;
         tx.commit()?;
+        self.touches
+            .borrow_mut()
+            .sized
+            .retain(|(_, _, k), _| *k != kind);
         Ok(())
     }
     /// Counts a preview as used now, as when it is asked for again.
     pub fn touch_sized(&self, path: &Path, identity: &str, kind: PreviewKind) -> Result<()> {
+        let source = key(path);
+        self.touches
+            .borrow_mut()
+            .sized
+            .remove(&(source.clone(), identity.to_string(), kind));
         self.db.execute(
             "UPDATE sized_previews SET last_used=? WHERE source_path=? AND identity=? AND kind=?",
-            params![now(), key(path), identity, kind.code()],
+            params![now(), source, identity, kind.code()],
         )?;
         Ok(())
     }
@@ -787,6 +1123,7 @@ impl PreviewCache {
     /// without one, so an edit does not build them again. Returns how many went;
     /// the space they leave is given back by [`Self::release_step`].
     pub fn expire(&mut self, kind: PreviewKind, unused: Duration) -> Result<usize> {
+        self.flush_touches();
         let before = now() - unused.as_secs() as i64;
         let tx = self.db.transaction()?;
         let gone = tx.execute(
@@ -883,6 +1220,7 @@ impl PreviewCache {
     }
     /// Evicts the least recently used rows of `kind` alone.
     fn prune_sized(&mut self, kind: PreviewKind, budget: i64) -> Result<()> {
+        self.flush_touches();
         while self.sized_bytes(kind)? > budget {
             self.db.execute(
                 "DELETE FROM sized_previews WHERE rowid IN (SELECT rowid FROM sized_previews WHERE kind=?1 ORDER BY last_used,source_path LIMIT 8)",
@@ -938,6 +1276,9 @@ impl PreviewCache {
     /// no more than the short write it is in. Nothing is lost: the next
     /// connection reads the WAL, and a later checkpoint folds it in.
     pub fn close_at_exit(self) {
+        // Drop buffered `last_used` updates so quitting never waits on SQLite's
+        // write lock; LRU timestamps are best effort.
+        self.touches.borrow_mut().clear();
         // Best effort: if it can't be set, closing folds the WAL in as before.
         let _ = self.db.set_db_config(
             rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -984,6 +1325,7 @@ impl PreviewCache {
     /// square of its size nor keeps other connections waiting on one long
     /// transaction.
     fn prune(&mut self, budget: i64) -> Result<()> {
+        self.flush_touches();
         // The sum alone is cheap; the newest-first order is read only when
         // there is something to drop.
         let bytes: i64 = self.db.query_row(
@@ -2197,6 +2539,252 @@ mod tests {
         )?;
         cache.delete_rows(&doomed)?;
         assert_eq!(keys(&cache, "")?, vec!["0.ARW".to_string()]);
+        Ok(())
+    }
+
+    #[test]
+    fn cached_loads_skip_source_stat_while_checking_generation_and_integrity() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let raw = d.path().join("photo.ARW");
+        std::fs::write(&raw, b"original raw")?;
+        let mut cache = PreviewCache::open(&d.path().join("previews.sqlite3"))?;
+        let stamp = Stamp::read(&raw)?;
+        let thumb = image::RgbImage::from_pixel(24, 16, image::Rgb([120, 70, 40]));
+        let edited = image::RgbImage::from_pixel(16, 16, image::Rgb([20, 70, 140]));
+        cache.store(&raw, &stamp, &thumb)?;
+        cache.store_tagged(&raw, "edit-1", "edit-1", &stamp, &edited)?;
+        cache.store_sized(&raw, "id-1", PreviewKind::Standard, &stamp, 2048, &edited)?;
+
+        // Rewrite the file on disk: unchecked cached reads still hit without
+        // `stat`ting `raw`, whereas checked reads miss.
+        std::fs::write(&raw, b"rewritten raw with different length")?;
+        assert_eq!(cache.load_cached(&raw)?.unwrap().dimensions(), (24, 16));
+        assert_eq!(
+            cache
+                .load_tagged_cached(&raw, "edit-1")?
+                .unwrap()
+                .dimensions(),
+            (16, 16)
+        );
+        assert_eq!(
+            cache
+                .load_sized_cached(&raw, "id-1", PreviewKind::Standard)?
+                .unwrap()
+                .dimensions(),
+            (16, 16)
+        );
+        assert!(cache.sized_cached(&raw, "id-1", PreviewKind::Standard, 2048)?);
+        assert!(!cache.sized_cached(&raw, "id-1", PreviewKind::Standard, 2560)?);
+
+        // Outdated generation is still dropped even on cached reads.
+        cache.db.execute(
+            "UPDATE previews SET generation=1 WHERE source_path=?1",
+            [tagged(&raw, "edit-1")],
+        )?;
+        assert!(cache.load_tagged_cached(&raw, "edit-1")?.is_none());
+        cache.db.execute(
+            "UPDATE sized_previews SET generation=1 WHERE source_path=?1",
+            [key(&raw)],
+        )?;
+        assert!(
+            cache
+                .load_sized_cached(&raw, "id-1", PreviewKind::Standard)?
+                .is_none()
+        );
+        assert!(!cache.sized_cached(&raw, "id-1", PreviewKind::Standard, 0)?);
+
+        // Checked load still detects the rewrite and invalidates.
+        assert!(cache.load(&raw)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn store_unchecked_stores_without_restatting_and_enforces_size_limit() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let raw = d.path().join("photo.ARW");
+        std::fs::write(&raw, b"original raw")?;
+        let stamp = Stamp::read(&raw)?;
+        std::fs::write(&raw, b"mutated after stamp read")?;
+        let mut cache = PreviewCache::open(&d.path().join("previews.sqlite3"))?;
+        let im = image::RgbImage::new(20, 12);
+        cache.store_unchecked(&raw, &stamp, &im)?;
+        assert_eq!(cache.load_cached(&raw)?.unwrap().dimensions(), (20, 12));
+        // Oversized preview is still refused.
+        assert!(
+            cache
+                .store_unchecked(&raw, &stamp, &image::RgbImage::new(2048, 8))
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalidate_file_and_invalidate_if_stamp_differs_spare_sibling_hash_names() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let raw = d.path().join("photo.ARW");
+        let sibling = d.path().join("photo.ARW#copy.ARW");
+        std::fs::write(&raw, b"original raw")?;
+        std::fs::write(&sibling, b"sibling raw")?;
+        let mut cache = PreviewCache::open(&d.path().join("previews.sqlite3"))?;
+        let stamp_old = Stamp::read(&raw)?;
+        let sibling_stamp = Stamp::read(&sibling)?;
+        let im = image::RgbImage::new(12, 8);
+        cache.store(&raw, &stamp_old, &im)?;
+        cache.store_tagged(&raw, "edit-1", "edit-1-fit", &stamp_old, &im)?;
+        cache.store_sized(&raw, "id-1", PreviewKind::Standard, &stamp_old, 1024, &im)?;
+        cache.store(&sibling, &sibling_stamp, &im)?;
+
+        // Matching stamp performs no invalidation.
+        assert!(!cache.invalidate_if_stamp_differs(&raw, &stamp_old)?);
+        assert!(cache.load_cached(&raw)?.is_some());
+        assert!(cache.load_tagged_cached(&raw, "edit-1-fit")?.is_some());
+        assert!(
+            cache
+                .load_sized_cached(&raw, "id-1", PreviewKind::Standard)?
+                .is_some()
+        );
+
+        // Store one row with the new stamp alongside old-stamp rows: only
+        // mismatched rows are dropped.
+        std::fs::write(&raw, b"rewritten raw content")?;
+        let stamp_new = Stamp::read(&raw)?;
+        cache.store_tagged(&raw, "edit-2", "edit-2-fit", &stamp_new, &im)?;
+        assert!(cache.invalidate_if_stamp_differs(&raw, &stamp_new)?);
+        assert!(cache.load_cached(&raw)?.is_none());
+        assert!(cache.load_tagged_cached(&raw, "edit-1-fit")?.is_none());
+        assert!(
+            cache
+                .load_sized_cached(&raw, "id-1", PreviewKind::Standard)?
+                .is_none()
+        );
+        assert!(
+            cache.load_tagged_cached(&raw, "edit-2-fit")?.is_some(),
+            "row already matching the live stamp must be spared"
+        );
+        assert!(
+            cache.load_cached(&sibling)?.is_some(),
+            "sibling file named `photo.ARW#copy.ARW` must be spared"
+        );
+
+        // Unconditional `invalidate_file` drops every row for `raw` (including
+        // the live-stamp row) while still sparing the sibling file.
+        cache.store(&raw, &stamp_new, &im)?;
+        cache.store_sized(&raw, "id-2", PreviewKind::OneToOne, &stamp_new, 0, &im)?;
+        cache.invalidate_file(&raw)?;
+        assert!(cache.load_cached(&raw)?.is_none());
+        assert!(cache.load_tagged_cached(&raw, "edit-2-fit")?.is_none());
+        assert!(
+            cache
+                .load_sized_cached(&raw, "id-2", PreviewKind::OneToOne)?
+                .is_none()
+        );
+        assert!(cache.load_cached(&sibling)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn last_used_touches_batch_flush_monotonically_and_skip_on_close_at_exit() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let db = d.path().join("previews.sqlite3");
+        let raw = d.path().join("photo.ARW");
+        std::fs::write(&raw, b"original raw")?;
+        let stamp = Stamp::read(&raw)?;
+        let im = image::RgbImage::new(8, 8);
+        {
+            let mut cache = PreviewCache::open(&db)?;
+            cache.store(&raw, &stamp, &im)?;
+            cache.store_sized(&raw, "id-1", PreviewKind::OneToOne, &stamp, 0, &im)?;
+            cache.db.execute("UPDATE previews SET last_used=100", [])?;
+            cache
+                .db
+                .execute("UPDATE sized_previews SET last_used=100", [])?;
+
+            // Below `TOUCH_BATCH`, a hit buffers the touch without issuing an
+            // immediate SQLite write.
+            assert!(cache.load_cached(&raw)?.is_some());
+            assert!(
+                cache
+                    .load_sized_cached(&raw, "id-1", PreviewKind::OneToOne)?
+                    .is_some()
+            );
+            let stored: i64 = cache.db.query_row(
+                "SELECT last_used FROM previews WHERE source_path=?1",
+                [key(&raw)],
+                |r| r.get(0),
+            )?;
+            assert_eq!(stored, 100, "single hit should stay buffered");
+
+            // Dropping the connection flushes the buffered touches.
+        }
+        let check = Connection::open(&db)?;
+        let preview_used: i64 = check.query_row(
+            "SELECT last_used FROM previews WHERE source_path=?1",
+            [key(&raw)],
+            |r| r.get(0),
+        )?;
+        let sized_used: i64 = check.query_row(
+            "SELECT last_used FROM sized_previews WHERE source_path=?1",
+            [key(&raw)],
+            |r| r.get(0),
+        )?;
+        assert!(
+            preview_used > 100,
+            "Drop should flush buffered preview touch"
+        );
+        assert!(sized_used > 100, "Drop should flush buffered sized touch");
+
+        // A flushed touch must never regress a newer `last_used`, and
+        // `close_at_exit` drops buffered touches without writing.
+        let future = now() + 10_000;
+        {
+            let cache = PreviewCache::open(&db)?;
+            assert!(cache.load_cached(&raw)?.is_some());
+            check.execute("UPDATE previews SET last_used=?1", [future])?;
+            cache.flush_touches();
+            let after: i64 = check.query_row(
+                "SELECT last_used FROM previews WHERE source_path=?1",
+                [key(&raw)],
+                |r| r.get(0),
+            )?;
+            assert_eq!(
+                after, future,
+                "touch flush must not regress newer last_used"
+            );
+
+            check.execute("UPDATE previews SET last_used=100", [])?;
+            assert!(cache.load_cached(&raw)?.is_some());
+            cache.close_at_exit();
+        }
+        let after_exit: i64 = check.query_row(
+            "SELECT last_used FROM previews WHERE source_path=?1",
+            [key(&raw)],
+            |r| r.get(0),
+        )?;
+        assert_eq!(
+            after_exit, 100,
+            "close_at_exit must drop buffered touches without writing"
+        );
+
+        // Reaching `TOUCH_BATCH` flushes automatically without waiting for Drop.
+        {
+            let mut cache = PreviewCache::open(&db)?;
+            for i in 0..TOUCH_BATCH {
+                let p = d.path().join(format!("batch-{i}.ARW"));
+                cache.store_unchecked(&p, &stamp, &im)?;
+            }
+            cache.db.execute("UPDATE previews SET last_used=100", [])?;
+            for i in 0..TOUCH_BATCH {
+                let p = d.path().join(format!("batch-{i}.ARW"));
+                assert!(cache.load_cached(&p)?.is_some());
+            }
+            let untouched: i64 = cache.db.query_row(
+                "SELECT count(*) FROM previews WHERE source_path LIKE '%batch-%' AND last_used=100",
+                [],
+                |r| r.get(0),
+            )?;
+            assert_eq!(untouched, 0, "reaching TOUCH_BATCH should flush all hits");
+            cache.close_at_exit();
+        }
         Ok(())
     }
 }

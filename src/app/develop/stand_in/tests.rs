@@ -132,24 +132,13 @@ fn a_stored_preview_for_an_old_load_or_after_the_first_render_is_dropped() {
     let ctx = e.context.clone();
     e.stand_in_ready(
         &ctx,
-        StandIn {
-            load: Some(first),
-            wanted: wanted.clone(),
-            image: image.clone(),
-        },
+        StandIn::new(Some(first), wanted.clone(), image.clone()),
     );
     assert!(e.preview.stand_in.is_none());
     // Rendered before it arrived.
     let load = open(&mut e, ids[0], None);
     live_render(&mut e);
-    e.stand_in_ready(
-        &ctx,
-        StandIn {
-            load: Some(load),
-            wanted,
-            image,
-        },
-    );
+    e.stand_in_ready(&ctx, StandIn::new(Some(load), wanted, image));
     assert!(e.preview.stand_in.is_none());
 }
 
@@ -294,11 +283,7 @@ fn a_stored_preview_arriving_after_a_region_render_is_dropped() {
     let wanted = e.stand_in_for(ids[0]).unwrap();
     e.stand_in_ready(
         &ctx,
-        StandIn {
-            load: Some(load),
-            wanted,
-            image: PackedRgba::from_rgb([4, 4], &[255; 48]),
-        },
+        StandIn::new(Some(load), wanted, PackedRgba::from_rgb([4, 4], &[255; 48])),
     );
     assert!(e.preview.stand_in.is_none());
 }

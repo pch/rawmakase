@@ -1296,3 +1296,327 @@ fn describe(result: &EditResult) -> String {
         EditResult::CacheError(error) => format!("CacheError({error})"),
     }
 }
+
+#[test]
+fn cached_edited_preview_hits_without_statting_original() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = edited_png(dir.path(), "cached.png")?;
+    let job = render_job(1, &path, false);
+    let EditJob::Render { source, .. } = &job else {
+        unreachable!();
+    };
+    let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+    let im = image::RgbImage::from_pixel(10, 8, image::Rgb([70, 80, 90]));
+    cache.store_tagged(
+        &path,
+        &source.tag(),
+        &source.preview_tag(plain_of(source)),
+        &Stamp::read(&path)?,
+        &im,
+    )?;
+    // Rewrite the original on disk: `Renders::look` should trust the cached
+    // row without `stat`ting the source file.
+    std::fs::write(&path, b"rewritten file with different size")?;
+    let shared = Arc::<Shared>::default();
+    shared.lock().jobs.push(queued_job(job));
+    let wanted = Wanted::default();
+    wanted.lock().unwrap().insert(PhotoId(1));
+    fn panic_render(
+        _: &Path,
+        _: &crate::libraries::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
+        panic!("warm edited preview hit must not stat-invalidate and re-render")
+    }
+    let (renders, rx) = rendering_with(&shared, Some(cache), wanted, panic_render);
+    renders.look(0, true);
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (10, 8)),
+        other => panic!(
+            "expected cached edited preview hit, got {}",
+            describe(&other)
+        ),
+    }
+    Ok(())
+}
+
+#[test]
+fn invalidate_file_and_validate_stamp_run_ahead_of_lookups_and_notify_on_mismatch()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("previews.sqlite3");
+    let previews = Previews::new(db);
+    let path = edited_png(dir.path(), "photo.png")?;
+    let job = render_job(1, &path, false);
+    let EditJob::Render { source, .. } = &job else {
+        unreachable!();
+    };
+    let old_stamp = Stamp::read(&path)?;
+    {
+        let mut cache = previews.open()?;
+        let old = image::RgbImage::from_pixel(10, 8, image::Rgb([10, 20, 30]));
+        cache.store(&path, &old_stamp, &old)?;
+        cache.store_tagged(
+            &path,
+            &source.tag(),
+            &source.preview_tag(plain_of(source)),
+            &old_stamp,
+            &old,
+        )?;
+    }
+    let wanted = Wanted::default();
+    wanted.lock().unwrap().insert(PhotoId(1));
+    fn fresh_render(
+        _: &Path,
+        _: &crate::libraries::Libraries,
+        _: &EditSource,
+        _: Cancel<'_>,
+    ) -> anyhow::Result<image::RgbImage> {
+        Ok(image::RgbImage::from_pixel(22, 16, image::Rgb([1, 2, 3])))
+    }
+    let (tx, rx, thread) = spawn_edited_with(
+        previews.clone(),
+        wanted,
+        crate::app::shell::host::noop_wake(),
+        fresh_render,
+    );
+
+    // Matching live stamp purges nothing and does not notify.
+    tx.validate_stamp(path.clone(), old_stamp);
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (10, 8)),
+        other => panic!("expected old cached hit, got {}", describe(&other)),
+    }
+    assert!(tx.take_invalidated().is_empty());
+
+    // Mismatched live stamp (e.g. Develop opened a silently overwritten file)
+    // purges stale rows ahead of the next lookup and notifies the UI.
+    std::fs::write(&path, b"externally rewritten file")?;
+    let new_stamp = Stamp::read(&path)?;
+    tx.validate_stamp(path.clone(), new_stamp);
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected fresh render after validate_stamp, got {}",
+            describe(&other)
+        ),
+    }
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), true)]);
+    assert!(
+        previews.open()?.load_cached(&path)?.is_none(),
+        "stale embedded thumbnail row should also be purged"
+    );
+
+    // `invalidate_rewritten` spares rows matching `keep_stamp` and always
+    // notifies after the purge completes (with `renew_thumb = false` because
+    // the caller already marked thumbnails for renewal).
+    let fresh_thumb = image::RgbImage::from_pixel(14, 10, image::Rgb([5, 6, 7]));
+    previews
+        .open()?
+        .store_unchecked(&path, &new_stamp, &fresh_thumb)?;
+    tx.invalidate_rewritten(path.clone(), Some(new_stamp));
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected cached live-stamp row after invalidate_rewritten, got {}",
+            describe(&other)
+        ),
+    }
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), false)]);
+    assert!(
+        previews.open()?.load_cached(&path)?.is_some(),
+        "live-stamp thumbnail written after Edit In must be spared"
+    );
+
+    // Explicit `invalidate_file` purges unconditionally and notifies post-purge
+    // with `renew_thumb = false`.
+    tx.invalidate_file(path.clone());
+    tx.send(render_job(1, &path, false))?;
+    match rx.recv_timeout(Duration::from_secs(5))? {
+        EditResult::Ready(PhotoId(1), 1, image) => assert_eq!(image.dimensions(), (22, 16)),
+        other => panic!(
+            "expected render after invalidate_file, got {}",
+            describe(&other)
+        ),
+    }
+    assert_eq!(tx.take_invalidated(), vec![(path.clone(), false)]);
+
+    // Queued invalidations drain before shutdown when `close()` is called.
+    tx.invalidate_file(path.clone());
+    tx.close();
+    thread.join().unwrap();
+    assert!(
+        previews
+            .open()?
+            .load_tagged_cached(&path, &source.preview_tag(plain_of(source)))?
+            .is_none(),
+        "queued invalidation should complete before worker exits"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalidate_reopens_missing_cache_connection_and_flushes_touches_on_idle() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("previews.sqlite3");
+    let previews = Previews::new(db);
+    let path = edited_png(dir.path(), "photo.png")?;
+    let stamp = Stamp::read(&path)?;
+    {
+        let mut cache = previews.open()?;
+        let im = image::RgbImage::new(8, 8);
+        cache.store(&path, &stamp, &im)?;
+    }
+    let shared = Arc::<Shared>::default();
+    let (mut renders, _rx) = counting(&shared, None, Wanted::default());
+    renders.previews = previews.clone();
+    // Even if `renders.cache` started as `None`, `invalidate` reopens it and
+    // purges the stale row.
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    assert!(
+        previews.open()?.load_cached(&path)?.is_none(),
+        "invalidate should reopen missing cache connection and purge"
+    );
+
+    // After a cache hit sets `dirty_touches`, `next_step` yields
+    // `Step::FlushTouches` before blocking idle.
+    shared.lock().dirty_touches = true;
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::FlushTouches
+    ));
+    assert!(!shared.lock().dirty_touches);
+
+    // Deterministic drain-on-close: even when `closed` is already set,
+    // `next_step` drains queued invalidations before returning `Step::Exit`.
+    shared.lock().invalidations.push_back(Invalidation {
+        path,
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    shared.close();
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::Invalidate(_)
+    ));
+    assert!(matches!(
+        step(&shared, &Wanted::default(), 1, local_only),
+        Step::Exit
+    ));
+    Ok(())
+}
+
+#[test]
+fn invalidation_retries_supersede_older_stamp_and_notify_on_terminal_failure() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let path = edited_png(dir.path(), "photo.png")?;
+    let stamp_a = Stamp {
+        size: 10,
+        modified_ns: 1,
+    };
+    let stamp_b = Stamp {
+        size: 20,
+        modified_ns: 2,
+    };
+
+    // Enqueueing a newer invalidation for the same path supersedes the older
+    // one while preserving `Notify::Always`, `renew_thumb`, and unconditional
+    // (`keep_stamp: None`) purges.
+    let (queue, _sent) = EditQueue::detached();
+    queue.validate_stamp(path.clone(), stamp_a);
+    queue.invalidate_rewritten(path.clone(), Some(stamp_b));
+    {
+        let state = queue.0.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        let inv = &state.invalidations[0];
+        assert_eq!(inv.keep_stamp, Some(stamp_b));
+        assert_eq!(inv.notify, Notify::Always);
+        assert!(inv.renew_thumb);
+    }
+    let (queue_none, _sent) = EditQueue::detached();
+    queue_none.invalidate_rewritten(path.clone(), None);
+    queue_none.validate_stamp(path.clone(), stamp_a);
+    {
+        let state = queue_none.0.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        let inv = &state.invalidations[0];
+        assert_eq!(inv.keep_stamp, None);
+        assert_eq!(inv.notify, Notify::Always);
+        assert!(inv.renew_thumb);
+    }
+
+    // A failing retry for stamp A does not get queued behind a newer stamp B
+    // that arrived while A was running; B supersedes it. A failing
+    // unconditional (`keep_stamp: None`) retry preserves `None` when folded
+    // into a newer `Some(stamp)` entry.
+    let bad_db = dir.path().join("not-a-preview-cache.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&bad_db)?;
+        conn.execute("CREATE TABLE other(x INTEGER)", [])?;
+    }
+    let shared = Arc::<Shared>::default();
+    let (mut renders, rx) = counting(&shared, None, Wanted::default());
+    renders.previews = Previews::new(bad_db);
+    shared.lock().invalidations.push_back(Invalidation {
+        path: path.clone(),
+        keep_stamp: Some(stamp_b),
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: Some(stamp_a),
+        notify: Notify::Always,
+        renew_thumb: true,
+        attempts: 0,
+    });
+    {
+        let state = shared.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        assert_eq!(state.invalidations[0].keep_stamp, Some(stamp_b));
+        assert_eq!(state.invalidations[0].notify, Notify::Always);
+        assert!(state.invalidations[0].renew_thumb);
+    }
+    renders.invalidate(Invalidation {
+        path: path.clone(),
+        keep_stamp: None,
+        notify: Notify::OnPurge,
+        renew_thumb: false,
+        attempts: 0,
+    });
+    {
+        let state = shared.lock();
+        assert_eq!(state.invalidations.len(), 1);
+        assert_eq!(state.invalidations[0].keep_stamp, None);
+        assert_eq!(state.invalidations[0].notify, Notify::Always);
+        assert!(state.invalidations[0].renew_thumb);
+    }
+
+    // Driving an unopenable cache through all `MAX_INVALIDATE_ATTEMPTS` emits
+    // one `CacheError` and still delivers the `Notify::Always` UI wake.
+    for _ in 0..MAX_INVALIDATE_ATTEMPTS {
+        let inv = shared.lock().invalidations.pop_front().expect("queued");
+        renders.invalidate(inv);
+    }
+    assert!(shared.lock().invalidations.is_empty());
+    assert!(matches!(rx.try_recv(), Ok(EditResult::CacheError(_))));
+    assert_eq!(
+        std::mem::take(&mut shared.lock().invalidated),
+        vec![(path, true)]
+    );
+    Ok(())
+}

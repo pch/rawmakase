@@ -10167,3 +10167,131 @@ fn virtual_copy_reload_marks_concurrently_added_photos_online_and_keeps_offline_
     );
     Ok(())
 }
+
+/// Opening an externally overwritten photo in Develop calls `note_original`
+/// with the live file identity: mismatched rows in the preview cache are
+/// purged off the UI thread and in-memory previews are marked for renewal.
+#[test]
+fn note_original_with_changed_stamp_purges_cached_previews_and_renews_in_memory() -> Result<()> {
+    let (dir, mut library) = library_of(&["a.png"])?;
+    let photo = library.session.photos()[0].clone();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30])).save(&photo.path)?;
+    let previews =
+        crate::catalog::preview_cache::Previews::new(dir.path().join("previews.sqlite3"));
+    {
+        let mut cache = previews.open()?;
+        let old_stamp = crate::catalog::preview_cache::Stamp::read(&photo.path)?;
+        let old_img = image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]));
+        cache.store(&photo.path, &old_stamp, &old_img)?;
+    }
+    library.cache = crate::app::library::textures::PreviewTextures::with_cache(
+        crate::app::shell::host::noop_wake(),
+        previews.clone(),
+    );
+    library
+        .cache
+        .insert_thumb(photo.path.clone(), &image::RgbImage::new(12, 8));
+
+    // Silently overwrite the file on disk outside RAWmakase.
+    image::RgbImage::from_pixel(24, 16, image::Rgb([120, 140, 160])).save(&photo.path)?;
+    let live = crate::storage::Identity::read(&photo.path)?;
+    library.note_original(photo.id, &live);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !library.cache.renew.contains_key(&photo.path) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "note_original did not renew in-memory preview after stamp mismatch"
+        );
+        library.poll_previews();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        previews.open()?.load_cached(&photo.path)?.is_none(),
+        "stale cached thumbnail row should be purged"
+    );
+    Ok(())
+}
+
+/// `file_rewritten_at` (`Edit In`) marks thumbnails to renew immediately,
+/// purges pre-rewrite cached rows off the UI thread while sparing rows already
+/// written for the live stamp, and signals `renewed_files` strictly after the
+/// purge completes so separate-connection readers never read stale rows.
+#[test]
+fn file_rewritten_at_purges_before_signalling_renewed_files() -> Result<()> {
+    let (dir, mut library) = library_of(&["a.png"])?;
+    let photo = library.session.photos()[0].clone();
+    image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30])).save(&photo.path)?;
+    let previews =
+        crate::catalog::preview_cache::Previews::new(dir.path().join("previews.sqlite3"));
+    let old_stamp = crate::catalog::preview_cache::Stamp::read(&photo.path)?;
+    {
+        let mut cache = previews.open()?;
+        let old_img = image::RgbImage::from_pixel(12, 8, image::Rgb([10, 20, 30]));
+        cache.store_sized(
+            &photo.path,
+            "edit-1",
+            crate::catalog::preview_cache::PreviewKind::OneToOne,
+            &old_stamp,
+            0,
+            &old_img,
+        )?;
+    }
+    library.cache = crate::app::library::textures::PreviewTextures::with_cache(
+        crate::app::shell::host::noop_wake(),
+        previews.clone(),
+    );
+
+    // Rewrite file and store a fresh thumbnail at the new stamp before the
+    // purge runs, simulating a fast thumbnail renewal.
+    image::RgbImage::from_pixel(24, 16, image::Rgb([120, 140, 160])).save(&photo.path)?;
+    let live_stamp = crate::catalog::preview_cache::Stamp::read(&photo.path)?;
+    {
+        let mut cache = previews.open()?;
+        let new_thumb = image::RgbImage::from_pixel(24, 16, image::Rgb([120, 140, 160]));
+        cache.store_unchecked(&photo.path, &live_stamp, &new_thumb)?;
+    }
+
+    library.file_rewritten_at(&photo.path, Some(live_stamp));
+    assert!(
+        library.cache.renew.contains_key(&photo.path),
+        "thumbnail should be marked for immediate renewal"
+    );
+    assert!(
+        library.ui_signals.renewed_files.is_empty(),
+        "separate-connection readers must not be signalled before stale rows are purged"
+    );
+    // Simulate the thumbnail renewal completing before the purge finishes.
+    library.cache.renew.remove(&photo.path);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while library.ui_signals.renewed_files.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "file_rewritten_at did not signal renewed_files after purge"
+        );
+        library.poll_previews();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(library.ui_signals.renewed_files, vec![photo.path.clone()]);
+    assert!(
+        !library.cache.renew.contains_key(&photo.path),
+        "post-purge notification should not re-renew an already renewed thumbnail"
+    );
+    let cache = previews.open()?;
+    assert!(
+        cache
+            .load_sized_cached(
+                &photo.path,
+                "edit-1",
+                crate::catalog::preview_cache::PreviewKind::OneToOne,
+            )?
+            .is_none(),
+        "stale pre-rewrite 1:1 preview must be gone when renewed_files fires"
+    );
+    assert!(
+        cache.load_cached(&photo.path)?.is_some(),
+        "live-stamp thumbnail must be spared"
+    );
+    Ok(())
+}

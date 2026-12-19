@@ -10,7 +10,7 @@ use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome}
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
@@ -126,10 +126,41 @@ struct Shared {
     changed: Condvar,
     wanted: Wanted,
 }
+/// How many times a failed or panicked cache invalidation is attempted before
+/// giving up and reporting a cache error.
+const MAX_INVALIDATE_ATTEMPTS: u8 = 3;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Notify {
+    /// Notify the UI only when stale rows were actually purged from SQLite.
+    OnPurge,
+    /// Always notify the UI once the purge step finishes so readers on other
+    /// connections refresh strictly after stale rows are gone.
+    Always,
+}
+struct Invalidation {
+    path: PathBuf,
+    keep_stamp: Option<Stamp>,
+    notify: Notify,
+    /// Whether the UI refresh should also re-mark the file's thumbnail for
+    /// renewal (false when the caller already marked it).
+    renew_thumb: bool,
+    attempts: u8,
+}
 #[derive(Default)]
 struct State {
     /// Jobs not started, oldest first.
     jobs: Vec<Queued>,
+    /// Cache invalidations queued from `file_rewritten` or Develop opening an
+    /// original with a live `Stamp`, drained ahead of cache lookups and before
+    /// exiting.
+    invalidations: VecDeque<Invalidation>,
+    /// Paths whose cached rows were purged (paired with whether the thumbnail
+    /// still needs renewal), drained on the UI thread so in-memory previews
+    /// and separate-connection readers refresh after the purge commits.
+    invalidated: Vec<(PathBuf, bool)>,
+    /// Whether `self.cache` has buffered `last_used` touches to flush when
+    /// going idle.
+    dirty_touches: bool,
     pace: Pace,
     /// Embedded thumbnails are still queued on the thumbnail workers: hold off
     /// starting Library edited-preview renders (still serving cache hits) so
@@ -198,6 +229,7 @@ impl Shared {
     fn close(&self) {
         let mut state = self.lock();
         state.closed = true;
+        state.invalidated.clear();
         for running in &state.running {
             running.cancel.store(true, Ordering::Relaxed);
         }
@@ -226,6 +258,95 @@ impl EditQueue {
         });
         self.0.changed.notify_all();
         Ok(())
+    }
+    fn push_invalidation(state: &mut State, mut inv: Invalidation) {
+        // Supersede any older queued invalidation for the same path so a newer
+        // stamp or unconditional purge is never overwritten or followed by an
+        // older one, while preserving stronger notification/renewal flags.
+        let mut i = 0;
+        while i < state.invalidations.len() {
+            if state.invalidations[i].path == inv.path {
+                let old = state.invalidations.remove(i).unwrap();
+                if old.keep_stamp.is_none() {
+                    inv.keep_stamp = None;
+                }
+                if old.notify == Notify::Always {
+                    inv.notify = Notify::Always;
+                }
+                inv.renew_thumb |= old.renew_thumb;
+            } else {
+                i += 1;
+            }
+        }
+        state.invalidations.push_back(inv);
+    }
+    /// Drops cached previews for `path` off the UI thread (e.g. after
+    /// `file_rewritten`), notifying [`Self::take_invalidated`] if stale rows
+    /// were purged so separate-connection readers refresh after the purge.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn invalidate_file(&self, path: PathBuf) {
+        let mut state = self.0.lock();
+        if state.closed {
+            return;
+        }
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp: None,
+                notify: Notify::OnPurge,
+                renew_thumb: false,
+                attempts: 0,
+            },
+        );
+        self.0.changed.notify_all();
+    }
+    /// Drops cached previews for a rewritten `path` (sparing rows already
+    /// written at `keep_stamp` when provided) and always notifies
+    /// [`Self::take_invalidated`] once the purge finishes so readers on other
+    /// connections refresh strictly after stale rows are gone.
+    pub(crate) fn invalidate_rewritten(&self, path: PathBuf, keep_stamp: Option<Stamp>) {
+        let mut state = self.0.lock();
+        if state.closed {
+            return;
+        }
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp,
+                notify: Notify::Always,
+                renew_thumb: false,
+                attempts: 0,
+            },
+        );
+        self.0.changed.notify_all();
+    }
+    /// Drops cached previews for `path` whose recorded stamp differs from
+    /// `live`, recording `path` for [`Self::take_invalidated`] if any stale
+    /// rows were purged.
+    pub(crate) fn validate_stamp(&self, path: PathBuf, live: Stamp) {
+        let mut state = self.0.lock();
+        if state.closed {
+            return;
+        }
+        Self::push_invalidation(
+            &mut state,
+            Invalidation {
+                path,
+                keep_stamp: Some(live),
+                notify: Notify::OnPurge,
+                renew_thumb: true,
+                attempts: 0,
+            },
+        );
+        self.0.changed.notify_all();
+    }
+    /// Drains `(path, renew_thumb)` entries whose disk cache invalidation
+    /// finished.
+    pub(crate) fn take_invalidated(&self) -> Vec<(PathBuf, bool)> {
+        let mut state = self.0.lock();
+        std::mem::take(&mut state.invalidated)
     }
     fn cancel_offscreen_ahead_locked(state: &State, wanted: &Wanted) {
         let wanted = wanted
@@ -415,6 +536,10 @@ fn renders_at(pace: Pace, full_renders: usize) -> usize {
 }
 /// What the worker does next.
 enum Step {
+    /// Drop stale cached previews for a file before any subsequent lookup.
+    Invalidate(Invalidation),
+    /// Flush buffered `last_used` timestamps before waiting idle.
+    FlushTouches,
     /// Keep a preview: of the file, under the edit family and tag.
     Store(PathBuf, String, String, Stamp, image::RgbImage),
     /// Convert a preview to show to the monitor.
@@ -565,6 +690,8 @@ where
                 renders.thumb_stall_timeout,
             ) {
                 Step::Exit => break,
+                Step::Invalidate(inv) => renders.invalidate(inv),
+                Step::FlushTouches => renders.flush_touches(),
                 Step::Skip(id, ticket) => renders.results.send(EditResult::Skipped(id, ticket)),
                 Step::Kept(id, ticket) => renders.results.send(EditResult::Kept(id, ticket)),
                 Step::RefreshLocality => renders.refresh_locality(&mut locality),
@@ -627,6 +754,95 @@ fn reopen(at: &Mutex<Option<PreviewCache>>, previews: &Previews) {
     *cache(at) = previews.open().ok();
 }
 impl Renders {
+    /// Flushes buffered `last_used` timestamps before going idle so other
+    /// connections' prunes see recent hits.
+    fn flush_touches(&self) {
+        let flushed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let cache = cache(&self.cache);
+            if let Some(cache) = cache.as_ref() {
+                cache.flush_touches();
+            }
+        }));
+        if flushed.is_err() {
+            reopen(&self.cache, &self.previews);
+        }
+    }
+    /// Drops cached rows for a rewritten file or a file whose live `Stamp`
+    /// differs from the cache. Runs ahead of subsequent cache lookups and
+    /// before shutdown so re-queued previews never see stale rows.
+    fn invalidate(&self, mut inv: Invalidation) {
+        let purged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut cache = cache(&self.cache);
+            if cache.is_none() {
+                *cache = self.previews.open().ok();
+            }
+            let Some(cache) = cache.as_mut() else {
+                return Err(anyhow::anyhow!(
+                    "Preview cache unavailable for invalidation"
+                ));
+            };
+            match inv.keep_stamp {
+                Some(live) => cache.invalidate_if_stamp_differs(&inv.path, &live),
+                None => cache.invalidate_file(&inv.path).map(|()| true),
+            }
+        }));
+        let notify_ui = |path: PathBuf, renew_thumb: bool| {
+            let mut state = self.results.shared.lock();
+            if !state.closed {
+                if let Some(existing) = state.invalidated.iter_mut().find(|(p, _)| *p == path) {
+                    existing.1 |= renew_thumb;
+                } else {
+                    state.invalidated.push((path, renew_thumb));
+                }
+            }
+            drop(state);
+            (self.results.wake)();
+        };
+        let requeue_retry = |inv: Invalidation| {
+            let mut state = self.results.shared.lock();
+            // If a newer invalidation for the same path is already queued, let
+            // it supersede this retry (preserving stronger notification/renewal
+            // flags) so an older stamp never runs after a newer validation.
+            if let Some(newer) = state.invalidations.iter_mut().find(|q| q.path == inv.path) {
+                if inv.keep_stamp.is_none() {
+                    newer.keep_stamp = None;
+                }
+                if inv.notify == Notify::Always {
+                    newer.notify = Notify::Always;
+                }
+                newer.renew_thumb |= inv.renew_thumb;
+            } else {
+                state.invalidations.push_front(inv);
+            }
+        };
+        match purged {
+            Ok(Ok(did_purge)) => {
+                if did_purge || inv.notify == Notify::Always {
+                    notify_ui(inv.path, inv.renew_thumb);
+                }
+            }
+            Ok(Err(error)) => {
+                inv.attempts += 1;
+                if inv.attempts < MAX_INVALIDATE_ATTEMPTS {
+                    requeue_retry(inv);
+                } else {
+                    self.results.send(EditResult::CacheError(error.to_string()));
+                    if inv.notify == Notify::Always {
+                        notify_ui(inv.path, inv.renew_thumb);
+                    }
+                }
+            }
+            Err(_) => {
+                reopen(&self.cache, &self.previews);
+                inv.attempts += 1;
+                if inv.attempts < MAX_INVALIDATE_ATTEMPTS {
+                    requeue_retry(inv);
+                } else if inv.notify == Notify::Always {
+                    notify_ui(inv.path, inv.renew_thumb);
+                }
+            }
+        }
+    }
     /// Keeps `image`, rendered from the file at `path` as `stamp` gives it,
     /// as its preview under `tag`, a variant of the edit `family`. A file
     /// changed, removed or unreachable since gets none of it
@@ -791,7 +1007,7 @@ impl Renders {
             let cache = cache(&self.cache);
             let cache = cache.as_ref()?;
             tags.iter()
-                .find_map(|(at, tag)| cache.load_tagged(at, tag).ok().flatten())
+                .find_map(|(at, tag)| cache.load_tagged_cached(at, tag).ok().flatten())
         }))
         .unwrap_or_else(|_| {
             reopen(&self.cache, &self.previews);
@@ -800,6 +1016,7 @@ impl Renders {
         let mut state = self.results.shared.lock();
         match hit {
             Some(image) => {
+                state.dirty_touches = true;
                 state.jobs.remove(index);
                 drop(state);
                 self.results
@@ -1038,6 +1255,11 @@ fn next_step(
 ) -> Step {
     let mut state = shared.lock();
     loop {
+        // Cache invalidations first — including before exiting — so re-queued
+        // lookups or the next session never hit stale rows.
+        if let Some(inv) = state.invalidations.pop_front() {
+            return Step::Invalidate(inv);
+        }
         if state.closed {
             // Once the renders under way have stopped, as their cancel asks.
             if state.running.is_empty() {
@@ -1109,6 +1331,10 @@ fn next_step(
             return Step::Skip(id, ticket);
         }
         if state.jobs.is_empty() {
+            if state.dirty_touches {
+                state.dirty_touches = false;
+                return Step::FlushTouches;
+            }
             state = shared
                 .changed
                 .wait(state)
@@ -1293,6 +1519,10 @@ fn next_step(
                     };
                 }
             }
+        }
+        if state.dirty_touches {
+            state.dirty_touches = false;
+            return Step::FlushTouches;
         }
         let mut timeout: Option<Duration> = None;
         if thumbs_blocking && let Some(since) = state.thumbs_pending_since {

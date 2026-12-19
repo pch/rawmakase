@@ -7,7 +7,7 @@ use super::previews::{
     edits::{EditJob, EditQueue, EditResult, Pace, Wanted, spawn_edited},
     progress::Progress,
     source::{EditSource, PreviewAi},
-    thumbnails::{PreviewResult, ShownFiles, ThumbJob, spawn},
+    thumbnails::{PreviewResult, ShownFiles, ThumbEpochs, ThumbJob, spawn_with_default_thumbnail},
 };
 use crate::app::image_buffer::RgbBuffer;
 use crate::app::preferences::display_profile::DisplayProfile;
@@ -144,6 +144,10 @@ pub struct PreviewTextures {
     /// Current union of demanded files as the thumbnail workers see them:
     /// a request for a file no longer shown in any slot is skipped.
     pub thumb_shown: ShownFiles,
+    /// Per-path invalidation generations shared with thumbnail workers so an
+    /// in-flight decode of a pre-rewrite file does not write stale pixels back
+    /// after a purge.
+    thumb_epochs: ThumbEpochs,
     /// Edited previews of photos shown queued and not yet back.
     pub edits_pending: usize,
     /// Whether `edit_tx` has been told that embedded thumbnails are pending.
@@ -190,7 +194,13 @@ impl PreviewTextures {
     /// Starts both preview workers on the disk cache at `cache`.
     pub fn with_cache(wake: Wake, cache: crate::catalog::preview_cache::Previews) -> Self {
         let thumb_shown = ShownFiles::default();
-        let (thumb_tx, thumb_rx, thumbs) = spawn(cache.clone(), wake.clone(), thumb_shown.clone());
+        let thumb_epochs = ThumbEpochs::default();
+        let (thumb_tx, thumb_rx, thumbs) = spawn_with_default_thumbnail(
+            cache.clone(),
+            wake.clone(),
+            thumb_shown.clone(),
+            thumb_epochs.clone(),
+        );
         let edit_wanted = Wanted::default();
         // A library replaced by another catalog closes its queue as it is
         // dropped, which cancels its edited previews; the thumbnail workers
@@ -219,6 +229,7 @@ impl PreviewTextures {
             published: false,
             edit_wanted,
             thumb_shown,
+            thumb_epochs,
             edits_pending: 0,
             thumbs_pending: false,
             pace: Pace::Background,
@@ -613,9 +624,37 @@ impl PreviewTextures {
     /// The file at `path` was saved again: its thumbnail is made again the
     /// next time it is shown, the one shown staying until the new one comes.
     pub fn renew_file(&mut self, path: &std::path::Path) {
+        self.thumb_epochs.bump(path);
         self.failed.remove(path);
         self.renew
             .insert(path.to_path_buf(), self.pending.contains(path));
+    }
+    /// Drops disk-cached previews for `path` off the UI thread.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn invalidate_file(&self, path: PathBuf) {
+        self.thumb_epochs.bump(&path);
+        self.edit_tx.invalidate_file(path);
+    }
+    /// Drops disk-cached previews for a rewritten `path` (sparing rows already
+    /// at `keep_stamp` when known) and notifies [`Self::take_invalidated_files`]
+    /// once the purge completes.
+    pub(crate) fn invalidate_rewritten(
+        &self,
+        path: PathBuf,
+        keep_stamp: Option<crate::catalog::preview_cache::Stamp>,
+    ) {
+        self.thumb_epochs.bump(&path);
+        self.edit_tx.invalidate_rewritten(path, keep_stamp);
+    }
+    /// Drops disk-cached previews for `path` whose recorded stamp differs from
+    /// `live`, reporting `path` via [`Self::take_invalidated_files`] if stale
+    /// rows were removed.
+    pub(crate) fn validate_stamp(&self, path: PathBuf, live: crate::catalog::preview_cache::Stamp) {
+        self.edit_tx.validate_stamp(path, live);
+    }
+    /// Drains `(path, renew_thumb)` entries whose disk invalidation finished.
+    pub(crate) fn take_invalidated_files(&self) -> Vec<(PathBuf, bool)> {
+        self.edit_tx.take_invalidated()
     }
     /// Forgets a removed photo's previews, so a later photo given its id
     /// starts afresh.
@@ -772,6 +811,7 @@ impl PreviewTextures {
         let job = ThumbJob {
             path: path.to_path_buf(),
             display: self.display.clone(),
+            renew: self.renew.contains_key(path),
         };
         if !self.pending.contains(path) {
             match self.thumb_tx.try_send(job) {

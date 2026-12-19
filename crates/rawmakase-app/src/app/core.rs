@@ -590,6 +590,16 @@ impl AppCore {
         vec![self.preset_thumbnails.stop(), self.look_thumbnails.stop()]
     }
 
+    /// Drops prepared Develop stand-ins for any files whose previews were
+    /// rewritten or purged since the last poll.
+    pub fn sync_stand_in_renewals(&mut self) {
+        if let Some(library) = self.library.as_mut() {
+            for path in library.take_stand_in_renewed() {
+                self.stand_ins.forget_path(&path);
+            }
+        }
+    }
+
     /// Stops the stand-in preview reader during exit.
     pub fn stop_stand_ins(&mut self) -> [Stopping; 2] {
         self.stand_ins.stop()
