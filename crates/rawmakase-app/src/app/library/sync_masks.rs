@@ -12,7 +12,6 @@
 //! time, bounding memory and matching the AI masks extension's serial model
 //! execution.
 use crate::app::develop::tools::subject_mask::types::Failure;
-use crate::app::develop::tools::subject_mask::worker::keep;
 use crate::app::extensions::host::Host as ExtensionsHost;
 use crate::app::extensions::mask_generator::{self, Offer};
 use crate::app::library::batch_progress::BatchProgress;
@@ -23,10 +22,12 @@ use crate::model::masks::{
 };
 use crate::model::recipe::Recipe;
 use crate::model::settings_groups::GeneratedRaster;
+use crate::storage::bitmaps::Bitmap;
+use crate::storage::mask_assets;
 use anyhow::{Result, anyhow};
 use rawmakase_cancel::Cancel;
 use rawmakase_extensions::protocol::buffer::{Access, Buffer, Meaning, Region, Sample, Space};
-use rawmakase_extensions::protocol::method::{EmptyMask, MaskGenerate, MaskGenerated};
+use rawmakase_extensions::protocol::method::{MaskGenerate, MaskGenerated};
 use rawmakase_extensions::protocol::{ErrorCode, RemoteError};
 use rawmakase_extensions::shm::{Buffers, Ledger, Returned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,6 +92,7 @@ impl BatchMaskHost {
                 wake,
                 gate: Mutex::new(()),
                 failed: Mutex::new(BTreeSet::new()),
+                notes: Mutex::new(Vec::new()),
             })),
         };
         (host_side, client)
@@ -190,6 +192,33 @@ impl BatchMaskHost {
     }
 }
 
+/// Outcome of generating one automatic mask feature for a target photo.
+pub(super) struct GeneratedMask {
+    pub(super) raster: GeneratedRaster,
+    /// Prepared bitmap kept batch-local until the edit referencing it is about
+    /// to be saved, so unused or cancelled rasters never enter the global store.
+    pub(super) asset: Option<mask_assets::Prepared>,
+    /// Per-photo warning when generation failed on this target alone.
+    pub(super) note: Option<String>,
+}
+
+impl GeneratedMask {
+    fn unavailable(note: Option<String>) -> Self {
+        Self {
+            raster: GeneratedRaster::Unavailable,
+            asset: None,
+            note,
+        }
+    }
+    fn empty() -> Self {
+        Self {
+            raster: GeneratedRaster::Empty,
+            asset: None,
+            note: None,
+        }
+    }
+}
+
 /// Worker-thread half of batch AI mask generation, passed to
 /// [`super::synchronize_with`].
 #[derive(Clone)]
@@ -205,14 +234,7 @@ enum ClientInner {
 
 #[cfg(test)]
 type FakeFn = Box<
-    dyn Fn(
-            &'static str,
-            &CameraImage,
-            &Recipe,
-            Cancel<'_>,
-        ) -> Result<(GeneratedRaster, Option<String>)>
-        + Send
-        + Sync,
+    dyn Fn(&'static str, &CameraImage, &Recipe, Cancel<'_>) -> Result<GeneratedMask> + Send + Sync,
 >;
 
 struct HostClient {
@@ -226,6 +248,9 @@ struct HostClient {
     /// disabled extension, unavailable runtime) so remaining photos skip cleanly
     /// without repeating the same error.
     failed: Mutex<BTreeSet<&'static str>>,
+    /// Batch-wide warnings (e.g. missing model pack) collected independently of
+    /// whether the target photo that first hit them succeeds or fails to save.
+    notes: Mutex<Vec<String>>,
 }
 
 impl BatchMaskClient {
@@ -247,16 +272,27 @@ impl BatchMaskClient {
         }
     }
 
+    /// Drains batch-wide generator warnings (such as missing model packs) so
+    /// the batch reports them even if the photo that hit them failed to save.
+    pub(super) fn take_notes(&self) -> Vec<String> {
+        match self.inner.as_ref() {
+            ClientInner::Host(client) => {
+                std::mem::take(&mut *client.notes.lock().unwrap_or_else(|e| e.into_inner()))
+            }
+            #[cfg(test)]
+            ClientInner::Fake(_) => Vec::new(),
+        }
+    }
+
     /// Generates an automatic mask raster for `feature` (`FEATURE_SUBJECT` or
-    /// `FEATURE_SKY`) on `image`, returning the [`GeneratedRaster`] outcome and
-    /// an optional note to surface once when generation cannot run.
+    /// `FEATURE_SKY`) on `image`.
     pub(super) fn generate(
         &self,
         feature: &'static str,
         image: &CameraImage,
         recipe: &Recipe,
         cancel: Cancel<'_>,
-    ) -> Result<(GeneratedRaster, Option<String>)> {
+    ) -> Result<GeneratedMask> {
         cancel.check("Batch cancelled")?;
         match self.inner.as_ref() {
             ClientInner::Host(client) => client.generate(feature, image, recipe, cancel),
@@ -268,12 +304,7 @@ impl BatchMaskClient {
     /// Deterministic in-process mask generator for unit tests.
     #[cfg(test)]
     pub(super) fn fake(
-        f: impl Fn(
-            &'static str,
-            &CameraImage,
-            &Recipe,
-            Cancel<'_>,
-        ) -> Result<(GeneratedRaster, Option<String>)>
+        f: impl Fn(&'static str, &CameraImage, &Recipe, Cancel<'_>) -> Result<GeneratedMask>
         + Send
         + Sync
         + 'static,
@@ -293,13 +324,28 @@ fn feature_kind(feature: &'static str) -> &'static str {
 }
 
 impl HostClient {
+    fn fail_feature(&self, feature: &'static str, note: String) -> GeneratedMask {
+        let first = self
+            .failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(feature);
+        if first {
+            self.notes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(note);
+        }
+        GeneratedMask::unavailable(None)
+    }
+
     fn generate(
         &self,
         feature: &'static str,
         image: &CameraImage,
         recipe: &Recipe,
         cancel: Cancel<'_>,
-    ) -> Result<(GeneratedRaster, Option<String>)> {
+    ) -> Result<GeneratedMask> {
         let _guard = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         cancel.check("Batch cancelled")?;
         if self
@@ -308,37 +354,21 @@ impl HostClient {
             .unwrap_or_else(|e| e.into_inner())
             .contains(feature)
         {
-            return Ok((GeneratedRaster::Unavailable, None));
+            return Ok(GeneratedMask::unavailable(None));
         }
         let (offer, ledger) = match self.offers.get(feature) {
             Some(Ok(pair)) => pair,
-            Some(Err(why)) => {
-                self.failed
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(feature);
-                return Ok((GeneratedRaster::Unavailable, Some(why.clone())));
-            }
-            None => {
-                self.failed
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(feature);
-                return Ok((
-                    GeneratedRaster::Unavailable,
-                    Some(format!("no generator for {feature}")),
-                ));
-            }
+            Some(Err(why)) => return Ok(self.fail_feature(feature, why.clone())),
+            None => return Ok(self.fail_feature(feature, format!("no generator for {feature}"))),
         };
 
         let rendered = match crate::develop::masks::selection_input(image, recipe, cancel) {
             Ok(rendered) => rendered,
             Err(e) => {
                 cancel.check("Batch cancelled")?;
-                return Ok((
-                    GeneratedRaster::Unavailable,
-                    Some(format!("could not render selection input: {e:#}")),
-                ));
+                return Ok(GeneratedMask::unavailable(Some(format!(
+                    "could not render selection input: {e:#}"
+                ))));
             }
         };
         let (width, height) = (rendered.width, rendered.height);
@@ -350,13 +380,13 @@ impl HostClient {
         }) {
             Ok(handle) => handle,
             Err(e) => {
-                return Ok((GeneratedRaster::Unavailable, Some(e.message)));
+                return Ok(GeneratedMask::unavailable(Some(e.message)));
             }
         };
         let coverage_handle = match buffers.output(u64::from(width) * u64::from(height)) {
             Ok(handle) => handle,
             Err(e) => {
-                return Ok((GeneratedRaster::Unavailable, Some(e.message)));
+                return Ok(GeneratedMask::unavailable(Some(e.message)));
             }
         };
         let long = image.width.max(image.height).max(1) as f32;
@@ -397,7 +427,7 @@ impl HostClient {
             edge: None,
         };
         if let Err(e) = params.validate() {
-            return Ok((GeneratedRaster::Unavailable, Some(e.message)));
+            return Ok(GeneratedMask::unavailable(Some(e.message)));
         }
 
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -413,7 +443,7 @@ impl HostClient {
             .is_err()
         {
             cancel.check("Batch cancelled")?;
-            return Ok((GeneratedRaster::Unavailable, None));
+            return Ok(GeneratedMask::unavailable(None));
         }
         (self.wake)();
 
@@ -428,7 +458,7 @@ impl HostClient {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     cancel.check("Batch cancelled")?;
-                    return Ok((GeneratedRaster::Unavailable, None));
+                    return Ok(GeneratedMask::unavailable(None));
                 }
             }
         };
@@ -440,32 +470,20 @@ impl HostClient {
                 return match mask_generator::failure(remote) {
                     Failure::Cancelled => {
                         cancel.check("Batch cancelled")?;
-                        Ok((GeneratedRaster::Unavailable, None))
+                        Ok(GeneratedMask::unavailable(None))
                     }
-                    Failure::NeedsSetup(_) => {
-                        self.failed
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(feature);
-                        Ok((
-                            GeneratedRaster::Unavailable,
-                            Some(format!(
-                                "Select {kind} model isn't installed — open Masking to download it"
-                            )),
-                        ))
-                    }
-                    Failure::RuntimeUnavailable(msg) => {
-                        self.failed
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(feature);
-                        Ok((GeneratedRaster::Unavailable, Some(msg)))
-                    }
+                    Failure::NeedsSetup(_) => Ok(self.fail_feature(
+                        feature,
+                        format!(
+                            "Select {kind} model isn't installed — open Masking to download it"
+                        ),
+                    )),
+                    Failure::RuntimeUnavailable(msg) => Ok(self.fail_feature(feature, msg)),
                     Failure::NoSubject
                     | Failure::NoSky
                     | Failure::NothingFound
-                    | Failure::NothingThere => Ok((GeneratedRaster::Empty, None)),
-                    Failure::Failed(msg) => Ok((GeneratedRaster::Unavailable, Some(msg))),
+                    | Failure::NothingThere => Ok(GeneratedMask::empty()),
+                    Failure::Failed(msg) => Ok(GeneratedMask::unavailable(Some(msg))),
                 };
             }
         };
@@ -479,63 +497,53 @@ impl HostClient {
             Ok(data) => data,
             Err(Failure::Failed(msg)) => {
                 drop(returned);
-                return Ok((GeneratedRaster::Unavailable, Some(msg)));
+                return Ok(GeneratedMask::unavailable(Some(msg)));
             }
             Err(_) => {
                 drop(returned);
-                return Ok((GeneratedRaster::Unavailable, None));
+                return Ok(GeneratedMask::unavailable(None));
             }
         };
         drop(returned);
         cancel.check("Batch cancelled")?;
 
-        let empty = match answer.empty {
-            Some(EmptyMask::NoSubject) => Failure::NoSubject,
-            Some(EmptyMask::NoSky) => Failure::NoSky,
-            Some(EmptyMask::NothingThere) => Failure::NothingThere,
-            None => Failure::NothingFound,
-        };
         if answer.empty.is_some() || data.iter().all(|v| *v == 0) {
-            return Ok((GeneratedRaster::Empty, None));
+            return Ok(GeneratedMask::empty());
         }
 
         let input = match mask_generator::input_identity(&asked, &answer.model_key) {
             Ok(input) => input,
             Err(Failure::Failed(msg)) => {
-                return Ok((GeneratedRaster::Unavailable, Some(msg)));
+                return Ok(GeneratedMask::unavailable(Some(msg)));
             }
-            Err(_) => return Ok((GeneratedRaster::Unavailable, None)),
+            Err(_) => return Ok(GeneratedMask::unavailable(None)),
         };
-        let generated = match keep(
-            coverage.width,
-            coverage.height,
+        let prepared = match mask_assets::prepare(Bitmap {
+            width: coverage.width,
+            height: coverage.height,
+            channels: 1,
+            depth: 1,
             data,
-            empty,
-            BitmapSource {
-                feature: offer.provenance.clone(),
-                model: answer.model,
-                input,
-            },
-        ) {
-            Ok(g) => g,
-            Err(
-                Failure::NoSubject | Failure::NoSky | Failure::NothingFound | Failure::NothingThere,
-            ) => return Ok((GeneratedRaster::Empty, None)),
-            Err(Failure::Failed(msg)) => {
-                return Ok((GeneratedRaster::Unavailable, Some(msg)));
-            }
-            Err(_) => return Ok((GeneratedRaster::Unavailable, None)),
+        }) {
+            Ok(p) => p,
+            Err(e) => return Ok(GeneratedMask::unavailable(Some(format!("{e:#}")))),
         };
-        Ok((
-            GeneratedRaster::Ready(BitmapMask {
-                id: generated.id,
-                width: generated.width,
-                height: generated.height,
+        let id = prepared.id().to_string();
+        Ok(GeneratedMask {
+            raster: GeneratedRaster::Ready(BitmapMask {
+                id,
+                width: coverage.width,
+                height: coverage.height,
                 sampling: BITMAP_SAMPLING,
-                source: Some(generated.source),
+                source: Some(BitmapSource {
+                    feature: offer.provenance.clone(),
+                    model: answer.model,
+                    input,
+                }),
             }),
-            None,
-        ))
+            asset: Some(prepared),
+            note: None,
+        })
     }
 }
 

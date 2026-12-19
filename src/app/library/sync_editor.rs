@@ -343,7 +343,10 @@ impl Editor {
         };
         let mut targets = vec![open_target];
         targets.extend(self.paste_others());
-        if self.core.activity.is_busy() || !self.batch_ready() {
+        let open_busy = self.core.document.auto.is_running()
+            || self.core.document.straighten.is_running()
+            || self.core.document.pending_lightroom.is_some();
+        if self.core.activity.is_busy() || !self.batch_ready() || open_busy {
             self.core
                 .messages
                 .note("Paste waits for the current work to finish: try again in a moment");

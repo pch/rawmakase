@@ -1037,6 +1037,64 @@ fn needed_features_respects_reuse_left_out_frame_shape_and_room() {
         needed_features(&[sky_x, subj_x], &full_with_x, masking().masks(), same),
         vec![FEATURE_SKY, FEATURE_SUBJECT]
     );
+
+    // A compound mask with two components of the same feature (e.g. Add Subject
+    // minus Subtract Subject) cannot share one automatic raster, so it neither
+    // requests Subject nor collapses both components to a single raster.
+    let mut sub_subject = MaskComponent::new(raster('d', Some(FEATURE_SUBJECT)));
+    sub_subject.op = crate::model::masks::MaskOp::Subtract;
+    let two_subjects = MaskGroup {
+        name: "Two Subjects".into(),
+        components: vec![
+            MaskComponent::new(raster('a', Some(FEATURE_SUBJECT))),
+            sub_subject,
+        ],
+        ..Default::default()
+    };
+    let target_with_one = [mask(
+        "Subject",
+        vec![raster('b', Some(FEATURE_SUBJECT))],
+        0.,
+    )];
+    assert!(
+        needed_features(
+            std::slice::from_ref(&two_subjects),
+            &target_with_one,
+            masking().masks(),
+            same
+        )
+        .is_empty()
+    );
+    let mut generated = BTreeMap::new();
+    generated.insert(
+        FEATURE_SUBJECT,
+        GeneratedRaster::Ready(BitmapMask {
+            id: format!("sha256:{}", "7".repeat(64)),
+            width: 4,
+            height: 4,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: FEATURE_SUBJECT.into(),
+                model: "m".into(),
+                input: "i".into(),
+            }),
+        }),
+    );
+    let (merged, reports) = merge(
+        &[two_subjects],
+        &target_with_one,
+        masking().masks(),
+        same,
+        &generated,
+    );
+    assert_eq!(merged, target_with_one);
+    assert_eq!(
+        reports,
+        vec![MaskReport {
+            name: "Two Subjects".into(),
+            outcome: MaskOutcome::LeftOff(LeftOff::NeedsModel("Subject")),
+        }]
+    );
 }
 
 /// Supplied generated rasters populate Ready masks, report NothingFound on

@@ -619,8 +619,10 @@ fn with_settings(target: &MaskGroup, source: &MaskGroup, name: &str) -> MaskGrou
 }
 
 /// `source` whole, saved with the name it matched by, its parts made by a
-/// model taking their rasters from `matched` (the target's mask it replaces),
-/// else from another mask on `to` of the same feature, else from `generated`.
+/// model taking their rasters from `matched` (the target's mask it replaces)
+/// by ordinal position; when `source` has a single part of that feature, it
+/// can also reuse another mask's raster on `to` or take a newly generated
+/// raster from `generated`.
 fn whole(
     source: &MaskGroup,
     name: &str,
@@ -631,6 +633,12 @@ fn whole(
 ) -> Result<MaskGroup, LeftOff> {
     let mut copy = source.clone();
     copy.name = name.to_string();
+    let mut totals: BTreeMap<String, usize> = BTreeMap::new();
+    for c in &copy.components {
+        if let Some(f) = feature(c) {
+            *totals.entry(f.to_string()).or_default() += 1;
+        }
+    }
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
     let mut missing = None;
     for c in &mut copy.components {
@@ -638,6 +646,7 @@ fn whole(
             continue;
         };
         let nth = used.entry(f.clone()).or_default();
+        let single = totals.get(&f).copied().unwrap_or(0) == 1;
         let own = matched
             .and_then(|m| {
                 m.components
@@ -646,14 +655,22 @@ fn whole(
                     .nth(*nth)
             })
             .or_else(|| {
-                to.iter()
-                    .flat_map(|m| &m.components)
-                    .find(|t| feature(t) == Some(f.as_str()))
+                single.then(|| {
+                    to.iter()
+                        .flat_map(|m| &m.components)
+                        .find(|t| feature(t) == Some(f.as_str()))
+                })?
             });
         *nth += 1;
         if let Some(own) = own {
             c.shape = own.shape.clone();
             continue;
+        }
+        // Multiple components of the same feature (e.g. Add Subject A minus
+        // Subtract Subject B) cannot share one automatic raster; without an
+        // ordinal match on the target, leave the mask off.
+        if !single {
+            return Err(LeftOff::NeedsModel(model_kind(&f)));
         }
         let canon = canonical_feature(&f);
         if let Some(set) = needed.as_deref_mut() {

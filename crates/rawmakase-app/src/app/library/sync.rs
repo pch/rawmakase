@@ -308,7 +308,7 @@ pub fn synchronize_with(
     }
     // A file replaced since it was read gets nothing: its settings were worked out
     // for the file that was there.
-    let (prepared, replaced): (Vec<_>, Vec<_>) = prepared.into_iter().partition(|p| {
+    let (mut prepared, replaced): (Vec<_>, Vec<_>) = prepared.into_iter().partition(|p| {
         crate::storage::Identity::read(&p.synced.path)
             .is_ok_and(|now| now.same_photo(&p.synced.identity))
     });
@@ -321,9 +321,28 @@ pub fn synchronize_with(
     if !progress.begin_saving() {
         return cancelled(result);
     }
+    // Collect batch-wide generator warnings (e.g. missing model pack) once
+    // preparation finished without cancellation, even if the photo that first
+    // hit them failed History/identity checks.
+    if let Some(client) = masks {
+        for note in client.take_notes() {
+            result.notes.push(SyncNote {
+                name: change.name(),
+                note,
+            });
+        }
+    }
     if matches!(change, BatchChange::ConvertNegative(_)) {
         save_unedited(catalog, prepared, &unedited, &mut result);
         return result;
+    }
+    // Publish newly generated mask rasters into the global asset store only now
+    // that cancellation and file-identity checks have passed and these edits are
+    // about to be written.
+    for p in &mut prepared {
+        for asset in p.pending_assets.drain(..) {
+            crate::storage::mask_assets::publish(asset);
+        }
     }
     let edits: Vec<EditToSave> = prepared.iter().map(PreparedEdit::to_save).collect();
     match catalog.save_edits(&edits) {
@@ -576,6 +595,9 @@ struct PreparedEdit {
     export: ExportOptions,
     /// What became of the masks sent to it.
     masks: Vec<MaskReport>,
+    /// Newly generated mask rasters referenced by `synced.after`, kept local
+    /// until `save_edits` is about to commit.
+    pending_assets: Vec<crate::storage::mask_assets::Prepared>,
 }
 impl PreparedEdit {
     fn to_save(&self) -> EditToSave<'_> {
@@ -654,6 +676,7 @@ struct PreparedEditWithoutHistory {
     identity: crate::storage::Identity,
     name: String,
     export: ExportOptions,
+    pending_assets: Vec<crate::storage::mask_assets::Prepared>,
 }
 
 /// [`Prepared`] before loading History from the catalog, so it can run off the
@@ -720,6 +743,7 @@ fn finish_prepared(
             name: edit.name,
             export: edit.export,
             masks: prepared.masks,
+            pending_assets: edit.pending_assets,
         }),
         notes: prepared.notes,
         masks: Vec::new(),
@@ -884,6 +908,7 @@ fn prepare_record(
     if measures && (start.upright.needs_analysis() || start.straighten_pending()) {
         crate::develop::upright::complete(&mut start, photo.image(decoding, cancel)?);
     }
+    let mut pending_assets = Vec::new();
     let transferred = match change {
         BatchChange::Settings(groups) | BatchChange::Paste(groups) => {
             let source = source()?;
@@ -893,27 +918,37 @@ fn prepare_record(
             };
             let mut generated = std::collections::BTreeMap::new();
             let mut gen_notes = Vec::new();
+            let mut prepared_assets = Vec::new();
             if let Some(client) = masks {
                 let needed =
                     settings_groups::needed_mask_features(src, before.recipe(), groups, &metadata);
-                let runnable: Vec<_> = needed.into_iter().filter(|&f| client.can_try(f)).collect();
+                let mut runnable: Vec<_> =
+                    needed.into_iter().filter(|&f| client.can_try(f)).collect();
                 if !runnable.is_empty() {
                     let _decode =
                         decode_gate.map(|gate| gate.lock().unwrap_or_else(|e| e.into_inner()));
                     cancel.check("Batch cancelled")?;
-                    let image = photo.image(decoding, cancel)?;
-                    for feature in runnable {
-                        if !client.can_try(feature) {
-                            continue;
+                    // Recheck after acquiring decode_gate so a batch-wide
+                    // failure recorded by an earlier worker skips decoding.
+                    runnable.retain(|&f| client.can_try(f));
+                    if !runnable.is_empty() {
+                        let image = photo.image(decoding, cancel)?;
+                        for feature in runnable {
+                            if !client.can_try(feature) {
+                                continue;
+                            }
+                            let mask = client.generate(feature, image, &start, cancel)?;
+                            if let Some(note) = mask.note {
+                                gen_notes.push(note);
+                            }
+                            if let Some(asset) = mask.asset {
+                                prepared_assets.push(asset);
+                            }
+                            generated.insert(feature, mask.raster);
                         }
-                        let (raster, note) = client.generate(feature, image, &start, cancel)?;
-                        if let Some(note) = note {
-                            gen_notes.push(note);
-                        }
-                        generated.insert(feature, raster);
+                        // Release decoded pixels once the selection inputs have been rendered.
+                        photo.image = None;
                     }
-                    // Release decoded pixels once the selection inputs have been rendered.
-                    photo.image = None;
                 }
             }
             let mut out = settings_groups::transfer_with(
@@ -927,6 +962,21 @@ fn prepare_record(
                 &decoding.libraries.lensfun,
                 &generated,
             );
+            // Keep only generated rasters actually referenced by the merged masks.
+            let used_ids: std::collections::HashSet<&str> = out
+                .recipe
+                .masks
+                .iter()
+                .flat_map(|m| &m.components)
+                .filter_map(|c| match &c.shape {
+                    crate::model::masks::MaskShape::Bitmap(b) => Some(b.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            pending_assets = prepared_assets
+                .into_iter()
+                .filter(|a| used_ids.contains(a.id()))
+                .collect();
             out.notes.extend(gen_notes);
             out
         }
@@ -1157,6 +1207,7 @@ fn prepare_record(
             identity,
             name: target.name.clone(),
             export,
+            pending_assets,
         }),
         notes,
         masks,
@@ -3159,16 +3210,17 @@ mod tests {
             assert_eq!(feature, FEATURE_SUBJECT);
             let n = calls_for_fake.fetch_add(1, Ordering::SeqCst);
             if n == 0 {
-                let id = mask_assets::register(Bitmap {
+                let prepared = mask_assets::prepare(Bitmap {
                     width: 4,
                     height: 4,
                     channels: 1,
                     depth: 1,
                     data: vec![128u8; 16],
                 })?;
+                let id = prepared.id().to_string();
                 *generated_id_for_fake.lock().unwrap() = id.clone();
-                Ok((
-                    GeneratedRaster::Ready(BitmapMask {
+                Ok(sync_masks::GeneratedMask {
+                    raster: GeneratedRaster::Ready(BitmapMask {
                         id,
                         width: 4,
                         height: 4,
@@ -3179,10 +3231,15 @@ mod tests {
                             input: "1111222233334444".into(),
                         }),
                     }),
-                    None,
-                ))
+                    asset: Some(prepared),
+                    note: None,
+                })
             } else {
-                Ok((GeneratedRaster::Empty, None))
+                Ok(sync_masks::GeneratedMask {
+                    raster: GeneratedRaster::Empty,
+                    asset: None,
+                    note: None,
+                })
             }
         });
 
@@ -3314,6 +3371,117 @@ mod tests {
         assert!(result.synced.is_empty());
         assert!(f.catalog.load_edit(png[0].0, &png[0].1)?.is_none());
         assert!(f.catalog.load_edit(png[1].0, &png[1].1)?.is_none());
+        Ok(())
+    }
+
+    /// A generated raster whose compound mask is rejected (e.g. Subject ready
+    /// but Sky empty) is kept local and never published into the global
+    /// `mask_assets` store.
+    #[test]
+    fn sync_ai_mask_drops_unused_generated_assets() -> Result<()> {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, BitmapSource, FEATURE_SKY, FEATURE_SUBJECT, MaskComponent,
+            MaskGroup, MaskShape,
+        };
+        use crate::model::settings_groups::{GeneratedRaster, GroupInclusion, SettingGroup};
+        use crate::storage::bitmaps::Bitmap;
+        use crate::storage::mask_assets;
+
+        let mut f = catalog()?;
+        let png = scenes(&mut f, &["p1.png"])?;
+        let source = Settings {
+            recipe: Recipe {
+                masks: vec![MaskGroup {
+                    name: "Subject and Sky".into(),
+                    components: vec![
+                        MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                            id: format!("sha256:{}", "d".repeat(64)),
+                            width: 4,
+                            height: 4,
+                            sampling: BITMAP_SAMPLING,
+                            source: Some(BitmapSource {
+                                feature: FEATURE_SUBJECT.into(),
+                                model: "src".into(),
+                                input: "1".into(),
+                            }),
+                        })),
+                        MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                            id: format!("sha256:{}", "e".repeat(64)),
+                            width: 4,
+                            height: 4,
+                            sampling: BITMAP_SAMPLING,
+                            source: Some(BitmapSource {
+                                feature: FEATURE_SKY.into(),
+                                model: "src".into(),
+                                input: "2".into(),
+                            }),
+                        })),
+                    ],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            metadata: Default::default(),
+        };
+        let mut masking = GroupSelection::none();
+        masking.set(SettingGroup::Masking, GroupInclusion::Included);
+        let unused_id = Arc::new(Mutex::new(String::new()));
+        let unused_id_for_fake = unused_id.clone();
+        let client = BatchMaskClient::fake(move |feature, _img, _recipe, _cancel| {
+            if feature == FEATURE_SUBJECT {
+                // Unique pixel pattern so no other parallel test shares this ID.
+                let prepared = mask_assets::prepare(Bitmap {
+                    width: 4,
+                    height: 4,
+                    channels: 1,
+                    depth: 1,
+                    data: vec![
+                        73, 19, 241, 88, 12, 204, 55, 160, 7, 99, 181, 42, 211, 64, 130, 5,
+                    ],
+                })?;
+                let id = prepared.id().to_string();
+                *unused_id_for_fake.lock().unwrap() = id.clone();
+                Ok(sync_masks::GeneratedMask {
+                    raster: GeneratedRaster::Ready(BitmapMask {
+                        id,
+                        width: 4,
+                        height: 4,
+                        sampling: BITMAP_SAMPLING,
+                        source: Some(BitmapSource {
+                            feature: FEATURE_SUBJECT.into(),
+                            model: "fake".into(),
+                            input: "sub".into(),
+                        }),
+                    }),
+                    asset: Some(prepared),
+                    note: None,
+                })
+            } else {
+                Ok(sync_masks::GeneratedMask {
+                    raster: GeneratedRaster::Empty,
+                    asset: None,
+                    note: None,
+                })
+            }
+        });
+        let targets = vec![target(png[0].0, &png[0].1)];
+        let result = synchronize_with(
+            &mut f.catalog,
+            Some(&SyncSource::Open(Box::new(source))),
+            &BatchChange::Settings(masking),
+            &targets,
+            &DevelopDefaults::default(),
+            &Decoding::default(),
+            &BatchProgress::new("Sync Settings", targets.len()),
+            Some(&client),
+        );
+        assert!(result.synced.is_empty());
+        let id = unused_id.lock().unwrap().clone();
+        assert!(!id.is_empty());
+        assert!(
+            !mask_assets::is_held(&id),
+            "rejected compound mask's raster must not enter global mask_assets"
+        );
         Ok(())
     }
 }
