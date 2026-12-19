@@ -153,24 +153,46 @@ pub(super) fn rename_exclusive(from: &Path, to: &Path) -> Result<(), FsError> {
     // such a look takes; nothing changed while it was refused. A file is
     // refused at once: photos are renamed a hundred at a time, and a folder
     // that really can't be written would hold up each of them.
-    let folder = std::fs::symlink_metadata(from).is_ok_and(|m| m.is_dir());
-    let (from, to) = (wide(from), wide(to));
+    let (source, target) = (wide(from), wide(to));
+    while_held(from, || {
+        // SAFETY: both are NUL-terminated wide strings that outlive the call.
+        match unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) } {
+            0 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    })
+}
+
+/// Runs `rename`, which renames `from`, again while a folder there is refused
+/// for a file in it open elsewhere, for up to [`HELD_FOR`]. Only while `from`
+/// is the folder it was at first: one put in its place meanwhile isn't what
+/// the caller checked.
+pub(super) fn while_held(
+    from: &Path,
+    mut rename: impl FnMut() -> std::io::Result<()>,
+) -> Result<(), FsError> {
+    let folder = || {
+        let found = entry(from).ok()?;
+        (found.kind == EntryKind::Directory).then_some(found.id)
+    };
+    let first = folder();
     let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(10);
     loop {
-        // SAFETY: both are NUL-terminated wide strings that outlive the call.
-        if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        let Err(e) = rename() else {
             return Ok(());
-        }
-        let e = std::io::Error::last_os_error();
+        };
         let held = matches!(
             e.raw_os_error().map(|c| c as u32),
             Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
         );
-        if !folder || !held || started.elapsed() >= HELD_FOR {
+        if first.is_none() || !held || started.elapsed() >= HELD_FOR {
             return Err(error_of(e));
         }
         std::thread::sleep(pause);
+        if folder() != first {
+            return Err(error_of(e));
+        }
         pause = (pause * 2).min(std::time::Duration::from_millis(100));
     }
 }

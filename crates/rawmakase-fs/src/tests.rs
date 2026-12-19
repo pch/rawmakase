@@ -1294,3 +1294,27 @@ fn a_file_held_open_is_refused_at_once() {
     assert!(rename_exclusive(&from, &to).is_err());
     assert!(started.elapsed() < std::time::Duration::from_millis(500));
 }
+
+/// Another folder put in the place of one whose rename was refused isn't
+/// renamed in its stead.
+#[cfg(windows)]
+#[test]
+fn a_folder_replaced_while_held_open_is_left_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let (from, to) = (d.path().join("day1"), d.path().join("day2"));
+    fs::create_dir(&from).unwrap();
+    let mut tries = 0;
+    let renamed = super::windows::while_held(&from, || {
+        tries += 1;
+        if tries == 1 {
+            fs::rename(&from, d.path().join("aside"))?;
+            fs::create_dir(&from)?;
+            let denied = windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+            return Err(std::io::Error::from_raw_os_error(denied as i32));
+        }
+        fs::rename(&from, &to)
+    });
+    assert!(matches!(renamed, Err(FsError::PermissionDenied)));
+    assert_eq!(tries, 1);
+    assert!(from.is_dir() && !to.exists());
+}
