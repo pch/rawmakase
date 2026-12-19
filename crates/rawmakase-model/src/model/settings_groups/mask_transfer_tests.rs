@@ -929,3 +929,271 @@ fn delete_from_all_leaves_a_targets_mask_picked_with_clicks() {
         [("B", MaskOutcome::LeftOff(LeftOff::PickedThere))]
     );
 }
+
+/// Syncing a Background mask onto a target that already has a Subject mask
+/// reuses that Subject raster (with Background's inversion and adjustments)
+/// without needing to run the model again.
+#[test]
+fn background_reuses_targets_subject_raster_from_another_mask() {
+    let mut background = mask("Background", vec![raster('a', Some(FEATURE_SUBJECT))], 0.);
+    background.components[0].invert = true;
+    background.adjust.temperature = -0.25;
+    let target = [mask(
+        "Subject",
+        vec![raster('b', Some(FEATURE_SUBJECT))],
+        0.5,
+    )];
+    let frames = Frames {
+        source: Some(1.5),
+        target: Some(1.5),
+    };
+    assert!(needed_features(&[background.clone()], &target, masking().masks(), frames).is_empty());
+    let out = sync(&[background], &target, &masking());
+    assert_eq!(names(&out.recipe.masks), ["Subject", "Background"]);
+    assert_eq!(
+        out.recipe.masks[1].components[0].shape,
+        target[0].components[0].shape
+    );
+    assert!(out.recipe.masks[1].components[0].invert);
+    assert_eq!(out.recipe.masks[1].adjust.temperature, -0.25);
+    assert_eq!(outcomes(&out), [("Background", MaskOutcome::Added)]);
+}
+
+/// `needed_features` asks only for features that will actually be transferred
+/// and cannot be reused from the target.
+#[test]
+fn needed_features_respects_reuse_left_out_frame_shape_and_room() {
+    let mut bg = mask("Background", vec![raster('a', Some(FEATURE_SUBJECT))], 0.);
+    bg.components[0].invert = true;
+    let sky = mask("Sky", vec![raster('b', Some(FEATURE_SKY))], 0.2);
+    let obj = mask("Object", vec![raster('c', Some(FEATURE_OBJECT))], 0.3);
+    let same = Frames {
+        source: Some(1.5),
+        target: Some(1.5),
+    };
+    let diff = Frames {
+        source: Some(1.5),
+        target: Some(1.0),
+    };
+
+    // Empty target needs both Subject and Sky, never Object.
+    assert_eq!(
+        needed_features(
+            &[bg.clone(), sky.clone(), obj],
+            &[],
+            masking().masks(),
+            same
+        ),
+        vec![FEATURE_SKY, FEATURE_SUBJECT]
+    );
+
+    // Leaving Background out of the choice asks only for Sky.
+    let mut only_sky = masking();
+    only_sky.masks_mut().set("Background", false);
+    assert_eq!(
+        needed_features(&[bg.clone(), sky], &[], only_sky.masks(), same),
+        vec![FEATURE_SKY]
+    );
+
+    // A compound Background + Brush on a different frame shape will be left off
+    // for FrameShape, so it should not trigger Subject inference.
+    let compound = mask(
+        "Background",
+        vec![raster('a', Some(FEATURE_SUBJECT)), brush()],
+        0.,
+    );
+    assert!(needed_features(&[compound], &[], masking().masks(), diff).is_empty());
+
+    // A full target (MAX_GROUPS) has no room to add Background.
+    let full: Vec<MaskGroup> = (0..MAX_GROUPS)
+        .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
+        .collect();
+    assert!(needed_features(&[bg.clone()], &full, masking().masks(), same).is_empty());
+
+    // With one slot left, two tentative model masks both stay eligible so a
+    // failed first detection still lets the second take the slot; a concrete
+    // non-model mask before them consumes the slot immediately.
+    let almost_full: Vec<MaskGroup> = (0..MAX_GROUPS - 1)
+        .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
+        .collect();
+    let sky2 = mask("Sky", vec![raster('b', Some(FEATURE_SKY))], 0.2);
+    assert_eq!(
+        needed_features(&[bg.clone(), sky2], &almost_full, masking().masks(), same),
+        vec![FEATURE_SKY, FEATURE_SUBJECT]
+    );
+    let grad = mask("Radial Gradient", vec![radial(0.2)], 0.1);
+    assert!(needed_features(&[grad, bg], &almost_full, masking().masks(), same).is_empty());
+
+    // On a full target with a matched slot `X`, two repeated-name model masks
+    // (`Sky` then `Subject`, both named `X`) both stay eligible so if `Sky`
+    // returns Empty, `Subject` still gets generated and replaces `X`.
+    let mut full_with_x: Vec<MaskGroup> = (0..MAX_GROUPS - 1)
+        .map(|i| mask(&format!("M{i}"), vec![radial(0.5)], 0.))
+        .collect();
+    full_with_x.push(mask("X", vec![radial(0.5)], 0.));
+    let sky_x = mask("X", vec![raster('b', Some(FEATURE_SKY))], 0.2);
+    let subj_x = mask("X", vec![raster('a', Some(FEATURE_SUBJECT))], 0.3);
+    assert_eq!(
+        needed_features(&[sky_x, subj_x], &full_with_x, masking().masks(), same),
+        vec![FEATURE_SKY, FEATURE_SUBJECT]
+    );
+
+    // A compound mask with two components of the same feature (e.g. Add Subject
+    // minus Subtract Subject) cannot share one automatic raster, so it neither
+    // requests Subject nor collapses both components to a single raster.
+    let mut sub_subject = MaskComponent::new(raster('d', Some(FEATURE_SUBJECT)));
+    sub_subject.op = crate::model::masks::MaskOp::Subtract;
+    let two_subjects = MaskGroup {
+        name: "Two Subjects".into(),
+        components: vec![
+            MaskComponent::new(raster('a', Some(FEATURE_SUBJECT))),
+            sub_subject,
+        ],
+        ..Default::default()
+    };
+    let target_with_one = [mask(
+        "Subject",
+        vec![raster('b', Some(FEATURE_SUBJECT))],
+        0.,
+    )];
+    assert!(
+        needed_features(
+            std::slice::from_ref(&two_subjects),
+            &target_with_one,
+            masking().masks(),
+            same
+        )
+        .is_empty()
+    );
+    let mut generated = BTreeMap::new();
+    generated.insert(
+        FEATURE_SUBJECT,
+        GeneratedRaster::Ready(BitmapMask {
+            id: format!("sha256:{}", "7".repeat(64)),
+            width: 4,
+            height: 4,
+            sampling: BITMAP_SAMPLING,
+            source: Some(BitmapSource {
+                feature: FEATURE_SUBJECT.into(),
+                model: "m".into(),
+                input: "i".into(),
+            }),
+        }),
+    );
+    let (merged, reports) = merge(
+        &[two_subjects],
+        &target_with_one,
+        masking().masks(),
+        same,
+        &generated,
+    );
+    assert_eq!(merged, target_with_one);
+    assert_eq!(
+        reports,
+        vec![MaskReport {
+            name: "Two Subjects".into(),
+            outcome: MaskOutcome::LeftOff(LeftOff::NeedsModel("Subject")),
+        }]
+    );
+
+    // Putting a single Sky component before two Subject components must not
+    // request Sky when the later repeated Subject makes the mask untransferable.
+    let sky_plus_two_subjects = MaskGroup {
+        name: "Sky and Two Subjects".into(),
+        components: vec![
+            MaskComponent::new(raster('b', Some(FEATURE_SKY))),
+            MaskComponent::new(raster('a', Some(FEATURE_SUBJECT))),
+            MaskComponent::new(raster('d', Some(FEATURE_SUBJECT))),
+        ],
+        ..Default::default()
+    };
+    assert!(needed_features(&[sky_plus_two_subjects], &[], masking().masks(), same).is_empty());
+}
+
+/// Supplied generated rasters populate Ready masks, report NothingFound on
+/// Empty, and fall back to NeedsModel on Unavailable.
+#[test]
+fn generated_rasters_populate_ready_report_empty_and_unavailable() {
+    let mut bg = mask(
+        "Background",
+        vec![raster('a', Some(FEATURE_SUBJECT)), radial(0.5)],
+        0.,
+    );
+    bg.components[0].invert = true;
+    bg.adjust.temperature = -0.3;
+    let sky = mask("Sky", vec![raster('b', Some(FEATURE_SKY))], 0.4);
+    let frames = Frames {
+        source: Some(1.5),
+        target: Some(1.5),
+    };
+
+    let target_subject = BitmapMask {
+        id: format!("sha256:{}", "9".repeat(64)),
+        width: 8,
+        height: 6,
+        sampling: BITMAP_SAMPLING,
+        source: Some(BitmapSource {
+            feature: FEATURE_SUBJECT.into(),
+            model: "test-model".into(),
+            input: "1234567890abcdef".into(),
+        }),
+    };
+    let mut generated = BTreeMap::new();
+    generated.insert(
+        FEATURE_SUBJECT,
+        GeneratedRaster::Ready(target_subject.clone()),
+    );
+    generated.insert(FEATURE_SKY, GeneratedRaster::Empty);
+
+    let (masks, reports) = merge(
+        &[bg.clone(), sky],
+        &[],
+        masking().masks(),
+        frames,
+        &generated,
+    );
+    assert_eq!(names(&masks), ["Background"]);
+    assert_eq!(
+        masks[0].components[0].shape,
+        MaskShape::Bitmap(target_subject)
+    );
+    assert!(masks[0].components[0].invert);
+    assert_eq!(masks[0].components[1].shape, radial(0.5));
+    assert_eq!(masks[0].adjust.temperature, -0.3);
+    assert_eq!(
+        reports,
+        vec![
+            MaskReport {
+                name: "Background".into(),
+                outcome: MaskOutcome::Added,
+            },
+            MaskReport {
+                name: "Sky".into(),
+                outcome: MaskOutcome::LeftOff(LeftOff::NothingFound("Sky")),
+            },
+        ]
+    );
+
+    let mut tally = MaskTally::default();
+    tally.add(&reports);
+    assert_eq!(
+        tally.sentences(true),
+        vec![
+            "Background added to 1 photo".to_string(),
+            "Sky left off 1 photo (no Sky found)".to_string(),
+        ]
+    );
+
+    // Unavailable reports NeedsModel.
+    let mut unavail = BTreeMap::new();
+    unavail.insert(FEATURE_SUBJECT, GeneratedRaster::Unavailable);
+    let (masks, reports) = merge(&[bg], &[], masking().masks(), frames, &unavail);
+    assert!(masks.is_empty());
+    assert_eq!(
+        reports,
+        vec![MaskReport {
+            name: "Background".into(),
+            outcome: MaskOutcome::LeftOff(LeftOff::NeedsModel("Subject")),
+        }]
+    );
+}

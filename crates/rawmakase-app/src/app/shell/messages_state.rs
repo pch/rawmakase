@@ -171,6 +171,15 @@ impl Messages {
         self.dismissed.retain(|(t, _)| *t != topic);
     }
 
+    /// Removes entries (and dismissed suppressions) for `topic` whose text
+    /// matches `predicate`, leaving other entries on the same topic intact.
+    pub(crate) fn settle_matching(&mut self, topic: Topic, predicate: impl Fn(&str) -> bool) {
+        self.entries
+            .retain(|c| c.topic != Some(topic) || !predicate(&c.text));
+        self.dismissed
+            .retain(|(t, text)| *t != topic || !predicate(text));
+    }
+
     /// The open photo is gone: nothing that failed for it is still true.
     pub fn document_closed(&mut self) {
         self.settle(Topic::Save);

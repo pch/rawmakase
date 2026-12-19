@@ -74,11 +74,13 @@ impl Editor {
         if self.core.library.is_none() {
             return Err("No catalog is open".into());
         }
-        if self
-            .core.document
+        if (self
+            .core
+            .document
             .catalog_photo
             .is_some_and(|open| ids.contains(&open))
-            // Unsaved, the build would show the open photo's edit as last saved.
+            || ids.iter().any(|&id| self.core.has_unsaved_autosave_for(id)))
+            // Unsaved, the build would show the photo's edit as last saved.
             && !self.flush()
         {
             return Err(format!(

@@ -1,8 +1,8 @@
 //! Editor-side wiring for batch Sync Settings, Auto Settings, Auto Negative
 //! Levels and Develop presets.
 use super::sync::{
-    BatchChange, BatchProgress, Decoding, SyncCommand, SyncResult, SyncSource, SyncTarget,
-    capture_stops, finished, sync_target, synchronize,
+    BatchChange, BatchMaskHost, BatchProgress, Decoding, SyncCommand, SyncResult, SyncSource,
+    SyncTarget, capture_stops, finished, sync_target, synchronize_with,
 };
 use crate::app::{Editor, worker::Event};
 use crate::catalog::PhotoId;
@@ -113,9 +113,21 @@ impl Editor {
         };
         let _ = self.run_batch(change, Some(source), targets);
     }
+    /// Whether an async job is still going to land on the photo open in
+    /// Develop, which a batch that reloads the open photo would discard.
+    fn open_document_busy(&self) -> bool {
+        self.core.document.pending_lightroom.is_some()
+            || self.core.document.auto.is_running()
+            || self.core.document.straighten.is_running()
+            || self.selection.running().is_some()
+            || self.ai_remove.running().is_some()
+            || self.core.document.camera_look.is_running()
+            || self.core.document.film_dust_detect.is_running()
+    }
     /// Whether a batch can change the selected photos now. The open photo's settings
-    /// are not final until its Lightroom edit is in, or while an Auto estimate or an
-    /// Auto Straighten is still to land on them: the photo opens again after the
+    /// are not final until its Lightroom edit is in, or while an Auto estimate,
+    /// Auto Straighten, interactive AI selection, AI Remove, Camera Look fit or
+    /// AI Film Dust detection is still to land on them: the photo opens again after the
     /// batch, so what landed meanwhile would be lost, or saved over what it wrote. Profiles still being imported would resolve
     /// differently photo to photo, and while Read Metadata from Files runs, which
     /// photos have a Lightroom edit can still change.
@@ -128,10 +140,7 @@ impl Editor {
             .document
             .catalog_photo
             .is_some_and(|id| library.is_selected(id));
-        !(open_selected
-            && (self.core.document.pending_lightroom.is_some()
-                || self.core.document.auto.is_running()
-                || self.core.document.straighten.is_running()))
+        !(open_selected && self.open_document_busy())
             && self.core.importing.is_none()
             && !library.rereading()
     }
@@ -321,6 +330,40 @@ impl Editor {
             self.batch_joins.clear();
         }
     }
+    /// Pastes `settings` in `groups` to the photo open in Develop and any other
+    /// selected photos in one batch, when the open photo itself needs an
+    /// automatic AI mask generated off the UI thread.
+    pub(in crate::app) fn start_paste_with_open_in_batch(
+        &mut self,
+        settings: crate::app::develop::settings_transfer::Settings,
+        groups: crate::model::settings_groups::GroupSelection,
+    ) {
+        let Some(open) = self.core.document.catalog_photo else {
+            return;
+        };
+        let Some(open_target) = self
+            .core
+            .library
+            .as_ref()
+            .and_then(|l| l.photo(open))
+            .map(sync_target)
+        else {
+            return;
+        };
+        let mut targets = vec![open_target];
+        targets.extend(self.paste_others());
+        if self.core.activity.is_busy() || !self.batch_ready() || self.open_document_busy() {
+            self.core
+                .messages
+                .note("Paste waits for the current work to finish: try again in a moment");
+            return;
+        }
+        if !self.flush() {
+            return;
+        }
+        let change = BatchChange::Paste(groups);
+        self.run_batch(change, Some(SyncSource::Open(Box::new(settings))), targets);
+    }
     /// Starts `change` on `targets` on a worker, with everything it reads captured
     /// now: a later change to the raw defaults, demosaic or presets does not reach it.
     /// False when it didn't start: no catalog is open, or other work holds it.
@@ -350,6 +393,22 @@ impl Editor {
         if !self.core.activity.begin_sync(progress.clone()) {
             return false;
         }
+        let masks = match &change {
+            BatchChange::Settings(groups) | BatchChange::Paste(groups)
+                if groups.contains(crate::model::settings_groups::SettingGroup::Masking) =>
+            {
+                let (mask_host, mask_client) =
+                    BatchMaskHost::new(&self.core.extensions, wake.clone(), progress.clone());
+                self.batch_masks = Some(mask_host);
+                Some(mask_client)
+            }
+            _ => {
+                if let Some(mut old) = self.batch_masks.take() {
+                    old.cancel(&mut self.core.extensions);
+                }
+                None
+            }
+        };
         self.core.messages.note(format!(
             "{} on {}…",
             change.name(),
@@ -362,7 +421,7 @@ impl Editor {
                     crate::catalog_environment::catalogs()
                         .open(&catalog)
                         .map(|mut c| {
-                            synchronize(
+                            synchronize_with(
                                 &mut c,
                                 source.as_ref(),
                                 &change,
@@ -370,6 +429,7 @@ impl Editor {
                                 &defaults,
                                 &decoding,
                                 &progress,
+                                masks.as_ref(),
                             )
                         })
                 })),
@@ -414,6 +474,9 @@ impl Editor {
     /// A finished Sync: one command for Undo, and the top bar naming what failed.
     pub(in crate::app) fn synced(&mut self, result: SyncResult) {
         self.core.activity.finish_sync();
+        if let Some(mut masks) = self.batch_masks.take() {
+            masks.cancel(&mut self.core.extensions);
+        }
         let joins = std::mem::take(&mut self.batch_joins);
         // A result for a catalog no longer open must not reach this one's undo log.
         if self

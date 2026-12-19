@@ -55,9 +55,12 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # masks (`LibraryCore::{set_edits_linked, edit_linked, edits_linked_any,
 # linked_updating}`,
 # `Transfer::nothing_checked`, `SyncResult::masks`,
-# `Session::sync_masks_left_out`, `LIBRARY_PASTE`), which the app reads across
-# the crate boundary.
-APP_ITEM_BUDGET = 4325
+# `Session::sync_masks_left_out`, `LIBRARY_PASTE`), batch AI mask
+# generation during Sync/Paste (`sync::{BatchMaskHost, BatchMaskClient,
+# synchronize_with}`), and the Library filter bar's Edit attribute
+# (`Filters::edit`, `LibraryLayout::edit`, `LibraryCore::{note_edited,
+# read_edits}`), which the app reads across the crate boundary.
+APP_ITEM_BUDGET = 4336
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

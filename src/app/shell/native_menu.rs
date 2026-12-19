@@ -282,7 +282,7 @@ impl Editor {
                 }
             }
             Action::Library => {
-                if self.flush() {
+                if self.flush_for_navigation() {
                     self.core.module = Module::Library;
                     if let Some(mut library) = self.library_host() {
                         library.show_grid();

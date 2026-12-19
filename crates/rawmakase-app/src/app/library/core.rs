@@ -187,6 +187,11 @@ pub struct LibraryCore {
     /// The offline RAW in the Loupe and its stored preview's identity, as the
     /// editor works it out.
     pub loupe_stored: Option<(PhotoId, String)>,
+    /// Photos whose Develop edits are currently queued or retained on the
+    /// background autosave worker (not yet persisted to SQLite), so
+    /// [`Self::develops`] treats an online JPEG/PNG/TIFF with its first pending
+    /// edit as developed immediately when opening Library Loupe.
+    pub(crate) unsaved_edits: HashSet<PhotoId>,
     /// Background prober and bounded cache for Develop refusals (`raster::probe`
     /// and offline editable-preview checks), keeping filesystem I/O off the UI thread.
     refusal_probe: refusal::RefusalProbe,
@@ -343,6 +348,7 @@ impl LibraryCore {
             reads_suspended: false,
             background_held: false,
             loupe_stored: None,
+            unsaved_edits: HashSet::new(),
             refusal_probe: refusal::RefusalProbe::new(waker.clone()),
             editable_previews_revision: 0,
             editable_previews_error: None,
@@ -527,6 +533,7 @@ impl LibraryCore {
     /// it has an edit of its own.
     pub fn develops(&self, photo: &Photo) -> bool {
         crate::storage::is_raw(&photo.path)
+            || self.unsaved_edits.contains(&photo.id)
             || self.session.catalog().has_edit(photo.id).unwrap_or(false)
     }
     /// Ends the preview workers at exit: the renders under way are cancelled and the

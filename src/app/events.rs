@@ -11,6 +11,8 @@ use eframe::egui;
 
 impl Editor {
     pub(in crate::app) fn events(&mut self, ctx: &egui::Context) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         // A Point Color sample stops as soon as its tab is no longer where the photo is
         // edited (the Library, Before, another tab), whichever way that happened.
         if self.core.document.point_color_pick.is_running() && !self.point_color_tab_shown() {
@@ -849,7 +851,11 @@ impl Editor {
                 if let Some(old) = &self.core.library {
                     l.carry_missing_check(old);
                 }
+                self.deferred_left_photos.retain(|(cat, id), _| {
+                    cat == l.session.catalog().location() && l.photo(*id).is_some()
+                });
                 self.core.library = Some(l);
+                self.core.reconcile_autosave_with_catalog(true);
                 let layout = self.core.session.layout().clone();
                 if let (Some(mut library), Some(id)) = (self.library_host(), selected) {
                     library.apply_layout(&layout);
@@ -888,6 +894,11 @@ impl Editor {
                     old.session.catalog().location() == l.session.catalog().location()
                 });
                 if !reloaded {
+                    let until = std::time::Instant::now() + crate::app::work_core::DEADLINE;
+                    while self.core.autosave.busy() && self.core.wait_autosave_until(until) {}
+                    self.drain_settled_autosaves();
+                    self.deferred_left_photos.clear();
+                    self.deferred_reference = false;
                     // A folder chosen for removal belongs to the catalog left.
                     if matches!(self.modal, Some(crate::app::Modal::RemoveFolder(_))) {
                         self.modal = None;
@@ -895,6 +906,10 @@ impl Editor {
                     self.core.undo_log.clear();
                     // Photo ids belong to their catalog, and so does the reference.
                     self.clear_reference();
+                } else {
+                    self.deferred_left_photos.retain(|(cat, id), _| {
+                        cat == l.session.catalog().location() && l.photo(*id).is_some()
+                    });
                 }
                 l.set_defaults(self.preview_defaults());
                 // A catalog opened (not read again) may have file
@@ -916,6 +931,7 @@ impl Editor {
                     l.carry_missing_check(old);
                 }
                 self.core.library = Some(l);
+                self.core.reconcile_autosave_with_catalog(reloaded);
                 self.core.module = Module::Library;
                 // On launch, return to the folder, photo and module of last time.
                 let restore = self.waiting.take_restore();
@@ -1153,6 +1169,8 @@ impl Editor {
     }
 
     fn header_ready(&mut self, header: LoadedHeader) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         self.open_rollback = None;
         self.pending_step = None;
         let LoadedHeader {
@@ -1185,9 +1203,79 @@ impl Editor {
         self.core.document.file = file;
         self.core.document.from = from;
         self.core.document.metadata = Some(m);
-        self.core.messages.settle(Topic::Save);
+        self.core.settle_open_save_banners();
         self.core.messages.note(status);
         self.core.document.export = ex;
+        // If this photo still has a queued, in-flight or failed-retained
+        // background autosave for the same file, restore that unsaved edit
+        // instead of reading stale rows from the catalog. If the unsaved save
+        // was for a different file now replaced on disk, discard it (abandoning
+        // any in-flight job) with a warning so the edit is never silently
+        // dropped and cannot permanently block flush or close.
+        let mut pending_reopen = None;
+        if let Some(photo) = self.core.document.catalog_photo
+            && let Some((job, failed)) = self.core.unsaved_autosave_for(photo)
+            && let Some(identity) = self.core.document.file.as_ref()
+        {
+            if identity.same_photo(&job.to.source) {
+                pending_reopen = Some((photo, job, failed));
+            } else {
+                self.core.discard_autosave_for(photo);
+                let name = job
+                    .to
+                    .raw
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| job.to.raw.display().to_string());
+                self.core.messages.warn(format!(
+                    "{name} changed on disk; its unsaved edit was not saved"
+                ));
+            }
+        }
+        if let Some((photo, pending_job, failed_error)) = pending_reopen {
+            let stored_history = if let Some(l) = &self.core.library {
+                self.core.document.lightroom_history = l
+                    .session
+                    .catalog()
+                    .lightroom_history(photo)
+                    .unwrap_or_default();
+                self.core.document.snapshots.list =
+                    l.session.catalog().snapshots(photo).unwrap_or_default();
+                if matches!(
+                    pending_job.edit.history_update(),
+                    crate::catalog::HistoryUpdate::Keep
+                ) {
+                    l.session.catalog().load_history(photo)
+                } else {
+                    crate::edit_session::StoredHistory::None
+                }
+            } else {
+                crate::edit_session::StoredHistory::None
+            };
+            self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
+            self.core.document.export = pending_job.export.clone();
+            self.core.document.lightroom_notice = self
+                .core
+                .document
+                .edit
+                .open_unsaved(&pending_job.edit, stored_history, failed_error.clone())
+                .unwrap_or_default();
+            if let Some(error) = failed_error
+                && !self.core.document.edit.save_state().is_protected()
+            {
+                self.core.discard_autosave_for(photo);
+                self.core
+                    .messages
+                    .fail_on(Topic::Save, format!("Edits not saved: {error}"));
+            }
+            self.preview.opened_orientation = Some(crate::app::develop::state::Orientation::of(
+                self.core.document.edit.recipe(),
+            ));
+            self.preview.library_thumbnail = Some(self.core.document.edit.recipe().clone());
+            self.core.document.path = Some(p);
+            self.save_session_deferred();
+            return;
+        }
         use crate::edit_session::{Opening, Stored};
         let opening = if let (Some(l), Some(photo)) =
             (&self.core.library, self.core.document.catalog_photo)

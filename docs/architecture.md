@@ -122,7 +122,7 @@ link `rawmakase-s3-upload`, whose program sends exports to a bucket.)
 | `rawmakase-export` | Developing and writing exports (through `rawmakase-engine`'s opaque `ExportBackend`), with their watermarks (system default and installed fonts loaded without egui), and writing editable previews | The app, the GUI, a window, or direct `wgpu` types |
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, opened from the first of the paths its caller lists that loads and recorded, so a second one is refused with the reason (finding them is each program's: the app's `environment`, the AI masks extension and the remote worker, over its `runtime_candidates` and `dirs_beside`, which read nothing), the provider choice and the session helpers every model shares, `InferenceError`, and AI Denoise's model (its files named as `rawmakase-pack`'s `PinnedFile`): its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` and `rawmakase-pack` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. Each network's input and answer are values too (`networks`), which the sessions feed and read through, so an app that runs a network its own way hands its answer back and gets the same coverage. The AI masks extension's program runs them; the app never links them | Everything but inference and the pack record |
-| `rawmakase-dust` | AI Film Dust Removal: the pinned `gradusnikov/film-dust` `v0.2.0` (`r8-rgb-syn`, 3-channel RGB + monochrome) model pack, linear scanner/camera RGB and intensity preprocessing, tiled ONNX session through `rawmakase-inference`, and SciPy-exact blocked contrast filter emitting sparse candidates. Saved dust maps render in `rawmakase-engine` without this crate or ONNX Runtime | Everything but `rawmakase-inference`, `rawmakase-pack` and `rawmakase-cancel` |
+| `rawmakase-dust` | AI Film Dust Removal: the pinned `gradusnikov/film-dust` `v0.4.0` (`r15-ultra`, 3-channel RGB + monochrome) model pack, linear scanner/camera RGB and intensity preprocessing, tiled ONNX session through `rawmakase-inference`, and SciPy-exact blocked contrast filter emitting sparse candidates. Saved dust maps render in `rawmakase-engine` without this crate or ONNX Runtime | Everything but `rawmakase-inference`, `rawmakase-pack` and `rawmakase-cancel` |
 | `rawmakase-faces` | Finding people in photos ([People](people.md)): the face models' pinned contracts (YuNet to find faces and their landmarks, SFace to tell them apart) and their pack (its files and folder), the detector's input and its answer read back as faces, alignment to the embedder's template, embeddings as unit vectors, the two sessions run through inference's runtime, and grouping faces into people (incremental density clustering and suggestions for named people, pure and deterministic): pixels in, faces out; faces in, groups and suggestions out. Where faces are stored, when photos are scanned and installing its pack are its callers' | Everything but inference, the pack record and the cancellation token |
 | `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, and which files its model pack holds and where (`pack`); installing it is the app's. Its callers pass the cache, the model's folder, the runtime libraries to try and the cancel in | The app, the catalog, export, the installer, an HTTP client, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
 | `rawmakase-install` | What RAWmakase downloads on request, checked and put in a folder its caller names. `models`: installing a model pack, a folder and its files (`rawmakase-pack`'s records), downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed (whose format and reading are `rawmakase-pack`'s), and the lock across instances; which packs exist, and their folders, are its callers'. `lensfun`: installing, updating and removing Lensfun's lens database, over HTTPS alone (Lensfun publishes no digest), within the archive's limits, published as a version folder and an atomic manifest, under a lock that gives up after five minutes | Everything but the model and `rawmakase-pack` |
@@ -429,12 +429,18 @@ worker threads, which report back, mostly through named `worker::Event`s and
 otherwise through a channel of the service's own (autosave, the catalog session's
 background readers), and ask for a repaint; the UI thread applies a result only if
 it is still wanted. Some short catalog work stays on the UI thread on purpose: the
-synchronous save before navigating to another photo (`Editor::flush`, after
-waiting for the autosave in flight) and the catalog session writing what its
-background readers found (`catalog_session::backfill`). Closing and quitting save
-the Develop edit on the autosave thread instead and wait only until a deadline
-(`Editor::flush_by`), so a stalled catalog cannot hold up closing on it; exit's
-session flush likewise runs on `session-save` under the shared deadline. One write
+synchronous barrier (`Editor::flush`, draining every queued autosave and saving
+synchronously before catalog switches, file operations, exports, sync, undo or
+metadata reads) and the catalog session writing what its background readers
+found (`catalog_session::backfill`). Navigating between photos or to the Library
+(`Editor::flush_for_navigation`) queues any unsaved edit onto the autosave
+worker without waiting for saves already in flight; reopening a photo whose save
+is still queued or failed restores that unsaved edit directly, and failed saves
+for departed photos stay retained in memory for retry, flush or close. Closing
+and quitting save the Develop edit and drain queued autosaves on the autosave
+thread instead and wait only until a deadline (`Editor::flush_by`), so a stalled
+catalog cannot hold up closing on it; exit's session flush likewise runs on
+`session-save` under the shared deadline. One write
 before it still runs on the UI thread without a deadline: a Library Copy Name or
 metadata field being typed ([shutdown](shutdown.md#where-the-code-stands)). One table, `app::work`, says for each kind of work whether closing waits for it, whether the status line lists it (and where its progress shows otherwise), whether it slows the Library's edited previews or pauses the checksum reader, and its step of the exit sequence; the close guard, the status line, preview pacing and quitting read it, each from the state that owns the work. Four kinds of worker exist:
 
@@ -941,9 +947,12 @@ Some features span several owners; each module's docs describe its part:
 - Export defaults are validated before catalog writes and on restoration.
   An edit the catalog cannot load is protected: it never enters autosave and is
   not replaced. Failed saves remain pending for retry.
-- Autosave writes on its own thread and catalog connection, so a slow disk
-  cannot stall editing. Saves before navigation and close wait for it, then
-  save synchronously.
+- Autosave queues saves in FIFO order on its own thread and catalog connection,
+  so a slow disk or network share cannot stall editing or photo navigation.
+  Failed saves for departed photos stay retained in memory for retry, reopen or
+  flush; explicit barriers (`Editor::flush`, `Editor::flush_by`) drain every
+  queued save and retry failed ones before catalog switches, file operations,
+  exports, sync, undo or closing.
 - File operations change catalog rows only on positive evidence: rows follow a
   file proven at its new path (the same file object, by its exact name in the
   folder's listing), and go only with a Trash receipt and the file gone from

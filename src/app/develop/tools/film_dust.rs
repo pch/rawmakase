@@ -103,7 +103,7 @@ impl Editor {
 
         if !installed {
             band(ui, "Model", |ui| {
-                title(ui, "film-dust v2 (r8-rgb-syn)");
+                title(ui, "film-dust v4 (r15-ultra)");
                 note(ui, rawmakase_dust::pack::ATTRIBUTION);
                 if let Some(why) = &install_failure {
                     warning(ui, &format!("The download failed: {why}"));

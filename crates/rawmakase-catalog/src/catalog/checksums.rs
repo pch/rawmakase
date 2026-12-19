@@ -20,6 +20,15 @@ pub struct ReadChecksum {
     pub checksum: FileChecksum,
 }
 
+/// What [`Catalog::save_checksums`] wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavedChecksums {
+    /// Photos whose checksum was saved.
+    pub saved: Vec<PhotoId>,
+    /// Net change in masters with a current-version full checksum.
+    pub full_delta: isize,
+}
+
 impl Catalog {
     /// The checksums on record, by master, of the current version.
     pub fn checksums(&self) -> Result<HashMap<PhotoId, FileChecksum>> {
@@ -35,9 +44,11 @@ impl Catalog {
         }
         let count: Count = self.db.read_one(
             sql!(
-                "SELECT count(*), count(c.full_hash) FROM photos p
-                 LEFT JOIN photo_checksums c ON c.photo = p.id AND c.version = ?
-                 WHERE p.master_id IS NULL"
+                "SELECT
+                     (SELECT count(*) FROM photos WHERE master_id IS NULL),
+                     (SELECT count(*) FROM photo_checksums c
+                      JOIN photos p ON p.id = c.photo
+                      WHERE p.master_id IS NULL AND c.version = ? AND c.full_hash IS NOT NULL)"
             ),
             &[&CHECKSUM_VERSION],
         )?;
@@ -47,16 +58,41 @@ impl Catalog {
     /// only while its photo is still a master in the folder, under the name
     /// and at the path it was read from; one replaced, moved, renamed, made
     /// a copy or located elsewhere meanwhile is dropped. Returns the photos
-    /// whose checksums were saved.
-    pub fn save_checksums(&mut self, read: &[ReadChecksum]) -> Result<Vec<PhotoId>> {
+    /// whose checksums were saved and the net change in masters with a full
+    /// checksum.
+    pub fn save_checksums(&mut self, read: &[ReadChecksum]) -> Result<SavedChecksums> {
+        if read.is_empty() {
+            return Ok(SavedChecksums::default());
+        }
         let computer = self.opener.computer.id.clone();
         self.db.write(|w| {
             let mut saved = Vec::new();
+            let mut full_delta: isize = 0;
+            let mut folders: HashMap<FolderId, Option<PathBuf>> = HashMap::new();
             for r in read {
-                let here = super::locations::folder_path(w, &computer, r.folder)?;
-                if here.map(|folder| folder.join(&r.filename)).as_ref() != Some(&r.path) {
+                let here = match folders.entry(r.folder) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(super::locations::folder_path(w, &computer, r.folder)?)
+                    }
+                };
+                if here
+                    .as_ref()
+                    .map(|folder| folder.join(&r.filename))
+                    .as_ref()
+                    != Some(&r.path)
+                {
                     continue;
                 }
+                let had_full = w
+                    .read_optional::<i64>(
+                        sql!(
+                            "SELECT 1 FROM photo_checksums
+                             WHERE photo = ? AND version = ? AND full_hash IS NOT NULL"
+                        ),
+                        &[&r.photo, &CHECKSUM_VERSION],
+                    )?
+                    .is_some();
                 let identity = serde_json::to_string(&r.checksum.identity)?;
                 let size = i64::try_from(r.checksum.size)?;
                 let written = w.execute(
@@ -82,9 +118,14 @@ impl Catalog {
                 )?;
                 if written > 0 {
                     saved.push(r.photo);
+                    match (had_full, r.checksum.full.is_some()) {
+                        (false, true) => full_delta += 1,
+                        (true, false) => full_delta -= 1,
+                        (false, false) | (true, true) => {}
+                    }
                 }
             }
-            Ok(saved)
+            Ok(SavedChecksums { saved, full_delta })
         })
     }
 }

@@ -322,6 +322,8 @@ impl Editor {
     /// Takes in a batch that finished and starts the next waiting one, once nothing
     /// else is writing the catalog's edits. Called every frame.
     pub(in crate::app) fn run_auto_sync(&mut self) {
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
         if let Some(running) = &self.auto_sync.running {
             match running.result.try_recv() {
                 Ok(result) => self.auto_synced(result),
@@ -362,13 +364,38 @@ impl Editor {
             _ => Vec::new(),
         }
     }
+    /// Whether the next waiting Auto Sync batch targets a photo that still has
+    /// an in-flight or queued background autosave: starting the batch now would
+    /// race with that autosave and clobber one of the two writes. Targets with
+    /// a retained failed save are not held here (they are skipped when the
+    /// batch starts) so a failed save can never deadlock navigation.
+    fn waiting_targets_in_flight_autosave(&self) -> bool {
+        let Some(catalog) = self
+            .core
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location())
+        else {
+            return false;
+        };
+        self.auto_sync
+            .waiting
+            .iter()
+            .find(|w| w.catalog == *catalog)
+            .is_some_and(|w| {
+                w.targets
+                    .iter()
+                    .any(|t| matches!(self.core.unsaved_autosave_for(t.id), Some((_, None))))
+            })
+    }
     /// Whether something else writes the catalog's edits, or decides what they
     /// mean, so no batch starts: a Sync or file operation, profiles being
-    /// imported, Read Metadata from Files.
+    /// imported, Read Metadata from Files, or an in-flight autosave on a target.
     fn auto_sync_held(&self) -> bool {
         self.core.activity.holds_catalog_writes()
             || self.core.importing.is_some()
             || self.core.library.as_ref().is_none_or(|l| l.rereading())
+            || self.waiting_targets_in_flight_autosave()
     }
     /// Whether a batch has been writing for longer than [`SLOW`].
     pub(in crate::app) fn auto_sync_slow(&self) -> bool {
@@ -388,6 +415,8 @@ impl Editor {
     pub(in crate::app) fn settle_auto_sync(&mut self) -> bool {
         let until = Instant::now() + SETTLE_WAIT;
         loop {
+            self.core.poll_autosave_core();
+            self.drain_settled_autosaves();
             if let Some(running) = &self.auto_sync.running {
                 let left = until.saturating_duration_since(Instant::now());
                 match running.result.recv_timeout(left) {
@@ -397,6 +426,16 @@ impl Editor {
                 }
             } else if self.auto_sync.waiting.is_empty() {
                 return true;
+            } else if self.waiting_targets_in_flight_autosave()
+                && !self.core.activity.holds_catalog_writes()
+                && self.core.importing.is_none()
+                && !self.core.library.as_ref().is_some_and(|l| l.rereading())
+            {
+                if self.core.autosave.busy() && self.core.wait_autosave_until(until) {
+                    self.drain_settled_autosaves();
+                    continue;
+                }
+                break;
             } else if self.auto_sync_held() {
                 break;
             } else {
@@ -452,7 +491,37 @@ impl Editor {
         };
         let change = BatchChange::AutoSync(Box::new(waiting.change));
         let source = SyncSource::Open(Box::new(waiting.source));
-        let targets = waiting.targets;
+        // Skip any target with a retained failed autosave rather than holding
+        // the batch indefinitely or overwriting its unsaved edit.
+        let mut targets = Vec::with_capacity(waiting.targets.len());
+        let mut skipped = Vec::new();
+        for target in waiting.targets {
+            if matches!(
+                self.core.unsaved_autosave_for(target.id),
+                Some((_, Some(_)))
+            ) {
+                skipped.push(target.name);
+            } else {
+                targets.push(target);
+            }
+        }
+        let had_skipped = !skipped.is_empty();
+        if skipped.len() == 1 {
+            self.core.messages.note(format!(
+                "Auto Sync: {} not changed: its earlier edit is not saved yet",
+                skipped[0]
+            ));
+        } else if !skipped.is_empty() {
+            self.core.messages.note(format!(
+                "Auto Sync: {} photos not changed: earlier edits not saved yet ({})",
+                skipped.len(),
+                skipped.join(", ")
+            ));
+        }
+        if targets.is_empty() {
+            self.mark_edits_coming();
+            return;
+        }
         let progress = Arc::new(
             BatchProgress::new(change.name(), targets.len())
                 .with_photos(targets.iter().map(|t| t.id).collect()),
@@ -499,6 +568,9 @@ impl Editor {
             result,
             worker: Some(worker),
         });
+        if had_skipped {
+            self.mark_edits_coming();
+        }
     }
     /// The photos a batch wrote: their Standard previews are built when the
     /// open photo is left, or at once when it was left already (another

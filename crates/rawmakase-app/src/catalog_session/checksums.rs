@@ -21,6 +21,11 @@ const PAUSED_POLL: Duration = Duration::from_millis(100);
 /// How far reading can fall behind [`RATE`], as while a file is opened or
 /// its metadata read, and catch up at full speed afterwards.
 const MAX_CREDIT: Duration = Duration::from_secs(1);
+/// Checksums buffered before waking the UI thread to commit them in one
+/// transaction.
+const BATCH: usize = 128;
+/// Longest time buffered checksums wait before waking the UI thread.
+const FLUSH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The reader under way and what it was started for.
 #[derive(Default)]
@@ -33,6 +38,12 @@ pub(super) struct Checksums {
     paused: bool,
     /// Masters with a full checksum, and masters, in the catalog.
     pub(super) count: (usize, usize),
+    /// Set when a recount failed so the next checksum save repairs `count`
+    /// instead of applying deltas to a stale baseline.
+    count_stale: bool,
+    /// Number of full-catalog recounts executed, for regression tests.
+    #[cfg(test)]
+    recounts: usize,
 }
 impl Checksums {
     /// These without their reader, which stops; still paused if they were.
@@ -55,7 +66,7 @@ struct Wanted {
 }
 
 struct Reader {
-    rx: Receiver<ReadChecksum>,
+    rx: Receiver<Vec<ReadChecksum>>,
     control: Arc<Control>,
     /// The session's structural generation it was started under; what it
     /// reads under another is dropped.
@@ -103,7 +114,7 @@ impl CatalogSession {
         });
         let (tx, rx) = channel();
         let (thread, wake) = (control.clone(), self.wake.clone());
-        crate::raw::spawn_background(move || read(wanted, &thread, &tx, &wake));
+        crate::raw::spawn_background(move || read(wanted, &thread, tx, &wake));
         self.backfill.checksums.reader = Some(Reader {
             rx,
             control,
@@ -149,7 +160,7 @@ impl CatalogSession {
         let mut read = Vec::new();
         let done = loop {
             match reader.rx.try_recv() {
-                Ok(checksum) => read.push(checksum),
+                Ok(batch) => read.extend(batch),
                 Err(TryRecvError::Empty) => break false,
                 Err(TryRecvError::Disconnected) => break true,
             }
@@ -161,8 +172,14 @@ impl CatalogSession {
         if !read.is_empty() {
             match self.catalog_for_write().save_checksums(&read) {
                 Ok(saved) => {
-                    out.saved = saved;
-                    self.count_checksums();
+                    out.saved = saved.saved;
+                    if self.backfill.checksums.count_stale {
+                        self.count_checksums();
+                    } else {
+                        let (full, masters) = self.backfill.checksums.count;
+                        let full = full.saturating_add_signed(saved.full_delta).min(masters);
+                        self.backfill.checksums.count = (full, masters);
+                    }
                 }
                 Err(e) => out.error = Some(e),
             }
@@ -171,8 +188,18 @@ impl CatalogSession {
     }
     /// Counts the checksums on record again.
     pub(super) fn count_checksums(&mut self) {
-        if let Ok(count) = self.catalog.checksum_count() {
-            self.backfill.checksums.count = count;
+        #[cfg(test)]
+        {
+            self.backfill.checksums.recounts += 1;
+        }
+        match self.catalog.checksum_count() {
+            Ok(count) => {
+                self.backfill.checksums.count = count;
+                self.backfill.checksums.count_stale = false;
+            }
+            Err(_) => {
+                self.backfill.checksums.count_stale = true;
+            }
         }
     }
 }
@@ -185,13 +212,62 @@ fn current(stored: &FileChecksum, path: &Path) -> bool {
     })
 }
 
+/// Buffers checksums read on the background thread so the UI thread commits
+/// them in batches rather than waking and running a write transaction per file.
+struct Batcher<'a> {
+    tx: &'a Sender<Vec<ReadChecksum>>,
+    wake: &'a Wake,
+    buf: Vec<ReadChecksum>,
+    last_flush: Instant,
+}
+impl<'a> Batcher<'a> {
+    fn new(tx: &'a Sender<Vec<ReadChecksum>>, wake: &'a Wake) -> Self {
+        Self {
+            tx,
+            wake,
+            buf: Vec::new(),
+            last_flush: Instant::now(),
+        }
+    }
+    fn push(&mut self, read: ReadChecksum) -> bool {
+        self.buf.push(read);
+        if self.buf.len() >= BATCH || self.last_flush.elapsed() >= FLUSH_INTERVAL {
+            self.flush()
+        } else {
+            true
+        }
+    }
+    /// Flushes buffered checksums once [`FLUSH_INTERVAL`] has elapsed since
+    /// the last flush, so buffered work is persisted during long reads,
+    /// failing reads, or pauses without waking on every file.
+    fn flush_if_due(&mut self) -> bool {
+        if !self.buf.is_empty() && self.last_flush.elapsed() >= FLUSH_INTERVAL {
+            self.flush()
+        } else {
+            true
+        }
+    }
+    fn flush(&mut self) -> bool {
+        if self.buf.is_empty() {
+            return true;
+        }
+        let batch = std::mem::take(&mut self.buf);
+        self.last_flush = Instant::now();
+        let sent = self.tx.send(batch).is_ok();
+        if sent {
+            (self.wake)();
+        }
+        sent
+    }
+}
+
 /// The reader's thread: quick hashes first, then full ones. A file that
 /// can't be read now is left for the next start.
-fn read(mut wanted: Vec<Wanted>, control: &Control, tx: &Sender<ReadChecksum>, wake: &Wake) {
+fn read(mut wanted: Vec<Wanted>, control: &Control, tx: Sender<Vec<ReadChecksum>>, wake: &Wake) {
     let mut pace = Pace::new(control);
     // A checksum read from the file as it is stays.
     for w in &mut wanted {
-        if !pace.go_on(0) {
+        if !pace.go_on(0, || true) {
             return;
         }
         if w.stored.as_ref().is_some_and(|s| !current(s, &w.path)) {
@@ -199,47 +275,58 @@ fn read(mut wanted: Vec<Wanted>, control: &Control, tx: &Sender<ReadChecksum>, w
         }
     }
     wanted.retain(|w| w.stored.as_ref().is_none_or(|s| s.full.is_none()));
-    let send = |w: &Wanted, checksum: FileChecksum| {
-        let read = ReadChecksum {
-            photo: w.photo,
-            folder: w.folder,
-            filename: w.filename.clone(),
-            path: w.path.clone(),
-            checksum,
-        };
-        let sent = tx.send(read).is_ok();
-        wake();
-        sent
+    let make = |w: &Wanted, checksum: FileChecksum| ReadChecksum {
+        photo: w.photo,
+        folder: w.folder,
+        filename: w.filename.clone(),
+        path: w.path.clone(),
+        checksum,
     };
-    for w in wanted.iter_mut().filter(|w| w.stored.is_none()) {
-        if !pace.go_on(0) {
+    let final_batch = {
+        let mut batcher = Batcher::new(&tx, wake);
+        for w in wanted.iter_mut().filter(|w| w.stored.is_none()) {
+            if !pace.go_on(0, || batcher.flush_if_due()) {
+                return;
+            }
+            match FileChecksum::read_quick(&w.path, |n| pace.go_on(n, || batcher.flush_if_due())) {
+                Ok(ChecksumRead::Done(quick)) => {
+                    if !batcher.push(make(w, quick.clone())) {
+                        return;
+                    }
+                    w.stored = Some(quick);
+                }
+                Ok(ChecksumRead::Cancelled) => return,
+                Ok(ChecksumRead::Changed) | Err(_) => {}
+            }
+        }
+        if !batcher.flush() {
             return;
         }
-        match FileChecksum::read_quick(&w.path, |n| pace.go_on(n)) {
-            Ok(ChecksumRead::Done(quick)) => {
-                if !send(w, quick.clone()) {
-                    return;
-                }
-                w.stored = Some(quick);
+        for w in wanted.iter().filter(|w| w.stored.is_some()) {
+            if !pace.go_on(0, || batcher.flush_if_due()) {
+                return;
             }
-            Ok(ChecksumRead::Cancelled) => return,
-            Ok(ChecksumRead::Changed) | Err(_) => {}
+            match FileChecksum::read_full(&w.path, |n| pace.go_on(n, || batcher.flush_if_due())) {
+                Ok(ChecksumRead::Done(full)) => {
+                    if !batcher.push(make(w, full)) {
+                        return;
+                    }
+                }
+                Ok(ChecksumRead::Cancelled) => return,
+                // Changed while read, or not readable now: next time.
+                Ok(ChecksumRead::Changed) | Err(_) => {}
+            }
         }
+        std::mem::take(&mut batcher.buf)
+    };
+    if !final_batch.is_empty() && tx.send(final_batch).is_err() {
+        return;
     }
-    for w in wanted.iter().filter(|w| w.stored.is_some()) {
-        if !pace.go_on(0) {
-            return;
-        }
-        match FileChecksum::read_full(&w.path, |n| pace.go_on(n)) {
-            Ok(ChecksumRead::Done(full)) => {
-                if !send(w, full) {
-                    return;
-                }
-            }
-            Ok(ChecksumRead::Cancelled) => return,
-            // Changed while read, or not readable now: next time.
-            Ok(ChecksumRead::Changed) | Err(_) => {}
-        }
+    // Drop `tx` before waking so the next poll observes `Disconnected` with
+    // the final batch and clears the finished reader in one pass.
+    drop(tx);
+    if !control.cancel.load(Ordering::Relaxed) {
+        wake();
     }
 }
 
@@ -258,8 +345,12 @@ impl<'a> Pace<'a> {
         }
     }
     /// After `bytes` were read: waits as long as the rate or a pause asks,
-    /// and says whether to go on.
-    fn go_on(&mut self, bytes: usize) -> bool {
+    /// calling `tick` before continuing and while paused, and says whether
+    /// to go on.
+    fn go_on(&mut self, bytes: usize, mut tick: impl FnMut() -> bool) -> bool {
+        if self.control.cancel.load(Ordering::Relaxed) || !tick() {
+            return false;
+        }
         self.bytes += bytes as u64;
         let due = Duration::from_secs_f64(self.bytes as f64 / RATE as f64);
         let elapsed = self.since.elapsed();
@@ -272,7 +363,7 @@ impl<'a> Pace<'a> {
         }
         if self.control.paused.load(Ordering::Relaxed) {
             while self.control.paused.load(Ordering::Relaxed) {
-                if self.control.cancel.load(Ordering::Relaxed) {
+                if self.control.cancel.load(Ordering::Relaxed) || !tick() {
                     return false;
                 }
                 std::thread::sleep(PAUSED_POLL);
@@ -421,16 +512,331 @@ mod tests {
         };
         let mut pace = Pace::new(&control);
         let started = Instant::now();
-        assert!(pace.go_on((RATE / 10) as usize));
+        assert!(pace.go_on((RATE / 10) as usize, || true));
         assert!(started.elapsed() >= Duration::from_millis(95));
         // Idle time beyond a second is not banked.
         pace.since -= Duration::from_secs(10);
-        pace.go_on(0);
+        pace.go_on(0, || true);
         let started = Instant::now();
-        assert!(pace.go_on((RATE / 10) as usize));
+        assert!(pace.go_on((RATE / 10) as usize, || true));
         assert!(started.elapsed() >= Duration::from_millis(95));
         control.paused.store(true, Ordering::Relaxed);
         control.cancel.store(true, Ordering::Relaxed);
-        assert!(!pace.go_on(0));
+        assert!(!pace.go_on(0, || true));
+    }
+
+    #[test]
+    fn poll_checksums_updates_count_without_recounting_the_catalog() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        let recounts_before = session.backfill.checksums.recounts;
+        session.start_checksums(|_| true);
+        let started = Instant::now();
+        while session.reading_checksums() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            let polled = session.poll_checksums();
+            assert!(polled.error.is_none());
+            assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.checksum_count(), (2, 2));
+        assert_eq!(
+            session.backfill.checksums.recounts, recounts_before,
+            "poll_checksums must not run full-catalog recounts"
+        );
+        // Modifying a file overwrites its full checksum with a quick one, then
+        // restores the full checksum; the count tracks both transitions without
+        // recounting.
+        let b = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "b.dng")
+            .unwrap();
+        std::fs::write(&b.path, b"synthetic raw b, changed")?;
+        session.start_checksums(|_| true);
+        let started = Instant::now();
+        while session.reading_checksums() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            let polled = session.poll_checksums();
+            assert!(polled.error.is_none());
+            assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(session.checksum_count(), (2, 2));
+        assert_eq!(session.backfill.checksums.recounts, recounts_before);
+        Ok(())
+    }
+
+    #[test]
+    fn reader_batches_files_instead_of_waking_for_each_one() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        for i in 0..16 {
+            std::fs::write(
+                folder.join(format!("p{i:02}.dng")),
+                format!("synthetic raw {i}"),
+            )?;
+        }
+        let path = dir.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&path)?;
+        catalog.add_folder(&folder)?;
+        let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_counter = Arc::clone(&wakes);
+        session.wake_with(Arc::new(move || {
+            wakes_counter.fetch_add(1, Ordering::Relaxed);
+        }));
+
+        session.start_checksums(|_| true);
+        assert_eq!(read_all(&mut session), 32);
+        assert_eq!(session.checksum_count(), (16, 16));
+        assert!(
+            wakes.load(Ordering::Relaxed) <= 3,
+            "expected batched wakes for 16 quick + 16 full reads, got {}",
+            wakes.load(Ordering::Relaxed)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn batcher_flushes_at_batch_limit_interval_and_pause() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("a.dng");
+        std::fs::write(&file, b"synthetic raw a")?;
+        let ChecksumRead::Done(quick) = FileChecksum::read_quick(&file, |_| true)? else {
+            panic!("not read");
+        };
+        let sample = |id: i64| ReadChecksum {
+            photo: PhotoId(id),
+            folder: FolderId(1),
+            filename: "a.dng".into(),
+            path: file.clone(),
+            checksum: quick.clone(),
+        };
+
+        let (tx, rx) = channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_counter = Arc::clone(&wakes);
+        let wake: Wake = Arc::new(move || {
+            wakes_counter.fetch_add(1, Ordering::Relaxed);
+        });
+        let mut batcher = Batcher::new(&tx, &wake);
+
+        // Empty flushes do not send or wake.
+        assert!(batcher.flush());
+        assert!(batcher.flush_if_due());
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+
+        // Buffers up to BATCH - 1 without waking, then flushes on BATCH.
+        for i in 0..(BATCH - 1) {
+            assert!(batcher.push(sample(i as i64)));
+        }
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        assert!(batcher.push(sample((BATCH - 1) as i64)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(rx.try_recv()?.len(), BATCH);
+
+        // Interval flush on push once FLUSH_INTERVAL has elapsed.
+        batcher.last_flush -= FLUSH_INTERVAL;
+        assert!(batcher.push(sample(1000)));
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        assert_eq!(rx.try_recv()?.len(), 1);
+
+        // While paused or between reads/chunks, buffered items flush once
+        // FLUSH_INTERVAL has elapsed.
+        let control = Control {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        };
+        let mut pace = Pace::new(&control);
+        assert!(batcher.push(sample(1001)));
+        assert!(pace.go_on(0, || batcher.flush_if_due()));
+        assert_eq!(wakes.load(Ordering::Relaxed), 2);
+        batcher.last_flush -= FLUSH_INTERVAL;
+        assert!(pace.go_on(0, || batcher.flush_if_due()));
+        assert_eq!(wakes.load(Ordering::Relaxed), 3);
+        assert_eq!(rx.try_recv()?.len(), 1);
+
+        // Dropped receiver returns false without waking.
+        drop(rx);
+        assert!(batcher.push(sample(1002)));
+        assert!(!batcher.flush());
+        assert_eq!(wakes.load(Ordering::Relaxed), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn remove_folders_updates_checksum_count_when_reload_fails() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        session.start_checksums(|_| true);
+        assert_eq!(read_all(&mut session), 4);
+        assert_eq!(session.checksum_count(), (2, 2));
+
+        let folder = session.folders[0].id;
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE collections RENAME TO collections_gone")?;
+        let removed = session.remove_folders(&[folder], None)?;
+        assert!(removed.listed.is_err());
+        assert_eq!(session.checksum_count(), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn poll_checksums_recovers_after_a_failed_recount() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        let a = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "a.dng")
+            .unwrap()
+            .clone();
+        let b = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "b.dng")
+            .unwrap()
+            .clone();
+        let make = |photo: &crate::catalog::Photo| -> Result<ReadChecksum> {
+            let ChecksumRead::Done(checksum) = FileChecksum::read_full(&photo.path, |_| true)?
+            else {
+                panic!("not read");
+            };
+            Ok(ReadChecksum {
+                photo: photo.id,
+                folder: photo.folder,
+                filename: photo.filename.clone(),
+                path: photo.path.clone(),
+                checksum,
+            })
+        };
+
+        // Simulate a failed initial recount leaving the cache at (0, 0).
+        session.backfill.checksums.count = (0, 0);
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE photo_checksums RENAME TO photo_checksums_gone")?;
+        session.count_checksums();
+        assert_eq!(session.checksum_count(), (0, 0));
+        assert!(session.backfill.checksums.count_stale);
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("ALTER TABLE photo_checksums_gone RENAME TO photo_checksums")?;
+
+        let (tx, rx) = channel();
+        let control = Arc::new(Control {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        });
+        session.backfill.checksums.reader = Some(Reader {
+            rx,
+            control,
+            generation: session.generation,
+        });
+
+        // First successful save recounts once to repair the stale baseline.
+        let recounts_before = session.backfill.checksums.recounts;
+        tx.send(vec![make(&a)?])?;
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(session.checksum_count(), (1, 2));
+        assert!(!session.backfill.checksums.count_stale);
+        assert_eq!(session.backfill.checksums.recounts, recounts_before + 1);
+
+        // Subsequent saves return to incremental delta updates with no recount.
+        tx.send(vec![make(&b)?])?;
+        drop(tx);
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(session.checksum_count(), (2, 2));
+        assert_eq!(session.backfill.checksums.recounts, recounts_before + 1);
+        Ok(())
+    }
+
+    #[test]
+    fn poll_checksums_tracks_full_drop_and_save_failure_without_recounting() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        session.start_checksums(|_| true);
+        assert_eq!(read_all(&mut session), 4);
+        assert_eq!(session.checksum_count(), (2, 2));
+
+        let b = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "b.dng")
+            .unwrap()
+            .clone();
+        std::fs::write(&b.path, b"synthetic raw b, changed")?;
+        let ChecksumRead::Done(quick) = FileChecksum::read_quick(&b.path, |_| true)? else {
+            panic!("not read");
+        };
+        let ChecksumRead::Done(full) = FileChecksum::read_full(&b.path, |_| true)? else {
+            panic!("not read");
+        };
+        let make = |checksum| ReadChecksum {
+            photo: b.id,
+            folder: b.folder,
+            filename: b.filename.clone(),
+            path: b.path.clone(),
+            checksum,
+        };
+
+        let recounts_before = session.backfill.checksums.recounts;
+        let (tx, rx) = channel();
+        let control = Arc::new(Control {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+        });
+        session.backfill.checksums.reader = Some(Reader {
+            rx,
+            control,
+            generation: session.generation,
+        });
+
+        // Quick pass overwrites the stale full checksum: count drops to (1, 2).
+        tx.send(vec![make(quick)])?;
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(polled.saved, [b.id]);
+        assert_eq!(session.checksum_count(), (1, 2));
+        assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
+        assert_eq!(session.backfill.checksums.recounts, recounts_before);
+
+        // Save failure leaves the cached count unchanged.
+        session.catalog.db_for_tests().execute_batch(
+            "CREATE TEMP TRIGGER fail_checksum_write
+             BEFORE UPDATE ON photo_checksums
+             BEGIN SELECT RAISE(ABORT, 'injected checksum write failure'); END;",
+        )?;
+        tx.send(vec![make(full.clone())])?;
+        let failed = session.poll_checksums();
+        assert!(failed.error.is_some());
+        assert!(failed.saved.is_empty());
+        assert_eq!(session.checksum_count(), (1, 2));
+        assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
+        session
+            .catalog
+            .db_for_tests()
+            .execute_batch("DROP TRIGGER fail_checksum_write;")?;
+
+        // Full pass succeeds: count returns to (2, 2), still without recounting.
+        tx.send(vec![make(full)])?;
+        drop(tx);
+        let polled = session.poll_checksums();
+        assert!(polled.error.is_none());
+        assert_eq!(polled.saved, [b.id]);
+        assert!(!session.reading_checksums());
+        assert_eq!(session.checksum_count(), (2, 2));
+        assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
+        assert_eq!(session.backfill.checksums.recounts, recounts_before);
+        Ok(())
     }
 }

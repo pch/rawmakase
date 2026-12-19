@@ -337,6 +337,15 @@ impl Editor {
         if !self.reference_view() {
             return;
         }
+        // Defer the catalog-backed read while the reference photo's own
+        // background autosave is in flight so Reference View does not decode
+        // and render a stale pre-save edit; `drain_settled_autosaves` restarts
+        // the load once the save finishes.
+        if matches!(self.core.unsaved_autosave_for(id), Some((_, None))) {
+            self.deferred_reference = true;
+            return;
+        }
+        self.deferred_reference = false;
         if self
             .reference
             .pending

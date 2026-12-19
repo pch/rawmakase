@@ -910,7 +910,7 @@ impl Editor {
         let path = self.edit_in.sent[index].path.clone();
         let reopened = !self.edit_in.sent[index].reopen
             || self.core.document.path.as_deref() != Some(path.as_path())
-            || self.load_raw(path.clone(), self.core.document.catalog_photo);
+            || (self.flush() && self.load_raw(path.clone(), self.core.document.catalog_photo));
         if !reopened {
             self.not_followed_yet(index, "the photo open could not be opened again");
             return;
@@ -976,6 +976,11 @@ impl Editor {
                 .filter(|p| p.path == *path)
                 .map(|p| p.id)
                 .collect();
+            let _ = library;
+            if ids.iter().any(|&id| self.core.has_unsaved_autosave_for(id)) {
+                return Err(NotFollowed::Later("edits are still being saved".into()));
+            }
+            let library = self.core.library.as_mut().expect("checked above");
             library
                 .session
                 .follow_rewritten_files(&ids, was, now)

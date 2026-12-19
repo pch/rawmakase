@@ -70,7 +70,7 @@ mod stacks;
 mod value;
 pub use crate::ids::{CollectionId, FolderId, PhotoId, PhotoUuid, RootId, StackId};
 #[doc(hidden)]
-pub use checksums::ReadChecksum;
+pub use checksums::{ReadChecksum, SavedChecksums};
 pub use collections::{
     CollectionOptions, Member, MembershipChange, Position, RemovedCollections, SmartRules,
 };
