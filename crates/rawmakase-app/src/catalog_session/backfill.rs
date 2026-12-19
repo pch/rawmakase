@@ -6,7 +6,7 @@
 //! their sequences when it needs them. Checksums are read beside them (see
 //! `checksums`).
 use super::CatalogSession;
-use super::background::Reader;
+use super::background::{BackfillControl, Reader};
 use crate::catalog::{PhotoId, SavedSequence};
 use crate::exif::Sequence;
 use crate::file_info::{can_read, capture_time_and_location, has_capture_time, read_info};
@@ -14,6 +14,7 @@ use crate::metadata::PhotoInfo;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 /// The readers under way, and what they have tried.
 #[derive(Default)]
@@ -29,6 +30,9 @@ pub(super) struct Backfill {
     pub(super) bursts: Option<super::import_stacks::Reading>,
     /// Asked to read them while reading: once done, read again.
     pub(super) bursts_again: bool,
+    /// Shared foreground pause, user checksum pause, and remote-volume
+    /// serialization gate for this generation's background readers.
+    pub(super) control: Arc<BackfillControl>,
 }
 
 /// What one poll of the capture-time backfill saved.
@@ -85,8 +89,29 @@ impl CatalogSession {
             self.backfill
                 .capture_tried
                 .extend(todo.iter().map(|(id, _)| *id));
-            self.backfill.capture = Some(Reader::start(todo, self.wake.clone(), read_dates));
+            self.backfill.capture = Some(Reader::start_paced(
+                todo,
+                self.wake.clone(),
+                self.backfill.control.clone(),
+                None,
+                read_dates,
+            ));
         }
+    }
+    /// Pauses automatic background catalog reads (`capture_times`,
+    /// `photo_info`, `import_stacks`, and `checksums`) while foreground work
+    /// (Develop/Reference loads, exports, preview builds, or visible Library
+    /// previews) runs, or lets them go on.
+    #[cfg(test)]
+    pub(crate) fn pause_background_reads(&mut self, paused: bool) {
+        self.backfill.control.set_foreground_paused(paused);
+    }
+    /// Atomically updates both the foreground pause (all automatic backfill
+    /// readers) and the Preferences checksum pause (checksum reader only).
+    pub(crate) fn set_background_pause_flags(&mut self, foreground: bool, checksums_user: bool) {
+        self.backfill
+            .control
+            .set_pause_flags(foreground, checksums_user);
     }
     /// Stops the background reads before a change that may give removed
     /// photos' ids to new ones; the next starts read what is still missing.
@@ -97,9 +122,17 @@ impl CatalogSession {
     /// photos given the ids of photos removed meanwhile. The next starts read
     /// what is still missing.
     pub(super) fn stop_backfill(&mut self) {
+        let (foreground_paused, checksums_user_paused) = self.backfill.control.pause_flags();
         let checksums = std::mem::take(&mut self.backfill.checksums).stopped();
+        // Replace `control` with a fresh instance preserving pause flags so a
+        // detached reader stuck on a stalled mount cannot hold remote slots or
+        // guards across generations.
         self.backfill = Backfill {
             checksums,
+            control: Arc::new(BackfillControl::new(
+                foreground_paused,
+                checksums_user_paused,
+            )),
             ..Backfill::default()
         };
     }
@@ -218,9 +251,13 @@ impl CatalogSession {
             .collect();
         if !todo.is_empty() {
             let lenses = self.lenses.clone();
-            self.backfill.info = Some(Reader::start(todo, self.wake.clone(), move |path| {
-                read_info_and_sequence(path, &lenses)
-            }));
+            self.backfill.info = Some(Reader::start_paced(
+                todo,
+                self.wake.clone(),
+                self.backfill.control.clone(),
+                None,
+                move |path| read_info_and_sequence(path, &lenses),
+            ));
         }
     }
     /// Whether photo info is being read.
@@ -299,28 +336,31 @@ fn read_dates(path: &Path) -> FileDates {
 }
 
 /// The date [`read_dates`] reads, read with `read`, which can't tell a file
-/// without a date from a read that failed. So a file is taken for one with
-/// no date only once all of it was read without an error and a second
-/// `read`, of the bytes just read, still finds none, the file the same
-/// throughout (its size, time and first bytes): a read cut short, as on a
-/// card pulled or a file still being written, is read again later rather
-/// than its import facts recorded as having no date.
+/// without a date from a read that failed. When `read` finds a date directly,
+/// it returns without opening the file again. Otherwise, the file is taken for
+/// one with no date only once all of it was read without an error (and it is
+/// non-empty) and a second `read` still finds none, with the file's identity
+/// unchanged across the full read: a read cut short, as on a card pulled or a
+/// file still being written, is read again later rather than its import facts
+/// recorded as having no date.
 fn read_capture_with(path: &Path, read: impl Fn(&Path) -> Option<String>) -> CaptureRead {
-    if !can_read(path) {
-        return CaptureRead::Unreadable;
-    }
-    let before = crate::storage::Identity::read(path).ok();
     if let Some(time) = read(path) {
         return CaptureRead::Dated(time);
     }
-    let whole = std::fs::File::open(path)
-        .and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()))
-        .is_ok();
-    if !whole {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return CaptureRead::Unreadable;
+    };
+    let Ok(before) = crate::storage::Identity::from_file(&mut file) else {
+        return CaptureRead::Unreadable;
+    };
+    if before.size == 0 {
+        return CaptureRead::Unreadable;
+    }
+    if std::io::copy(&mut file, &mut std::io::sink()).is_err() {
         return CaptureRead::Unreadable;
     }
     let again = read(path);
-    let same = before.is_some() && crate::storage::Identity::read(path).ok() == before;
+    let same = crate::storage::Identity::read(path).ok().as_ref() == Some(&before);
     match again {
         Some(time) if same => CaptureRead::Dated(time),
         None if same => CaptureRead::Undated,
@@ -459,10 +499,17 @@ mod tests {
         // Still being written, or the card pulled: tried again, never
         // taken for a file without a date.
         let grows = read_capture_with(&file, |p| {
-            std::fs::write(p, b"no date in here, and more").ok();
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(p) {
+                let _ = f.write_all(b", and more");
+            }
             None
         });
         assert_eq!(grows, CaptureRead::Unreadable);
+        // Empty (0-byte) file stays unreadable rather than recorded undated.
+        let empty = dir.path().join("empty.jpg");
+        std::fs::write(&empty, b"")?;
+        assert_eq!(read_capture_with(&empty, |_| None), CaptureRead::Unreadable);
         let gone = read_capture_with(&file, |p| {
             std::fs::remove_file(p).ok();
             None
@@ -478,5 +525,15 @@ mod tests {
         });
         assert_eq!(flaky, CaptureRead::Dated("2024-03-02T10:00:01.000".into()));
         Ok(())
+    }
+
+    #[test]
+    fn read_capture_with_skips_identity_read_when_date_is_found_directly() {
+        // A non-existent path fails `can_read` and `Identity::read` if either
+        // runs before `read`; when `read` finds a date directly, neither extra
+        // open/stat/64 KiB read should occur.
+        let missing = Path::new("/nonexistent/rawmakase/direct-date.dng");
+        let got = read_capture_with(missing, |_| Some("2024-03-02T10:00:01.000".to_string()));
+        assert_eq!(got, CaptureRead::Dated("2024-03-02T10:00:01.000".into()));
     }
 }

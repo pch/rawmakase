@@ -150,6 +150,17 @@ pub struct PreviewTextures {
     thumb_epochs: ThumbEpochs,
     /// Edited previews of photos shown queued and not yet back.
     pub edits_pending: usize,
+    /// In-flight foreground edited-preview render jobs (`request_edited_in`
+    /// and `render_edited`), keyed by ticket -> `(photo, develop)`. Excludes
+    /// off-screen `ahead` renders and CPU-only `Convert` jobs so background
+    /// catalog readers pause only for visible or Develop-requested file reads.
+    pending_edits: HashMap<u64, (PhotoId, bool)>,
+    /// Number of in-flight CPU-only `EditJob::Convert` jobs per ticket (from
+    /// [`Self::show_built`]), which reuse the latest request's ticket and
+    /// always answer with [`EditResult::Ready`]. Tracked separately so a
+    /// conversion finishing does not clear an in-flight `Render` sharing the
+    /// same ticket from `pending_edits`, `ahead`, or `stand_ins`.
+    pending_converts: HashMap<u64, usize>,
     /// Whether `edit_tx` has been told that embedded thumbnails are pending.
     thumbs_pending: bool,
     /// How fast edited previews are rendered, as last told the worker.
@@ -231,6 +242,8 @@ impl PreviewTextures {
             thumb_shown,
             thumb_epochs,
             edits_pending: 0,
+            pending_edits: HashMap::new(),
+            pending_converts: HashMap::new(),
             thumbs_pending: false,
             pace: Pace::Background,
             ahead: HashSet::new(),
@@ -254,6 +267,11 @@ impl PreviewTextures {
     pub fn close(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
         self.pending.clear();
         self.deferred_thumbs.clear();
+        self.pending_edits.clear();
+        self.pending_converts.clear();
+        self.edits_pending = 0;
+        self.ahead.clear();
+        self.stand_ins.clear();
         self.progress.clear_pending();
         self.sync_thumbnails_pending();
         self.edit_tx.close();
@@ -374,7 +392,21 @@ impl PreviewTextures {
             self.edit_tx.note_thumbnail_progress();
         }
         self.sync_thumbnails_pending();
-        while let Ok(result) = self.edit_rx.try_recv() {
+        loop {
+            let result = match self.edit_rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Edited-preview worker exited: clear pending tracking so
+                    // foreground busy state never stays stuck on a dead worker.
+                    self.pending_edits.clear();
+                    self.pending_converts.clear();
+                    self.edits_pending = 0;
+                    self.ahead.clear();
+                    self.stand_ins.clear();
+                    break;
+                }
+            };
             let (id, ticket) = match &result {
                 EditResult::CacheError(error) => {
                     self.progress.cache_failed(error.clone());
@@ -385,18 +417,44 @@ impl PreviewTextures {
                 | EditResult::Skipped(id, ticket)
                 | EditResult::Failed(id, ticket) => (*id, *ticket),
             };
-            let ahead = self.ahead.remove(&ticket);
-            let stand_in = self.stand_ins.remove(&ticket);
-            if !ahead && stand_in.is_none() {
+            // `EditJob::Convert` reuses the photo's latest ticket and always
+            // returns `EditResult::Ready`. Account for it separately so a
+            // conversion finishing does not clear an in-flight `Render` with
+            // the same ticket from `pending_edits`, `ahead`, or `stand_ins`.
+            let from_convert = matches!(result, EditResult::Ready(..))
+                && match self.pending_converts.get_mut(&ticket) {
+                    Some(count) => {
+                        *count -= 1;
+                        if *count == 0 {
+                            self.pending_converts.remove(&ticket);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+            let ahead = if from_convert {
                 self.edits_pending = self.edits_pending.saturating_sub(1);
-            }
+                false
+            } else {
+                self.pending_edits.remove(&ticket);
+                let ahead = self.ahead.remove(&ticket);
+                let stand_in = self.stand_ins.remove(&ticket);
+                if !ahead && stand_in.is_none() {
+                    self.edits_pending = self.edits_pending.saturating_sub(1);
+                }
+                // A file developed in place of its embedded preview is
+                // unavailable only when that fails too.
+                if let (EditResult::Failed(..), Some(path), true) = (
+                    &result,
+                    &stand_in,
+                    self.edited_requested.get(&id) == Some(&ticket),
+                ) {
+                    self.progress.not_developed(path);
+                    self.stand_ins_failed.insert(id, ticket);
+                }
+                ahead
+            };
             let latest = self.edited_requested.get(&id) == Some(&ticket);
-            // A file developed in place of its embedded preview is unavailable
-            // only when that fails too.
-            if let (EditResult::Failed(..), Some(path), true) = (&result, &stand_in, latest) {
-                self.progress.not_developed(path);
-                self.stand_ins_failed.insert(id, ticket);
-            }
             match result {
                 EditResult::Ready(_, _, im) if latest => self.insert_edited(id, &im),
                 // Asked again when shown, from the cache; one that failed ahead
@@ -572,6 +630,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            *self.pending_converts.entry(ticket).or_insert(0) += 1;
         }
     }
     /// Shows a preview built for photo `id` (Build Standard-Sized Previews)
@@ -837,6 +896,68 @@ impl PreviewTextures {
             self.sync_thumbnails_pending();
         }
     }
+    /// Retries embedded thumbnails that overflowed `thumb_tx` on an earlier
+    /// visible frame so an occluded/minimized grid drains to idle instead of
+    /// leaving `deferred_thumbs` (and thus foreground thumbnail pressure)
+    /// latched until the next visible draw pass.
+    pub(crate) fn retry_deferred_thumbnails(&mut self) {
+        if self.deferred_thumbs.is_empty() {
+            return;
+        }
+        let deferred: Vec<PathBuf> = self.deferred_thumbs.iter().cloned().collect();
+        let mut sent_any = false;
+        for path in deferred {
+            let still_shown = !self.published || self.shown_files.contains(&path);
+            let already_done = (self.thumbs.contains_key(&path) && !self.renew.contains_key(&path))
+                || self.failed.contains(&path);
+            if !still_shown || already_done || self.pending.contains(&path) {
+                self.deferred_thumbs.remove(&path);
+                continue;
+            }
+            let job = ThumbJob {
+                path: path.clone(),
+                display: self.display.clone(),
+                renew: self.renew.contains_key(&path),
+            };
+            match self.thumb_tx.try_send(job) {
+                Ok(()) => {
+                    self.deferred_thumbs.remove(&path);
+                    self.pending.insert(path);
+                    self.progress.queued();
+                    sent_any = true;
+                }
+                Err(mpsc::TrySendError::Full(_)) => break,
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.deferred_thumbs.clear();
+                    break;
+                }
+            }
+        }
+        self.sync_thumbnails_pending();
+        if sent_any {
+            (self.wake)();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn defer_thumbnail_for_tests(&mut self, slot: PreviewSlot, path: PathBuf) {
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.files.insert(path.clone());
+        } else {
+            self.slots[idx].files.insert(path.clone());
+        }
+        self.shown_files.insert(path.clone());
+        if let Some(shown) = self
+            .thumb_shown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            shown.insert(path.clone());
+        }
+        self.deferred_thumbs.insert(path);
+        self.sync_thumbnails_pending();
+    }
     /// Whether any embedded thumbnail for currently demanded photos is in
     /// flight or deferred by a full channel. Off-screen pending reads (such as
     /// a stalled network read after switching to a local folder) do not block
@@ -888,7 +1009,14 @@ impl PreviewTextures {
         edit: impl FnOnce() -> Option<EditSource>,
     ) {
         self.mark_photo_shown(slot, photo.id);
-        if self.edited_requested.contains_key(&photo.id) {
+        if let Some(&ticket) = self.edited_requested.get(&photo.id) {
+            // An off-screen `ahead` render just scrolled into view: promote it
+            // into `pending_edits` so background catalog readers yield to it.
+            if self.ahead.contains(&ticket) {
+                self.pending_edits
+                    .entry(ticket)
+                    .or_insert((photo.id, false));
+            }
             return;
         }
         let ticket = self.ticket();
@@ -912,6 +1040,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            self.pending_edits.insert(ticket, (photo.id, false));
         }
     }
     /// Queues the photo's edited preview rendered with Develop's edit `source`,
@@ -936,6 +1065,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            self.pending_edits.insert(ticket, (photo.id, true));
         }
     }
     /// Where offline photos' renders from their editable previews are looked
@@ -976,6 +1106,18 @@ impl PreviewTextures {
     /// network read after switching to a local folder) return `false`.
     pub(crate) fn has_pending_thumbnails(&self) -> bool {
         self.has_pending_shown_thumbs()
+    }
+    /// Whether any visible edited preview, Develop-requested edited preview,
+    /// or visible stand-in preview render is currently in flight. Off-screen
+    /// `ahead` renders and scrolled-away requests return `false`.
+    pub(crate) fn has_pending_visible_edits(&self) -> bool {
+        self.pending_edits
+            .values()
+            .any(|(id, develop)| *develop || !self.published || self.shown_photos.contains(id))
+            || self
+                .stand_ins
+                .values()
+                .any(|path| !self.published || self.shown_files.contains(path))
     }
     /// At [`Pace::Full`], once the embedded previews asked for are in, asks
     /// for the edited previews of the `photos` at `order` not shown yet, a few
@@ -1720,5 +1862,53 @@ mod demand_slot_tests {
         cache.set_pace(Pace::Full);
         cache.request_ahead(std::slice::from_ref(&p), (0, &[0]), 0, |_| None);
         assert!(!cache.renewing(p.id));
+    }
+
+    #[test]
+    fn show_built_convert_does_not_clear_in_flight_render_foreground_tracking() {
+        let (_dir, mut cache) = test_textures();
+        let (queue, _sent) = EditQueue::detached();
+        cache.edit_tx = queue;
+        let (results, rendered) = std::sync::mpsc::channel();
+        cache.edit_rx = rendered;
+        cache.display = DisplayProfile::new(Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
+        ));
+
+        let p = photo(1, "a.RAF");
+        let recipe = crate::model::recipe::Recipe::default();
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_edited_in(PreviewSlot::Grid, &p, || {
+            Some(EditSource::saved(recipe.clone()))
+        });
+        cache.commit_slot(PreviewSlot::Grid, 1);
+        let ticket = cache.edited_ticket(p.id).expect("render ticket");
+        assert!(cache.has_pending_visible_edits());
+        assert_eq!(cache.edits_pending, 1);
+
+        // `show_built` reuses `ticket` to submit a monitor-profile `Convert`.
+        cache.show_built(p.id, &image::RgbImage::new(2, 2));
+        assert_eq!(cache.edits_pending, 2);
+
+        // When the conversion answers first, the in-flight `Render` must still
+        // hold foreground preview pressure until its own result arrives.
+        results
+            .send(EditResult::Ready(p.id, ticket, image::RgbImage::new(2, 2)))
+            .expect("open channel");
+        cache.poll();
+        assert!(
+            cache.has_pending_visible_edits(),
+            "Convert finishing must not clear in-flight Render from pending_edits"
+        );
+        assert_eq!(cache.edits_pending, 1);
+
+        results
+            .send(EditResult::Ready(p.id, ticket, image::RgbImage::new(2, 2)))
+            .expect("open channel");
+        cache.poll();
+        assert!(!cache.has_pending_visible_edits());
+        assert_eq!(cache.edits_pending, 0);
     }
 }

@@ -251,6 +251,14 @@ pub struct LibraryCore {
     /// missing count (and switch to Offline Photographs when any are missing)
     /// once the scan finishes.
     pub(super) report_missing_check: bool,
+    /// Last foreground Develop-load state passed to [`Self::sync_availability_pause`].
+    document_loading: bool,
+    /// Last heavy foreground-work flag (`Loader`, `ReferenceLoader`, exports,
+    /// merges, preview/editable builds) passed to [`Self::sync_background_pause`].
+    heavy_work_busy: bool,
+    /// Last Preferences › Catalog › Pause checksums switch state passed to
+    /// [`Self::sync_background_pause`].
+    checksums_user_paused: bool,
     /// Whether the catalog's initial availability check has been started.
     /// Deferred on app launch until session source restoration finishes so the
     /// restored folder (not unfiltered All Photographs) is prioritized first.
@@ -372,6 +380,9 @@ impl LibraryCore {
             recheck_on_availability: false,
             report_relink_availability: false,
             report_missing_check: false,
+            document_loading: false,
+            heavy_work_busy: false,
+            checksums_user_paused: false,
             initial_check_started: false,
             edits_coming: HashSet::new(),
             edits_linked: HashSet::new(),
@@ -2275,6 +2286,28 @@ impl LibraryCore {
         self.ui_signals.gpu_prune_screen = true;
         self.ui_signals.gpu_prune_zoom = true;
     }
+    /// Drains CPU-only completed preview worker channels (`cache` and `screen`)
+    /// without running catalog/SQLite polls. Used by both [`Self::poll_previews`]
+    /// and occluded/minimized ungated ticks so finished thumbnails, Develop
+    /// edited previews, and screen previews clear foreground pause state even
+    /// when no window frame is drawn. When `retry_deferred` is `true` and reads
+    /// are not suspended, also retries thumbnails that overflowed `thumb_tx` on
+    /// an earlier visible frame so an occluded grid drains to idle.
+    pub(crate) fn poll_preview_workers(&mut self, retry_deferred: bool) {
+        self.cache.poll();
+        for (path, renew_thumb) in self.cache.take_invalidated_files() {
+            self.refresh_in_memory_file(&path, renew_thumb);
+        }
+        if retry_deferred && !self.reads_suspended {
+            self.cache.retry_deferred_thumbnails();
+        }
+        self.ui_signals.gpu_prune_previews = true;
+        self.screen.poll();
+        self.ui_signals.gpu_prune_screen = true;
+        for e in self.screen.take_failures() {
+            self.messages.warn(format!("Preview unavailable: {e}"));
+        }
+    }
     /// Drain in every workspace so the bounded worker never waits for the grid.
     pub fn poll_previews(&mut self) {
         if self.availability.poll(false, self.session.photos()) {
@@ -2288,16 +2321,7 @@ impl LibraryCore {
         self.poll_checksums();
         self.poll_reread_batch();
         self.poll_sidecar_writer();
-        self.cache.poll();
-        for (path, renew_thumb) in self.cache.take_invalidated_files() {
-            self.refresh_in_memory_file(&path, renew_thumb);
-        }
-        self.ui_signals.gpu_prune_previews = true;
-        self.screen.poll();
-        self.ui_signals.gpu_prune_screen = true;
-        for e in self.screen.take_failures() {
-            self.messages.warn(format!("Preview unavailable: {e}"));
-        }
+        self.poll_preview_workers(false);
     }
 
     /// Replaces `slot`'s demand directly (for retained-mode frontends and
@@ -2345,13 +2369,47 @@ impl LibraryCore {
     pub fn set_preview_pace(&mut self, pace: edits::Pace) {
         self.cache.set_pace(pace);
     }
-    /// Pauses or resumes remote directory availability scans based on whether
-    /// a foreground photo load (`loading`) or visible embedded thumbnails are
-    /// currently pending, and lazily schedules incremental checks for any
-    /// unchecked remote directories now in view.
+    /// Updates the heavy-work and user-checksum-pause inputs for automatic
+    /// background catalog readers (`capture_times`, `photo_info`,
+    /// `import_stacks`, and `checksums`) and applies the effective pause state.
+    pub fn sync_background_pause(&mut self, heavy_work: bool, checksums_user_paused: bool) {
+        self.heavy_work_busy = heavy_work;
+        if !heavy_work && self.document_loading {
+            // `heavy_work` always covers `Kind::Loader` (`document.loading()`),
+            // so when heavy work clears while occluded/minimized, clear stale
+            // `document_loading` too so background readers and availability can
+            // resume without waiting for the next visible draw pass.
+            self.document_loading = false;
+        }
+        self.availability
+            .set_paused(self.document_loading || self.cache.has_pending_thumbnails());
+        self.checksums_user_paused = checksums_user_paused;
+        self.apply_background_pause();
+    }
+    /// Whether any visible Library thumbnail, visible/Develop edited preview,
+    /// visible stand-in preview, or visible screen preview is currently in
+    /// flight.
+    fn has_foreground_preview_work(&self) -> bool {
+        self.cache.has_pending_thumbnails()
+            || self.cache.has_pending_visible_edits()
+            || self.screen.has_pending_visible()
+    }
+    fn apply_background_pause(&mut self) {
+        let foreground =
+            self.document_loading || self.heavy_work_busy || self.has_foreground_preview_work();
+        self.session
+            .set_background_pause_flags(foreground, self.checksums_user_paused);
+    }
+    /// Pauses or resumes remote directory availability scans and automatic
+    /// background catalog readers based on whether a foreground photo load
+    /// (`loading`), heavy work, or visible Library previews are currently
+    /// pending, and lazily schedules incremental checks for any unchecked
+    /// remote directories now in view.
     pub fn sync_availability_pause(&mut self, loading: bool) {
+        self.document_loading = loading;
         let pause = loading || self.cache.has_pending_thumbnails();
         self.availability.set_paused(pause);
+        self.apply_background_pause();
         self.ensure_visible_checked();
     }
     /// Queues the previews a shown photo needs under consumer `slot`; its edit
@@ -2827,6 +2885,147 @@ mod priority_tests {
         library.wait_for_availability();
         assert!(!library.availability.checking());
         assert!(library.availability.unchecked_dirs(&[parent_b]).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_visible_thumbnails_pause_checksums_and_capture_times() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let raw_path = crate::environment::preview_reads::fixture::dng(&folder);
+        let _ = raw_path;
+        let catalog_path = dir.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&catalog_path)?;
+        catalog.add_folder(&folder)?;
+        let opened = CatalogSession::open(&crate::catalog::CatalogLocation::File(catalog_path))?;
+        let mut library = LibraryCore::from_ready(
+            crate::app::catalog::types::ReadyCatalog::new(opened),
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        library.wait_for_availability_held();
+
+        let stored = library.session.photos()[0].path.clone();
+        // Simulate a visible embedded thumbnail request in flight.
+        library.cache.pending.insert(stored.clone());
+        library.sync_availability_pause(false);
+
+        library.start_checksums();
+        library.start_capture_times();
+        assert!(library.session.reading_checksums());
+        assert!(library.session.reading_capture_times());
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(
+            library.session.poll_checksums().saved.is_empty(),
+            "checksums must stay paused while visible thumbnails are pending"
+        );
+        assert!(
+            library.session.poll_capture_times().saved.times.is_empty(),
+            "capture-date backfill must stay paused while visible thumbnails are pending"
+        );
+        assert!(
+            library.session.reading_checksums() && library.session.reading_capture_times(),
+            "both readers must remain blocked while visible thumbnails are pending"
+        );
+
+        // Once visible thumbnails clear, both readers resume and finish.
+        library.cache.pending.remove(&stored);
+        library.sync_availability_pause(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while library.session.reading_checksums() || library.session.reading_capture_times() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "readers did not resume"
+            );
+            library.poll_checksums();
+            library.poll_capture_times();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(library.session.checksum_count(), (1, 1));
+        assert!(
+            library
+                .session
+                .catalog()
+                .photos_to_read_exif_capture()?
+                .is_empty(),
+            "capture-date backfill must finish once visible thumbnails clear"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn visible_edits_pause_background_readers_while_offscreen_and_ahead_do_not() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&catalog_path)?;
+        catalog.add_folder(&folder)?;
+        let opened = CatalogSession::open(&crate::catalog::CatalogLocation::File(catalog_path))?;
+        let mut library = LibraryCore::from_ready(
+            crate::app::catalog::types::ReadyCatalog::new(opened),
+            crate::app::shell::host::noop_wake(),
+            &Default::default(),
+        );
+        library.wait_for_availability_held();
+
+        // Detach edited previews so queued edit jobs stay in flight deterministically.
+        let _sent = library.detach_edited_previews();
+        let photo = library.session.photos()[0].clone();
+        let recipe = crate::model::recipe::Recipe::default();
+
+        // 1. An off-screen `ahead` render must NOT pause background readers.
+        library.cache.set_pace(edits::Pace::Full);
+        library.cache.begin_slot(PreviewSlot::Grid);
+        library.cache.commit_slot(PreviewSlot::Grid, 0);
+        let photos = library.session.photos().to_vec();
+        library.cache.request_ahead(&photos, (1, &[0]), 0, |_| {
+            Some(EditSource::saved(recipe.clone()))
+        });
+        assert_eq!(library.cache.ahead.len(), 1);
+        assert!(
+            !library.cache.has_pending_visible_edits(),
+            "off-screen ahead render must not count as foreground preview work"
+        );
+
+        // 2. Promoting that in-flight `ahead` render into view DOES pause them.
+        library.cache.begin_slot(PreviewSlot::Grid);
+        library
+            .cache
+            .request_edited_in(PreviewSlot::Grid, &photo, || {
+                Some(EditSource::saved(recipe.clone()))
+            });
+        library.cache.commit_slot(PreviewSlot::Grid, 1);
+        assert!(
+            library.cache.has_pending_visible_edits(),
+            "promoted ahead render scrolled into view must pause background readers"
+        );
+        library.sync_availability_pause(false);
+
+        library.start_checksums();
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(
+            library.session.poll_checksums().saved.is_empty(),
+            "checksums must stay paused while a visible edited preview is in flight"
+        );
+
+        // 3. Scrolling `photo` out of view clears foreground preview pressure even
+        // while the old off-screen edit job is still in flight.
+        library.cache.clear_slot(PreviewSlot::Grid);
+        assert!(!library.cache.has_pending_visible_edits());
+        library.sync_availability_pause(false);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while library.session.reading_checksums() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "checksums did not resume"
+            );
+            library.poll_checksums();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(library.session.checksum_count(), (1, 1));
         Ok(())
     }
 }

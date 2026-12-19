@@ -272,12 +272,19 @@ impl ScreenPreviews {
         std::mem::take(&mut self.to_say)
     }
     pub fn poll(&mut self) {
-        while let Ok(Done {
-            key,
-            ticket,
-            outcome,
-        }) = self.results.try_recv()
-        {
+        loop {
+            let Done {
+                key,
+                ticket,
+                outcome,
+            } = match self.results.try_recv() {
+                Ok(done) => done,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.pending.clear();
+                    break;
+                }
+            };
             // Asked for before its edit changed: a newer request is coming.
             if self.pending.get(&key) != Some(&ticket) {
                 continue;
@@ -311,6 +318,11 @@ impl ScreenPreviews {
                 Outcome::Skipped => {}
             }
         }
+    }
+    /// Whether any currently demanded Compare/Survey screen preview render is
+    /// in flight.
+    pub(crate) fn has_pending_visible(&self) -> bool {
+        self.pending.keys().any(|key| self.is_demanded(key))
     }
     fn is_demanded(&self, key: &Key) -> bool {
         self.slots.iter().any(|s| s.contains(key))

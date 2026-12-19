@@ -538,6 +538,14 @@ pub(crate) enum DirLocality {
     Unmounted,
 }
 
+/// Whether `path` is an existing, empty directory (e.g. an unmounted Unix
+/// mountpoint left behind on `/`, which cannot contain any live subfolder).
+fn is_empty_dir(path: &Path) -> bool {
+    std::fs::read_dir(path)
+        .ok()
+        .is_some_and(|mut entries| entries.next().is_none())
+}
+
 /// Whether `path` names a Windows UNC share (`\\server\share\...` or
 /// `\\?\UNC\server\share\...`).
 fn is_unc_path(path: &Path) -> bool {
@@ -554,9 +562,9 @@ fn is_unc_path(path: &Path) -> bool {
 pub(crate) struct LocalityCache {
     mounts: MountHints,
     known: std::collections::HashMap<PathBuf, bool>,
-    /// Offline UNC share roots seen during this cache's lifetime so sibling
+    /// Offline mount roots seen during this cache's lifetime so sibling
     /// subfolders do not each re-probe an unreachable share.
-    unmounted_unc: std::collections::HashSet<PathBuf>,
+    unmounted_mounts: std::collections::HashSet<PathBuf>,
     loaded_at: std::time::Instant,
 }
 
@@ -565,7 +573,7 @@ impl LocalityCache {
         Self {
             mounts: MountHints::load(),
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         }
     }
@@ -640,7 +648,7 @@ impl LocalityCache {
             };
         }
         if let Some(mount) = target.mount.as_deref() {
-            if self.unmounted_unc.contains(mount) {
+            if self.unmounted_mounts.contains(mount) {
                 return DirLocality::Unmounted;
             }
             match mount_probe(mount) {
@@ -660,12 +668,112 @@ impl LocalityCache {
                 }
                 MountProbe::Unmounted => {
                     if is_unc(mount) {
-                        self.unmounted_unc.insert(mount.to_path_buf());
+                        self.unmounted_mounts.insert(mount.to_path_buf());
                         return DirLocality::Unmounted;
                     }
                     return match probe(dir) {
                         Some(false) => DirLocality::MountedRemote,
                         _ => DirLocality::Local,
+                    };
+                }
+            }
+        }
+        let (local, cacheable) = target.probe_with(dir, probe, |_| true);
+        if cacheable {
+            self.known.insert(target.key, local);
+        }
+        if local {
+            DirLocality::Local
+        } else {
+            DirLocality::MountedRemote
+        }
+    }
+
+    /// Classifies `dir` for background catalog readers (`checksums`,
+    /// `capture_times`, `photo_info`, `import_stacks`).
+    ///
+    /// Unlike [`Self::classify`] (which treats unmounted non-UNC mount points
+    /// as `Local` so `availability` can confirm them missing via local
+    /// `read_dir`), background readers skip unmounted remote/external mounts
+    /// on every platform (`/Volumes/NAS`, `/mnt/nas`, mapped drives, GVFS
+    /// shares, and Windows UNC shares) when neither `dir` nor its mount point
+    /// is reachable, while still classifying real local folders living under
+    /// `/mnt/...` or `/media/...` as `Local`.
+    pub(crate) fn classify_for_background(&mut self, dir: &Path) -> DirLocality {
+        self.classify_for_background_with(
+            dir,
+            is_local,
+            probe_mount_attachment,
+            is_unc_path,
+            is_empty_dir,
+        )
+    }
+
+    fn classify_for_background_with(
+        &mut self,
+        dir: &Path,
+        probe: impl Fn(&Path) -> Option<bool>,
+        mount_probe: impl Fn(&Path) -> MountProbe,
+        is_unc: impl Fn(&Path) -> bool,
+        mount_empty: impl Fn(&Path) -> bool,
+    ) -> DirLocality {
+        let target = self.target(dir);
+        if let Some(&local) = self.known.get(&target.key) {
+            return if local {
+                DirLocality::Local
+            } else {
+                DirLocality::MountedRemote
+            };
+        }
+        if let Some(mount) = target.mount.as_deref() {
+            if self.unmounted_mounts.contains(mount) {
+                return DirLocality::Unmounted;
+            }
+            match mount_probe(mount) {
+                MountProbe::Attached => {
+                    // On Linux, `gvfsd-fuse` stays mounted even when a
+                    // specific `smb-share:...` child is detached; if neither
+                    // `dir` nor `mount` probes, treat the share as unmounted.
+                    return match probe(dir).or_else(|| probe(mount)) {
+                        Some(true) => {
+                            self.known.insert(target.key, true);
+                            DirLocality::Local
+                        }
+                        Some(false) => {
+                            self.known.insert(target.key, false);
+                            DirLocality::MountedRemote
+                        }
+                        None => {
+                            self.unmounted_mounts.insert(mount.to_path_buf());
+                            DirLocality::Unmounted
+                        }
+                    };
+                }
+                MountProbe::Restricted => {
+                    if is_unc(mount) {
+                        self.known.insert(target.key, false);
+                        return DirLocality::MountedRemote;
+                    }
+                    return match probe(dir) {
+                        Some(true) => DirLocality::Local,
+                        Some(false) => DirLocality::MountedRemote,
+                        None => DirLocality::Unmounted,
+                    };
+                }
+                MountProbe::Unmounted => {
+                    if is_unc(mount) {
+                        self.unmounted_mounts.insert(mount.to_path_buf());
+                        return DirLocality::Unmounted;
+                    }
+                    return match probe(dir) {
+                        Some(true) => DirLocality::Local,
+                        Some(false) => DirLocality::MountedRemote,
+                        None => {
+                            if probe(mount).is_none() || mount_empty(mount) {
+                                self.unmounted_mounts.insert(mount.to_path_buf());
+                            }
+                            DirLocality::Unmounted
+                        }
                     };
                 }
             }
@@ -1178,7 +1286,7 @@ broken line
                 entries: vec![(PathBuf::from("/mnt/nas"), "cifs".to_string())],
             },
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let mount = Path::new("/mnt/nas");
@@ -1203,7 +1311,7 @@ broken line
                 entries: Vec::new(),
             },
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let mount = if cfg!(target_os = "macos") {
@@ -1254,7 +1362,7 @@ broken line
                 entries: Vec::new(),
             },
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let mount = if cfg!(target_os = "macos") {
@@ -1302,7 +1410,7 @@ broken line
                 entries: Vec::new(),
             },
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         let restricted_checks = std::cell::Cell::new(0usize);
@@ -1336,7 +1444,7 @@ broken line
                 entries: Vec::new(),
             },
             known: std::collections::HashMap::new(),
-            unmounted_unc: std::collections::HashSet::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
             loaded_at: std::time::Instant::now(),
         };
         assert_eq!(
@@ -1357,5 +1465,146 @@ broken line
             ),
             DirLocality::MountedRemote
         );
+    }
+
+    #[test]
+    fn classify_for_background_skips_unmounted_non_unc_mounts_and_keeps_local_mnt_dirs() {
+        let mount_probes = std::cell::Cell::new(0);
+        let mut cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        let mount = if cfg!(target_os = "macos") {
+            Path::new("/Volumes/NAS")
+        } else if cfg!(windows) {
+            Path::new(r"Z:\")
+        } else {
+            Path::new("/mnt/nas")
+        };
+        let sub_a = mount.join("2024");
+        let sub_b = mount.join("2025");
+        let first = cache.classify_for_background_with(
+            &sub_a,
+            |_| None,
+            |_| {
+                mount_probes.set(mount_probes.get() + 1);
+                MountProbe::Unmounted
+            },
+            |_| false,
+            |_| false,
+        );
+        let second = cache.classify_for_background_with(
+            &sub_b,
+            |_| None,
+            |_| {
+                mount_probes.set(mount_probes.get() + 1);
+                MountProbe::Unmounted
+            },
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(first, DirLocality::Unmounted);
+        assert_eq!(second, DirLocality::Unmounted);
+        assert_eq!(mount_probes.get(), 1);
+
+        // Empty leftover mountpoint directory on `/` (`probe(mount) == Some(true)`
+        // but empty dir): also cached as Unmounted across sibling folders.
+        let empty_mount_probes = std::cell::Cell::new(0);
+        let mut empty_cache = LocalityCache {
+            mounts: MountHints {
+                #[cfg(target_os = "linux")]
+                entries: Vec::new(),
+            },
+            known: std::collections::HashMap::new(),
+            unmounted_mounts: std::collections::HashSet::new(),
+            loaded_at: std::time::Instant::now(),
+        };
+        let empty_first = empty_cache.classify_for_background_with(
+            &sub_a,
+            |p| (p == mount).then_some(true),
+            |_| {
+                empty_mount_probes.set(empty_mount_probes.get() + 1);
+                MountProbe::Unmounted
+            },
+            |_| false,
+            |p| p == mount,
+        );
+        let empty_second = empty_cache.classify_for_background_with(
+            &sub_b,
+            |_| unreachable!("cached empty mountpoint must not re-probe"),
+            |_| unreachable!("cached empty mountpoint must not re-check attachment"),
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(empty_first, DirLocality::Unmounted);
+        assert_eq!(empty_second, DirLocality::Unmounted);
+        assert_eq!(empty_mount_probes.get(), 1);
+
+        // Plain local directory living under a non-mounted external prefix
+        // (`MountProbe::Unmounted` with `probe(dir) == Some(true)`): must stay Local.
+        let local_mount = if cfg!(target_os = "macos") {
+            Path::new("/Volumes/LocalPhotos/trip")
+        } else if cfg!(windows) {
+            Path::new(r"D:\trip")
+        } else {
+            Path::new("/mnt/photos/trip")
+        };
+        let got = cache.classify_for_background_with(
+            local_mount,
+            |p| (p == local_mount).then_some(true),
+            |_| MountProbe::Unmounted,
+            |_| false,
+            |_| false,
+        );
+        assert_eq!(got, DirLocality::Local);
+
+        // Detached Linux GVFS share under an attached `fuse.gvfsd-fuse` mount:
+        // `mount_probe` reports Attached, but neither dir nor share probes.
+        #[cfg(target_os = "linux")]
+        {
+            let mut gvfs_cache = LocalityCache {
+                mounts: MountHints {
+                    entries: vec![(
+                        PathBuf::from("/run/user/1000/gvfs"),
+                        "fuse.gvfsd-fuse".to_string(),
+                    )],
+                },
+                known: std::collections::HashMap::new(),
+                unmounted_mounts: std::collections::HashSet::new(),
+                loaded_at: std::time::Instant::now(),
+            };
+            let gvfs_probes = std::cell::Cell::new(0);
+            let gvfs_a = Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=photos/a");
+            let gvfs_b = Path::new("/run/user/1000/gvfs/smb-share:server=nas,share=photos/b");
+            let r1 = gvfs_cache.classify_for_background_with(
+                gvfs_a,
+                |_| {
+                    gvfs_probes.set(gvfs_probes.get() + 1);
+                    None
+                },
+                |_| MountProbe::Attached,
+                |_| false,
+                |_| false,
+            );
+            let r2 = gvfs_cache.classify_for_background_with(
+                gvfs_b,
+                |_| {
+                    gvfs_probes.set(gvfs_probes.get() + 1);
+                    None
+                },
+                |_| MountProbe::Attached,
+                |_| false,
+                |_| false,
+            );
+            assert_eq!(r1, DirLocality::Unmounted);
+            assert_eq!(r2, DirLocality::Unmounted);
+            // Second folder hits cached `unmounted_mounts` with zero extra probes.
+            assert_eq!(gvfs_probes.get(), 2);
+        }
     }
 }

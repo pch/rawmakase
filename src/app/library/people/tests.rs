@@ -2228,7 +2228,10 @@ fn a_name_field_goes_with_its_face() -> Result<()> {
     while library.session.reading_checksums() {
         assert!(std::time::Instant::now() < deadline, "never checksummed");
         std::thread::sleep(std::time::Duration::from_millis(5));
-        library.poll_checksums();
+        // Drain any thumbnail/screen preview still in flight from the Loupe
+        // frames above so foreground preview pause clears cleanly.
+        library.poll_previews();
+        library.sync_availability_pause(false);
     }
     library.poll_checksums();
     let read = FaceScan {

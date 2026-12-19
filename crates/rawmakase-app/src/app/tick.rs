@@ -47,7 +47,10 @@ impl AppCore {
         self.sync_undo_core();
         let _ = self.autosave_core_at(host.now);
         self.tick_ungated_maintenance(host.now, false);
+        let heavy_work = self.core_work_pauses_checksums();
+        let checksums_user_paused = self.session.checksums_paused;
         if let Some(library) = self.library.as_mut() {
+            library.sync_background_pause(heavy_work, checksums_user_paused);
             library.poll_sidecar_writer();
             self.messages.absorb(&mut library.messages);
         }
@@ -56,13 +59,23 @@ impl AppCore {
 
     /// Shared ungated maintenance run by both [`Self::tick_ungated_core`] and
     /// frontend tick loops: releases freed allocator memory once CPU work goes
-    /// quiet and updates editable-preview build pacing.
+    /// quiet, updates editable-preview build pacing, and while occluded or
+    /// minimized drains completed preview workers so background catalog readers
+    /// and remote availability scans do not stay paused until the window shows
+    /// again.
     pub fn tick_ungated_maintenance(&mut self, now: Instant, extra_slow_previews: bool) {
         if let Some(after) = self.poll_freed(now) {
             self.schedule_after(after);
         }
         let pace = self.core_preview_pace(extra_slow_previews);
         self.editable_builds.set_pace(pace);
+        if !self.host().visible {
+            if let Some(library) = self.library.as_mut() {
+                library.poll_preview_workers(true);
+                self.messages.absorb(&mut library.messages);
+            }
+            self.sync_stand_in_renewals();
+        }
     }
 
     /// Visible core tick tier: updates checksum pause and preview pace, polls
@@ -74,9 +87,7 @@ impl AppCore {
         extra_pauses_checksums: bool,
         extra_slow_previews: bool,
     ) {
-        let busy = self.session.checksums_paused
-            || extra_pauses_checksums
-            || self.core_work_pauses_checksums();
+        let heavy_work = extra_pauses_checksums || self.core_work_pauses_checksums();
         let pace = self.core_preview_pace(extra_slow_previews);
         let stack_bursts = stack_bursts_allowed
             && self.module == Module::Library
@@ -85,7 +96,8 @@ impl AppCore {
         let loading = self.document.loading();
         let mut availability_waiting = false;
         if let Some(library) = self.library.as_mut() {
-            library.session.pause_checksums(busy);
+            library.sync_background_pause(heavy_work, self.session.checksums_paused);
+            library.sync_availability_pause(loading);
             library.set_preview_pace(pace);
             library.poll_previews();
             library.sync_availability_pause(loading);
@@ -2300,6 +2312,212 @@ mod tests {
             core.has_unsaved_autosave_for(a),
             "protected open photo must not drop its retained failed autosave on retry/flush"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn tick_visible_core_keeps_checksums_paused_when_availability_finishes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        core.session.checksums_paused = true;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.library = Some(lib);
+
+        // Wait until the background availability worker has produced its result,
+        // then drive `tick_visible_core`, which polls availability and starts
+        // checksums inside `poll_previews()`. Because `checksums_paused` was
+        // seeded before `poll_previews()`, nothing may be checksummed.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while core.library.as_ref().unwrap().availability.checking() {
+            assert!(Instant::now() < deadline, "availability never finished");
+            core.tick_visible_core(true, false, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        core.tick_visible_core(true, false, false);
+        assert_eq!(
+            core.library.as_ref().unwrap().session.checksum_count(),
+            (0, 1),
+            "checksums started inside poll_previews() must stay paused when checksums_paused is set"
+        );
+
+        core.session.checksums_paused = false;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().session.reading_checksums() {
+            assert!(Instant::now() < deadline, "checksums did not resume");
+            core.tick_visible_core(true, false, false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            core.library.as_ref().unwrap().session.checksum_count(),
+            (1, 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_tick_drains_finished_previews_and_resumes_background_readers() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let first_dng = crate::environment::preview_reads::fixture::dng(&folder);
+        let second_dng = folder.join("second.dng");
+        std::fs::copy(&first_dng, &second_dng)?;
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut lib = core.install_ready_catalog(ready);
+        lib.wait_for_availability_held();
+
+        // Simulate a visible grid frame before occlusion with:
+        // 1. a real embedded thumbnail in flight (`pending`),
+        // 2. a second visible thumbnail that overflowed `thumb_tx`
+        //    (`deferred_thumbs`), and
+        // 3. a Develop edited-preview render in flight (`pending_edits`).
+        let photo_a = lib.session.photos()[0].clone();
+        let photo_b = lib.session.photos()[1].clone();
+        lib.cache
+            .begin_slot(crate::app::library::textures::PreviewSlot::Grid);
+        lib.cache.request_thumbnail_in(
+            crate::app::library::textures::PreviewSlot::Grid,
+            &photo_a.path,
+        );
+        // Mark `photo_b` as shown in the Grid slot and deferred without sending
+        // it to `thumb_tx`, simulating a full channel before occlusion.
+        lib.cache.defer_thumbnail_for_tests(
+            crate::app::library::textures::PreviewSlot::Grid,
+            photo_b.path.clone(),
+        );
+        lib.cache
+            .commit_slot(crate::app::library::textures::PreviewSlot::Grid, 2);
+        lib.cache.render_edited(
+            &photo_a,
+            crate::app::library::previews::source::EditSource::saved(
+                crate::model::recipe::Recipe::default(),
+            ),
+        );
+        assert!(lib.cache.has_pending_thumbnails());
+        assert!(lib.cache.has_pending_visible_edits());
+        lib.sync_background_pause(false, false);
+        assert!(
+            lib.availability.is_paused(),
+            "pending/deferred visible thumbnails must keep availability paused before occluded ticks"
+        );
+        lib.start_checksums();
+        core.library = Some(lib);
+
+        // Drive ONLY occluded ticks (no visible draw pass). Occluded
+        // maintenance must retry the deferred thumbnail, drain all finished
+        // previews, clear availability and foreground pause, and let checksums
+        // finish both photos.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().session.reading_checksums() {
+            assert!(
+                Instant::now() < deadline,
+                "occluded tick did not drain pending/deferred previews and resume checksums"
+            );
+            let _ = core.tick(HostState::occluded(Instant::now()));
+            core.library.as_mut().unwrap().poll_checksums();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lib = core.library.as_ref().unwrap();
+        assert!(!lib.cache.has_pending_thumbnails());
+        assert!(
+            lib.cache.thumbs().contains_key(&photo_b.path),
+            "occluded tick must retry and complete the deferred thumbnail"
+        );
+        assert!(!lib.cache.has_pending_visible_edits());
+        assert!(
+            !lib.availability.is_paused(),
+            "occluded tick must clear availability pause once thumbnails drain"
+        );
+        assert_eq!(lib.session.checksum_count(), (2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_tick_syncs_stand_in_renewals_after_preview_invalidation() -> anyhow::Result<()> {
+        use crate::app::develop::stand_in::{StandIn, Wanted};
+        use crate::app::image_buffer::PackedRgba;
+
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut lib = core.install_ready_catalog(ready);
+        lib.wait_for_availability_held();
+
+        let photo = lib.session.photos()[0].clone();
+        let wanted = Wanted {
+            photo: photo.id,
+            path: photo.path.clone(),
+            identity: "id".into(),
+            monitor: None,
+        };
+        let image = PackedRgba::from_rgb([2, 2], &[0u8; 12]);
+        // Before invalidation, a `path_gen == 0` stand-in is accepted.
+        assert!(
+            core.stand_ins
+                .receive(
+                    StandIn::new(Some(1), wanted.clone(), image.clone()),
+                    1,
+                    Some(photo.id),
+                )
+                .is_some()
+        );
+        // Queue an async preview-cache invalidation for `photo.path` (as
+        // `note_original` / `Edit In` does when an original is rewritten).
+        lib.cache.invalidate_file(photo.path.clone());
+        core.library = Some(lib);
+
+        // Drive ONLY occluded ticks. Once the edits worker completes the purge
+        // and occluded maintenance drains `take_invalidated_files()`, it must
+        // also call `sync_stand_in_renewals()` so pre-rewrite (`path_gen == 0`)
+        // stand-ins are immediately rejected without waiting for a visible draw.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = core.tick(HostState::occluded(Instant::now()));
+            let accepted = core
+                .stand_ins
+                .receive(
+                    StandIn::new(Some(1), wanted.clone(), image.clone()),
+                    1,
+                    Some(photo.id),
+                )
+                .is_some();
+            if !accepted {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "occluded tick did not sync stand-in renewals after preview invalidation"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(())
     }
 }

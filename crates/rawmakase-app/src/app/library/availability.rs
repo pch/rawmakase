@@ -160,6 +160,11 @@ impl Availability {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_paused(&self) -> bool {
+        self.paused
+    }
+
     /// Finds out which of `photos` are online, in the background, like
     /// [`Self::start_prioritized`] with no priority directories.
     #[cfg(test)]

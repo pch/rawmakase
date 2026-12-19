@@ -338,10 +338,13 @@ impl Editor {
             })
             .collect()
     }
-    /// Whether heavier file reading runs, which the checksum reader pauses for.
+    /// Whether heavier file reading runs, which the background catalog readers
+    /// (checksums and backfill) pause for.
     pub(in crate::app) fn work_pauses_checksums(&self) -> bool {
-        WORK.iter()
-            .any(|row| row.pauses_checksums && running(self, row))
+        self.reference.loading()
+            || WORK
+                .iter()
+                .any(|row| row.pauses_checksums && running(self, row))
     }
     /// The workers the exit sequence waits for, asked to stop in the table's
     /// order, whether or not they are running (stopping cancelled some already);
