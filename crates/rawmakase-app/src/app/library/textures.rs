@@ -917,6 +917,7 @@ impl PreviewTextures {
             let job = ThumbJob {
                 path: path.clone(),
                 display: self.display.clone(),
+                renew: self.renew.contains_key(&path),
             };
             match self.thumb_tx.try_send(job) {
                 Ok(()) => {

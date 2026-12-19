@@ -80,7 +80,7 @@ impl Drop for Reader {
 impl CatalogSession {
     /// Reads the checksums missing or out of date of the masters `available`
     /// says are online, unless a reader is under way.
-    pub fn start_checksums(&mut self, available: impl Fn(&Path) -> bool) {
+    pub(crate) fn start_checksums(&mut self, available: impl Fn(&Path) -> bool) {
         self.start_checksums_with(
             available,
             || {
@@ -161,7 +161,7 @@ impl CatalogSession {
     /// Saves the checksums read so far, and says whose. One read before the
     /// catalog changed structurally is dropped, with its reader, and reading
     /// starts again.
-    pub fn poll_checksums(&mut self) -> super::backfill::Saved<Vec<PhotoId>> {
+    pub(crate) fn poll_checksums(&mut self) -> super::backfill::Saved<Vec<PhotoId>> {
         let mut out = super::backfill::Saved::default();
         let Some(reader) = &self.backfill.checksums.reader else {
             return out;
