@@ -640,6 +640,7 @@ mod tests {
             copy_name: String::new(),
             stack: None,
             has_lightroom_edits: false,
+            edited: false,
         }
     }
 

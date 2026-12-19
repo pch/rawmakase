@@ -306,6 +306,9 @@ impl Editor {
                 self.core.document.edit.finish_save(edit.ticket, result);
                 match saved {
                     Ok(p) => {
+                        if let Some(l) = &mut self.core.library {
+                            l.note_edited(&[to.photo]);
+                        }
                         self.saved_to(&p);
                         true
                     }

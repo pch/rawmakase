@@ -114,6 +114,9 @@ pub struct CatalogSession {
     /// Previous Import: the photos the last Add Photo Folder or Synchronize
     /// added.
     previous_import: HashSet<PhotoId>,
+    /// Photos whose edits may have changed since `photos` said whether they
+    /// are edited, read by [`Self::refresh_edited`].
+    edits_unread: HashSet<PhotoId>,
     /// Every keyword of the catalog with its photo count, read again with the
     /// photos' keywords.
     keywords: Vec<crate::catalog::ListedKeyword>,
@@ -447,6 +450,7 @@ impl CatalogSession {
             roots: Vec::new(),
             overrides: HashMap::new(),
             previous_import: HashSet::new(),
+            edits_unread: HashSet::new(),
             keywords: Vec::new(),
             recent_keywords: Vec::new(),
             keyword_labels: HashMap::new(),
@@ -567,10 +571,12 @@ impl CatalogSession {
     }
     /// Reads rating, flag, label, capture time and keywords of `ids` again
     /// from the catalog into `photos`, after the catalog changed them. The
-    /// photos keep their order.
+    /// photos keep their order; whether each is edited is read later, by
+    /// [`Self::refresh_edited`].
     pub fn refresh_photos(&mut self, ids: &[PhotoId]) -> Result<()> {
         self.changed();
         let wanted: HashSet<PhotoId> = ids.iter().copied().collect();
+        self.edits_unread.extend(ids);
         let fresh: HashMap<PhotoId, Photo> = self
             .catalog
             .photos()?
@@ -588,6 +594,33 @@ impl CatalogSession {
             }
         }
         self.refresh_keywords(ids)
+    }
+    /// Edits of `ids` were saved: [`Self::refresh_edited`] reads whether
+    /// each is edited.
+    pub(crate) fn note_edited(&mut self, ids: &[PhotoId]) {
+        self.edits_unread.extend(ids);
+    }
+    /// Reads whether the photos noted since are edited; whether any changed.
+    /// The photos stay noted when the read fails.
+    pub(crate) fn refresh_edited(&mut self) -> Result<bool> {
+        if self.edits_unread.is_empty() {
+            return Ok(false);
+        }
+        let ids: Vec<PhotoId> = self.edits_unread.iter().copied().collect();
+        let now: HashMap<PhotoId, bool> = ids
+            .iter()
+            .copied()
+            .zip(self.catalog.edited(&ids)?)
+            .collect();
+        self.edits_unread.clear();
+        let mut changed = false;
+        for p in &mut self.photos {
+            if let Some(&edited) = now.get(&p.id) {
+                changed |= p.edited != edited;
+                p.edited = edited;
+            }
+        }
+        Ok(changed)
     }
     /// Reads the keywords of `ids` again from the catalog into `photos`.
     pub fn refresh_keywords(&mut self, ids: &[PhotoId]) -> Result<()> {

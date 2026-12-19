@@ -231,6 +231,10 @@ pub struct LibraryCore {
     /// Cached per-extension photo usage counts (`extension_id -> count`), invalidated
     /// whenever catalog edits or photo lists change.
     filter_usage_counts_cache: std::cell::RefCell<Option<HashMap<String, usize>>>,
+    /// Photos whose edits were written since the Library last read whether
+    /// each is edited ([`Self::read_edits`]).
+    /// Reading whether photos are edited failed and the failure is shown.
+    edits_unreadable: bool,
     /// Cached built-in + custom color labels, keyed by `session.query_revision()`.
     labels_cache: std::cell::RefCell<Option<(u64, Vec<String>)>>,
     /// The first volume survey answered while the initial availability scan was
@@ -359,6 +363,7 @@ impl LibraryCore {
             extension_filters_gen: 0,
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
             filter_usage_counts_cache: std::cell::RefCell::new(None),
+            edits_unreadable: false,
             labels_cache: std::cell::RefCell::new(None),
             recheck_on_availability: false,
             report_relink_availability: false,
@@ -1323,11 +1328,40 @@ impl LibraryCore {
     /// others through [`Self::edits_changed`].
     pub fn edits_written(&mut self, ids: &[PhotoId]) {
         self.session.note_external_change(ids.iter().copied());
+        self.note_edited(ids);
         let mut badges = self.filter_badges_cache.borrow_mut();
         for id in ids {
             badges.1.remove(id);
         }
         *self.filter_usage_counts_cache.borrow_mut() = None;
+    }
+    /// Edits of `ids` were saved: whether each is edited, for the filter bar's
+    /// Edit attribute, is read again the next time the Library is drawn
+    /// ([`Self::read_edits`]), so no filtering while Develop has a photo open
+    /// takes it out from under the edit.
+    pub fn note_edited(&mut self, ids: &[PhotoId]) {
+        self.session.note_edited(ids);
+    }
+    /// Reads whether the photos [`Self::note_edited`] noted are edited;
+    /// whether the Edit attribute shown has to filter again.
+    pub fn read_edits(&mut self) -> bool {
+        match self.session.refresh_edited() {
+            Ok(changed) => {
+                self.edits_unreadable = false;
+                changed
+                    && self.filters.enabled
+                    && self.filters.edit != super::filter::EditStatus::All
+            }
+            // Kept to read again at the next draw; the failure shown once
+            // until a read succeeds.
+            Err(e) => {
+                if !std::mem::replace(&mut self.edits_unreadable, true) {
+                    self.messages
+                        .fail(format!("Couldn't read which photos are edited: {e}"));
+                }
+                false
+            }
+        }
     }
     /// Edits written elsewhere (Sync, its Undo): their previews render again,
     /// the ones shown staying until the new ones come.

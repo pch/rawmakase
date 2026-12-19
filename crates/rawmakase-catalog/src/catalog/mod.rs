@@ -253,6 +253,7 @@ impl Catalog {
                 copy_name: String,
                 master: Option<PhotoId>,
                 has_lightroom_edits: bool,
+                edited: bool,
             }
         }
         row! {
@@ -264,7 +265,8 @@ impl Catalog {
         let rows: Vec<PhotoRow> = match ids {
             None => self.db.read(
                 sql!(
-                    "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
+                    "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0,
+                            p.recipe IS NOT NULL OR length(COALESCE(p.lightroom_develop,''))>0
                      FROM photos p
                      ORDER BY p.captured,p.filename,p.id"
                 ),
@@ -275,7 +277,8 @@ impl Catalog {
                 for id in ids {
                     rows.extend(self.db.read_optional::<PhotoRow>(
                         sql!(
-                            "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0
+                            "SELECT p.id,p.folder,p.filename,p.captured,p.rating,p.flag,p.label,p.format,p.copy_name,p.master_id,length(COALESCE(p.lightroom_develop,''))>0,
+                                    p.recipe IS NOT NULL OR length(COALESCE(p.lightroom_develop,''))>0
                              FROM photos p WHERE p.id=?"
                         ),
                         &[id],
@@ -345,6 +348,7 @@ impl Catalog {
                 ),
                 keyword_ids: keywords.remove(&r.id).unwrap_or_default(),
                 has_lightroom_edits: r.has_lightroom_edits,
+                edited: r.edited,
             })
             .collect())
     }

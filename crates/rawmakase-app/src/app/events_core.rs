@@ -333,24 +333,21 @@ impl AppCore {
         let mut retired_banners = Vec::new();
         for entry in failed {
             let (to, edit) = (&entry.job.to, &entry.job.edit);
-            let saved = self
-                .library
-                .as_mut()
-                .expect("checked above")
-                .session
-                .save_edit(
-                    to.photo,
-                    crate::edits::Original {
-                        path: &to.raw,
-                        recorded: to.recorded.as_ref(),
-                    },
-                    &to.source,
-                    &edit.recipe,
-                    &entry.job.export,
-                    edit.history_update(),
-                );
+            let library = self.library.as_mut().expect("checked above");
+            let saved = library.session.save_edit(
+                to.photo,
+                crate::edits::Original {
+                    path: &to.raw,
+                    recorded: to.recorded.as_ref(),
+                },
+                &to.source,
+                &edit.recipe,
+                &entry.job.export,
+                edit.history_update(),
+            );
             match saved {
                 Ok(()) => {
+                    library.note_edited(&[to.photo]);
                     retired_banners.push(entry.banner);
                     self.settled_autosaves.push((location.clone(), to.photo));
                 }

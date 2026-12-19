@@ -28,7 +28,13 @@ fn catalog_edits_save_to_database_and_library_renders() -> anyhow::Result<()> {
     editor.core.document.opened_at(photo.clone());
     editor.core.document.edit.setup_mut().exposure = 1.2;
     editor.core.document.edit.save_state_mut().mark_changed();
+    editor.core.library.as_mut().unwrap().filters.edit =
+        crate::collection_rules::EditStatus::Edited;
     assert!(editor.flush());
+    // The Library reads that it is edited, for its Edit filter, when next drawn.
+    let library = editor.core.library.as_mut().unwrap();
+    assert!(library.read_edits());
+    assert!(library.photo(id).unwrap().edited);
     assert!(!crate::catalog::legacy_sidecar::sidecar_path(&photo).exists());
     assert_eq!(
         editor

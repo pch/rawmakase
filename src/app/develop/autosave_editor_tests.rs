@@ -1420,3 +1420,57 @@ fn jpeg_first_edit_stays_developed_in_library_loupe_while_autosave_is_in_flight(
     );
     Ok(())
 }
+
+/// Retrying a departed photo's failed background autosave synchronously in
+/// `flush` must still note the photo for the Library's Edit filter even if the
+/// Library drew and cleared `edits_unread` while the save was failed.
+#[test]
+fn retrying_failed_departed_autosave_notes_photo_as_edited() -> anyhow::Result<()> {
+    let (_d, mut editor, ids) = crate::app::testing::editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let ctx = editor.context.clone();
+    let (a, b) = (ids[0], ids[1]);
+    let a_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(a)
+        .unwrap()
+        .path
+        .clone();
+    let original_bytes = std::fs::read(&a_path)?;
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(a);
+    editor.core.document.opened_at(a_path.clone());
+
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 1.1;
+    editor.commit_edit(before, None);
+
+    // Replace photo A on disk before leaving so its background autosave fails.
+    std::fs::write(&a_path, b"different file at the same path")?;
+    editor.develop_catalog_photo(b);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.autosave(&ctx);
+    }
+    assert!(editor.core.autosave.has_failed());
+
+    // Library draws while A's save is still failed, draining `edits_unread`.
+    {
+        let library = editor.core.library.as_mut().unwrap();
+        library.filters.edit = crate::collection_rules::EditStatus::Edited;
+        assert!(!library.read_edits());
+        assert!(!library.photo(a).unwrap().edited);
+    }
+
+    // Restoring A and flushing retries the departed save synchronously; the
+    // Library must now see A as edited on its next draw.
+    std::fs::write(&a_path, &original_bytes)?;
+    assert!(editor.flush());
+    let library = editor.core.library.as_mut().unwrap();
+    assert!(library.read_edits());
+    assert!(library.photo(a).unwrap().edited);
+    Ok(())
+}

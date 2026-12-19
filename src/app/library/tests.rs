@@ -644,6 +644,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
         has_lightroom_edits: false,
+        edited: false,
     };
     for size in [[360, 240], [160, 240], [240, 240], [360, 90]] {
         let texture = ctx.load_texture(
@@ -2235,6 +2236,144 @@ fn the_search_finds_camera_and_lens() -> Result<()> {
     library.filters.query = "35mm f1.4".into();
     library.filter();
     assert_eq!(ids_of(&library), [ids[1]]);
+    Ok(())
+}
+/// Lightroom's Edit attribute: Edited shows the photos with a saved edit and
+/// Unedited the others. An edit written as Develop's autosave writes it
+/// counts once the view filters again, and Clear resets it.
+#[test]
+fn the_edit_attribute_shows_edited_or_unedited_photos() -> Result<()> {
+    use super::filter::EditStatus;
+    fn save(library: &mut Library, id: PhotoId) -> Result<()> {
+        let path = library.photo(id).unwrap().path.clone();
+        library.session.save_edit(
+            id,
+            &path,
+            &crate::storage::Identity::read(&path)?,
+            &Default::default(),
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )
+    }
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ids = ids_of(&library);
+    save(&mut library, ids[0])?;
+    library.reload()?;
+    library.filters.edit = EditStatus::Edited;
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[0]]);
+    library.filters.edit = EditStatus::Unedited;
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[1], ids[2]]);
+    // An edit written as autosave writes it: no filtering until the Library
+    // reads it, so none takes the photo out from under Develop.
+    save(&mut library, ids[1])?;
+    library.edits_written(&[ids[1]]);
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[1], ids[2]]);
+    assert!(library.read_edits());
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[2]]);
+    assert!(!library.read_edits());
+    assert!(library.filters.bar_set());
+    library.filters.clear_bar();
+    assert_eq!(library.filters.edit, EditStatus::All);
+    Ok(())
+}
+/// What the Library reads of edits saved: only a change filters again, a
+/// failed read is kept for the next draw, a reload reads it all.
+#[test]
+fn saved_edits_filter_again_only_once_read_and_changed() -> Result<()> {
+    use super::filter::EditStatus;
+    fn save(library: &mut Library, id: PhotoId) -> Result<()> {
+        let path = library.photo(id).unwrap().path.clone();
+        library.session.save_edit(
+            id,
+            &path,
+            &crate::storage::Identity::read(&path)?,
+            &Default::default(),
+            &Default::default(),
+            crate::catalog::HistoryUpdate::Keep,
+        )
+    }
+    fn sql(library: &mut Library, statement: &str) -> Result<()> {
+        library
+            .session
+            .catalog_mut_for_tests()
+            .db_for_tests()
+            .execute_batch(statement)?;
+        Ok(())
+    }
+    let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ids = ids_of(&library);
+    library.filters.edit = EditStatus::Unedited;
+    library.filter();
+    // Read Metadata reads the photos again, whether they are edited only
+    // when the Library is drawn.
+    save(&mut library, ids[0])?;
+    library.session.refresh_photos(&[ids[0]])?;
+    library.filter();
+    assert_eq!(ids_of(&library), ids);
+    // That read fails: shown once, not again each draw once dismissed, and
+    // read again at the next draw.
+    sql(&mut library, "ALTER TABLE photos RENAME TO photos_away")?;
+    let before = library.messages.entry_count();
+    assert!(!library.read_edits());
+    assert_eq!(library.messages.entry_count(), before + 1);
+    library.messages.dismiss(|_| true);
+    assert!(!library.read_edits());
+    assert_eq!(library.messages.entry_count(), 0);
+    sql(&mut library, "ALTER TABLE photos_away RENAME TO photos")?;
+    assert!(library.read_edits());
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[1], ids[2]]);
+    // Saved again, still edited: nothing to filter.
+    save(&mut library, ids[0])?;
+    library.edits_written(&[ids[0]]);
+    assert!(!library.read_edits());
+    // Filters off: nothing to filter either.
+    save(&mut library, ids[1])?;
+    library.edits_written(&[ids[1]]);
+    library.filters.enabled = false;
+    assert!(!library.read_edits());
+    library.filters.enabled = true;
+    library.filter();
+    assert_eq!(ids_of(&library), [ids[2]]);
+    // A reload reads whether each is edited with the rest.
+    save(&mut library, ids[2])?;
+    library.edits_written(&[ids[2]]);
+    library.reload()?;
+    assert!(!library.read_edits());
+    library.filter();
+    assert!(ids_of(&library).is_empty());
+    Ok(())
+}
+/// The filter bar with Edit set to Unedited, for `RAWMAKASE_UI_SHOTS`
+/// ([`crate::app::ui::shots`]): wide, with the captions, and narrow, without.
+#[test]
+fn shots_of_the_filter_bar_s_edit_attribute() -> Result<()> {
+    for (name, width) in [("filter-bar-edit", 1100.), ("filter-bar-edit-narrow", 600.)] {
+        let (_directory, mut library) = library_of(&["a.RAF", "b.RAF"])?;
+        library.filters.edit = super::filter::EditStatus::Unedited;
+        library.filter();
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(width, 80.),
+            move |e, _| e.set_library(library),
+            |e, ctx| {
+                let mut ui = egui::Ui::new(
+                    ctx.clone(),
+                    egui::Id::new("filter-bar-shot"),
+                    egui::UiBuilder::new()
+                        .layer_id(egui::LayerId::background())
+                        .max_rect(ctx.content_rect()),
+                );
+                egui::CentralPanel::default().show(&mut ui, |ui| {
+                    e.library_host().unwrap().filter_bar(ui);
+                });
+            },
+        );
+    }
     Ok(())
 }
 #[test]
@@ -4070,6 +4209,7 @@ fn flag_steps_up_and_down_and_stops_at_the_ends() {
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
         has_lightroom_edits: false,
+        edited: false,
     };
     assert_eq!(Edit::FlagDelta(1).values(&photo(-1)).1, 0);
     assert_eq!(Edit::FlagDelta(1).values(&photo(0)).1, 1);
@@ -5182,10 +5322,11 @@ fn photos_sort_in_lightrooms_orders() -> Result<()> {
 }
 #[test]
 fn the_library_layout_is_kept_and_returned_to() -> Result<()> {
-    use super::filter::{Kind, Label, RatingOp};
+    use super::filter::{EditStatus, Kind, Label, RatingOp};
     let (_directory, mut library) = library_of(&["a.RAF", "b.RAF", "c.RAF"])?;
     let ids = ids_of(&library);
     library.filters.sort = super::sort::Sort::FileName;
+    library.filters.edit = EditStatus::Unedited;
     library.filters.reverse = true;
     library.filters.flags = [0, 1].into();
     library.filters.rating = Some(2);
