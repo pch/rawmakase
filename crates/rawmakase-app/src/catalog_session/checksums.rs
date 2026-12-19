@@ -145,7 +145,8 @@ impl CatalogSession {
         });
     }
     /// Pauses reading checksums (the user toggle), or lets it go on.
-    pub fn pause_checksums(&mut self, paused: bool) {
+    #[cfg(test)]
+    pub(crate) fn pause_checksums(&mut self, paused: bool) {
         self.backfill.control.set_checksums_user_paused(paused);
     }
     /// Whether checksums are being read.
@@ -324,6 +325,9 @@ fn read_with<F, C>(
         let locality = if let Some(&cached) = dir_cache.get(dir) {
             cached
         } else {
+            if !pace.go_on(0, false, None) {
+                return;
+            }
             let got = classify(dir);
             dir_cache.insert(dir.to_path_buf(), got);
             got

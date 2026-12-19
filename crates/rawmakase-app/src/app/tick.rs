@@ -47,7 +47,10 @@ impl AppCore {
         self.sync_undo_core();
         let _ = self.autosave_core_at(host.now);
         self.tick_ungated_maintenance(host.now, false);
+        let heavy_work = self.core_work_pauses_checksums();
+        let checksums_user_paused = self.session.checksums_paused;
         if let Some(library) = self.library.as_mut() {
+            library.sync_background_pause(heavy_work, checksums_user_paused);
             library.poll_sidecar_writer();
             self.messages.absorb(&mut library.messages);
         }

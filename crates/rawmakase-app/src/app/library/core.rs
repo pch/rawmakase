@@ -2361,6 +2361,15 @@ impl LibraryCore {
     /// `import_stacks`, and `checksums`) and applies the effective pause state.
     pub fn sync_background_pause(&mut self, heavy_work: bool, checksums_user_paused: bool) {
         self.heavy_work_busy = heavy_work;
+        if !heavy_work && self.document_loading {
+            // `heavy_work` always covers `Kind::Loader` (`document.loading()`),
+            // so when heavy work clears while occluded/minimized, clear stale
+            // `document_loading` too so background readers and availability can
+            // resume without waiting for the next visible draw pass.
+            self.document_loading = false;
+            self.availability
+                .set_paused(self.cache.has_pending_thumbnails());
+        }
         self.checksums_user_paused = checksums_user_paused;
         self.apply_background_pause();
     }
@@ -2375,8 +2384,8 @@ impl LibraryCore {
     fn apply_background_pause(&mut self) {
         let foreground =
             self.document_loading || self.heavy_work_busy || self.has_foreground_preview_work();
-        self.session.pause_background_reads(foreground);
-        self.session.pause_checksums(self.checksums_user_paused);
+        self.session
+            .set_background_pause_flags(foreground, self.checksums_user_paused);
     }
     /// Pauses or resumes remote directory availability scans and automatic
     /// background catalog readers based on whether a foreground photo load
@@ -2882,7 +2891,7 @@ mod priority_tests {
             crate::app::shell::host::noop_wake(),
             &Default::default(),
         );
-        library.wait_for_availability();
+        library.wait_for_availability_held();
 
         let stored = library.session.photos()[0].path.clone();
         // Simulate a visible embedded thumbnail request in flight.
@@ -2891,6 +2900,8 @@ mod priority_tests {
 
         library.start_checksums();
         library.start_capture_times();
+        assert!(library.session.reading_checksums());
+        assert!(library.session.reading_capture_times());
         std::thread::sleep(std::time::Duration::from_millis(150));
         assert!(
             library.session.poll_checksums().saved.is_empty(),
@@ -2899,6 +2910,10 @@ mod priority_tests {
         assert!(
             library.session.poll_capture_times().saved.times.is_empty(),
             "capture-date backfill must stay paused while visible thumbnails are pending"
+        );
+        assert!(
+            library.session.reading_checksums() && library.session.reading_capture_times(),
+            "both readers must remain blocked while visible thumbnails are pending"
         );
 
         // Once visible thumbnails clear, both readers resume and finish.
@@ -2915,6 +2930,14 @@ mod priority_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(library.session.checksum_count(), (1, 1));
+        assert!(
+            library
+                .session
+                .catalog()
+                .photos_to_read_exif_capture()?
+                .is_empty(),
+            "capture-date backfill must finish once visible thumbnails clear"
+        );
         Ok(())
     }
 
@@ -2933,7 +2956,7 @@ mod priority_tests {
             crate::app::shell::host::noop_wake(),
             &Default::default(),
         );
-        library.wait_for_availability();
+        library.wait_for_availability_held();
 
         // Detach edited previews so queued edit jobs stay in flight deterministically.
         let _sent = library.detach_edited_previews();

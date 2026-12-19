@@ -463,6 +463,11 @@ impl Editor {
         // is drawn.
         self.core
             .tick_ungated_maintenance(host.now, self.ui_work_slows_previews());
+        let heavy_work = self.work_pauses_checksums();
+        let user_checksums_paused = self.core.session.checksums_paused;
+        if let Some(library) = &mut self.core.library {
+            library.sync_background_pause(heavy_work, user_checksums_paused);
+        }
         self.drain_settled_autosaves();
         self.reconcile_view();
     }

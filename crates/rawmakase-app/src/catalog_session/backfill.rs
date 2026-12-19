@@ -102,8 +102,16 @@ impl CatalogSession {
     /// `photo_info`, `import_stacks`, and `checksums`) while foreground work
     /// (Develop/Reference loads, exports, preview builds, or visible Library
     /// previews) runs, or lets them go on.
+    #[cfg(test)]
     pub(crate) fn pause_background_reads(&mut self, paused: bool) {
         self.backfill.control.set_foreground_paused(paused);
+    }
+    /// Atomically updates both the foreground pause (all automatic backfill
+    /// readers) and the Preferences checksum pause (checksum reader only).
+    pub(crate) fn set_background_pause_flags(&mut self, foreground: bool, checksums_user: bool) {
+        self.backfill
+            .control
+            .set_pause_flags(foreground, checksums_user);
     }
     /// Stops the background reads before a change that may give removed
     /// photos' ids to new ones; the next starts read what is still missing.

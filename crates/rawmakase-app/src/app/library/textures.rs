@@ -155,6 +155,12 @@ pub struct PreviewTextures {
     /// off-screen `ahead` renders and CPU-only `Convert` jobs so background
     /// catalog readers pause only for visible or Develop-requested file reads.
     pending_edits: HashMap<u64, (PhotoId, bool)>,
+    /// Number of in-flight CPU-only `EditJob::Convert` jobs per ticket (from
+    /// [`Self::show_built`]), which reuse the latest request's ticket and
+    /// always answer with [`EditResult::Ready`]. Tracked separately so a
+    /// conversion finishing does not clear an in-flight `Render` sharing the
+    /// same ticket from `pending_edits`, `ahead`, or `stand_ins`.
+    pending_converts: HashMap<u64, usize>,
     /// Whether `edit_tx` has been told that embedded thumbnails are pending.
     thumbs_pending: bool,
     /// How fast edited previews are rendered, as last told the worker.
@@ -237,6 +243,7 @@ impl PreviewTextures {
             thumb_epochs,
             edits_pending: 0,
             pending_edits: HashMap::new(),
+            pending_converts: HashMap::new(),
             thumbs_pending: false,
             pace: Pace::Background,
             ahead: HashSet::new(),
@@ -261,6 +268,7 @@ impl PreviewTextures {
         self.pending.clear();
         self.deferred_thumbs.clear();
         self.pending_edits.clear();
+        self.pending_converts.clear();
         self.edits_pending = 0;
         self.ahead.clear();
         self.stand_ins.clear();
@@ -392,6 +400,7 @@ impl PreviewTextures {
                     // Edited-preview worker exited: clear pending tracking so
                     // foreground busy state never stays stuck on a dead worker.
                     self.pending_edits.clear();
+                    self.pending_converts.clear();
                     self.edits_pending = 0;
                     self.ahead.clear();
                     self.stand_ins.clear();
@@ -408,19 +417,44 @@ impl PreviewTextures {
                 | EditResult::Skipped(id, ticket)
                 | EditResult::Failed(id, ticket) => (*id, *ticket),
             };
-            self.pending_edits.remove(&ticket);
-            let ahead = self.ahead.remove(&ticket);
-            let stand_in = self.stand_ins.remove(&ticket);
-            if !ahead && stand_in.is_none() {
+            // `EditJob::Convert` reuses the photo's latest ticket and always
+            // returns `EditResult::Ready`. Account for it separately so a
+            // conversion finishing does not clear an in-flight `Render` with
+            // the same ticket from `pending_edits`, `ahead`, or `stand_ins`.
+            let from_convert = matches!(result, EditResult::Ready(..))
+                && match self.pending_converts.get_mut(&ticket) {
+                    Some(count) => {
+                        *count -= 1;
+                        if *count == 0 {
+                            self.pending_converts.remove(&ticket);
+                        }
+                        true
+                    }
+                    None => false,
+                };
+            let ahead = if from_convert {
                 self.edits_pending = self.edits_pending.saturating_sub(1);
-            }
+                false
+            } else {
+                self.pending_edits.remove(&ticket);
+                let ahead = self.ahead.remove(&ticket);
+                let stand_in = self.stand_ins.remove(&ticket);
+                if !ahead && stand_in.is_none() {
+                    self.edits_pending = self.edits_pending.saturating_sub(1);
+                }
+                // A file developed in place of its embedded preview is
+                // unavailable only when that fails too.
+                if let (EditResult::Failed(..), Some(path), true) = (
+                    &result,
+                    &stand_in,
+                    self.edited_requested.get(&id) == Some(&ticket),
+                ) {
+                    self.progress.not_developed(path);
+                    self.stand_ins_failed.insert(id, ticket);
+                }
+                ahead
+            };
             let latest = self.edited_requested.get(&id) == Some(&ticket);
-            // A file developed in place of its embedded preview is unavailable
-            // only when that fails too.
-            if let (EditResult::Failed(..), Some(path), true) = (&result, &stand_in, latest) {
-                self.progress.not_developed(path);
-                self.stand_ins_failed.insert(id, ticket);
-            }
             match result {
                 EditResult::Ready(_, _, im) if latest => self.insert_edited(id, &im),
                 // Asked again when shown, from the cache; one that failed ahead
@@ -596,6 +630,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            *self.pending_converts.entry(ticket).or_insert(0) += 1;
         }
     }
     /// Shows a preview built for photo `id` (Build Standard-Sized Previews)
@@ -1765,5 +1800,53 @@ mod demand_slot_tests {
         cache.set_pace(Pace::Full);
         cache.request_ahead(std::slice::from_ref(&p), (0, &[0]), 0, |_| None);
         assert!(!cache.renewing(p.id));
+    }
+
+    #[test]
+    fn show_built_convert_does_not_clear_in_flight_render_foreground_tracking() {
+        let (_dir, mut cache) = test_textures();
+        let (queue, _sent) = EditQueue::detached();
+        cache.edit_tx = queue;
+        let (results, rendered) = std::sync::mpsc::channel();
+        cache.edit_rx = rendered;
+        cache.display = DisplayProfile::new(Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
+        ));
+
+        let p = photo(1, "a.RAF");
+        let recipe = crate::model::recipe::Recipe::default();
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_edited_in(PreviewSlot::Grid, &p, || {
+            Some(EditSource::saved(recipe.clone()))
+        });
+        cache.commit_slot(PreviewSlot::Grid, 1);
+        let ticket = cache.edited_ticket(p.id).expect("render ticket");
+        assert!(cache.has_pending_visible_edits());
+        assert_eq!(cache.edits_pending, 1);
+
+        // `show_built` reuses `ticket` to submit a monitor-profile `Convert`.
+        cache.show_built(p.id, &image::RgbImage::new(2, 2));
+        assert_eq!(cache.edits_pending, 2);
+
+        // When the conversion answers first, the in-flight `Render` must still
+        // hold foreground preview pressure until its own result arrives.
+        results
+            .send(EditResult::Ready(p.id, ticket, image::RgbImage::new(2, 2)))
+            .expect("open channel");
+        cache.poll();
+        assert!(
+            cache.has_pending_visible_edits(),
+            "Convert finishing must not clear in-flight Render from pending_edits"
+        );
+        assert_eq!(cache.edits_pending, 1);
+
+        results
+            .send(EditResult::Ready(p.id, ticket, image::RgbImage::new(2, 2)))
+            .expect("open channel");
+        cache.poll();
+        assert!(!cache.has_pending_visible_edits());
+        assert_eq!(cache.edits_pending, 0);
     }
 }

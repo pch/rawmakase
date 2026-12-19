@@ -51,6 +51,10 @@ struct ControlState {
     /// Serializes remote file reads across concurrent backfill readers so at
     /// most one background reader issues requests to a remote share at a time.
     remote_slot_busy: bool,
+    /// Earliest instant the next remote file read may start after the previous
+    /// remote read released its slot, enforcing the inter-file yield across
+    /// concurrent backfill readers as well as within a single reader.
+    next_remote_at: Option<Instant>,
 }
 
 impl Default for BackfillControl {
@@ -73,14 +77,26 @@ impl Drop for RemoteBackfillGuard {
     }
 }
 
-/// Holds the single remote-volume file-read slot for one file read.
-pub(super) struct RemoteSlotGuard(Arc<BackfillControl>);
+/// Holds the single remote-volume file-read slot for one file read, then
+/// arms the shared post-read cooldown (`delay`) when released.
+pub(super) struct RemoteSlotGuard {
+    control: Arc<BackfillControl>,
+    delay: Duration,
+}
 
 impl Drop for RemoteSlotGuard {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.control.state.lock().unwrap_or_else(|e| e.into_inner());
         state.remote_slot_busy = false;
-        self.0.wake.notify_all();
+        if !self.delay.is_zero() {
+            let next = Instant::now() + self.delay;
+            state.next_remote_at = Some(
+                state
+                    .next_remote_at
+                    .map_or(next, |existing| existing.max(next)),
+            );
+        }
+        self.control.wake.notify_all();
     }
 }
 
@@ -102,6 +118,7 @@ impl BackfillControl {
                 checksums_user_paused,
                 remote_backfill_active: 0,
                 remote_slot_busy: false,
+                next_remote_at: None,
             }),
             wake: Condvar::new(),
         }
@@ -112,16 +129,32 @@ impl BackfillControl {
         (state.foreground_paused, state.checksums_user_paused)
     }
 
+    /// Updates both pause flags atomically under one lock so toggling both in
+    /// the same frame never briefly unblocks checksums between updates.
+    pub(super) fn set_pause_flags(&self, foreground: bool, checksums_user: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let foreground_changed = state.foreground_paused != foreground;
+        let checksums_resumed = state.checksums_user_paused && !checksums_user;
+        state.foreground_paused = foreground;
+        state.checksums_user_paused = checksums_user;
+        // Wake on any foreground transition (resuming unblocks paused readers;
+        // pausing wakes a remote cooldown wait so it flushes its partial batch
+        // immediately) or when the user checksum pause clears.
+        if foreground_changed || checksums_resumed {
+            self.wake.notify_all();
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn set_foreground_paused(&self, paused: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.foreground_paused != paused {
             state.foreground_paused = paused;
-            if !paused {
-                self.wake.notify_all();
-            }
+            self.wake.notify_all();
         }
     }
 
+    #[cfg(test)]
     pub(super) fn set_checksums_user_paused(&self, paused: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.checksums_user_paused != paused {
@@ -181,13 +214,17 @@ impl BackfillControl {
         RemoteBackfillGuard(Arc::clone(self))
     }
 
-    /// Waits for foreground pause and the remote-volume slot to clear, then
-    /// claims the slot until the returned guard is dropped. Calls `on_wait`
-    /// outside the lock before blocking so callers flush partial batches.
+    /// Waits for foreground pause, the remote-volume slot, and any post-read
+    /// remote cooldown to clear, then claims the slot until the returned guard
+    /// is dropped (which arms `delay` for the next remote read across all
+    /// readers sharing this control). Calls `on_wait` outside the lock before
+    /// blocking on foreground pause or slot contention so callers flush partial
+    /// batches; normal unpaused inter-file cooldowns wait without flushing.
     /// Returns `None` if cancelled or if `on_wait` asks to stop.
     pub(super) fn acquire_remote_slot(
         self: &Arc<Self>,
         cancel: &AtomicBool,
+        delay: Duration,
         mut on_wait: impl FnMut() -> bool,
     ) -> Option<RemoteSlotGuard> {
         loop {
@@ -196,9 +233,25 @@ impl BackfillControl {
                 if cancel.load(Ordering::Acquire) {
                     return None;
                 }
-                if !state.foreground_paused && !state.remote_slot_busy {
+                let cooldown = state
+                    .next_remote_at
+                    .map(|at| at.saturating_duration_since(Instant::now()))
+                    .filter(|d| !d.is_zero());
+                if !state.foreground_paused && !state.remote_slot_busy && cooldown.is_none() {
                     state.remote_slot_busy = true;
-                    return Some(RemoteSlotGuard(Arc::clone(self)));
+                    state.next_remote_at = None;
+                    return Some(RemoteSlotGuard {
+                        control: Arc::clone(self),
+                        delay,
+                    });
+                }
+                if !state.foreground_paused && !state.remote_slot_busy {
+                    let remaining = cooldown.expect("cooldown must be Some when not ready");
+                    let _ = self
+                        .wake
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    continue;
                 }
             }
             if !on_wait() {
@@ -208,27 +261,27 @@ impl BackfillControl {
             if cancel.load(Ordering::Acquire) {
                 return None;
             }
-            if !state.foreground_paused && !state.remote_slot_busy {
+            let cooldown = state
+                .next_remote_at
+                .map(|at| at.saturating_duration_since(Instant::now()))
+                .filter(|d| !d.is_zero());
+            if !state.foreground_paused && !state.remote_slot_busy && cooldown.is_none() {
                 state.remote_slot_busy = true;
-                return Some(RemoteSlotGuard(Arc::clone(self)));
+                state.next_remote_at = None;
+                return Some(RemoteSlotGuard {
+                    control: Arc::clone(self),
+                    delay,
+                });
             }
-            drop(self.wake.wait(state).unwrap_or_else(|e| e.into_inner()));
+            if state.foreground_paused || state.remote_slot_busy {
+                drop(self.wake.wait(state).unwrap_or_else(|e| e.into_inner()));
+            } else if let Some(remaining) = cooldown {
+                let _ = self
+                    .wake
+                    .wait_timeout(state, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
         }
-    }
-
-    /// Sleeps for `delay` (waking immediately on `cancel`), then waits out any
-    /// active foreground pause (flushing via `on_wait` before blocking).
-    /// Returns `false` if cancelled or if `on_wait` asks to stop.
-    pub(super) fn yield_remote(
-        &self,
-        cancel: &AtomicBool,
-        delay: Duration,
-        on_wait: impl FnMut() -> bool,
-    ) -> bool {
-        if !self.sleep_interruptible(cancel, delay) {
-            return false;
-        }
-        self.wait_foreground(cancel, on_wait)
     }
 
     /// Interruptible sleep for `delay` that wakes immediately if `cancel` is
@@ -414,6 +467,9 @@ impl<T: Send + 'static> Reader<T> {
                 let locality = if let Some(&cached) = dir_cache.get(dir) {
                     cached
                 } else {
+                    if !thread_control.wait_foreground(&cancelled, || true) {
+                        return;
+                    }
                     let got = classify(dir);
                     dir_cache.insert(dir.to_path_buf(), got);
                     got
@@ -459,10 +515,10 @@ impl<T: Send + 'static> Reader<T> {
             if !flush(&mut batch) {
                 return;
             }
-            let remote_len = remote.len();
-            for (idx, (id, path)) in remote.into_iter().enumerate() {
+            for (id, path) in remote {
                 let Some(slot) =
-                    thread_control.acquire_remote_slot(&cancelled, || flush(&mut batch))
+                    thread_control
+                        .acquire_remote_slot(&cancelled, remote_yield, || flush(&mut batch))
                 else {
                     return;
                 };
@@ -472,17 +528,14 @@ impl<T: Send + 'static> Reader<T> {
                 if batch.len() >= BATCH && !flush(&mut batch) {
                     return;
                 }
-                if idx + 1 < remote_len
-                    && !thread_control.yield_remote(&cancelled, remote_yield, || flush(&mut batch))
-                {
-                    return;
-                }
             }
             if !flush(&mut batch) {
                 return;
             }
-            drop(tx);
+            // Drop `remote_guard` before `tx` so a consumer observing
+            // `Disconnected` knows remote backfill accounting has cleared.
             drop(remote_guard);
+            drop(tx);
             if !cancelled.load(Ordering::Acquire) {
                 wake();
             }
@@ -908,8 +961,10 @@ mod tests {
         use std::sync::mpsc;
 
         let control = Arc::new(BackfillControl::new(false, false));
-        let (first_done_tx, first_done_rx) = mpsc::channel();
-        let first_done_tx = Mutex::new(Some(first_done_tx));
+        let (first_started_tx, first_started_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let first_started_tx = Mutex::new(Some(first_started_tx));
+        let release_first_rx = Mutex::new(Some(release_first_rx));
         let reader = Reader::start_paced_with(
             vec![
                 (PhotoId(1), PathBuf::from("/nas/a.dng")),
@@ -917,25 +972,29 @@ mod tests {
             ],
             Arc::new(|| {}),
             control.clone(),
-            Duration::from_millis(80),
+            Duration::from_millis(250),
             None,
             || |_| DirLocality::MountedRemote,
             move |p| {
-                if let Some(tx) = first_done_tx.lock().unwrap().take() {
+                if let Some(tx) = first_started_tx.lock().unwrap().take() {
                     let _ = tx.send(());
+                    if let Some(rx) = release_first_rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
                 }
                 p.to_path_buf()
             },
         );
-        first_done_rx
+        first_started_rx
             .recv_timeout(Duration::from_secs(5))
-            .expect("first remote read did not finish");
-        // Pause while the worker is inside the 80 ms remote yield.
-        std::thread::sleep(Duration::from_millis(20));
+            .expect("first remote read did not start");
+        // Pause while photo 1 is still reading, then let photo 1 finish into
+        // the 250 ms remote cooldown before photo 2 can start.
         control.set_foreground_paused(true);
+        let _ = release_first_tx.send(());
 
-        // Once the yield ends and the worker blocks on pause, photo 1 must be
-        // flushed rather than held in memory while paused.
+        // Photo 1 must flush as soon as the worker blocks on pause rather than
+        // sitting in memory while paused, and photo 2 must not run yet.
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut got = Vec::new();
         while got.is_empty() {
@@ -961,5 +1020,75 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(got, [1, 2]);
+    }
+
+    #[test]
+    fn remote_cooldown_applies_across_concurrent_readers() {
+        let control = Arc::new(BackfillControl::new(false, false));
+        let yield_for = Duration::from_millis(80);
+        let first_end = Arc::new(Mutex::new(None::<Instant>));
+        let second_start = Arc::new(Mutex::new(None::<Instant>));
+        let first_end_r1 = first_end.clone();
+        let second_start_r1 = second_start.clone();
+        let first_end_r2 = first_end.clone();
+        let second_start_r2 = second_start.clone();
+
+        let make_reader = |id: i64,
+                           name: &str,
+                           first_end: Arc<Mutex<Option<Instant>>>,
+                           second_start: Arc<Mutex<Option<Instant>>>| {
+            Reader::start_paced_with(
+                vec![(PhotoId(id), PathBuf::from(name))],
+                Arc::new(|| {}),
+                control.clone(),
+                yield_for,
+                None,
+                || |_| DirLocality::MountedRemote,
+                move |p| {
+                    let started = Instant::now();
+                    let end_guard = first_end.lock().unwrap();
+                    if end_guard.is_none() {
+                        drop(end_guard);
+                        std::thread::sleep(Duration::from_millis(10));
+                        *first_end.lock().unwrap() = Some(Instant::now());
+                    } else {
+                        drop(end_guard);
+                        *second_start.lock().unwrap() = Some(started);
+                    }
+                    p.to_path_buf()
+                },
+            )
+        };
+        let r1 = make_reader(1, "/nas/a.dng", first_end_r1, second_start_r1);
+        let r2 = make_reader(2, "/nas/b.dng", first_end_r2, second_start_r2);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (mut d1, mut d2) = (false, false);
+        while !d1 || !d2 {
+            assert!(
+                Instant::now() < deadline,
+                "concurrent readers did not finish"
+            );
+            if !d1 {
+                d1 = r1.poll().1;
+            }
+            if !d2 {
+                d2 = r2.poll().1;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let end = first_end
+            .lock()
+            .unwrap()
+            .expect("first reader recorded end");
+        let start = second_start
+            .lock()
+            .unwrap()
+            .expect("second reader recorded start");
+        assert!(
+            start.saturating_duration_since(end) >= Duration::from_millis(55),
+            "second remote reader started too soon after first finished: {:?}",
+            start.saturating_duration_since(end)
+        );
     }
 }
