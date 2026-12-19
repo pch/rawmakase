@@ -169,8 +169,30 @@ impl StandIns {
     }
     /// Whether `stand_in` was read after the latest rewrite invalidation for
     /// its file.
-    pub fn is_current(&self, stand_in: &StandIn) -> bool {
+    fn is_current(&self, stand_in: &StandIn) -> bool {
         self.path_gen(&stand_in.wanted.path) == stand_in.path_gen
+    }
+    /// Handles a finished stand-in read: returns the image when it answers the
+    /// active `load` and `photo` and is still current, or stores a current
+    /// neighbour read-ahead (`load == None`) for the next step.
+    pub fn receive(
+        &mut self,
+        stand_in: StandIn,
+        load: u64,
+        photo: Option<PhotoId>,
+    ) -> Option<PackedRgba> {
+        if !self.is_current(&stand_in) {
+            return None;
+        }
+        match stand_in.load {
+            Some(for_load) => {
+                (for_load == load && photo == Some(stand_in.wanted.photo)).then_some(stand_in.image)
+            }
+            None => {
+                self.keep_ahead(stand_in);
+                None
+            }
+        }
     }
     /// Takes a prepared preview for `wanted`, or submits an opening read for
     /// `load` when none is cached.
@@ -202,7 +224,7 @@ impl StandIns {
         }
     }
     /// Stores a prepared neighbour preview, clearing `asked` when it matches.
-    pub fn keep_ahead(&mut self, stand_in: StandIn) {
+    fn keep_ahead(&mut self, stand_in: StandIn) {
         if !self.is_current(&stand_in) {
             return;
         }

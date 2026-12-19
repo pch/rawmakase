@@ -120,17 +120,13 @@ impl Editor {
     /// A stored preview read: shown when it is for the load under way and no live
     /// render has arrived; a neighbour's is kept for when it opens.
     pub(in crate::app) fn stand_in_ready(&mut self, ctx: &egui::Context, stand_in: StandIn) {
-        match stand_in.load {
-            Some(load) => {
-                if load == self.core.document.load_id()
-                    && self.core.document.catalog_photo == Some(stand_in.wanted.photo)
-                    && self.core.stand_ins.is_current(&stand_in)
-                    && !self.preview.live()
-                {
-                    self.show_stand_in(ctx, stand_in.image);
-                }
-            }
-            None => self.core.stand_ins.keep_ahead(stand_in),
+        if let Some(image) = self.core.stand_ins.receive(
+            stand_in,
+            self.core.document.load_id(),
+            self.core.document.catalog_photo,
+        ) && !self.preview.live()
+        {
+            self.show_stand_in(ctx, image);
         }
     }
     fn show_stand_in(&mut self, ctx: &egui::Context, image: PackedRgba) {

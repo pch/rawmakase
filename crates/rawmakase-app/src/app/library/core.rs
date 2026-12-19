@@ -2522,15 +2522,16 @@ impl LibraryCore {
     /// thumbnails and previews are made again from it, those shown staying
     /// until the new ones come, as a file saved with another program's
     /// compression can take a while to decode.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn file_rewritten(&mut self, path: &std::path::Path) {
         self.cache.invalidate_file(path.to_path_buf());
         self.refresh_in_memory_file(path, true);
     }
-    /// Like [`Self::file_rewritten`], when the caller (`Edit In`) already
-    /// knows the rewritten file's live stamp (when it changed): marks
-    /// thumbnails to bypass the cache immediately and purges stale rows off
-    /// the UI thread before signalling separate-connection readers (Loupe,
-    /// Compare, magnifier, edited previews) to re-read.
+    /// Marks `path` as rewritten by another program (`Edit In`), with its live
+    /// stamp when the stamp changed: thumbnails bypass the cache immediately
+    /// and stale rows are purged off the UI thread before signalling
+    /// separate-connection readers (Loupe, Compare, magnifier, edited
+    /// previews) to re-read.
     pub fn file_rewritten_at(
         &mut self,
         path: &std::path::Path,

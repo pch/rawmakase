@@ -630,6 +630,7 @@ impl PreviewTextures {
             .insert(path.to_path_buf(), self.pending.contains(path));
     }
     /// Drops disk-cached previews for `path` off the UI thread.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn invalidate_file(&self, path: PathBuf) {
         self.thumb_epochs.bump(&path);
         self.edit_tx.invalidate_file(path);

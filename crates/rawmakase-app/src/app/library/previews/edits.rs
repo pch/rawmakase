@@ -283,6 +283,7 @@ impl EditQueue {
     /// Drops cached previews for `path` off the UI thread (e.g. after
     /// `file_rewritten`), notifying [`Self::take_invalidated`] if stale rows
     /// were purged so separate-connection readers refresh after the purge.
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn invalidate_file(&self, path: PathBuf) {
         let mut state = self.0.lock();
         if state.closed {
