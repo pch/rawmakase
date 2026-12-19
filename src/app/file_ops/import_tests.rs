@@ -166,6 +166,34 @@ fn a_destination_chosen_again_isnt_looked_at_twice() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Nor is one after an Import that couldn't start, which leaves the dialog as it
+/// was.
+#[test]
+fn an_import_that_cant_start_keeps_what_is_looked_at() -> anyhow::Result<()> {
+    let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF"])?;
+    if !copies_proven(&library) {
+        return Ok(());
+    }
+    // Its plan never comes back.
+    e.file_ops.hold_plans = true;
+    let share = library.with_file_name("share");
+    e.file_ops.import_destination(&share);
+    frame(&mut e, Vec::new());
+    e.file_ops.hold_plans = false;
+    e.file_ops.import_destination(&library);
+    assert!(frames_until(&mut e, |e| {
+        e.file_ops
+            .import_plan()
+            .is_some_and(|p| p.is_ok_and(|p| p.can_run()))
+    }));
+    assert!(e.core.activity.begin_file_change());
+    e.press_import();
+    assert_eq!(e.core.messages.line(), "Finish what is running first");
+    e.core.activity.finish_file_change();
+    assert_eq!(e.file_ops.import_plans_under_way(), 1);
+    Ok(())
+}
+
 #[test]
 fn the_dialogs_choices_are_the_engines_request() -> anyhow::Result<()> {
     // `a.RAF` with the catalog's photo's bytes: a suspected duplicate.

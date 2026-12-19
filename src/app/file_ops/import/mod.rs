@@ -869,9 +869,6 @@ impl Editor {
         let State::Importing(mut d) = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
-        // Plans in flight come back while the run holds the dialog and are
-        // dropped: forgotten now, or a dialog shown again would wait on them.
-        d.planning.clear();
         let (Some(inputs), Some(plan)) = (d.inputs(), d.runnable().cloned()) else {
             self.file_ops.state = State::Importing(d);
             return;
@@ -897,6 +894,9 @@ impl Editor {
             self.file_ops.state = State::Importing(d);
             return;
         }
+        // Plans in flight come back while the run holds the dialog and are
+        // dropped: forgotten now, or a dialog shown again would wait on them.
+        d.planning.clear();
         let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
