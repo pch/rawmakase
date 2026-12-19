@@ -59,13 +59,22 @@ impl AppCore {
 
     /// Shared ungated maintenance run by both [`Self::tick_ungated_core`] and
     /// frontend tick loops: releases freed allocator memory once CPU work goes
-    /// quiet and updates editable-preview build pacing.
+    /// quiet, updates editable-preview build pacing, and while occluded or
+    /// minimized drains completed preview workers so background catalog readers
+    /// and remote availability scans do not stay paused until the window shows
+    /// again.
     pub fn tick_ungated_maintenance(&mut self, now: Instant, extra_slow_previews: bool) {
         if let Some(after) = self.poll_freed(now) {
             self.schedule_after(after);
         }
         let pace = self.core_preview_pace(extra_slow_previews);
         self.editable_builds.set_pace(pace);
+        if !self.host().visible
+            && let Some(library) = self.library.as_mut()
+        {
+            library.poll_preview_workers();
+            self.messages.absorb(&mut library.messages);
+        }
     }
 
     /// Visible core tick tier: updates checksum pause and preview pace, polls
@@ -2352,6 +2361,62 @@ mod tests {
             core.library.as_ref().unwrap().session.checksum_count(),
             (1, 1)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_tick_drains_finished_previews_and_resumes_background_readers() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut lib = core.install_ready_catalog(ready);
+        lib.wait_for_availability_held();
+
+        // Simulate availability paused by thumbnails before occlusion, plus a
+        // Develop edited-preview render in flight when the window is occluded.
+        let photo = lib.session.photos()[0].clone();
+        lib.availability.set_paused(true);
+        lib.cache.render_edited(
+            &photo,
+            crate::app::library::previews::source::EditSource::saved(
+                crate::model::recipe::Recipe::default(),
+            ),
+        );
+        assert!(lib.cache.has_pending_visible_edits());
+        lib.sync_background_pause(false, false);
+        lib.start_checksums();
+        core.library = Some(lib);
+
+        // Drive ONLY occluded ticks (no visible draw pass). Once the edited
+        // preview worker completes, occluded maintenance must drain it, clear
+        // foreground pause and availability pause, and let checksums finish.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while core.library.as_ref().unwrap().session.reading_checksums() {
+            assert!(
+                Instant::now() < deadline,
+                "occluded tick did not drain finished preview and resume checksums"
+            );
+            let _ = core.tick(HostState::occluded(Instant::now()));
+            core.library.as_mut().unwrap().poll_checksums();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let lib = core.library.as_ref().unwrap();
+        assert!(!lib.cache.has_pending_visible_edits());
+        assert!(
+            !lib.availability.is_paused(),
+            "occluded tick must clear availability pause once thumbnails are not pending"
+        );
+        assert_eq!(lib.session.checksum_count(), (1, 1));
         Ok(())
     }
 }

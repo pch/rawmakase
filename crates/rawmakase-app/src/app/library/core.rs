@@ -2286,6 +2286,23 @@ impl LibraryCore {
         self.ui_signals.gpu_prune_screen = true;
         self.ui_signals.gpu_prune_zoom = true;
     }
+    /// Drains CPU-only completed preview worker channels (`cache` and `screen`)
+    /// without running catalog/SQLite polls. Used by both [`Self::poll_previews`]
+    /// and occluded/minimized ungated ticks so finished thumbnails, Develop
+    /// edited previews, and screen previews clear foreground pause state even
+    /// when no window frame is drawn.
+    pub(crate) fn poll_preview_workers(&mut self) {
+        self.cache.poll();
+        for (path, renew_thumb) in self.cache.take_invalidated_files() {
+            self.refresh_in_memory_file(&path, renew_thumb);
+        }
+        self.ui_signals.gpu_prune_previews = true;
+        self.screen.poll();
+        self.ui_signals.gpu_prune_screen = true;
+        for e in self.screen.take_failures() {
+            self.messages.warn(format!("Preview unavailable: {e}"));
+        }
+    }
     /// Drain in every workspace so the bounded worker never waits for the grid.
     pub fn poll_previews(&mut self) {
         if self.availability.poll(false, self.session.photos()) {
@@ -2299,16 +2316,7 @@ impl LibraryCore {
         self.poll_checksums();
         self.poll_reread_batch();
         self.poll_sidecar_writer();
-        self.cache.poll();
-        for (path, renew_thumb) in self.cache.take_invalidated_files() {
-            self.refresh_in_memory_file(&path, renew_thumb);
-        }
-        self.ui_signals.gpu_prune_previews = true;
-        self.screen.poll();
-        self.ui_signals.gpu_prune_screen = true;
-        for e in self.screen.take_failures() {
-            self.messages.warn(format!("Preview unavailable: {e}"));
-        }
+        self.poll_preview_workers();
     }
 
     /// Replaces `slot`'s demand directly (for retained-mode frontends and
@@ -2367,9 +2375,9 @@ impl LibraryCore {
             // `document_loading` too so background readers and availability can
             // resume without waiting for the next visible draw pass.
             self.document_loading = false;
-            self.availability
-                .set_paused(self.cache.has_pending_thumbnails());
         }
+        self.availability
+            .set_paused(self.document_loading || self.cache.has_pending_thumbnails());
         self.checksums_user_paused = checksums_user_paused;
         self.apply_background_pause();
     }

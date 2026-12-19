@@ -958,13 +958,9 @@ mod tests {
 
     #[test]
     fn paced_reader_flushes_partial_batch_when_paused_during_remote_yield() {
-        use std::sync::mpsc;
-
         let control = Arc::new(BackfillControl::new(false, false));
-        let (first_started_tx, first_started_rx) = mpsc::channel();
-        let (release_first_tx, release_first_rx) = mpsc::channel();
-        let first_started_tx = Mutex::new(Some(first_started_tx));
-        let release_first_rx = Mutex::new(Some(release_first_rx));
+        // Use a cooldown much longer than the flush deadline below so a missed
+        // wakeup on `foreground: false -> true` cannot slip past the test.
         let reader = Reader::start_paced_with(
             vec![
                 (PhotoId(1), PathBuf::from("/nas/a.dng")),
@@ -972,35 +968,40 @@ mod tests {
             ],
             Arc::new(|| {}),
             control.clone(),
-            Duration::from_millis(250),
+            Duration::from_secs(10),
             None,
             || |_| DirLocality::MountedRemote,
-            move |p| {
-                if let Some(tx) = first_started_tx.lock().unwrap().take() {
-                    let _ = tx.send(());
-                    if let Some(rx) = release_first_rx.lock().unwrap().take() {
-                        let _ = rx.recv_timeout(Duration::from_secs(5));
-                    }
-                }
-                p.to_path_buf()
-            },
+            |p| p.to_path_buf(),
         );
-        first_started_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("first remote read did not start");
-        // Pause while photo 1 is still reading, then let photo 1 finish into
-        // the 250 ms remote cooldown before photo 2 can start.
-        control.set_foreground_paused(true);
-        let _ = release_first_tx.send(());
 
-        // Photo 1 must flush as soon as the worker blocks on pause rather than
-        // sitting in memory while paused, and photo 2 must not run yet.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Wait until photo 1 has finished and released its remote slot, arming
+        // the 10 s remote cooldown before photo 2 can start.
+        let arm_deadline = Instant::now() + Duration::from_secs(5);
+        while control.state.lock().unwrap().next_remote_at.is_none() {
+            assert!(
+                Instant::now() < arm_deadline,
+                "first remote read never armed cooldown"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Let the worker enter `wait_timeout` for photo 2's cooldown: unpaused
+        // inter-file cooldowns keep accumulating the batch without flushing.
+        std::thread::sleep(Duration::from_millis(30));
+        let (early, early_done) = reader.poll();
+        assert!(
+            early.is_empty() && !early_done,
+            "unpaused remote cooldown should not flush a 1-item partial batch"
+        );
+
+        // Raising foreground pause via `set_pause_flags` must wake the worker
+        // immediately out of its 10 s cooldown wait and flush photo 1 right away.
+        control.set_pause_flags(true, false);
+        let flush_deadline = Instant::now() + Duration::from_secs(1);
         let mut got = Vec::new();
         while got.is_empty() {
             assert!(
-                Instant::now() < deadline,
-                "partial remote batch never flushed"
+                Instant::now() < flush_deadline,
+                "partial remote batch did not flush promptly when paused during cooldown"
             );
             let (batch, done) = reader.poll();
             assert!(!done);
@@ -1008,15 +1009,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(got, [1]);
-        control.set_foreground_paused(false);
-        let deadline = Instant::now() + Duration::from_secs(5);
+
+        // Clear the remaining synthetic 10 s cooldown before unpausing so photo 2
+        // completes promptly.
+        control.state.lock().unwrap().next_remote_at = None;
+        control.set_pause_flags(false, false);
+        let resume_deadline = Instant::now() + Duration::from_secs(5);
         loop {
             let (batch, done) = reader.poll();
             got.extend(batch.into_iter().map(|(id, _)| id.0));
             if done {
                 break;
             }
-            assert!(Instant::now() < deadline, "reader did not resume");
+            assert!(Instant::now() < resume_deadline, "reader did not resume");
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(got, [1, 2]);
