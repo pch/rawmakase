@@ -105,11 +105,6 @@ impl AppCore {
             // latest edit and autosave cannot race the catalog write.
             let until = Instant::now() + Duration::from_millis(50);
             let flushed = self.flush_dirty_edit_by(until);
-            if self.autosave.busy()
-                && let Some(completion) = self.autosave.wait_until(until)
-            {
-                self.background_saved_core(completion);
-            }
             match flushed {
                 Flushed::Saved if !self.autosave.busy() => {
                     if let Some(library) = self.library.as_mut()
@@ -1914,6 +1909,396 @@ mod tests {
         );
 
         let _ = core.exit_by(Instant::now() + crate::app::work_core::DEADLINE);
+        Ok(())
+    }
+
+    #[test]
+    fn flush_dirty_edit_by_retries_first_time_departed_failure_without_retrying_prior_failure()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        let c_path = photos.join("c.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        std::fs::write(&c_path, b"synthetic raw c")?;
+        let catalog_path = dir.path().join("flush_retry.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b, c) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            let c = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == c_path)
+                .unwrap()
+                .id;
+            (a, b, c)
+        };
+
+        // Writer: A always fails; B fails on its first call then succeeds.
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let b_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        let b_calls_w = b_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == a {
+                a_calls_w.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("permanent failure on a");
+            }
+            if job.to.photo == b {
+                let n = b_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on b");
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Fail A first and let it settle into `failed`.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.2;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(b));
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+        assert!(core.has_unsaved_autosave_for(a));
+
+        // 2. Enqueue B so B is in flight while A is already retained-failed,
+        //    switch document to C, and call `flush_dirty_edit_by`.
+        core.document.catalog_photo = Some(b);
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.5;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+
+        let flushed = core.flush_dirty_edit_by(Instant::now() + Duration::from_secs(5));
+        // Overall flush returns Failed because A always fails,
+        // but A was retried only ONCE (total calls = 2: initial + 1 flush retry),
+        // and B's first-time failure during drain WAS retried once and succeeded!
+        assert_eq!(flushed, crate::app::work_core::Flushed::Failed);
+        assert_eq!(
+            a_calls.load(Ordering::SeqCst),
+            2,
+            "A must not be double-retried"
+        );
+        assert_eq!(
+            b_calls.load(Ordering::SeqCst),
+            2,
+            "B must be retried once after first failure"
+        );
+        assert!(core.has_unsaved_autosave_for(a));
+        assert!(!core.has_unsaved_autosave_for(b));
+        Ok(())
+    }
+
+    #[test]
+    fn retry_banner_is_retired_when_newer_save_for_same_photo_succeeds() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        let c_path = photos.join("c.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        std::fs::write(&c_path, b"synthetic raw c")?;
+        let catalog_path = dir.path().join("retry_banner.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b, c) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            let c = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == c_path)
+                .unwrap()
+                .id;
+            (a, b, c)
+        };
+
+        // A fails on its first call, then blocks on `gate` for its retry and
+        // succeeds on call 2 and call 3; B always fails.
+        let gate = Arc::new((std::sync::Mutex::new(true), std::sync::Condvar::new()));
+        let gate_w = gate.clone();
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == b {
+                anyhow::bail!("permanent failure on b");
+            }
+            if job.to.photo == a {
+                let n = a_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on a");
+                }
+                let (lock, cvar) = &*gate_w;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cvar.wait(open).unwrap();
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Fail A and B so both banners are shown and retained.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path.clone());
+        core.document.edit.setup_mut().exposure = 0.2;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+
+        core.document.open(Some(b));
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.3;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+        core.drain_autosave_blocking();
+        assert!(core.messages.has_entry_with("Edits not saved for a.ARW:"));
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+
+        // 2. Close gate and trigger A's background retry so it stays in flight.
+        *gate.0.lock().unwrap() = false;
+        core.autosave_core_at(Instant::now() + Duration::from_secs(60));
+        assert!(core.autosave.busy());
+
+        // 3. While A's retry is in flight, edit A again and queue a newer save
+        //    behind the retry, then release the gate and drain both.
+        core.document.open(Some(a));
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.8;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(c));
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        core.drain_autosave_blocking();
+
+        assert_eq!(a_calls.load(Ordering::SeqCst), 3);
+        assert!(!core.has_unsaved_autosave_for(a));
+        assert!(core.has_unsaved_autosave_for(b));
+        assert!(
+            !core.messages.has_entry_with("Edits not saved for a.ARW:"),
+            "stale banner for fully saved photo A must be retired"
+        );
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+        Ok(())
+    }
+
+    #[test]
+    fn open_doc_generic_save_banner_is_retired_on_success_while_other_photo_fails()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        let catalog_path = dir.path().join("open_banner.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            (a, b)
+        };
+
+        let a_calls = Arc::new(AtomicUsize::new(0));
+        let a_calls_w = a_calls.clone();
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(move |_cat, job| {
+            if job.to.photo == b {
+                anyhow::bail!("permanent failure on b");
+            }
+            if job.to.photo == a {
+                let n = a_calls_w.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    anyhow::bail!("transient failure on a");
+                }
+            }
+            Ok(job.to.catalog.clone())
+        });
+
+        // 1. Leave B failing so its departed Save banner stays retained.
+        core.document.catalog_photo = Some(b);
+        core.document.opened_at(b_path);
+        core.document.edit.setup_mut().exposure = 0.3;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(a));
+        core.drain_autosave_blocking();
+        assert!(core.has_unsaved_autosave_for(b));
+        assert!(core.messages.has_entry_with("Edits not saved for b.ARW:"));
+
+        // 2. Edit open photo A: first save fails with the generic open-photo banner.
+        core.document.opened_at(a_path);
+        core.document.edit.setup_mut().exposure = 0.6;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            core.messages
+                .has_entry_with("Edits not saved: transient failure on a")
+        );
+
+        // 3. A's next save succeeds: its generic banner must clear while B's stays up.
+        assert!(core.enqueue_open_save());
+        core.drain_autosave_blocking();
+        assert_eq!(a_calls.load(Ordering::SeqCst), 2);
+        assert!(!core.document.edit.save_state().needs_save());
+        assert!(
+            !core.messages.has_entry_with("Edits not saved: "),
+            "open photo's own failure banner must clear once it saves"
+        );
+        assert!(
+            core.messages.has_entry_with("Edits not saved for b.ARW:"),
+            "departed photo B's failure banner must remain visible"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn protected_open_photo_retains_failed_autosave_across_retry_and_flush() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos)?;
+        let photos = std::fs::canonicalize(&photos)?;
+        let a_path = photos.join("a.ARW");
+        let b_path = photos.join("b.ARW");
+        std::fs::write(&a_path, b"synthetic raw a")?;
+        std::fs::write(&b_path, b"synthetic raw b")?;
+        let catalog_path = dir.path().join("protected_retry.rawmakase");
+        Catalog::create(&catalog_path)?.add_folder(&photos)?;
+
+        let start = Instant::now();
+        let (mut core, _wakes) = headless_core(start);
+        let opened = CatalogSession::open(&catalog_path.into())?;
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let lib = core.install_ready_catalog(ready);
+        core.replace_library_core(lib);
+        let (a, b) = {
+            let lib = core.library.as_ref().unwrap();
+            let a = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == a_path)
+                .unwrap()
+                .id;
+            let b = lib
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.path == b_path)
+                .unwrap()
+                .id;
+            (a, b)
+        };
+
+        core.autosave = crate::app::develop::autosave::Autosave::with_writer(|_cat, _job| {
+            anyhow::bail!("persistent failure on a")
+        });
+
+        // Fail A as a departed photo so it is retained in `autosave.failed`.
+        core.document.catalog_photo = Some(a);
+        core.document.opened_at(a_path.clone());
+        core.document.edit.setup_mut().exposure = 0.4;
+        core.document.edit.commit(Default::default(), None);
+        assert!(core.enqueue_open_save());
+        core.document.open(Some(b));
+        core.drain_autosave_blocking();
+        assert!(core.has_unsaved_autosave_for(a));
+
+        // Reopen A as Protected while its failed save stays retained.
+        core.document.open(Some(a));
+        core.document.opened_at(a_path);
+        core.document
+            .edit
+            .save_state_mut()
+            .protect("missing mask raster".into());
+
+        // Close flush must retry A, keep A retained in `autosave.failed`, and
+        // return `Flushed::Failed` rather than silently dropping A's edit.
+        let flushed = core.flush_dirty_edit_by(Instant::now() + Duration::from_secs(5));
+        assert_eq!(flushed, crate::app::work_core::Flushed::Failed);
+        assert!(
+            core.has_unsaved_autosave_for(a),
+            "protected open photo must not drop its retained failed autosave on retry/flush"
+        );
         Ok(())
     }
 }

@@ -763,7 +763,7 @@ impl Editor {
             if self.core.library.is_none() {
                 return Err(Error::new("no_catalog", "No catalog is open"));
             }
-            if !self.flush() {
+            if !self.flush_for_navigation() {
                 return Err(Error::new("save_failed", "The edit could not be saved"));
             }
             self.core.module = Module::Library;
@@ -830,7 +830,7 @@ impl Editor {
             }
             library.record_refusal(&photo, true, None);
         }
-        if !self.flush() {
+        if !self.flush_for_navigation() {
             return Err(Error::new("save_failed", "The edit could not be saved"));
         }
         self.develop_catalog_photo(id);

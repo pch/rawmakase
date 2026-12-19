@@ -407,8 +407,8 @@ impl AppCore {
         ExitOutcome { waited, flushed }
     }
 
-    /// Saves a dirty Develop document through the background autosave worker
-    /// if one is pending, waiting up to `until`.
+    /// Saves any dirty Develop document and drains all queued or failed
+    /// background autosaves through the autosave worker, waiting up to `until`.
     ///
     /// Returns [`Flushed::Saved`] only when nothing remains unsaved,
     /// [`Flushed::Late`] if catalog writes are held or autosave is still busy
@@ -418,40 +418,72 @@ impl AppCore {
             return Flushed::Late;
         }
         self.finish_gesture_core();
-        if self.document.edit.save_state().needs_save() {
-            if let Some(completion) = self.autosave.wait_until(until) {
-                self.background_saved_core(completion);
-            }
-            if self.autosave.busy() {
-                return Flushed::Late;
-            }
+        self.poll_autosave_core();
+        let open_needs_save =
+            self.save_target_core().is_some() && self.document.edit.save_state().needs_save();
+        if !open_needs_save && !self.autosave.busy() && !self.autosave.has_failed() {
+            return Flushed::Saved;
         }
-        match self.start_save_core() {
-            None => Flushed::Saved,
-            Some(Err(())) => Flushed::Failed,
-            Some(Ok(job)) => {
-                let ticket = job.edit.ticket;
-                // A saver lost since the last save is started again by a second
-                // submit; saving synchronously here could stall as long as the
-                // catalog does.
-                let submitted = self
-                    .autosave
-                    .submit(job, &self.wake)
-                    .or_else(|job| self.autosave.submit(*job, &self.wake));
-                if submitted.is_err() {
-                    self.save_failed_core(ticket, "the autosave thread could not start".into());
+        if Instant::now() >= until {
+            return Flushed::Late;
+        }
+        // If an already-in-flight save fails for the first time while draining,
+        // retry it once within the original `until` deadline (matching pre-queue
+        // behavior), without retrying a job that already failed its retry here.
+        let open_already_in_flight = matches!(
+            *self.document.edit.save_state(),
+            rawmakase_editing::save_state::SaveState::Saving {
+                ticket,
+                changed: None,
+            } if self.autosave.has_in_flight_ticket(ticket)
+        );
+        let mut submitted_open = !open_already_in_flight;
+        if !self.enqueue_open_save() {
+            return Flushed::Failed;
+        }
+        let mut retried_departed = std::collections::HashSet::new();
+        let (mut failed_submitted, _, timed_out) =
+            self.submit_failed_autosaves_except(&mut retried_departed, until);
+        if timed_out {
+            return Flushed::Late;
+        }
+        loop {
+            while self.autosave.busy() {
+                match self.autosave.wait_until(until) {
+                    Some(finished) => self.background_saved_core(finished),
+                    None => return Flushed::Late,
+                }
+            }
+            let open_unsaved =
+                self.save_target_core().is_some() && self.document.edit.save_state().needs_save();
+            let mut resubmitted = false;
+            if Instant::now() < until {
+                if open_unsaved && !submitted_open {
+                    submitted_open = true;
+                    if !self.enqueue_open_save() {
+                        return Flushed::Failed;
+                    }
+                    resubmitted = true;
+                }
+                if self.autosave.has_failed() && failed_submitted {
+                    let (ok, any, timed_out) =
+                        self.submit_failed_autosaves_except(&mut retried_departed, until);
+                    if timed_out {
+                        return Flushed::Late;
+                    }
+                    if !ok {
+                        failed_submitted = false;
+                    }
+                    if any {
+                        resubmitted = true;
+                    }
+                }
+            }
+            if !resubmitted {
+                if !failed_submitted || open_unsaved || self.autosave.has_failed() {
                     return Flushed::Failed;
                 }
-                if let Some(completion) = self.autosave.wait_until(until) {
-                    self.background_saved_core(completion);
-                }
-                if self.autosave.busy() {
-                    return Flushed::Late;
-                }
-                if self.document.edit.save_state().needs_save() {
-                    return Flushed::Failed;
-                }
-                Flushed::Saved
+                return Flushed::Saved;
             }
         }
     }

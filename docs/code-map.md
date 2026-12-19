@@ -688,11 +688,15 @@ What each long-lived worker blocks on, how it stops and whether exit may wait fo
    become the preview. At 100%, an edit or pan whose region is not already cached
    and takes more than a moment publishes a reduced draft first, then the
    full-resolution region.
-3. **Save edits:** workspace autosave and navigation/close flushing call
-   `workflow`; autosave writes in the background (`autosave`), and flushing
-   waits for it before saving synchronously. Photos are edited only through the
-   Library, so edits always save through `catalog`. An edit the catalog cannot load
-   is protected and cannot autosave, and failed writes remain pending for retry. Presets are separately saved reusable recipes.
+3. **Save edits:** workspace autosave and photo/Library navigation call
+   `workflow`; autosave queues writes in FIFO order in the background
+   (`autosave`) without blocking navigation, retaining failed saves for departed
+   photos until retried, reopened or flushed. Explicit barriers (catalog switch,
+   file operations, export, sync, undo, close) drain every queued save and retry
+   failed ones. Photos are edited only through the Library, so edits always save
+   through `catalog`. An edit the catalog cannot load is protected and cannot
+   autosave, and failed writes remain pending for retry. Presets are separately
+   saved reusable recipes.
 4. **Export:** foreground activity coordinates destination/overwrite handling.
    The export job captures the recipe, renders through the development API, then
    calls `export` to encode and publish, in the color space the export settings

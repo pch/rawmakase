@@ -308,9 +308,11 @@ fn a_report_leaves_the_photo_open_in_develop_as_it_was_until_one_asks_to_be_show
     let reply = report(&mut f, std::slice::from_ref(&d), true, None);
     assert_eq!(reply["added"], json!(1), "{reply}");
     let d_id = photo_at(&f.editor, &d).unwrap();
-    pump(&mut f.editor, "d to open", |e, _| {
-        e.core.document.catalog_photo == Some(d_id)
-    });
+    pump(
+        &mut f.editor,
+        "d to open and previous edit to save",
+        |e, _| e.core.document.catalog_photo == Some(d_id) && !e.core.autosave.busy(),
+    );
     let library = f.editor.core.library.as_ref().unwrap();
     let saved = library
         .session

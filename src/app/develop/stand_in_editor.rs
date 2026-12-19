@@ -97,17 +97,50 @@ impl Editor {
     /// photos Auto Sync wrote while it was open are built as one Develop
     /// leaves, whichever left it: they were edited in Develop.
     pub(in crate::app) fn left_photo(&mut self, photo: PhotoId, develop: bool) {
-        let changed = self.take_left_edited(photo);
         let edited = |e: &Self, id: PhotoId| {
             e.edit_identity(id)
                 .is_some_and(|(_, record, _)| crate::app::library::preview_build::has_edit(&record))
         };
-        let quietly = develop && edited(self, photo);
         let mut built: Vec<PhotoId> = self
             .take_auto_synced()
             .into_iter()
             .filter(|id| *id != photo && edited(self, *id))
             .collect();
+        // If this photo's edit is still being written by background autosave,
+        // wait until that write lands before inspecting the catalog and
+        // scheduling its Standard preview refresh.
+        if self.core.has_unsaved_autosave_for(photo)
+            && let Some(catalog) = self
+                .core
+                .library
+                .as_ref()
+                .map(|l| l.session.catalog().location().clone())
+        {
+            let opened_identity = self
+                .core
+                .stand_ins
+                .opened()
+                .filter(|(opened, _)| *opened == photo)
+                .map(|(_, identity)| identity.clone());
+            self.deferred_left_photos
+                .entry((catalog, photo))
+                .and_modify(|entry| {
+                    entry.develop |= develop;
+                    if entry.opened_identity.is_none() {
+                        entry.opened_identity = opened_identity.clone();
+                    }
+                })
+                .or_insert(crate::app::DeferredLeftPhoto {
+                    opened_identity,
+                    develop,
+                });
+            if !built.is_empty() {
+                self.refresh_left_previews(&built);
+            }
+            return;
+        }
+        let changed = self.take_left_edited(photo);
+        let quietly = develop && edited(self, photo);
         if quietly {
             built.push(photo);
         } else if changed {
@@ -115,6 +148,27 @@ impl Editor {
         }
         if !built.is_empty() {
             self.refresh_left_previews(&built);
+        }
+    }
+    /// Runs a [`Self::left_photo`] refresh that was deferred while `photo`'s
+    /// background autosave was still in flight.
+    pub(in crate::app) fn finish_deferred_left_photo(
+        &mut self,
+        photo: PhotoId,
+        deferred: crate::app::DeferredLeftPhoto,
+    ) {
+        let Some((_, record, now)) = self.edit_identity(photo) else {
+            return;
+        };
+        let changed = deferred
+            .opened_identity
+            .as_ref()
+            .is_some_and(|old| now != *old);
+        let quietly = deferred.develop && crate::app::library::preview_build::has_edit(&record);
+        if quietly {
+            self.refresh_left_previews(&[photo]);
+        } else if changed {
+            self.refresh_previews(&[photo]);
         }
     }
     /// A stored preview read: shown when it is for the load under way and no live

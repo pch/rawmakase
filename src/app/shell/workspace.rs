@@ -8,7 +8,6 @@ use crate::app::shell::commands::registry::bindings;
 use crate::app::shell::dialogs::{CatalogDialog, FolderAction};
 use crate::app::shell::frame_keys::FrameKeys;
 use crate::app::shell::lights::Lights;
-use crate::app::shell::messages::Topic;
 use crate::app::shell::panels::WorkspacePanel;
 use crate::app::ui::design::{self, Tone, inset, radius, size, space, text};
 use crate::app::ui::theme;
@@ -464,6 +463,7 @@ impl Editor {
         // is drawn.
         self.core
             .tick_ungated_maintenance(host.now, self.ui_work_slows_previews());
+        self.drain_settled_autosaves();
         self.reconcile_view();
     }
     /// `host.visible`-gated polls that run before the Develop frame.
@@ -1038,7 +1038,7 @@ impl Editor {
                 }
             }
             // Cmd+G and Cmd+D are other commands (Stack, Select None).
-            if self.keys(ctx).take(&bindings::LIBRARY).is_some() && self.flush() {
+            if self.keys(ctx).take(&bindings::LIBRARY).is_some() && self.flush_for_navigation() {
                 self.core.module = Module::Library;
                 if let Some(mut library) = self.library_host() {
                     library.show_grid();
@@ -1047,7 +1047,7 @@ impl Editor {
             // E from Develop: the photo in the Library's Loupe.
             if self.core.module == Module::Develop
                 && self.keys(ctx).take(&bindings::LOUPE_FROM_DEVELOP).is_some()
-                && self.flush()
+                && self.flush_for_navigation()
                 && let Some(id) = self.core.document.catalog_photo
                 && let Some(mut library) = self.library_host()
             {
@@ -1600,7 +1600,9 @@ impl Editor {
                                     self.core.module = Module::Develop;
                                 }
                             }
-                            if library.on_hover_text("Library · G").clicked() && self.flush() {
+                            if library.on_hover_text("Library · G").clicked()
+                                && self.flush_for_navigation()
+                            {
                                 self.onboarding.visible = false;
                                 self.core.module = Module::Library;
                             }
@@ -2728,6 +2730,24 @@ impl Editor {
         }
     }
 
+    /// Open-photo save failure to show in the status line once its own banner
+    /// is not currently shown in the top bar (ignoring unrelated departed-photo
+    /// failure banners on `Topic::Save`).
+    pub(in crate::app) fn status_save_error(&self) -> Option<&str> {
+        self.core
+            .document
+            .edit
+            .save_state()
+            .message()
+            .filter(|err| {
+                let banner = format!("Edits not saved: {err}");
+                self.core
+                    .messages
+                    .shown_entry()
+                    .is_none_or(|e| e.text != banner)
+            })
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status")
             .exact_size(STATUS_HEIGHT)
@@ -2742,13 +2762,7 @@ impl Editor {
                         )
                     );
                     // A save's failure stays said here once dismissed from the bar.
-                    let save_error = self
-                        .core
-                        .document
-                        .edit
-                        .save_state()
-                        .message()
-                        .filter(|_| !self.core.messages.says(Topic::Save));
+                    let save_error = self.status_save_error();
                     status_text(
                         ui,
                         save_error.unwrap_or(self.core.messages.quiet_line()),
@@ -3090,6 +3104,8 @@ impl Editor {
     pub(in crate::app) fn quitting_would_cut_off_work(&self) -> bool {
         self.closing_waits_for().is_some()
             || self.core.document.edit.save_state().needs_save()
+            || self.core.autosave.busy()
+            || self.core.autosave.has_failed()
             || self.library_host_ref().is_some_and(|l| l.has_drafts())
     }
     /// Saves the open edit once due, or wakes the app when it will be.
@@ -3211,6 +3227,7 @@ impl Editor {
         &mut self,
     ) -> crate::app::shell::close::QuitDecision {
         self.core.document.edit.forget_unsaved_changes();
+        self.core.autosave.abandon_unsaved();
         if let Some(mut library) = self.library_host() {
             library.discard_drafts();
         }
@@ -3244,6 +3261,7 @@ impl Editor {
             && !self.core.close.is_waiting_for_work()
             && self.only_importing()
             && !self.core.autosave.busy()
+            && !self.core.autosave.has_failed()
             && !self.core.document.edit.save_state().needs_save()
             && !self.library_host_ref().is_some_and(|l| l.has_drafts())
         {

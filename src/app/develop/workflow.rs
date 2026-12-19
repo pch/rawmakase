@@ -56,14 +56,25 @@ impl Editor {
             self.core.stand_ins.in_develop();
         }
     }
+    /// As [`Self::open_raw`], when the caller already verified
+    /// [`Self::flush_for_navigation`].
+    pub(in crate::app) fn open_raw_prepared(&mut self, path: PathBuf, photo: Option<PhotoId>) {
+        if self.load_raw_inner(path, photo, false) {
+            self.core.module = Module::Develop;
+            self.core.stand_ins.in_develop();
+        }
+    }
     /// Starts loading a RAW as the document, staying in the module shown:
     /// the Library's Loupe shows it through the same pipeline as Develop.
-    /// False when work in progress or an unsaved edit prevents it.
+    /// False when work in progress or an immediate save failure prevents it.
     pub(in crate::app) fn load_raw(&mut self, path: PathBuf, photo: Option<PhotoId>) -> bool {
+        self.load_raw_inner(path, photo, true)
+    }
+    fn load_raw_inner(&mut self, path: PathBuf, photo: Option<PhotoId>, flush: bool) -> bool {
         if self.core.activity.is_busy() {
             return false;
         }
-        if !self.flush() {
+        if flush && !self.flush_for_navigation() {
             return false;
         }
         // Collect catalog editable-preview metadata from the local database
@@ -132,6 +143,7 @@ impl Editor {
         self.open_rollback = None;
         self.pending_step = None;
         // What failed for the photo left says nothing of this one.
+        self.core.settle_open_save_banners();
         self.core.messages.settle(Topic::Load);
         self.core.messages.settle(Topic::Render);
         let reading_copy = !available && fallback.has_editable_preview();
@@ -203,18 +215,48 @@ impl Editor {
         }
         true
     }
-    /// Saves the edit now, after any background save in flight, and waits for Auto
-    /// Sync to write every step to the other photos; false if either could not be
-    /// done, when nothing that waits on it may go on.
+    /// Queues any unsaved edit for the open photo on the background autosave
+    /// worker before navigating to another photo or to the Library, without
+    /// waiting on in-flight or new background saves. Returns `false` only when
+    /// work that must finish synchronously cannot (catalog writes held, Library
+    /// drafts, unidentified file, unable to start autosave, or Auto Sync).
+    pub(in crate::app) fn flush_for_navigation(&mut self) -> bool {
+        if self.core.activity.holds_catalog_writes() {
+            return false;
+        }
+        if !self.commit_library_drafts() {
+            return false;
+        }
+        self.commit_snapshot_rename();
+        self.core.poll_autosave_core();
+        self.drain_settled_autosaves();
+        // A slider or histogram drag still held when the photo is left (Left or
+        // Right with the button down) is a step of its own, saved with the rest;
+        // Auto Sync takes it too.
+        self.finish_gesture();
+        if !self.core.enqueue_open_save() {
+            return false;
+        }
+        self.settle_auto_sync()
+    }
+    /// Saves the edit now, after draining every queued or failed background
+    /// save, and waits for Auto Sync to write every step to the other photos;
+    /// false if any could not be done, when nothing that waits on it may go on.
     pub(in crate::app) fn flush(&mut self) -> bool {
-        self.flush_inner(true)
+        self.flush_inner(true, true)
     }
     /// As [`Self::flush`], without flushing a deferred Library thumbnail (used
     /// inside Undo/Redo before History restores the target recipe).
     pub(in crate::app) fn flush_without_thumbnail(&mut self) -> bool {
-        self.flush_inner(false)
+        self.flush_inner(false, true)
     }
-    fn flush_inner(&mut self, flush_thumbnail: bool) -> bool {
+    /// Drains in-flight autosaves and saves the open photo without failing on
+    /// retained failures of other, departed photos: used by Folder Sync and
+    /// Relink, which are the operations that repair moved or missing files.
+    pub(in crate::app) fn flush_open_only(&mut self) -> bool {
+        self.flush_inner(true, false)
+    }
+    fn flush_inner(&mut self, flush_thumbnail: bool, retry_departed: bool) -> bool {
         // A Sync may be writing the open photo: nothing is saved over it until it is
         // done (see `autosave`).
         if self.core.activity.holds_catalog_writes() {
@@ -225,9 +267,8 @@ impl Editor {
         }
         // A snapshot name still being typed, as leaving the photo any way commits it.
         self.commit_snapshot_rename();
-        if let Some(completion) = self.core.autosave.wait() {
-            self.background_saved(completion);
-        }
+        self.core.drain_autosave_blocking();
+        self.drain_settled_autosaves();
         // A slider or histogram drag still held when the photo is left (Left or
         // Right with the button down) is a step of its own, saved with the rest;
         // Auto Sync takes it too.
@@ -236,44 +277,60 @@ impl Editor {
         } else {
             self.finish_gesture_core();
         }
-        let job = match self.start_save() {
-            None => return self.settle_auto_sync(),
-            Some(Err(())) => return false,
-            Some(Ok(job)) => job,
-        };
-        let (to, edit) = (&job.to, &job.edit);
-        let Some(l) = &mut self.core.library else {
-            unreachable!("a save target is a photo of the open catalog")
-        };
-        let saved = l
-            .session
-            .save_edit(
-                to.photo,
-                crate::edits::Original {
-                    path: &to.raw,
-                    recorded: to.recorded.as_ref(),
-                },
-                &to.source,
-                &edit.recipe,
-                &job.export,
-                edit.history_update(),
-            )
-            .map(|()| l.session.catalog().location().clone())
-            .map_err(|e| e.to_string());
-        let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
-        self.core.document.edit.finish_save(edit.ticket, result);
-        match saved {
-            Ok(p) => self.saved_to(&p),
-            Err(e) => {
-                self.core
-                    .messages
-                    .fail_on(Topic::Save, format!("Edits not saved: {e}"));
-                return false;
+        // Save the open photo before retrying departed failures so an unrelated
+        // failed departed save never leaves the open photo unsaved.
+        let open_saved = match self.start_save() {
+            None => true,
+            Some(Err(())) => false,
+            Some(Ok(job)) => {
+                let (to, edit) = (&job.to, &job.edit);
+                let Some(l) = &mut self.core.library else {
+                    unreachable!("a save target is a photo of the open catalog")
+                };
+                let saved = l
+                    .session
+                    .save_edit(
+                        to.photo,
+                        crate::edits::Original {
+                            path: &to.raw,
+                            recorded: to.recorded.as_ref(),
+                        },
+                        &to.source,
+                        &edit.recipe,
+                        &job.export,
+                        edit.history_update(),
+                    )
+                    .map(|()| l.session.catalog().location().clone())
+                    .map_err(|e| e.to_string());
+                let result = saved.as_ref().map(|_| ()).map_err(Clone::clone);
+                self.core.document.edit.finish_save(edit.ticket, result);
+                match saved {
+                    Ok(p) => {
+                        self.saved_to(&p);
+                        true
+                    }
+                    Err(e) => {
+                        self.core
+                            .messages
+                            .fail_on(Topic::Save, format!("Edits not saved: {e}"));
+                        false
+                    }
+                }
             }
+        };
+        let departed_saved = if retry_departed {
+            let ok = self.core.retry_failed_autosaves_sync();
+            self.drain_settled_autosaves();
+            ok
+        } else {
+            true
+        };
+        if !open_saved || !departed_saved {
+            return false;
         }
         self.settle_auto_sync()
     }
-    /// Autosave: collects a finished background save and, once the edit
+    /// Autosave: collects finished background saves and, once the edit
     /// has settled, starts the next.
     #[allow(dead_code)]
     pub(in crate::app) fn autosave(&mut self, _ctx: &egui::Context) {
@@ -281,9 +338,11 @@ impl Editor {
     }
     /// [`Self::autosave`] evaluated at `now`.
     pub(in crate::app) fn autosave_at(&mut self, now: std::time::Instant) {
+        let submit_failed = self.core.autosave_core_at(now);
+        self.drain_settled_autosaves();
         // No saver thread: the save never started, and fails, so autosave
         // tries again if saving here can't either.
-        if self.core.autosave_core_at(now) {
+        if submit_failed {
             self.flush();
         }
     }
@@ -310,7 +369,9 @@ impl Editor {
         self.commit_snapshot_rename();
         // A drag still held as the app closes is a step of its own.
         self.finish_gesture();
-        match self.core.flush_dirty_edit_by(until) {
+        let flushed = self.core.flush_dirty_edit_by(until);
+        self.drain_settled_autosaves();
+        match flushed {
             Flushed::Saved => {}
             other => return other,
         }
@@ -321,8 +382,42 @@ impl Editor {
         }
         Flushed::Saved
     }
-    fn background_saved(&mut self, completion: crate::app::develop::autosave::Completion) {
-        self.core.background_saved_core(completion);
+    /// Runs deferred departed-photo preview refreshes and Reference View
+    /// reloads for every background autosave that has now settled on disk.
+    pub(in crate::app) fn drain_settled_autosaves(&mut self) {
+        let settled = self.core.take_settled_autosaves();
+        if !settled.is_empty() {
+            let open_catalog = self
+                .core
+                .library
+                .as_ref()
+                .map(|l| l.session.catalog().location().clone());
+            for (catalog, photo) in settled {
+                if open_catalog.as_ref() != Some(&catalog) {
+                    continue;
+                }
+                if let Some(deferred) = self.deferred_left_photos.remove(&(catalog, photo))
+                    && self.core.document.catalog_photo != Some(photo)
+                {
+                    self.finish_deferred_left_photo(photo, deferred);
+                }
+                if self.reference.photo == Some(photo)
+                    && self.core.document.catalog_photo != Some(photo)
+                {
+                    self.load_reference();
+                }
+            }
+        }
+        if self.deferred_reference {
+            let still_in_flight = self
+                .reference
+                .photo
+                .is_some_and(|id| matches!(self.core.unsaved_autosave_for(id), Some((_, None))));
+            if !still_in_flight {
+                self.deferred_reference = false;
+                self.load_reference();
+            }
+        }
     }
     fn saved_to(&mut self, location: &CatalogLocation) {
         self.core.saved_to_core(location);

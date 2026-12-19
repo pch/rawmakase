@@ -507,6 +507,10 @@ impl Editor {
                 open = Some((read.clone(), settings));
                 continue;
             }
+            if self.core.has_unsaved_autosave_for(PhotoId(change.photo)) && !self.flush() {
+                refused.push(refuse(ErrorCode::Other("not_saved".into())));
+                continue;
+            }
             match self.closed_photo(read, &settings, name) {
                 Ok(photo) => closed.push(photo),
                 Err(code) => refused.push(refuse(code)),

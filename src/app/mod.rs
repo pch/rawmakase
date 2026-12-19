@@ -116,6 +116,16 @@ pub(crate) struct Editor {
     /// if the candidate is refused, stepping advances to the next photo or
     /// restores the origin photo when no editable photos follow.
     pending_step: Option<PendingStep>,
+    /// Photos left while their background autosave was still in flight,
+    /// waiting for the catalog write to settle before refreshing Standard
+    /// previews.
+    pub(in crate::app) deferred_left_photos: std::collections::HashMap<
+        (crate::catalog::CatalogLocation, crate::catalog::PhotoId),
+        DeferredLeftPhoto,
+    >,
+    /// Reference View load was deferred because the reference photo had a
+    /// background autosave in flight; re-triggered once that save finishes.
+    pub(in crate::app) deferred_reference: bool,
     /// A test editor's own empty models folder, kept for the editor's life and
     /// handed to `core.ai_denoise_model`, so a test neither sees nor changes this
     /// computer's installed model.
@@ -150,6 +160,12 @@ pub(in crate::app) struct PendingStep {
     /// A Shift step's change to the selection, followed to the photo the step
     /// settles on.
     pub(in crate::app) shift: Option<ShiftStep>,
+}
+/// Departed-photo preview refresh held until the photo's in-flight background
+/// autosave finishes writing to the catalog.
+pub(in crate::app) struct DeferredLeftPhoto {
+    pub(in crate::app) opened_identity: Option<String>,
+    pub(in crate::app) develop: bool,
 }
 /// What a Shift step in Develop did to the selection, so that a refused photo
 /// moves the range on, or the step going back puts the selection back.
@@ -654,6 +670,8 @@ impl Editor {
             reference: Default::default(),
             open_rollback: None,
             pending_step: None,
+            deferred_left_photos: Default::default(),
+            deferred_reference: false,
             egui_views: Default::default(),
             preset_thumbnail_textures:
                 crate::app::presets::thumbnail_textures::ThumbnailTextures::new(

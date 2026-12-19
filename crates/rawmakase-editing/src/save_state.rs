@@ -101,6 +101,14 @@ impl SaveState {
         };
         ticket
     }
+    /// Attaches this state to a save already in flight under `ticket`, as when
+    /// reopening a photo whose earlier background save has not finished yet.
+    pub fn attach_saving(&mut self, ticket: SaveTicket) {
+        *self = Self::Saving {
+            ticket,
+            changed: None,
+        };
+    }
     /// Save `ticket` finished. Returns false when it no longer applies: the
     /// document was reloaded, its edits forgotten or another save begun
     /// meanwhile.
