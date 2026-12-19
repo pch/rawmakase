@@ -150,6 +150,11 @@ pub struct PreviewTextures {
     thumb_epochs: ThumbEpochs,
     /// Edited previews of photos shown queued and not yet back.
     pub edits_pending: usize,
+    /// In-flight foreground edited-preview render jobs (`request_edited_in`
+    /// and `render_edited`), keyed by ticket -> `(photo, develop)`. Excludes
+    /// off-screen `ahead` renders and CPU-only `Convert` jobs so background
+    /// catalog readers pause only for visible or Develop-requested file reads.
+    pending_edits: HashMap<u64, (PhotoId, bool)>,
     /// Whether `edit_tx` has been told that embedded thumbnails are pending.
     thumbs_pending: bool,
     /// How fast edited previews are rendered, as last told the worker.
@@ -231,6 +236,7 @@ impl PreviewTextures {
             thumb_shown,
             thumb_epochs,
             edits_pending: 0,
+            pending_edits: HashMap::new(),
             thumbs_pending: false,
             pace: Pace::Background,
             ahead: HashSet::new(),
@@ -254,6 +260,10 @@ impl PreviewTextures {
     pub fn close(&mut self) -> [crate::app::task::lifecycle::Stopping; 2] {
         self.pending.clear();
         self.deferred_thumbs.clear();
+        self.pending_edits.clear();
+        self.edits_pending = 0;
+        self.ahead.clear();
+        self.stand_ins.clear();
         self.progress.clear_pending();
         self.sync_thumbnails_pending();
         self.edit_tx.close();
@@ -374,7 +384,20 @@ impl PreviewTextures {
             self.edit_tx.note_thumbnail_progress();
         }
         self.sync_thumbnails_pending();
-        while let Ok(result) = self.edit_rx.try_recv() {
+        loop {
+            let result = match self.edit_rx.try_recv() {
+                Ok(result) => result,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Edited-preview worker exited: clear pending tracking so
+                    // foreground busy state never stays stuck on a dead worker.
+                    self.pending_edits.clear();
+                    self.edits_pending = 0;
+                    self.ahead.clear();
+                    self.stand_ins.clear();
+                    break;
+                }
+            };
             let (id, ticket) = match &result {
                 EditResult::CacheError(error) => {
                     self.progress.cache_failed(error.clone());
@@ -385,6 +408,7 @@ impl PreviewTextures {
                 | EditResult::Skipped(id, ticket)
                 | EditResult::Failed(id, ticket) => (*id, *ticket),
             };
+            self.pending_edits.remove(&ticket);
             let ahead = self.ahead.remove(&ticket);
             let stand_in = self.stand_ins.remove(&ticket);
             if !ahead && stand_in.is_none() {
@@ -912,6 +936,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            self.pending_edits.insert(ticket, (photo.id, false));
         }
     }
     /// Queues the photo's edited preview rendered with Develop's edit `source`,
@@ -936,6 +961,7 @@ impl PreviewTextures {
             .is_ok()
         {
             self.edits_pending += 1;
+            self.pending_edits.insert(ticket, (photo.id, true));
         }
     }
     /// Where offline photos' renders from their editable previews are looked
@@ -976,6 +1002,18 @@ impl PreviewTextures {
     /// network read after switching to a local folder) return `false`.
     pub(crate) fn has_pending_thumbnails(&self) -> bool {
         self.has_pending_shown_thumbs()
+    }
+    /// Whether any visible edited preview, Develop-requested edited preview,
+    /// or visible stand-in preview render is currently in flight. Off-screen
+    /// `ahead` renders and scrolled-away requests return `false`.
+    pub(crate) fn has_pending_visible_edits(&self) -> bool {
+        self.pending_edits
+            .values()
+            .any(|(id, develop)| *develop || !self.published || self.shown_photos.contains(id))
+            || self
+                .stand_ins
+                .values()
+                .any(|path| !self.published || self.shown_files.contains(path))
     }
     /// At [`Pace::Full`], once the embedded previews asked for are in, asks
     /// for the edited previews of the `photos` at `order` not shown yet, a few

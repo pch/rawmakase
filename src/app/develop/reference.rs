@@ -170,6 +170,10 @@ impl ReferenceView {
     pub(in crate::app) fn loading(&self) -> bool {
         self.load.is_running()
     }
+    #[cfg(test)]
+    pub(in crate::app) fn start_load_for_tests(&mut self) {
+        let _ = self.load.start();
+    }
 }
 
 impl Editor {

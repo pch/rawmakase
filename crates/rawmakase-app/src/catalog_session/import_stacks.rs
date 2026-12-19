@@ -106,12 +106,17 @@ impl CatalogSession {
             return;
         }
         let left = todo.iter().map(|(id, _)| *id).collect();
-        let reader = Reader::start(todo, self.wake.clone(), move |path| {
-            let (stored, untimed) = asked
-                .get(path)
-                .map_or((None, true), |(s, t)| (s.as_ref(), *t));
-            read_for_stacking(path, stored, untimed, read)
-        });
+        let reader = Reader::start_paced(
+            todo,
+            self.wake.clone(),
+            self.backfill.control.clone(),
+            move |path| {
+                let (stored, untimed) = asked
+                    .get(path)
+                    .map_or((None, true), |(s, t)| (s.as_ref(), *t));
+                read_for_stacking(path, stored, untimed, read)
+            },
+        );
         self.backfill.bursts = Some(Reading {
             reader,
             batches,

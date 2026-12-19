@@ -5,8 +5,9 @@
 //! at most [`RATE`] bytes a second, and not at all while paused (as while an
 //! export runs). Dropping the reader stops it between chunks.
 use super::CatalogSession;
-use super::background::Wake;
+use super::background::{BackfillControl, REMOTE_FILE_YIELD, WaitFlush, Wake};
 use crate::catalog::{FolderId, PhotoId, ReadChecksum};
+use crate::platform::volume::{DirLocality, LocalityCache};
 use crate::storage::{ChecksumRead, FileChecksum, Stamp};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,8 +17,6 @@ use std::time::{Duration, Instant};
 
 /// How fast files are read, in bytes a second.
 pub(super) const RATE: u64 = 64_000_000;
-/// How often a paused reader looks again.
-const PAUSED_POLL: Duration = Duration::from_millis(100);
 /// How far reading can fall behind [`RATE`], as while a file is opened or
 /// its metadata read, and catch up at full speed afterwards.
 const MAX_CREDIT: Duration = Duration::from_secs(1);
@@ -34,8 +33,6 @@ pub(super) struct Checksums {
     /// Starting was asked for while a reader was under way: start again
     /// once it is done, for photos that came online meanwhile.
     again: bool,
-    /// Reading waits while this is set: by the user, or for heavier work.
-    paused: bool,
     /// Masters with a full checksum, and masters, in the catalog.
     pub(super) count: (usize, usize),
     /// Set when a recount failed so the next checksum save repairs `count`
@@ -67,18 +64,16 @@ struct Wanted {
 
 struct Reader {
     rx: Receiver<Vec<ReadChecksum>>,
-    control: Arc<Control>,
+    cancel: Arc<AtomicBool>,
+    control: Arc<BackfillControl>,
     /// The session's structural generation it was started under; what it
     /// reads under another is dropped.
     generation: u64,
 }
-struct Control {
-    cancel: AtomicBool,
-    paused: AtomicBool,
-}
 impl Drop for Reader {
     fn drop(&mut self) {
-        self.control.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::Release);
+        self.control.wake_all();
     }
 }
 
@@ -86,6 +81,24 @@ impl CatalogSession {
     /// Reads the checksums missing or out of date of the masters `available`
     /// says are online, unless a reader is under way.
     pub fn start_checksums(&mut self, available: impl Fn(&Path) -> bool) {
+        self.start_checksums_with(
+            available,
+            || {
+                let mut cache = LocalityCache::load();
+                move |dir: &Path| cache.classify(dir)
+            },
+            REMOTE_FILE_YIELD,
+        );
+    }
+    fn start_checksums_with<F, C>(
+        &mut self,
+        available: impl Fn(&Path) -> bool,
+        make_locality: F,
+        remote_yield: Duration,
+    ) where
+        F: FnOnce() -> C + Send + 'static,
+        C: FnMut(&Path) -> DirLocality,
+    {
         if self.backfill.checksums.reader.is_some() {
             self.backfill.checksums.again = true;
             return;
@@ -108,25 +121,32 @@ impl CatalogSession {
         if wanted.is_empty() {
             return;
         }
-        let control = Arc::new(Control {
-            cancel: AtomicBool::new(false),
-            paused: AtomicBool::new(self.backfill.checksums.paused),
-        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let control = self.backfill.control.clone();
         let (tx, rx) = channel();
-        let (thread, wake) = (control.clone(), self.wake.clone());
-        crate::raw::spawn_background(move || read(wanted, &thread, tx, &wake));
+        let (thread_cancel, thread_control, wake) =
+            (cancel.clone(), control.clone(), self.wake.clone());
+        crate::raw::spawn_background(move || {
+            read_with(
+                wanted,
+                &thread_cancel,
+                &thread_control,
+                tx,
+                &wake,
+                make_locality,
+                remote_yield,
+            );
+        });
         self.backfill.checksums.reader = Some(Reader {
             rx,
+            cancel,
             control,
             generation: self.generation,
         });
     }
-    /// Pauses reading checksums, or lets it go on.
+    /// Pauses reading checksums (the user toggle), or lets it go on.
     pub fn pause_checksums(&mut self, paused: bool) {
-        self.backfill.checksums.paused = paused;
-        if let Some(reader) = &self.backfill.checksums.reader {
-            reader.control.paused.store(paused, Ordering::Relaxed);
-        }
+        self.backfill.control.set_checksums_user_paused(paused);
     }
     /// Whether checksums are being read.
     #[cfg(any(test, feature = "test-support"))]
@@ -247,6 +267,14 @@ impl<'a> Batcher<'a> {
             true
         }
     }
+    fn wait_flush(&mut self) -> WaitFlush {
+        if !self.flush_if_due() {
+            return WaitFlush::Stop;
+        }
+        let sleep = (!self.buf.is_empty())
+            .then(|| FLUSH_INTERVAL.saturating_sub(self.last_flush.elapsed()));
+        WaitFlush::Sleep(sleep)
+    }
     fn flush(&mut self) -> bool {
         if self.buf.is_empty() {
             return true;
@@ -261,61 +289,68 @@ impl<'a> Batcher<'a> {
     }
 }
 
-/// The reader's thread: quick hashes first, then full ones. A file that
-/// can't be read now is left for the next start.
-fn read(mut wanted: Vec<Wanted>, control: &Control, tx: Sender<Vec<ReadChecksum>>, wake: &Wake) {
-    let mut pace = Pace::new(control);
-    // A checksum read from the file as it is stays.
-    for w in &mut wanted {
-        if !pace.go_on(0, || true) {
+/// The reader's thread: local files first (re-checking stored stamps, then
+/// quick hashes, then full hashes), then mounted remote files (skipping the
+/// startup `stat` re-check on already-checksummed masters, waiting while
+/// remote header backfill runs, and yielding between files). Unmounted remote
+/// shares are skipped without I/O. A file that can't be read now is left for
+/// the next start.
+fn read_with<F, C>(
+    wanted: Vec<Wanted>,
+    cancel: &AtomicBool,
+    control: &BackfillControl,
+    tx: Sender<Vec<ReadChecksum>>,
+    wake: &Wake,
+    make_locality: F,
+    remote_yield: Duration,
+) where
+    F: FnOnce() -> C,
+    C: FnMut(&Path) -> DirLocality,
+{
+    let mut pace = Pace::new(cancel, control);
+    if !pace.go_on(0, false, None) {
+        return;
+    }
+    let mut classify = make_locality();
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for w in wanted {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let dir = w.path.parent().unwrap_or(w.path.as_path());
+        match classify(dir) {
+            DirLocality::Local => local.push(w),
+            DirLocality::MountedRemote => remote.push(w),
+            DirLocality::Unmounted => {}
+        }
+    }
+    // Local volumes: re-verify stored stamps so externally modified files are
+    // re-hashed (and re-scanned by People). Remote volumes skip this startup
+    // `stat` pass to avoid walking tens of thousands of already-hashed masters
+    // over SMB on every launch; quick-only remote masters still refresh both
+    // hashes when `read_full` runs below.
+    for w in &mut local {
+        if !pace.go_on(0, false, None) {
             return;
         }
         if w.stored.as_ref().is_some_and(|s| !current(s, &w.path)) {
             w.stored = None;
         }
     }
-    wanted.retain(|w| w.stored.as_ref().is_none_or(|s| s.full.is_none()));
-    let make = |w: &Wanted, checksum: FileChecksum| ReadChecksum {
-        photo: w.photo,
-        folder: w.folder,
-        filename: w.filename.clone(),
-        path: w.path.clone(),
-        checksum,
-    };
+    local.retain(|w| w.stored.as_ref().is_none_or(|s| s.full.is_none()));
+    remote.retain(|w| w.stored.as_ref().is_none_or(|s| s.full.is_none()));
+
     let final_batch = {
         let mut batcher = Batcher::new(&tx, wake);
-        for w in wanted.iter_mut().filter(|w| w.stored.is_none()) {
-            if !pace.go_on(0, || batcher.flush_if_due()) {
-                return;
-            }
-            match FileChecksum::read_quick(&w.path, |n| pace.go_on(n, || batcher.flush_if_due())) {
-                Ok(ChecksumRead::Done(quick)) => {
-                    if !batcher.push(make(w, quick.clone())) {
-                        return;
-                    }
-                    w.stored = Some(quick);
-                }
-                Ok(ChecksumRead::Cancelled) => return,
-                Ok(ChecksumRead::Changed) | Err(_) => {}
-            }
+        if !read_group(&mut local, false, Duration::ZERO, &mut pace, &mut batcher) {
+            return;
         }
         if !batcher.flush() {
             return;
         }
-        for w in wanted.iter().filter(|w| w.stored.is_some()) {
-            if !pace.go_on(0, || batcher.flush_if_due()) {
-                return;
-            }
-            match FileChecksum::read_full(&w.path, |n| pace.go_on(n, || batcher.flush_if_due())) {
-                Ok(ChecksumRead::Done(full)) => {
-                    if !batcher.push(make(w, full)) {
-                        return;
-                    }
-                }
-                Ok(ChecksumRead::Cancelled) => return,
-                // Changed while read, or not readable now: next time.
-                Ok(ChecksumRead::Changed) | Err(_) => {}
-            }
+        if !read_group(&mut remote, true, remote_yield, &mut pace, &mut batcher) {
+            return;
         }
         std::mem::take(&mut batcher.buf)
     };
@@ -325,53 +360,131 @@ fn read(mut wanted: Vec<Wanted>, control: &Control, tx: Sender<Vec<ReadChecksum>
     // Drop `tx` before waking so the next poll observes `Disconnected` with
     // the final batch and clears the finished reader in one pass.
     drop(tx);
-    if !control.cancel.load(Ordering::Relaxed) {
+    if !cancel.load(Ordering::Acquire) {
         wake();
     }
 }
 
-/// Keeps reading under [`RATE`] and waits while paused.
+fn read_group(
+    group: &mut [Wanted],
+    remote: bool,
+    remote_yield: Duration,
+    pace: &mut Pace<'_>,
+    batcher: &mut Batcher<'_>,
+) -> bool {
+    let make = |w: &Wanted, checksum: FileChecksum| ReadChecksum {
+        photo: w.photo,
+        folder: w.folder,
+        filename: w.filename.clone(),
+        path: w.path.clone(),
+        checksum,
+    };
+    let quick_count = group.iter().filter(|w| w.stored.is_none()).count();
+    for (idx, w) in group.iter_mut().filter(|w| w.stored.is_none()).enumerate() {
+        if !pace.go_on(0, remote, Some(batcher)) {
+            return false;
+        }
+        match FileChecksum::read_quick(&w.path, |n| pace.go_on(n, remote, Some(batcher))) {
+            Ok(ChecksumRead::Done(quick)) => {
+                if !batcher.push(make(w, quick.clone())) {
+                    return false;
+                }
+                w.stored = Some(quick);
+            }
+            Ok(ChecksumRead::Cancelled) => return false,
+            Ok(ChecksumRead::Changed) | Err(_) => {}
+        }
+        if remote && idx + 1 < quick_count && !pace.yield_remote(remote_yield, batcher) {
+            return false;
+        }
+    }
+    if !batcher.flush() {
+        return false;
+    }
+    let full_count = group.iter().filter(|w| w.stored.is_some()).count();
+    for (idx, w) in group.iter().filter(|w| w.stored.is_some()).enumerate() {
+        if !pace.go_on(0, remote, Some(batcher)) {
+            return false;
+        }
+        match FileChecksum::read_full(&w.path, |n| pace.go_on(n, remote, Some(batcher))) {
+            Ok(ChecksumRead::Done(full)) => {
+                if !batcher.push(make(w, full)) {
+                    return false;
+                }
+            }
+            Ok(ChecksumRead::Cancelled) => return false,
+            // Changed while read, or not readable now: next time.
+            Ok(ChecksumRead::Changed) | Err(_) => {}
+        }
+        if remote && idx + 1 < full_count && !pace.yield_remote(remote_yield, batcher) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Keeps reading under [`RATE`] and waits while paused or waiting for remote
+/// backfill.
 struct Pace<'a> {
-    control: &'a Control,
+    cancel: &'a AtomicBool,
+    control: &'a BackfillControl,
     since: Instant,
     bytes: u64,
 }
 impl<'a> Pace<'a> {
-    fn new(control: &'a Control) -> Self {
+    fn new(cancel: &'a AtomicBool, control: &'a BackfillControl) -> Self {
         Self {
+            cancel,
             control,
             since: Instant::now(),
             bytes: 0,
         }
     }
     /// After `bytes` were read: waits as long as the rate or a pause asks,
-    /// calling `tick` before continuing and while paused, and says whether
-    /// to go on.
-    fn go_on(&mut self, bytes: usize, mut tick: impl FnMut() -> bool) -> bool {
-        if self.control.cancel.load(Ordering::Relaxed) || !tick() {
+    /// flushing `batcher` on schedule while waiting, and says whether to go on.
+    fn go_on(&mut self, bytes: usize, remote: bool, mut batcher: Option<&mut Batcher<'_>>) -> bool {
+        if self.cancel.load(Ordering::Acquire) {
+            return false;
+        }
+        if let Some(b) = batcher.as_deref_mut()
+            && !b.flush_if_due()
+        {
             return false;
         }
         self.bytes += bytes as u64;
         let due = Duration::from_secs_f64(self.bytes as f64 / RATE as f64);
         let elapsed = self.since.elapsed();
         if let Some(wait) = due.checked_sub(elapsed) {
-            std::thread::sleep(wait);
+            if !self.control.sleep_interruptible(self.cancel, wait) {
+                return false;
+            }
         } else if elapsed > due + MAX_CREDIT {
             // Time spent not reading is no licence to read faster later.
             self.since = Instant::now();
             self.bytes = 0;
         }
-        if self.control.paused.load(Ordering::Relaxed) {
-            while self.control.paused.load(Ordering::Relaxed) {
-                if self.control.cancel.load(Ordering::Relaxed) || !tick() {
-                    return false;
-                }
-                std::thread::sleep(PAUSED_POLL);
-            }
-            // Not made up for after the pause.
-            *self = Self::new(self.control);
+        let (ok, waited) = self.control.wait_checksums(self.cancel, remote, || {
+            batcher
+                .as_deref_mut()
+                .map_or(WaitFlush::Sleep(None), Batcher::wait_flush)
+        });
+        if !ok {
+            return false;
         }
-        !self.control.cancel.load(Ordering::Relaxed)
+        if waited {
+            // Not made up for after the pause.
+            self.since = Instant::now();
+            self.bytes = 0;
+        }
+        !self.cancel.load(Ordering::Acquire)
+    }
+    /// Interruptible yield between consecutive remote files so interactive SMB
+    /// requests can interleave.
+    fn yield_remote(&mut self, delay: Duration, batcher: &mut Batcher<'_>) -> bool {
+        if !delay.is_zero() && !self.control.sleep_interruptible(self.cancel, delay) {
+            return false;
+        }
+        self.go_on(0, true, Some(batcher))
     }
 }
 
@@ -506,23 +619,21 @@ mod tests {
 
     #[test]
     fn pace_keeps_under_the_rate_and_stops_when_cancelled_while_paused() {
-        let control = Control {
-            cancel: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        };
-        let mut pace = Pace::new(&control);
+        let cancel = AtomicBool::new(false);
+        let control = BackfillControl::new(false, false);
+        let mut pace = Pace::new(&cancel, &control);
         let started = Instant::now();
-        assert!(pace.go_on((RATE / 10) as usize, || true));
+        assert!(pace.go_on((RATE / 10) as usize, false, None));
         assert!(started.elapsed() >= Duration::from_millis(95));
         // Idle time beyond a second is not banked.
         pace.since -= Duration::from_secs(10);
-        pace.go_on(0, || true);
+        pace.go_on(0, false, None);
         let started = Instant::now();
-        assert!(pace.go_on((RATE / 10) as usize, || true));
+        assert!(pace.go_on((RATE / 10) as usize, false, None));
         assert!(started.elapsed() >= Duration::from_millis(95));
-        control.paused.store(true, Ordering::Relaxed);
-        control.cancel.store(true, Ordering::Relaxed);
-        assert!(!pace.go_on(0, || true));
+        control.set_checksums_user_paused(true);
+        cancel.store(true, Ordering::Release);
+        assert!(!pace.go_on(0, false, None));
     }
 
     #[test]
@@ -649,16 +760,14 @@ mod tests {
 
         // While paused or between reads/chunks, buffered items flush once
         // FLUSH_INTERVAL has elapsed.
-        let control = Control {
-            cancel: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        };
-        let mut pace = Pace::new(&control);
+        let cancel = AtomicBool::new(false);
+        let control = BackfillControl::new(false, false);
+        let mut pace = Pace::new(&cancel, &control);
         assert!(batcher.push(sample(1001)));
-        assert!(pace.go_on(0, || batcher.flush_if_due()));
+        assert!(pace.go_on(0, false, Some(&mut batcher)));
         assert_eq!(wakes.load(Ordering::Relaxed), 2);
         batcher.last_flush -= FLUSH_INTERVAL;
-        assert!(pace.go_on(0, || batcher.flush_if_due()));
+        assert!(pace.go_on(0, false, Some(&mut batcher)));
         assert_eq!(wakes.load(Ordering::Relaxed), 3);
         assert_eq!(rx.try_recv()?.len(), 1);
 
@@ -732,13 +841,10 @@ mod tests {
             .execute_batch("ALTER TABLE photo_checksums_gone RENAME TO photo_checksums")?;
 
         let (tx, rx) = channel();
-        let control = Arc::new(Control {
-            cancel: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        });
         session.backfill.checksums.reader = Some(Reader {
             rx,
-            control,
+            cancel: Arc::new(AtomicBool::new(false)),
+            control: session.backfill.control.clone(),
             generation: session.generation,
         });
 
@@ -791,13 +897,10 @@ mod tests {
 
         let recounts_before = session.backfill.checksums.recounts;
         let (tx, rx) = channel();
-        let control = Arc::new(Control {
-            cancel: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-        });
         session.backfill.checksums.reader = Some(Reader {
             rx,
-            control,
+            cancel: Arc::new(AtomicBool::new(false)),
+            control: session.backfill.control.clone(),
             generation: session.generation,
         });
 
@@ -837,6 +940,139 @@ mod tests {
         assert_eq!(session.checksum_count(), (2, 2));
         assert_eq!(session.checksum_count(), session.catalog.checksum_count()?);
         assert_eq!(session.backfill.checksums.recounts, recounts_before);
+        Ok(())
+    }
+
+    #[test]
+    fn remote_checksums_skip_startup_current_stat_and_unmounted_paths() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        // First pass: hash both masters as mounted remote files.
+        session.start_checksums_with(|_| true, || |_| DirLocality::MountedRemote, Duration::ZERO);
+        assert_eq!(read_all(&mut session), 4);
+        assert_eq!(session.checksum_count(), (2, 2));
+
+        // Modify b.dng and delete a.dng on disk. On a mounted remote volume,
+        // startup must NOT re-stat already-checksummed masters, so neither
+        // file is re-read or fails on the next start.
+        let a = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "a.dng")
+            .unwrap()
+            .path
+            .clone();
+        let b = session
+            .photos
+            .iter()
+            .find(|p| p.filename == "b.dng")
+            .unwrap()
+            .path
+            .clone();
+        std::fs::remove_file(&a)?;
+        std::fs::write(&b, b"synthetic raw b, modified on NAS")?;
+        session.start_checksums_with(|_| true, || |_| DirLocality::MountedRemote, Duration::ZERO);
+        assert_eq!(
+            read_all(&mut session),
+            0,
+            "remote masters with stored full checksums must skip startup stat re-check"
+        );
+        assert_eq!(session.checksum_count(), (2, 2));
+
+        // Unmounted remote shares must be skipped without reading anything.
+        let (_dir2, mut session2) = self::session()?;
+        session2.start_checksums_with(|_| true, || |_| DirLocality::Unmounted, Duration::ZERO);
+        assert_eq!(read_all(&mut session2), 0);
+        assert_eq!(session2.checksum_count(), (0, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_checksums_wait_for_remote_backfill_while_local_runs_immediately() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let local_dir = dir.path().join("local");
+        let remote_dir = dir.path().join("remote");
+        std::fs::create_dir(&local_dir)?;
+        std::fs::create_dir(&remote_dir)?;
+        std::fs::write(local_dir.join("l.dng"), b"local raw")?;
+        std::fs::write(remote_dir.join("r.dng"), b"remote raw")?;
+        let path = dir.path().join("library.rawmakase");
+        let mut catalog = Catalog::create(&path)?;
+        catalog.add_folder(&local_dir)?;
+        catalog.add_folder(&remote_dir)?;
+        let mut session = CatalogSession::open(&CatalogLocation::from(&path))?.session;
+
+        let local_prefix = local_dir.canonicalize().unwrap_or(local_dir);
+        let guard = session.backfill.control.acquire_remote_backfill();
+        session.start_checksums_with(
+            |_| true,
+            move || {
+                move |dir: &Path| {
+                    if dir.starts_with(&local_prefix) {
+                        DirLocality::Local
+                    } else {
+                        DirLocality::MountedRemote
+                    }
+                }
+            },
+            Duration::from_millis(15),
+        );
+
+        // Local master finishes and flushes even while remote backfill is active.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session.checksum_count().0 < 1 {
+            assert!(Instant::now() < deadline, "local master did not finish");
+            session.poll_checksums();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        session.poll_checksums();
+        assert_eq!(
+            session.checksum_count(),
+            (1, 2),
+            "remote master must wait while remote backfill is active"
+        );
+        assert!(session.reading_checksums());
+
+        // Releasing the backfill guard wakes remote checksums immediately.
+        drop(guard);
+        read_all(&mut session);
+        assert_eq!(session.checksum_count(), (2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_pause_and_user_pause_control_checksums_independently() -> Result<()> {
+        let (_dir, mut session) = session()?;
+        // Foreground pause alone pauses checksums even when user toggle is off.
+        session.pause_background_reads(true);
+        session.pause_checksums(false);
+        session.start_checksums(|_| true);
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(session.poll_checksums().saved.is_empty());
+
+        // Turning user pause on and clearing foreground pause keeps checksums paused.
+        session.pause_checksums(true);
+        session.pause_background_reads(false);
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(session.poll_checksums().saved.is_empty());
+
+        // Clearing user pause resumes reading.
+        session.pause_checksums(false);
+        assert_eq!(read_all(&mut session), 4);
+        Ok(())
+    }
+
+    #[test]
+    fn stop_backfill_replaces_control_so_detached_remote_guard_cannot_wedge_next_reader()
+    -> Result<()> {
+        let (_dir, mut session) = session()?;
+        // Simulate a detached pre-stop worker stuck holding a remote guard.
+        let _leaked_guard = session.backfill.control.acquire_remote_backfill();
+        session.stop_backfill();
+
+        session.start_checksums_with(|_| true, || |_| DirLocality::MountedRemote, Duration::ZERO);
+        assert_eq!(read_all(&mut session), 4);
+        assert_eq!(session.checksum_count(), (2, 2));
         Ok(())
     }
 }

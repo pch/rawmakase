@@ -74,9 +74,7 @@ impl AppCore {
         extra_pauses_checksums: bool,
         extra_slow_previews: bool,
     ) {
-        let busy = self.session.checksums_paused
-            || extra_pauses_checksums
-            || self.core_work_pauses_checksums();
+        let heavy_work = extra_pauses_checksums || self.core_work_pauses_checksums();
         let pace = self.core_preview_pace(extra_slow_previews);
         let stack_bursts = stack_bursts_allowed
             && self.module == Module::Library
@@ -85,9 +83,9 @@ impl AppCore {
         let loading = self.document.loading();
         let mut availability_waiting = false;
         if let Some(library) = self.library.as_mut() {
-            library.session.pause_checksums(busy);
             library.set_preview_pace(pace);
             library.poll_previews();
+            library.sync_background_pause(heavy_work, self.session.checksums_paused);
             library.sync_availability_pause(loading);
             availability_waiting = library.availability.checking()
                 && library.availability.checking_progress().is_none();

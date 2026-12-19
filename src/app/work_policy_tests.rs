@@ -159,6 +159,16 @@ fn edited_previews_slow_down_for_develops_load_and_a_commands_output_only() {
     assert_eq!(e.preview_pace(), Pace::Background);
 }
 
+#[test]
+fn reference_loader_pauses_background_readers() {
+    let mut e = editor();
+    assert!(!e.work_pauses_checksums());
+    e.reference.start_load_for_tests();
+    assert!(e.work_pauses_checksums());
+    e.reference.cancel_load();
+    assert!(!e.work_pauses_checksums());
+}
+
 /// Structural: the exit sequence asks the workers to stop in the table's order,
 /// the order `stop_workers` kept by hand before the table.
 #[test]

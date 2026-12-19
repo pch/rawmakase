@@ -2,17 +2,19 @@
 //! outside RAWmakase: its size, a quick hash of three blocks for finding
 //! candidates cheaply, and the SHA-256 of the whole file, which alone
 //! verifies a match.
-use super::{IDENTITY_PREFIX, Identity, Stamp};
+use super::{FNV_OFFSET, IDENTITY_PREFIX, Identity, fnv1a};
 use anyhow::Result;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 /// How checksums are computed; one stored with another version is read again.
 pub const VERSION: i64 = 1;
 /// Each of the quick hash's blocks: the start, middle and end of the file.
 const BLOCK: u64 = 64 * 1024;
+const _: () = assert!(BLOCK == IDENTITY_PREFIX);
 /// What the full hash reads between two calls of its `pace`.
 pub const CHUNK: usize = 1 << 20;
 
@@ -43,9 +45,8 @@ impl FileChecksum {
     /// The size and quick hash of `path`, without its full hash. `pace` is
     /// given the bytes read, as [`Self::read_full`]'s is.
     pub fn read_quick(path: &Path, mut pace: impl FnMut(usize) -> bool) -> Result<Outcome<Self>> {
-        let identity = Identity::read(path)?;
-        let (quick, read) = quick_hash(&mut File::open(path)?, identity.size)?;
-        if !pace(read + identity_reads(identity.size)) {
+        let (_file, identity, quick, read) = open_and_quick(path)?;
+        if !pace(read + stable_identity_read(identity.size)) {
             return Ok(Outcome::Cancelled);
         }
         stable(path, identity, |identity| Self {
@@ -59,10 +60,8 @@ impl FileChecksum {
     /// `pace` is given the bytes just read and returns whether to go on; it
     /// may wait to limit how fast the file is read.
     pub fn read_full(path: &Path, mut pace: impl FnMut(usize) -> bool) -> Result<Outcome<Self>> {
-        let identity = Identity::read(path)?;
-        let mut file = File::open(path)?;
-        let (quick, read) = quick_hash(&mut file, identity.size)?;
-        if !pace(read + identity_reads(identity.size)) {
+        let (mut file, identity, quick, read) = open_and_quick(path)?;
+        if !pace(read + stable_identity_read(identity.size)) {
             return Ok(Outcome::Cancelled);
         }
         file.seek(SeekFrom::Start(0))?;
@@ -92,26 +91,51 @@ impl FileChecksum {
     }
 }
 
+/// Opens `path` once and reads both its initial [`Identity`] and its quick
+/// hash from the same file handle, deriving the identity's prefix hash from the
+/// first 64 KiB block already read for the quick hash.
+fn open_and_quick(path: &Path) -> Result<(File, Identity, String, usize)> {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let size = meta.len();
+    let modified_ns = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
+    let (quick, prefix_hash, read) = quick_hash(&mut file, size)?;
+    let identity = Identity {
+        size,
+        modified_ns,
+        prefix_hash,
+    };
+    Ok((file, identity, quick, read))
+}
+
 /// `make(identity)` if the file at `path` is still the version `identity`
-/// names: the same size, modification time and first bytes.
+/// names: the same size, modification time and first bytes. Opens `path` fresh
+/// (catching atomic replacements) and checks metadata on that handle before
+/// reading the prefix bytes.
 fn stable<T>(
     path: &Path,
     identity: Identity,
     make: impl FnOnce(Identity) -> T,
 ) -> Result<Outcome<T>> {
-    let after = Stamp::read(path)?;
-    if after.size != identity.size || after.modified_ns != identity.modified_ns {
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    let size = meta.len();
+    let modified_ns = meta.modified()?.duration_since(UNIX_EPOCH)?.as_nanos();
+    if size != identity.size || modified_ns != identity.modified_ns {
         return Ok(Outcome::Changed);
     }
-    if Identity::read(path)? != identity {
+    let mut bytes = Vec::new();
+    (&mut file).take(IDENTITY_PREFIX).read_to_end(&mut bytes)?;
+    let prefix_hash = format!("{:016x}", fnv1a(FNV_OFFSET, &bytes));
+    if prefix_hash != identity.prefix_hash {
         return Ok(Outcome::Changed);
     }
     Ok(Outcome::Done(make(identity)))
 }
 
-/// What reading a file's identity before and after (see [`stable`]) reads.
-fn identity_reads(size: u64) -> usize {
-    2 * IDENTITY_PREFIX.min(size) as usize
+/// What reading a file's identity in [`stable`] reads after the hash pass.
+fn stable_identity_read(size: u64) -> usize {
+    IDENTITY_PREFIX.min(size) as usize
 }
 
 /// Fills `buffer` as far as the file goes; less only at its end.
@@ -129,24 +153,35 @@ fn read_chunk(file: &mut File, buffer: &mut [u8]) -> Result<usize> {
 }
 
 /// SHA-256 of the size and of the blocks at the start, middle and end of a
-/// file of `size` bytes, and the bytes read. They overlap in a file smaller
-/// than three blocks; one no larger than a block is its only block.
-fn quick_hash(file: &mut File, size: u64) -> Result<(String, usize)> {
+/// file of `size` bytes, the FNV-1a hex hash of the first block (the file's
+/// [`Identity::prefix_hash`]), and the bytes read. The blocks overlap in a
+/// file smaller than three blocks; one no larger than a block is its only
+/// block.
+fn quick_hash(file: &mut File, size: u64) -> Result<(String, String, usize)> {
     let mut sha = Sha256::new();
     sha.update(size.to_le_bytes());
     let block = BLOCK.min(size);
     let mut buffer = vec![0; block as usize];
     let mut starts = vec![0, size / 2 - (size / 2).min(block / 2), size - block];
     starts.dedup();
+    let mut prefix_hash = None;
     for &start in &starts {
         file.seek(SeekFrom::Start(start))?;
         anyhow::ensure!(
             read_chunk(file, &mut buffer)? == buffer.len(),
             "The file is shorter than it was"
         );
+        if start == 0 {
+            prefix_hash = Some(format!("{:016x}", fnv1a(FNV_OFFSET, &buffer)));
+        }
         sha.update(&buffer);
     }
-    Ok((hex(&sha.finalize()), buffer.len() * starts.len()))
+    let prefix_hash = prefix_hash.unwrap_or_else(|| format!("{:016x}", fnv1a(FNV_OFFSET, &[])));
+    Ok((
+        hex(&sha.finalize()),
+        prefix_hash,
+        buffer.len() * starts.len(),
+    ))
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -228,8 +263,9 @@ mod tests {
             })
             .unwrap(),
         );
-        // The quick block, and the identity read before and after.
-        assert_eq!(read, 3 * 18);
+        // The quick block (which also supplies the initial identity prefix)
+        // and the post-read stability identity check.
+        assert_eq!(read, 2 * 18);
         let (_dir, large) = file(&vec![0u8; 300_000]);
         let mut read = 0;
         done(
@@ -239,14 +275,18 @@ mod tests {
             })
             .unwrap(),
         );
-        assert_eq!(read, 5 * BLOCK as usize);
+        assert_eq!(read, 4 * BLOCK as usize);
     }
 
     #[test]
     fn small_and_empty_files_have_checksums() {
         for bytes in [&b""[..], b"x", b"tiny synthetic raw"] {
             let (_dir, path) = file(bytes);
+            let expected_identity = Identity::read(&path).unwrap();
+            let quick = done(FileChecksum::read_quick(&path, |_| true).unwrap());
+            assert_eq!(quick.identity, expected_identity);
             let full = done(FileChecksum::read_full(&path, |_| true).unwrap());
+            assert_eq!(full.identity, expected_identity);
             assert_eq!(full.full.unwrap(), hex(&Sha256::digest(bytes)));
         }
     }
@@ -262,7 +302,7 @@ mod tests {
             })
             .unwrap(),
         );
-        assert_eq!(seen, [5 * BLOCK as usize, CHUNK, CHUNK, 5]);
+        assert_eq!(seen, [4 * BLOCK as usize, CHUNK, CHUNK, 5]);
         let mut chunks = 0;
         let read = FileChecksum::read_full(&path, |_| {
             chunks += 1;
