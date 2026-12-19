@@ -2290,11 +2290,16 @@ impl LibraryCore {
     /// without running catalog/SQLite polls. Used by both [`Self::poll_previews`]
     /// and occluded/minimized ungated ticks so finished thumbnails, Develop
     /// edited previews, and screen previews clear foreground pause state even
-    /// when no window frame is drawn.
-    pub(crate) fn poll_preview_workers(&mut self) {
+    /// when no window frame is drawn. When `retry_deferred` is `true` and reads
+    /// are not suspended, also retries thumbnails that overflowed `thumb_tx` on
+    /// an earlier visible frame so an occluded grid drains to idle.
+    pub(crate) fn poll_preview_workers(&mut self, retry_deferred: bool) {
         self.cache.poll();
         for (path, renew_thumb) in self.cache.take_invalidated_files() {
             self.refresh_in_memory_file(&path, renew_thumb);
+        }
+        if retry_deferred && !self.reads_suspended {
+            self.cache.retry_deferred_thumbnails();
         }
         self.ui_signals.gpu_prune_previews = true;
         self.screen.poll();
@@ -2316,7 +2321,7 @@ impl LibraryCore {
         self.poll_checksums();
         self.poll_reread_batch();
         self.poll_sidecar_writer();
-        self.poll_preview_workers();
+        self.poll_preview_workers(false);
     }
 
     /// Replaces `slot`'s demand directly (for retained-mode frontends and

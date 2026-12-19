@@ -45,11 +45,13 @@ impl FileChecksum {
     /// The size and quick hash of `path`, without its full hash. `pace` is
     /// given the bytes read, as [`Self::read_full`]'s is.
     pub fn read_quick(path: &Path, mut pace: impl FnMut(usize) -> bool) -> Result<Outcome<Self>> {
-        let (file, identity, quick, read) = open_and_quick(path)?;
-        // Drop the handle before `pace`, which may block indefinitely while
-        // paused, so we never hold an open file descriptor across a pause or
-        // across `stable`'s fresh open (important on Windows and SMB).
-        drop(file);
+        // Scope the open handle so it closes before `pace`, which may block
+        // indefinitely while paused, and before `stable`'s fresh open
+        // (important on Windows and SMB).
+        let (identity, quick, read) = {
+            let (_file, identity, quick, read) = open_and_quick(path)?;
+            (identity, quick, read)
+        };
         if !pace(read + stable_identity_read(identity.size)) {
             return Ok(Outcome::Cancelled);
         }
@@ -64,25 +66,27 @@ impl FileChecksum {
     /// `pace` is given the bytes just read and returns whether to go on; it
     /// may wait to limit how fast the file is read.
     pub fn read_full(path: &Path, mut pace: impl FnMut(usize) -> bool) -> Result<Outcome<Self>> {
-        let (mut file, identity, quick, read) = open_and_quick(path)?;
-        if !pace(read + stable_identity_read(identity.size)) {
-            return Ok(Outcome::Cancelled);
-        }
-        file.seek(SeekFrom::Start(0))?;
-        let mut sha = Sha256::new();
-        let mut buffer = vec![0; CHUNK];
-        loop {
-            let n = read_chunk(&mut file, &mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            sha.update(&buffer[..n]);
-            if !pace(n) {
+        // Scope the open handle so it closes before `stable`'s fresh open.
+        let (identity, quick, full) = {
+            let (mut file, identity, quick, read) = open_and_quick(path)?;
+            if !pace(read + stable_identity_read(identity.size)) {
                 return Ok(Outcome::Cancelled);
             }
-        }
-        let full = hex(&sha.finalize());
-        drop(file);
+            file.seek(SeekFrom::Start(0))?;
+            let mut sha = Sha256::new();
+            let mut buffer = vec![0; CHUNK];
+            loop {
+                let n = read_chunk(&mut file, &mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buffer[..n]);
+                if !pace(n) {
+                    return Ok(Outcome::Cancelled);
+                }
+            }
+            (identity, quick, hex(&sha.finalize()))
+        };
         stable(path, identity, |identity| Self {
             size: identity.size,
             quick,

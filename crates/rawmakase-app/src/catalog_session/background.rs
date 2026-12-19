@@ -532,9 +532,10 @@ impl<T: Send + 'static> Reader<T> {
             if !flush(&mut batch) {
                 return;
             }
-            // Drop `remote_guard` before `tx` so a consumer observing
-            // `Disconnected` knows remote backfill accounting has cleared.
-            drop(remote_guard);
+            // Release `remote_guard` before dropping `tx` so a consumer
+            // observing `Disconnected` knows remote backfill accounting has
+            // cleared.
+            remote_guard.take();
             drop(tx);
             if !cancelled.load(Ordering::Acquire) {
                 wake();

@@ -896,6 +896,67 @@ impl PreviewTextures {
             self.sync_thumbnails_pending();
         }
     }
+    /// Retries embedded thumbnails that overflowed `thumb_tx` on an earlier
+    /// visible frame so an occluded/minimized grid drains to idle instead of
+    /// leaving `deferred_thumbs` (and thus foreground thumbnail pressure)
+    /// latched until the next visible draw pass.
+    pub(crate) fn retry_deferred_thumbnails(&mut self) {
+        if self.deferred_thumbs.is_empty() {
+            return;
+        }
+        let deferred: Vec<PathBuf> = self.deferred_thumbs.iter().cloned().collect();
+        let mut sent_any = false;
+        for path in deferred {
+            let still_shown = !self.published || self.shown_files.contains(&path);
+            let already_done = (self.thumbs.contains_key(&path) && !self.renew.contains_key(&path))
+                || self.failed.contains(&path);
+            if !still_shown || already_done || self.pending.contains(&path) {
+                self.deferred_thumbs.remove(&path);
+                continue;
+            }
+            let job = ThumbJob {
+                path: path.clone(),
+                display: self.display.clone(),
+            };
+            match self.thumb_tx.try_send(job) {
+                Ok(()) => {
+                    self.deferred_thumbs.remove(&path);
+                    self.pending.insert(path);
+                    self.progress.queued();
+                    sent_any = true;
+                }
+                Err(mpsc::TrySendError::Full(_)) => break,
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    self.deferred_thumbs.clear();
+                    break;
+                }
+            }
+        }
+        self.sync_thumbnails_pending();
+        if sent_any {
+            (self.wake)();
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn defer_thumbnail_for_tests(&mut self, slot: PreviewSlot, path: PathBuf) {
+        let idx = slot.index();
+        if let Some(staging) = &mut self.staging[idx] {
+            staging.files.insert(path.clone());
+        } else {
+            self.slots[idx].files.insert(path.clone());
+        }
+        self.shown_files.insert(path.clone());
+        if let Some(shown) = self
+            .thumb_shown
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            shown.insert(path.clone());
+        }
+        self.deferred_thumbs.insert(path);
+        self.sync_thumbnails_pending();
+    }
     /// Whether any embedded thumbnail for currently demanded photos is in
     /// flight or deferred by a full channel. Off-screen pending reads (such as
     /// a stalled network read after switching to a local folder) do not block
