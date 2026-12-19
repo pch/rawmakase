@@ -571,6 +571,14 @@ impl Catalog {
         if !begin() {
             return Ok(None);
         }
+        // Canonical disk paths read outside the write transaction so
+        // Synchronize Folder's uncanonicalized paths match `import::reserved`
+        // across any alias of the same directory without falsely reserving an
+        // unrelated file after a symlink is retargeted.
+        let canonical: Vec<Option<PathBuf>> = photos
+            .iter()
+            .map(|photo| photo.file.canonicalize().ok())
+            .collect();
         let computer = self.opener.computer.id.clone();
         self.write_new_photos(|w, writer| {
             let reserved = super::file_ops::reserved_for_import(w, &computer)?;
@@ -582,8 +590,13 @@ impl Catalog {
             let mut folders: HashMap<(RootId, String), FolderId> = HashMap::new();
             let mut added = Vec::new();
             let mut report = super::SidecarReport::default();
-            for photo in photos {
-                if reserved.contains(&super::sidecar::caseless(photo.file.as_os_str())) {
+            for (photo, canon) in photos.into_iter().zip(canonical) {
+                let is_reserved = reserved
+                    .contains(&super::sidecar::caseless(photo.file.as_os_str()))
+                    || canon.as_deref().is_some_and(|c| {
+                        reserved.contains(&super::sidecar::caseless(c.as_os_str()))
+                    });
+                if is_reserved {
                     importing.push(photo.file);
                     continue;
                 }

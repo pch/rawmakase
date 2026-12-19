@@ -218,7 +218,7 @@ pub(super) fn complete(
         Some(reason) => Err(reason.to_string()),
         None => match (member.id, member.destination.as_deref()) {
             (Some(id), Some(at)) if presence(disk, at, id) == Presence::Here => {
-                add(w, computer, state, at)?
+                add(w, computer, disk, state, at)?
             }
             _ => Err("the folder that was made isn't there".into()),
         },
@@ -242,6 +242,7 @@ pub(super) fn complete(
 fn add(
     w: &mut Write<'_>,
     computer: &str,
+    disk: &dyn Disk,
     state: &FolderState,
     at: &Path,
 ) -> Result<std::result::Result<FolderId, String>> {
@@ -255,6 +256,12 @@ fn add(
         return Ok(Err(
             "the catalog places a folder of that name elsewhere".into()
         ));
+    }
+    let same = disk.canonical(at).is_ok_and(|c| {
+        c == at && (resolved == at || disk.canonical(&resolved).is_ok_and(|r| r == c))
+    });
+    if !same {
+        return Ok(Err(RELOCATED.to_string()));
     }
     let there = in_catalog(w, computer, state.root, &logical, &[at, &resolved])?;
     match there.as_slice() {
@@ -328,9 +335,14 @@ pub(super) fn create(
     // where it was, plainly, and its name free.
     let started = catalog.db.write_immediate(|w| {
         let plain = disk.canonical(dir).is_ok_and(|c| c == dir);
+        let linked = new.state.parent_path == dir
+            || disk
+                .canonical(&new.state.parent_path)
+                .is_ok_and(|c| c == dir);
         let reason = match new.state.check(w, computer)? {
             Some(reason) => Some(reason.to_string()),
             None if !plain => Some(format!("{} changed since it was planned", dir.display())),
+            None if !linked => Some(RELOCATED.to_string()),
             None => taken(w, computer, disk, new)?,
         };
         let state = match reason {

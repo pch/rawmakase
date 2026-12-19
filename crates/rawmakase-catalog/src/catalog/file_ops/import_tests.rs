@@ -2343,3 +2343,114 @@ fn in_catalog_distinguishes_roots_with_same_logical_name() -> Result<()> {
     assert_eq!(found[0].2, "2026-12-19");
     Ok(())
 }
+
+/// Synchronize Folder checks reservations by canonical disk path: another
+/// symlink alias pointing to the same directory stays reserved, while a
+/// retargeted symlink pointing to a different directory does not falsely
+/// reserve an unrelated file of the same name.
+#[cfg(unix)]
+#[test]
+fn synchronize_folder_tracks_import_reservation_across_symlink_aliases_and_retargeting()
+-> Result<()> {
+    use crate::catalog::folder_sync::{SyncScope, scan};
+
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSC00561.ARW"]);
+    let link_a = alternate_spelling(&fx, &fx.root, "alias-a")?;
+    let link_b = alternate_spelling(&fx, &fx.root, "alias-b")?;
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere-target");
+    std::fs::create_dir_all(elsewhere.join("2026-12-19"))?;
+    std::fs::write(elsewhere.join("2026-12-19/DSC00561.ARW"), bytes("other"))?;
+    fx.cat.db_for_tests().execute(
+        "UPDATE roots SET original_path=?",
+        [link_a.to_string_lossy()],
+    )?;
+    let req = request(
+        &link_a,
+        vec![source(
+            &dir.join("DSC00561.ARW"),
+            Some("2026-12-19T17:30:00.000"),
+        )],
+        Organize::ByDate(DateFolders::Date),
+    );
+    crash_on(&mut fx, &req, &Faulty::at(Op::Rename, 0, Fault::CrashAfter));
+
+    // 1. Another alias (link_b -> fx.root) still sees the pending copy as reserved.
+    let root_id = fx.cat.roots()?[0].0;
+    fx.cat.relink_root(root_id, &link_b)?;
+    let inputs = fx.cat.sync_inputs(SyncScope::All)?;
+    let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+    let applied = fx.cat.apply_folder_sync(
+        &plan,
+        &plan.default_accepted(),
+        &|_| true,
+        None,
+        &Default::default(),
+    )?;
+    assert_eq!(applied.added, 0, "{applied:?}");
+    assert!(
+        applied.skipped.iter().any(|n| n.reason == "being imported"),
+        "{applied:?}"
+    );
+
+    // 2. Retargeting link_a to a different directory does not reserve an
+    // unrelated file of the same name there.
+    fx.cat.clear_folder_location(root_id, "")?;
+    std::fs::remove_file(&link_a)?;
+    std::os::unix::fs::symlink(&elsewhere, &link_a)?;
+    let inputs = fx.cat.sync_inputs(SyncScope::All)?;
+    let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+    let applied = fx.cat.apply_folder_sync(
+        &plan,
+        &plan.default_accepted(),
+        &|_| true,
+        None,
+        &Default::default(),
+    )?;
+    assert_eq!(applied.added, 1, "{applied:?}");
+    assert!(
+        applied.skipped.iter().all(|n| n.reason != "being imported"),
+        "{applied:?}"
+    );
+    Ok(())
+}
+
+/// `folder::create` refuses to create a directory if a symlinked `parent_path`
+/// no longer resolves to the canonical disk parent.
+#[cfg(unix)]
+#[test]
+fn folder_create_rejects_retargeted_symlink_parent() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let link = alternate_spelling(&fx, &fx.root, "create-parent-link")?;
+    let elsewhere = fx.dir.path().canonicalize()?.join("elsewhere-parent");
+    std::fs::create_dir(&elsewhere)?;
+    fx.cat
+        .db_for_tests()
+        .execute("UPDATE roots SET original_path=?", [link.to_string_lossy()])?;
+    let root = fx.cat.roots()?[0].0;
+    // Retarget the symlink after planning, before `folder::create`.
+    std::fs::remove_file(&link)?;
+    std::os::unix::fs::symlink(&elsewhere, &link)?;
+    let new = super::folder::NewFolder {
+        state: super::folder::FolderState {
+            root,
+            parent: String::new(),
+            parent_path: link,
+            name: "2026-12-19".into(),
+            folder: None,
+        },
+        path: fx.root.join("2026-12-19"),
+        rules: super::conflicts::Names(crate::fsops::probe(&fx.root, &[])),
+    };
+    let computer = fx.cat.opener.computer.id.clone();
+    let made = super::folder::create(
+        &mut fx.cat,
+        ("test-batch", &computer),
+        &Faulty::default(),
+        &new,
+        Cancel::NEVER,
+    )?;
+    assert!(made.is_none());
+    assert!(!fx.root.join("2026-12-19").exists());
+    Ok(())
+}

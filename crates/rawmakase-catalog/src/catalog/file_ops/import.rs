@@ -1287,19 +1287,9 @@ pub(in crate::catalog) fn reserved(db: &impl Reads, computer: &str) -> Result<Ha
         if item.kind != Kind::ImportCopy {
             continue;
         }
-        let resolved_dir = match &item.subject {
-            Subject::Import(ImportState {
-                role: Role::Photos { resolved, .. },
-                ..
-            }) => resolved.as_deref(),
-            _ => None,
-        };
         for m in &item.members {
             if let Some(d) = &m.destination {
                 paths.insert(caseless(d.as_os_str()));
-                if let (Some(dir), Some(name)) = (resolved_dir, d.file_name()) {
-                    paths.insert(caseless(dir.join(name).as_os_str()));
-                }
             }
         }
     }
@@ -2107,8 +2097,11 @@ fn commit(
     );
     let state = state.clone();
     let added = catalog.write_new_photos(|w, writer| {
-        // Checked again inside, as Synchronize may have added a file since.
-        if logical_location(w, &computer, root, &logical)?.as_deref() != Some(expected.as_path()) {
+        // Checked again inside, as Synchronize may have added a file or a
+        // symlinked location may have moved while the copies were read.
+        if logical_location(w, &computer, root, &logical)?.as_deref() != Some(expected.as_path())
+            || !same_dir(cx.disk, expected.as_path(), dir.as_path())
+        {
             return Ok(Err(super::preconditions::RELOCATED.to_string()));
         }
         let arrival = super::preconditions::Arrival {
