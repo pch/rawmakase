@@ -69,11 +69,12 @@ impl AppCore {
         }
         let pace = self.core_preview_pace(extra_slow_previews);
         self.editable_builds.set_pace(pace);
-        if !self.host().visible
-            && let Some(library) = self.library.as_mut()
-        {
-            library.poll_preview_workers(true);
-            self.messages.absorb(&mut library.messages);
+        if !self.host().visible {
+            if let Some(library) = self.library.as_mut() {
+                library.poll_preview_workers(true);
+                self.messages.absorb(&mut library.messages);
+            }
+            self.sync_stand_in_renewals();
         }
     }
 
@@ -2447,6 +2448,76 @@ mod tests {
             "occluded tick must clear availability pause once thumbnails drain"
         );
         assert_eq!(lib.session.checksum_count(), (2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn occluded_tick_syncs_stand_in_renewals_after_preview_invalidation() -> anyhow::Result<()> {
+        use crate::app::develop::stand_in::{StandIn, Wanted};
+        use crate::app::image_buffer::PackedRgba;
+
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let _ = crate::environment::preview_reads::fixture::dng(&folder);
+        let catalog_path = dir.path().join("library.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)?.add_folder(&folder)?;
+        let opened = crate::catalog_session::CatalogSession::open(
+            &crate::catalog::CatalogLocation::File(catalog_path),
+        )?;
+
+        let (mut core, _wakes) = headless_core(Instant::now());
+        let ready = crate::app::catalog::types::ReadyCatalog::new(opened);
+        let mut lib = core.install_ready_catalog(ready);
+        lib.wait_for_availability_held();
+
+        let photo = lib.session.photos()[0].clone();
+        let wanted = Wanted {
+            photo: photo.id,
+            path: photo.path.clone(),
+            identity: "id".into(),
+            monitor: None,
+        };
+        let image = PackedRgba::from_rgb([2, 2], &[0u8; 12]);
+        // Before invalidation, a `path_gen == 0` stand-in is accepted.
+        assert!(
+            core.stand_ins
+                .receive(
+                    StandIn::new(Some(1), wanted.clone(), image.clone()),
+                    1,
+                    Some(photo.id),
+                )
+                .is_some()
+        );
+        // Queue an async preview-cache invalidation for `photo.path` (as
+        // `note_original` / `Edit In` does when an original is rewritten).
+        lib.cache.invalidate_file(photo.path.clone());
+        core.library = Some(lib);
+
+        // Drive ONLY occluded ticks. Once the edits worker completes the purge
+        // and occluded maintenance drains `take_invalidated_files()`, it must
+        // also call `sync_stand_in_renewals()` so pre-rewrite (`path_gen == 0`)
+        // stand-ins are immediately rejected without waiting for a visible draw.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = core.tick(HostState::occluded(Instant::now()));
+            let accepted = core
+                .stand_ins
+                .receive(
+                    StandIn::new(Some(1), wanted.clone(), image.clone()),
+                    1,
+                    Some(photo.id),
+                )
+                .is_some();
+            if !accepted {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "occluded tick did not sync stand-in renewals after preview invalidation"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(())
     }
 }
