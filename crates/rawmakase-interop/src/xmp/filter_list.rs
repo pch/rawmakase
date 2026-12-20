@@ -3,15 +3,16 @@
 //! photo's settings, not a preset); Raw Details, Super Resolution and Denoise whose
 //! result Camera Raw flattened into the image are not rendered.
 //!
-//! Each filter (`crs:Filters/rdf:Seq/rdf:li`) names its settings by
-//! `CompressedSettings`: a `Table_<id>` attribute of the same description, in
-//! Adobe's table encoding, holding a 16-byte header (its last word the length of
-//! the rest) and an XMP packet of Camera Raw settings. A filter whose settings are
+//! Each filter names its `Table_<id>` with `CompressedSettings`. XMP stores the
+//! table on the photo or preset description. A Lightroom catalog stores it on
+//! the filter itself. Both encode a 16-byte header (its last word the length
+//! of the rest) and an XMP packet of Camera Raw settings. A filter whose settings are
 //! all at rest renders nothing; Denoise alone (`Denoise="True"`, `DenoiseLumaAmount`
 //! 0–100, as Camera Raw 18.7 writes it) becomes the setting [`AI_DENOISE`]; any other is a
 //! blocker naming what it needs.
+use super::local::Node;
 use crate::xml::ns::{CRS, RDF};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The setting a Denoise-only Enhance filter leaves for `apply`: its Amount, 0–100.
@@ -66,25 +67,63 @@ pub(super) fn read(
             if tables.contains(&key) {
                 continue;
             }
-            let Some(text) = settings.get(&key) else {
+            let Some(text) = settings.remove(&key) else {
                 blockers.push(format!("Lightroom filter settings {key} are missing"));
                 continue;
             };
-            match active(text) {
-                Ok(Enhance::Rest) => {}
-                Ok(Enhance::Denoise(amount)) => {
-                    settings.insert(AI_DENOISE.into(), amount.to_string());
-                }
-                Ok(Enhance::Blocker(why)) => blockers.push(why),
-                Err(e) => blockers.push(format!("Unreadable Lightroom filter settings: {e:#}")),
-            }
+            read_table(&text, settings, &mut blockers);
             tables.insert(key);
         }
     }
-    for key in tables {
-        settings.remove(&key);
-    }
     blockers
+}
+
+/// A catalog's `FilterList` is a Lua record, or an empty table when no filters apply.
+pub(crate) fn read_lua(text: &str, settings: &mut BTreeMap<String, String>) -> Vec<String> {
+    let mut list = match Node::from_lua(text) {
+        Ok(Node::List(items)) if items.is_empty() => return Vec::new(),
+        Ok(Node::Record(list)) => list,
+        _ => return vec!["Malformed Lightroom FilterList".into()],
+    };
+    let Some(Node::List(filters)) = list.remove("Filters") else {
+        return vec!["Lightroom FilterList is missing a valid Filters list".into()];
+    };
+    let mut warnings: Vec<_> = list
+        .keys()
+        .map(|key| format!("Unsupported Lightroom filter list entry: {key}"))
+        .collect();
+    for filter in filters {
+        match lua_table(&filter) {
+            Ok(text) => read_table(text, settings, &mut warnings),
+            Err(e) => warnings.push(e.to_string()),
+        }
+    }
+    warnings
+}
+
+fn lua_table(filter: &Node) -> Result<&str> {
+    let name = filter
+        .text("Name")
+        .context("Lightroom filter without a name")?;
+    ensure!(name == "Enhance", "Unsupported Lightroom filter: {name}");
+    let id = filter
+        .text("CompressedSettings")
+        .filter(|id| !id.is_empty())
+        .context("Lightroom filter without settings is not supported")?;
+    filter
+        .text(&format!("Table_{id}"))
+        .context("Lightroom Enhance filter settings are missing")
+}
+
+fn read_table(text: &str, settings: &mut BTreeMap<String, String>, blockers: &mut Vec<String>) {
+    match active(text) {
+        Ok(Enhance::Rest) => {}
+        Ok(Enhance::Denoise(amount)) => {
+            settings.insert(AI_DENOISE.into(), amount.to_string());
+        }
+        Ok(Enhance::Blocker(why)) => blockers.push(why),
+        Err(e) => blockers.push(format!("Unreadable Lightroom filter settings: {e:#}")),
+    }
 }
 
 /// What a filter's settings ask for.
@@ -137,6 +176,8 @@ fn classify(packet: &str) -> Result<Enhance> {
             // Camera Raw flattened an earlier AI result into the image: not a setting
             // RAWmakase can redo.
             "UpstreamWasBaked" => baked = !off(value),
+            // Lightroom Classic also writes this switch for ordinary RAW Denoise.
+            "UseNonRawDenoise" if off(value) => {}
             "Details" | "SuperResolution" | "Denoise" => {}
             _ => unknown.push(key),
         }
@@ -172,7 +213,13 @@ mod tests {
     fn each_enhance_setting_is_named() -> Result<()> {
         let rest = r#"crs:Details="False" crs:SuperResolution="1/1" crs:Denoise="False" crs:DenoiseLumaAmount="50""#;
         assert_eq!(classify(&packet(rest))?, Enhance::Rest);
+        let denoise = r#"crs:Denoise="True" crs:DenoiseLumaAmount="40" crs:UpstreamWasBaked="False" crs:UseNonRawDenoise="False""#;
+        assert_eq!(classify(&packet(denoise))?, Enhance::Denoise(40.));
         for (attrs, expected) in [
+            (
+                r#"crs:Denoise="True" crs:DenoiseLumaAmount="40" crs:UseNonRawDenoise="True""#,
+                "Unsupported Lightroom filter settings: UseNonRawDenoise",
+            ),
             (
                 r#"crs:Details="True""#,
                 "Enhance (Raw Details) is not supported",
@@ -230,6 +277,17 @@ mod tests {
     fn camera_raws_denoise_tables_import_as_their_amount() -> Result<()> {
         for (table, amount) in [(DENOISE_25, 25.), (DENOISE_50, 50.), (DENOISE_100, 100.)] {
             assert_eq!(active(table)?, Enhance::Denoise(amount));
+            let lua = r#"s = { AllowFilters = 1, FilterList = { Filters = { {
+                Name = "Enhance", CompressedSettings = "A", Table_A = "TABLE",
+                Title = "$$$/CRaw/Filter/Title/Denoise=Denoise",
+                ShouldDeleteImagesDueToUpstream = true, Images = { { BlendParams = { 0, 1 } } }
+            } } } }"#
+                .replace("TABLE", table);
+            let (r, warnings) =
+                crate::lr_develop::convert_develop(&lua, &Default::default(), &[], None)?;
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert!(r.ai_denoise.enabled);
+            assert_eq!(r.ai_denoise.amount, amount / 100.);
         }
         Ok(())
     }

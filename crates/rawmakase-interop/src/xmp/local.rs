@@ -51,7 +51,7 @@ impl Node {
             _ => None,
         }
     }
-    fn text(&self, key: &str) -> Option<&str> {
+    pub(super) fn text(&self, key: &str) -> Option<&str> {
         match self.get(key)? {
             Node::Text(t) => Some(t),
             _ => None,

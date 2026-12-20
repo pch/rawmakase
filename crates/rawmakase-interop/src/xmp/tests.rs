@@ -3592,6 +3592,70 @@ fn inactive_enhance_filter_is_neutral() -> Result<()> {
     )?;
     Ok(())
 }
+#[test]
+fn catalog_filter_list_at_rest_is_neutral() -> Result<()> {
+    let rest =
+        r#"{ Filters = { { Name = "Enhance", CompressedSettings = "A", Table_A = "TABLE" } } }"#
+            .replace("TABLE", ENHANCE_OFF.1);
+    for list in ["{}", "{ Filters = {} }", &rest] {
+        let lua = format!("s = {{ FilterList = {list} }}");
+        let (r, warnings) =
+            crate::lr_develop::convert_develop(&lua, &Metadata::default(), &[], None)?;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!r.ai_denoise.enabled);
+    }
+    Ok(())
+}
+
+#[test]
+fn catalog_filter_list_warns_without_losing_other_edits() -> Result<()> {
+    let lua = r#"s = { Exposure2012 = 1.25, FilterList = { Filters = {
+        { Name = "Other", CompressedSettings = "A", Table_A = "TABLE" },
+        { Name = "Enhance", CompressedSettings = "B", Table_A = "TABLE" },
+        { Name = "Enhance", CompressedSettings = "C", Table_C = "bad" }
+    } } }"#
+        .replace("TABLE", DENOISE_ON.1);
+    let convert = |s: &str| crate::lr_develop::convert_develop(s, &Metadata::default(), &[], None);
+    let (r, warnings) = convert(&lua)?;
+    assert_eq!(r.exposure, 1.25);
+    assert!(!r.ai_denoise.enabled);
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+    for reason in ["Other", "missing", "Unreadable Lightroom filter settings"] {
+        assert!(warnings.iter().any(|w| w.contains(reason)), "{warnings:?}");
+    }
+    let mixed = lua.replace(
+        r#"Table_C = "bad""#,
+        &format!(r#"Table_C = "{}""#, DENOISE_ON.1),
+    );
+    let (r, warnings) = convert(&mixed)?;
+    assert!(r.ai_denoise.enabled);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    Ok(())
+}
+
+#[test]
+fn malformed_catalog_filter_list_is_a_warning() -> Result<()> {
+    for list in [
+        "false",
+        "{ Unknown = {} }",
+        "{ Filters = 1 }",
+        "{ Filters = { {} } }",
+        "{ Filters = invalid() }",
+    ] {
+        let lua = format!("s = {{ Exposure2012 = 1.25, FilterList = {list} }}");
+        let (r, warnings) =
+            crate::lr_develop::convert_develop(&lua, &Metadata::default(), &[], None)?;
+        assert_eq!(r.exposure, 1.25);
+        assert!(!r.ai_denoise.enabled);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].to_lowercase().contains("filter") && warnings[0] != "FilterList",
+            "{warnings:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A preset with Lightroom's Denoise isn't applied whole: presets do not carry AI
 /// Denoise, so it names that, and best-effort apply still takes the rest.
 #[test]
