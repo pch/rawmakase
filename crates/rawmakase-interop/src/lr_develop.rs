@@ -212,7 +212,9 @@ pub fn convert_develop(
     let pv2003 = pv.is_some_and(|v| v.parse::<f32>().is_ok_and(|v| v < 5.7));
     let mut old = std::collections::BTreeMap::new();
     for (key, value) in &fields {
-        if value.starts_with('{') {
+        if key == "FilterList" {
+            warnings.extend(crate::xmp::read_lua_filters(value, &mut preset.settings));
+        } else if value.starts_with('{') {
             let table_body = value
                 .strip_prefix('{')
                 .and_then(|s| s.strip_suffix('}'))
