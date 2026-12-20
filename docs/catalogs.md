@@ -211,8 +211,9 @@ added to that collection too. As in Lightroom, when the current view shows the
 copy it takes the original's place: selected instead of it, and open in Develop
 when the original was, so the photo shown is the one being edited. Active
 filters and the current source are left untouched, so when a filter (such as
-File Type: DNG) hides the new TIFF, the filter and current selection stay as
-they are. The TIFF carries the photo's metadata
+File Type: DNG) hides the new TIFF, the filter stays as it is and the current
+selection stays intact whenever the original remains in view (under Previous
+Import, adding the new TIFF replaces that source's photos). The TIFF carries the photo's metadata
 but not its develop settings, which are in its pixels. Your last export's settings
 are left as they were.
 

@@ -723,7 +723,7 @@ impl Editor {
             return;
         }
         library.poll_smart();
-        if !library.source_settled() {
+        if !library.source_settled() || self.core.activity.is_busy() {
             return;
         }
         let ready = std::mem::take(&mut self.edit_in.pending_smart);

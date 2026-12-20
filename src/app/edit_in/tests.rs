@@ -1829,6 +1829,86 @@ fn edit_in_in_matching_smart_collection_selects_copy_after_settling() -> anyhow:
     Ok(())
 }
 
+/// While a foreground catalog activity (such as importing the next photo in a
+/// multi-photo Edit In batch) holds the catalog busy, a settled smart
+/// collection handover stays queued until the activity finishes so Develop can
+/// accept the handover without being dropped.
+#[test]
+fn edit_in_keeps_smart_handover_pending_while_activity_is_busy() -> anyhow::Result<()> {
+    use crate::catalog::SmartRules;
+    use crate::collection_rules::{Combine, Group, Item, Rule};
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let rules = Group::new(
+        Combine::Intersect,
+        vec![Item::Rule(Rule::new("keywords", "empty", None))],
+    );
+    let smart = library.session.create_smart_collection(
+        "Without Keywords",
+        None,
+        &SmartRules::new(&rules),
+    )?;
+    library.select_collection(smart);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !library.source_settled() && Instant::now() < deadline {
+        library.poll_smart();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(library.source_settled());
+    library.select(Some(ids[0]));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    image::RgbImage::from_pixel(16, 16, image::Rgb([120, 120, 120])).save(&tiff)?;
+    // Hold smart evaluation across `settle(&mut e)` so it cannot complete
+    // before the busy activity below is acquired.
+    e.core.library.as_mut().unwrap().suspend_background_reads();
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: None,
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff.clone(),
+            notes: Vec::new(),
+            size: (16, 16),
+        }],
+    );
+    settle(&mut e);
+
+    // Wait until smart membership settles while holding the catalog busy
+    // (as a second photo's import in the same batch would).
+    assert!(e.core.activity.begin_folder_change());
+    e.core.library.as_mut().unwrap().resume_background_reads();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !e.core.library.as_ref().unwrap().source_settled() && Instant::now() < deadline {
+        e.settle_smart_edits();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(e.core.library.as_ref().unwrap().source_settled());
+    assert!(
+        !e.edit_in.pending_smart.is_empty(),
+        "handover must stay queued while activity is busy"
+    );
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(ids[0]));
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+
+    // Once the activity finishes, the handover completes for both Library and Develop.
+    e.core.activity.finish_dialog();
+    e.settle_smart_edits();
+    let copy = e.catalog_photo_at(&tiff).expect("TIFF added");
+    assert!(e.edit_in.pending_smart.is_empty());
+    assert_eq!(e.core.library.as_ref().unwrap().selected(), Some(copy));
+    assert_eq!(e.core.document.catalog_photo, Some(copy));
+    Ok(())
+}
+
 /// Under an EXIF-backed Metadata filter (such as Camera), Edit In populates
 /// `photo_info` during import so the new TIFF matches the filter immediately,
 /// takes the original's place in selection, emits no false "hidden by the
