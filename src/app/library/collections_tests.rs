@@ -1235,3 +1235,33 @@ fn remove_from_collection_in_loupe_and_filmstrip_menu_acts_on_the_selection() ->
     assert_eq!(library(&mut e).selected(), None);
     Ok(())
 }
+
+/// When Loupe shows a collection set and photos are removed from one child
+/// collection, Loupe advances to the next photo that stays visible in the set
+/// (including one kept by a sibling child collection).
+#[test]
+fn loupe_in_collection_set_advances_to_photo_kept_by_sibling_collection() -> Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let set = library(&mut e).create_collection(true, "Set", None, &[], false)?;
+    let child_a = library(&mut e).create_collection(false, "A", Some(set), &ids, false)?;
+    let child_b = library(&mut e).create_collection(false, "B", Some(set), &[], false)?;
+    library(&mut e).select_collection(set);
+    let shown = library(&mut e).shown();
+    assert_eq!(shown.len(), 3);
+    // Child A holds [0, 1]; child B holds [1, 2].
+    library(&mut e).take_out_of_collection(child_a, vec![shown[2]])?;
+    library(&mut e).add_to_collection(child_b, vec![shown[1], shown[2]])?;
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[0]));
+        l.open_loupe();
+    }
+    // Removing [0, 1] from child A hides 0 from the set while 1 stays visible
+    // via child B, so Loupe advances to 1 rather than skipping to 2.
+    library(&mut e).take_out_of_collection(child_a, vec![shown[0], shown[1]])?;
+    let l = library(&mut e);
+    assert!(l.loupe_open());
+    assert_eq!(l.selected(), Some(shown[1]));
+    assert_eq!(l.selected_photos(), vec![shown[1]]);
+    Ok(())
+}
