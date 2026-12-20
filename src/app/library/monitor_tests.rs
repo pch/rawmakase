@@ -74,9 +74,20 @@ fn the_navigator_does_not_turn_a_library_thumbnail_twice() -> Result<()> {
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.set_library(library);
     editor.core.document.catalog_photo = Some(photo.id);
+    // Before Event::Header arrives, the recipe is still unrotated; don't turn the upright thumbnail.
+    let before_header = editor.navigator_view().0.unwrap();
+    assert_eq!(
+        (before_header.turns, before_header.size),
+        (0, egui::vec2(64., 96.))
+    );
+    editor.core.document.metadata = Some(crate::camera_data::Metadata::default());
     editor.core.document.edit.setup_mut().rotation = 1;
     let shown = editor.navigator_view().0.unwrap();
     assert_eq!((shown.turns, shown.size), (0, egui::vec2(64., 96.)));
+    // A saved recipe that overrides catalog orientation turns the file thumbnail back to match.
+    editor.core.document.edit.setup_mut().rotation = 0;
+    let saved = editor.navigator_view().0.unwrap();
+    assert_eq!((saved.turns, saved.size), (3, egui::vec2(96., 64.)));
     Ok(())
 }
 

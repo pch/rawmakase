@@ -152,12 +152,18 @@ impl Editor {
                 let then = if l.has_edited_thumbnail(id) {
                     self.preview.opened_orientation
                 } else {
-                    let turn = l.cache.thumbnail_turn(l.photo(id)?).unwrap_or_default();
-                    Some(Orientation {
-                        turns: turn.quarters,
-                        flip_x: turn.flip_x,
-                        flip_y: turn.flip_y,
-                    })
+                    let photo = l.photo(id)?;
+                    match photo
+                        .orientation
+                        .filter(|_| l.cache.thumbnail_turn(photo).is_some())
+                    {
+                        Some(target) => self.core.document.metadata.as_ref().map(|m| {
+                            let mut r = Default::default();
+                            crate::edits::orient(&mut r, m, Some(target));
+                            Orientation::of(&r)
+                        }),
+                        None => Some(Orientation::of(&Default::default())),
+                    }
                 };
                 Some(navigator::Photo::turned(t.id(), t.size_vec2(), turns(then)))
             }),
