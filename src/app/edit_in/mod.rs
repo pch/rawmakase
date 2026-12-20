@@ -31,7 +31,7 @@
 //! program's file can be slow to decode) and it is opened again when it is
 //! the photo shown.
 use crate::app::{Editor, Module, task, worker::Event};
-use crate::catalog::{CatalogLocation, PhotoId};
+use crate::catalog::{CatalogLocation, CollectionId, PhotoId};
 use crate::color::OutputSpace;
 use crate::export_settings::{Destination, ExportSettings, Format, Include, Naming};
 use crate::storage::Identity;
@@ -71,6 +71,9 @@ pub(in crate::app) struct EditIn {
     watched: Vec<(PathBuf, crate::storage::Stamp)>,
     /// The question for photos the editor can open as they are.
     pub(in crate::app) asking: Option<Asking>,
+    /// Edit In copies waiting for a smart collection's updated membership
+    /// before taking their original's place or reporting that they are hidden.
+    pending_smart: Vec<PendingSmart>,
     /// Stands in for starting a program, for a test: what was opened in what.
     #[cfg(test)]
     pub(in crate::app) launched: Option<Vec<(PathBuf, PathBuf)>>,
@@ -100,6 +103,8 @@ pub(in crate::app) enum How {
 pub(in crate::app) struct Asking {
     /// The catalog the photos are of: their ids name other photos in another.
     pub(in crate::app) catalog: CatalogLocation,
+    /// The writable plain collection shown when Edit In was started, if any.
+    pub(in crate::app) collection: Option<CollectionId>,
     pub(in crate::app) ids: Vec<PhotoId>,
     pub(in crate::app) plain: Vec<(PhotoId, PathBuf)>,
     pub(in crate::app) editor: PathBuf,
@@ -114,6 +119,8 @@ pub(in crate::app) struct Sending {
     pub(in crate::app) editor: PathBuf,
     /// The catalog the photos are in, if any.
     pub(in crate::app) catalog: Option<CatalogLocation>,
+    /// The writable plain collection shown when Edit In was started, if any.
+    pub(in crate::app) collection: Option<CollectionId>,
     /// Each photo of the batch, in its order: the original its file is
     /// stacked with, and that original's file then.
     pub(in crate::app) originals: Vec<Option<(PhotoId, PathBuf)>>,
@@ -128,9 +135,21 @@ struct Rendered {
     copy: bool,
     editor: PathBuf,
     catalog: Option<CatalogLocation>,
+    /// The writable plain collection shown when Edit In was started, if any.
+    collection: Option<CollectionId>,
     /// The photo it is stacked with, and that photo's file when it was chosen:
     /// a photo removed meanwhile can give its id to another.
     original: Option<(PhotoId, PathBuf)>,
+}
+
+/// An Edit In copy waiting for a smart collection's updated membership before
+/// deciding whether it takes its original's place or stays hidden.
+struct PendingSmart {
+    catalog: CatalogLocation,
+    collection: CollectionId,
+    original: PhotoId,
+    photo: PhotoId,
+    name: String,
 }
 
 /// A file handed to a program, as it was then or as last taken up.
@@ -207,6 +226,7 @@ impl EditIn {
             launches: 0,
             watched: Vec::new(),
             asking: None,
+            pending_smart: Vec::new(),
             #[cfg(test)]
             launched: None,
         };
@@ -305,9 +325,10 @@ impl Editor {
             return;
         }
         let Some(library) = &self.core.library else {
-            self.render_for_editing(ids, editor);
+            self.render_for_editing(ids, editor, None);
             return;
         };
+        let collection = writable_collection(library);
         let plain: Vec<(PhotoId, PathBuf)> = ids
             .iter()
             .filter_map(|id| library.photo(*id))
@@ -315,7 +336,7 @@ impl Editor {
             .map(|p| (p.id, p.path.clone()))
             .collect();
         if plain.is_empty() {
-            self.render_for_editing(ids, editor);
+            self.render_for_editing(ids, editor, collection);
             return;
         }
         let catalog = library.session.catalog();
@@ -324,6 +345,7 @@ impl Editor {
             .any(|(id, _)| catalog.has_edit(*id).unwrap_or(false));
         self.edit_in.asking = Some(Asking {
             catalog: catalog.location().clone(),
+            collection,
             ids,
             plain,
             editor,
@@ -350,6 +372,7 @@ impl Editor {
         }
         let Asking {
             catalog,
+            collection,
             ids,
             plain,
             editor,
@@ -370,7 +393,7 @@ impl Editor {
             })
             .collect();
         if !rendered.is_empty() {
-            self.render_for_editing(rendered, editor.clone());
+            self.render_for_editing(rendered, editor.clone(), collection);
         }
         match how {
             How::Adjusted => {}
@@ -391,6 +414,7 @@ impl Editor {
                         copy: true,
                         editor: editor.clone(),
                         catalog: Some(catalog.clone()),
+                        collection,
                         original: Some((id, path)),
                     });
                 }
@@ -399,7 +423,12 @@ impl Editor {
         }
     }
     /// Renders `ids` as TIFFs with their edits, for `editor`.
-    fn render_for_editing(&mut self, ids: Vec<PhotoId>, editor: PathBuf) {
+    fn render_for_editing(
+        &mut self,
+        ids: Vec<PhotoId>,
+        editor: PathBuf,
+        collection: Option<CollectionId>,
+    ) {
         let catalog = self
             .core
             .library
@@ -411,6 +440,7 @@ impl Editor {
             Sending {
                 editor,
                 catalog,
+                collection,
                 originals: Vec::new(),
             },
         );
@@ -436,6 +466,7 @@ impl Editor {
                     copy: false,
                     editor: editing.editor.clone(),
                     catalog: editing.catalog.clone(),
+                    collection: editing.collection,
                     original: original.clone(),
                 });
             }
@@ -447,6 +478,7 @@ impl Editor {
     /// called each frame meanwhile. A TIFF with no catalog to go to opens in
     /// its program at once.
     pub(in crate::app) fn add_edits(&mut self) {
+        self.settle_smart_edits();
         while self.edit_in.adding.is_none() {
             let Some(next) = self.edit_in.waiting.front() else {
                 return;
@@ -496,12 +528,14 @@ impl Editor {
             self.edit_in.generation += 1;
             let generation = self.edit_in.generation;
             let (path, copy) = (next.path.clone(), next.copy);
+            let lenses = self.core.libraries.lenses.clone();
             self.edit_in.adding = Some((generation, next));
             task::spawn(
                 self.core.tx.clone(),
                 self.core.wake.clone(),
                 move |tx| {
-                    let result = import(&location, &path, copy).map_err(|e| format!("{e:#}"));
+                    let result =
+                        import(&location, &path, copy, &lenses).map_err(|e| format!("{e:#}"));
                     let _ = tx.send(Event::EditIn(Box::new(Added { generation, result })));
                 },
                 move |tx, why| {
@@ -572,28 +606,137 @@ impl Editor {
         if let (Some(photo), Some((original, _)), Some(library)) =
             (photo, original, &mut self.core.library)
         {
-            // As in Lightroom, the copy takes its original's place: selected
-            // in its stead (before the stack hides the original, which would
-            // hand its place on), and open in Develop when the original was,
-            // so the photo shown is the one being edited and follows its saves.
-            library.select_edit(original, photo);
-            if let Err(e) =
-                library.stack_merge(photo, vec![original], "Stacked the edit with its original")
+            if let Some(collection) = rendered.collection
+                && let Err(e) = library.add_edit_to_collection(collection, original, photo)
             {
-                self.core
-                    .messages
-                    .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
+                let collection_name = if library.quick() == Some(collection) {
+                    "Quick Collection".to_string()
+                } else {
+                    library.collection_name(collection)
+                };
+                self.core.messages.fail(format!(
+                    "Edit In: {name} added, but not added to “{collection_name}”: {e:#}"
+                ));
             }
-            self.core.messages.absorb(&mut library.messages);
-            if self.core.module == Module::Develop
-                && self.core.document.catalog_photo == Some(original)
+            if !library.source_settled()
+                && let Some(collection) = library.filters.collection
             {
-                self.develop_catalog_photo(photo);
+                // Smart-collection membership is still catching up to the new
+                // photo; stacks aren't shown in collections, so stacking first
+                // keeps `original` selected until `poll_smart()` settles.
+                if let Err(e) =
+                    library.stack_merge(photo, vec![original], "Stacked the edit with its original")
+                {
+                    self.core
+                        .messages
+                        .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
+                }
+                self.core.messages.absorb(&mut library.messages);
+                let catalog = library.session.catalog().location().clone();
+                library.poll_smart();
+                self.edit_in.pending_smart.push(PendingSmart {
+                    catalog,
+                    collection,
+                    original,
+                    photo,
+                    name: name.clone(),
+                });
+                self.settle_smart_edits();
+            } else {
+                // As in Lightroom, the copy takes its original's place when the
+                // current view shows it: selected in its stead (before the stack
+                // hides the original, which would hand its place on), and open in
+                // Develop when the original was, so the photo shown is the one
+                // being edited and follows its saves. Active filters and the
+                // current source are never cleared to reveal it.
+                let shown = library.select_edit(original, photo);
+                if let Err(e) =
+                    library.stack_merge(photo, vec![original], "Stacked the edit with its original")
+                {
+                    self.core
+                        .messages
+                        .fail(format!("Edit In: {name} added, but not stacked: {e:#}"));
+                }
+                self.core.messages.absorb(&mut library.messages);
+                self.finish_edit_visibility(original, photo, &name, shown);
             }
         }
         let catalog = rendered.catalog.clone();
         self.launch_editor(&rendered.editor, &path, catalog.as_ref(), photo);
         self.add_edits();
+    }
+
+    /// Completes visibility-dependent follow-up for an Edit In copy once the
+    /// Library's current view has settled: switches Develop to `photo` when
+    /// shown, or posts a status note when the active filter or source hides it.
+    fn finish_edit_visibility(
+        &mut self,
+        original: PhotoId,
+        photo: PhotoId,
+        name: &str,
+        shown: bool,
+    ) {
+        if shown {
+            if self.core.module == Module::Develop
+                && self.core.document.catalog_photo == Some(original)
+            {
+                self.develop_catalog_photo(photo);
+            }
+            return;
+        }
+        let Some(library) = &self.core.library else {
+            return;
+        };
+        let in_source = library.photo(photo).is_some_and(|p| {
+            library
+                .filters
+                .source_holds(p, |path| library.is_available(path))
+        });
+        if in_source && library.filters.enabled && library.filters.bar_set() {
+            self.core
+                .messages
+                .note(format!("{name} was added, hidden by the active filter"));
+        } else if library.position(original).is_some() {
+            self.core
+                .messages
+                .note(format!("{name} was added, outside the current view"));
+        }
+    }
+
+    /// Resolves any Edit In copies waiting for a smart collection's updated
+    /// membership to settle, dropping entries if the user switched catalog or
+    /// source meanwhile.
+    pub(in crate::app) fn settle_smart_edits(&mut self) {
+        if self.edit_in.pending_smart.is_empty() {
+            return;
+        }
+        let Some(library) = &mut self.core.library else {
+            self.edit_in.pending_smart.clear();
+            return;
+        };
+        let open = library.session.catalog().location().clone();
+        let active_collection = library.filters.collection;
+        self.edit_in
+            .pending_smart
+            .retain(|p| p.catalog == open && Some(p.collection) == active_collection);
+        if self.edit_in.pending_smart.is_empty() {
+            return;
+        }
+        library.poll_smart();
+        if !library.source_settled() {
+            return;
+        }
+        let ready = std::mem::take(&mut self.edit_in.pending_smart);
+        for item in ready {
+            let Some(library) = &mut self.core.library else {
+                break;
+            };
+            if library.photo(item.photo).is_none() {
+                continue;
+            }
+            let shown = library.select_edit(item.original, item.photo);
+            self.finish_edit_visibility(item.original, item.photo, &item.name, shown);
+        }
     }
 
     /// Opens `file` in `editor` on a worker of its own, and follows its saves
@@ -734,6 +877,7 @@ impl Editor {
         now: std::time::Instant,
         _ctx: &eframe::egui::Context,
     ) {
+        self.settle_smart_edits();
         let library = self.core.library.as_deref();
         let open = library.map(|l| l.session.catalog().location());
         self.edit_in.sent.retain(|s| match (&s.catalog, s.photo) {
@@ -1015,8 +1159,16 @@ impl Editor {
 /// start with; for a `copy`, `path` is the photo's file, copied first beside
 /// it as it is under the next free `-Edit` name, staged and published without
 /// ever replacing a file, the name taken by a file that appears meanwhile
-/// moved on. The file added, and false when the catalog had it already.
-fn import(location: &CatalogLocation, path: &Path, copy: bool) -> anyhow::Result<(PathBuf, bool)> {
+/// moved on. Also populates EXIF photo info and capture time for a newly added
+/// photo before returning so active EXIF-backed filters see its real facets
+/// immediately. Returns the file added, and false when the catalog had it
+/// already.
+fn import(
+    location: &CatalogLocation,
+    path: &Path,
+    copy: bool,
+    lenses: &crate::photo::LensProfiles,
+) -> anyhow::Result<(PathBuf, bool)> {
     use anyhow::Context;
     let path = if copy {
         let folder = crate::storage::parent_dir(path);
@@ -1063,7 +1215,42 @@ fn import(location: &CatalogLocation, path: &Path, copy: bool) -> anyhow::Result
         });
     }
     let added = !added.added.is_empty();
+    if added
+        && let Ok(canon) = path.canonicalize()
+        && let Ok(batch_ids) = catalog.previous_import()
+        && let Ok(batch_photos) = catalog.photos_of(&batch_ids)
+        && let Some(photo) = batch_photos.iter().find(|p| {
+            p.master.is_none()
+                && (p.path == path
+                    || p.path == canon
+                    || (path.file_name() == Some(std::ffi::OsStr::new(&p.filename))
+                        && p.path.canonicalize().is_ok_and(|real| real == canon)))
+        })
+    {
+        let id = photo.id;
+        if let Some(info) = rawmakase_decode::file_info::read_info(
+            &path,
+            lenses,
+            crate::environment::preview_reads::in_pieces(),
+        ) {
+            let _ = catalog.fill_photo_info(&[(id, info)]);
+        }
+        if photo.captured.is_empty()
+            && let Some(time) = rawmakase_decode::file_info::capture_time(&path)
+        {
+            let _ = catalog.fill_capture_times(&[(id, time)]);
+        }
+    }
     Ok((path, added))
+}
+
+/// The currently shown collection when photos can be added to it directly
+/// (a regular collection taking photos, or the Quick Collection).
+fn writable_collection(library: &crate::app::library::LibraryCore) -> Option<CollectionId> {
+    library
+        .filters
+        .collection
+        .filter(|_| library.collection_removal().is_some())
 }
 
 /// Where Edit a Copy copies `source`: beside it, `<name>-Edit` with its own

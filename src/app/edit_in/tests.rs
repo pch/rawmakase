@@ -214,6 +214,7 @@ fn a_tiff_is_added_stacked_on_its_original_and_opened_then_followed() -> anyhow:
         Sending {
             editor: editor.clone(),
             catalog: Some(catalog),
+            collection: None,
             originals: vec![Some((
                 ids[0],
                 e.core
@@ -323,6 +324,7 @@ fn without_a_catalog_the_tiff_opens_at_once() -> anyhow::Result<()> {
         Sending {
             editor: editor.clone(),
             catalog: None,
+            collection: None,
             originals: vec![None],
         },
         &[Outcome::Exported {
@@ -397,6 +399,7 @@ fn an_added_tiff_shows_its_thumbnail_at_once() -> anyhow::Result<()> {
         Sending {
             editor: dir.path().join("Editor.app"),
             catalog: Some(catalog),
+            collection: None,
             originals: vec![Some((
                 ids[0],
                 e.core
@@ -794,6 +797,7 @@ fn shots_of_the_edit_in_question() {
                 .clone();
             e.edit_in.asking = Some(Asking {
                 catalog,
+                collection: None,
                 ids: vec![PhotoId(1), PhotoId(2)],
                 plain: vec![(PhotoId(2), PathBuf::from("/photos/IMG_2.JPG"))],
                 editor: PathBuf::from("/Applications/Affinity.app"),
@@ -831,6 +835,7 @@ fn copies_of_one_file_are_each_published_under_their_own_name() -> anyhow::Resul
     e.edit_in.launched = Some(Vec::new());
     e.edit_in_as(Asking {
         catalog,
+        collection: None,
         ids: vec![ids[0], ids[0]],
         plain: vec![(ids[0], path.clone()), (ids[0], path)],
         editor: dir.path().to_path_buf(),
@@ -887,6 +892,7 @@ fn a_tiff_is_stacked_only_with_the_photo_it_was_made_from() -> anyhow::Result<()
         Sending {
             editor: dir.path().to_path_buf(),
             catalog: Some(catalog),
+            collection: None,
             // Made from a photo at another file, whose id this one has now.
             originals: vec![Some((ids[0], dir.path().join("photos/GONE.CR3")))],
         },
@@ -1016,6 +1022,7 @@ fn the_copy_opens_in_place_of_the_photo_open_and_shows_its_saves() -> anyhow::Re
         Sending {
             editor: original.parent().unwrap().to_path_buf(),
             catalog: Some(catalog),
+            collection: None,
             originals: vec![Some((id, original.clone()))],
         },
         &[Outcome::Exported {
@@ -1091,6 +1098,7 @@ fn the_copies_are_selected_in_place_of_their_originals() -> anyhow::Result<()> {
     e.edit_in.launched = Some(Vec::new());
     e.edit_in_as(Asking {
         catalog,
+        collection: None,
         ids: ids[..2].to_vec(),
         plain: vec![(ids[0], paths[0].clone()), (ids[1], paths[1].clone())],
         editor: dir.path().to_path_buf(),
@@ -1244,6 +1252,7 @@ fn a_copy_passes_over_a_name_a_dangling_link_takes() -> anyhow::Result<()> {
     e.edit_in.launched = Some(Vec::new());
     e.edit_in_as(Asking {
         catalog,
+        collection: None,
         ids: vec![ids[0]],
         plain: vec![(ids[0], path.clone())],
         editor: dir.path().to_path_buf(),
@@ -1440,8 +1449,8 @@ fn the_watch_ends_on_its_own_thread() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// In a collection the copies aren't in, the copy of the active photo is
-/// shown and the selection kept, so each copy takes its original's place.
+/// In a regular collection, Edit In adds each copy to the collection, stays
+/// in that collection, and selects the copies in place of their originals.
 #[test]
 fn copies_keep_the_selection_in_a_collection() -> anyhow::Result<()> {
     let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG", "IMG_2.JPG"])?;
@@ -1455,25 +1464,548 @@ fn copies_keep_the_selection_in_a_collection() -> anyhow::Result<()> {
         .iter()
         .map(|id| library.photo(*id).unwrap().path.clone())
         .collect();
-    let catalog = library.session.catalog().location().clone();
+    e.edit_in.set_editors(vec![dir.path().to_path_buf()]);
     e.edit_in.launched = Some(Vec::new());
-    e.edit_in_as(Asking {
-        catalog,
-        ids: ids.clone(),
-        plain: vec![(ids[0], paths[0].clone()), (ids[1], paths[1].clone())],
-        editor: dir.path().to_path_buf(),
-        how: How::Copy,
-        adjusted: false,
-    });
+    e.edit_in(ids, 0);
+    let mut asking = e
+        .edit_in
+        .asking
+        .take()
+        .expect("Edit In asks for plain photos");
+    assert_eq!(asking.collection, Some(trip));
+    asking.how = How::Copy;
+    e.edit_in_as(asking);
     settle(&mut e);
     let copies: Vec<PhotoId> = ["IMG_1-Edit.JPG", "IMG_2-Edit.JPG"]
         .iter()
         .map(|name| e.catalog_photo_at(&paths[0].with_file_name(name)).unwrap())
         .collect();
     let library = e.core.library.as_ref().unwrap();
+    assert_eq!(
+        library.filters.collection,
+        Some(trip),
+        "Edit In stays in the collection instead of clearing it"
+    );
+    let members = library.session.collection_photos().get(&trip).unwrap();
+    assert!(members.contains(&copies[0]) && members.contains(&copies[1]));
     assert_eq!(library.selected(), Some(copies[0]));
     let mut selected = library.selected_ids();
     selected.sort();
     assert_eq!(selected, copies);
+    Ok(())
+}
+
+/// Issue #1695: Edit In on a DNG while the Library Metadata filter is set to
+/// DNG keeps the DNG filter intact, leaves the DNG selected and open in
+/// Develop, still stacks the rendered TIFF on top of the DNG, and opens the
+/// TIFF in the external editor (continuing to follow saves to it).
+#[test]
+fn edit_in_keeps_metadata_filter_when_tiff_is_filtered_out() -> anyhow::Result<()> {
+    use crate::collection_rules::Attribute;
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG", "IMG_2.JPG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let editor = dir.path().join("Editor.app");
+    let library = e.core.library.as_mut().unwrap();
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+    library
+        .filters
+        .metadata
+        .insert(Attribute::FileType, [Some("DNG".into())].into());
+    library.filter();
+    assert_eq!(library.shown(), vec![ids[0]]);
+    library.select(Some(ids[0]));
+    e.core.module = Module::Develop;
+    e.core.document.catalog_photo = Some(ids[0]);
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    std::fs::write(&tiff, b"rendered")?;
+    e.edit_in_rendered(
+        Sending {
+            editor: editor.clone(),
+            catalog: Some(catalog),
+            collection: None,
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+
+    let copy = e
+        .catalog_photo_at(&tiff)
+        .expect("the rendered TIFF is in the catalog");
+    assert_eq!(
+        e.core.messages.quiet_line(),
+        "IMG_1-Edit.tif was added, hidden by the active filter"
+    );
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(
+        library.filters.metadata.get(&Attribute::FileType),
+        Some(&[Some("DNG".into())].into()),
+        "the DNG metadata filter must not be cleared"
+    );
+    assert!(library.filters.enabled, "the filter bar stays enabled");
+    assert_eq!(
+        library.shown(),
+        vec![ids[0]],
+        "only the DNG stays visible under the DNG filter"
+    );
+    assert_eq!(
+        library.selected(),
+        Some(ids[0]),
+        "the original DNG stays selected while its TIFF is filtered out"
+    );
+    assert_eq!(
+        e.core.document.catalog_photo,
+        Some(ids[0]),
+        "Develop stays on the visible DNG while the TIFF is filtered out"
+    );
+    let stack = library.photo(copy).unwrap().stack.expect("stacked");
+    assert!(stack.is_top());
+    assert_eq!(stack.count, 2);
+    assert_eq!(
+        library.photo(ids[0]).unwrap().stack.map(|s| s.id),
+        Some(stack.id)
+    );
+    assert_eq!(e.edit_in.launched, Some(vec![(editor, tiff.clone())]));
+
+    // A save in the external editor is still followed without clearing the filter.
+    std::fs::write(&tiff, b"saved by photoshop")?;
+    follow(&mut e);
+    assert_eq!(e.edit_in.sent[0].identity, Identity::read(&tiff)?);
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(
+        library.filters.metadata.get(&Attribute::FileType),
+        Some(&[Some("DNG".into())].into())
+    );
+
+    // Turning filters off reveals the stack with the new TIFF on top.
+    let library = e.core.library.as_mut().unwrap();
+    library.filters.enabled = false;
+    library.filter();
+    assert!(library.shown().contains(&copy));
+    Ok(())
+}
+
+/// In a regular collection with an active DNG Metadata filter, Edit In still
+/// adds the rendered TIFF to the collection while keeping both the collection
+/// and the DNG filter intact.
+#[test]
+fn edit_in_in_collection_with_dng_filter_adds_tiff_and_keeps_filter() -> anyhow::Result<()> {
+    use crate::collection_rules::Attribute;
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG", "IMG_2.JPG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let trip = library.create_collection(false, "Trip", None, &ids, false)?;
+    library.select_collection(trip);
+    library
+        .filters
+        .metadata
+        .insert(Attribute::FileType, [Some("DNG".into())].into());
+    library.filter();
+    library.select(Some(ids[0]));
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+    assert_eq!(writable_collection(library), Some(trip));
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    std::fs::write(&tiff, b"rendered")?;
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: Some(trip),
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+
+    let copy = e.catalog_photo_at(&tiff).expect("TIFF added");
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.filters.collection, Some(trip));
+    assert_eq!(
+        library.filters.metadata.get(&Attribute::FileType),
+        Some(&[Some("DNG".into())].into())
+    );
+    assert!(
+        library
+            .session
+            .collection_photos()
+            .get(&trip)
+            .is_some_and(|m| m.contains(&copy)),
+        "the TIFF joined the collection"
+    );
+    assert_eq!(library.shown(), vec![ids[0]]);
+    assert_eq!(library.selected(), Some(ids[0]));
+
+    // Disabling filters reveals the TIFF inside the collection.
+    let library = e.core.library.as_mut().unwrap();
+    library.filters.enabled = false;
+    library.filter();
+    assert!(library.shown().contains(&copy));
+    Ok(())
+}
+
+/// Edit In from the Quick Collection adds the copy to the Quick Collection and
+/// keeps the Quick Collection active.
+#[test]
+fn edit_in_in_quick_collection_adds_copy_and_keeps_selection() -> anyhow::Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.JPG"])?;
+    let library = e.core.library.as_mut().unwrap();
+    let quick = library.session.ensure_quick_collection()?;
+    library.change_collection(quick, &[ids[0]], &[])?;
+    library.select_collection(quick);
+    library.select(Some(ids[0]));
+    let path = library.photo(ids[0]).unwrap().path.clone();
+    e.edit_in.set_editors(vec![dir.path().to_path_buf()]);
+    e.edit_in.launched = Some(Vec::new());
+    e.edit_in(vec![ids[0]], 0);
+    let mut asking = e.edit_in.asking.take().expect("asking");
+    assert_eq!(asking.collection, Some(quick));
+    asking.how = How::Copy;
+    e.edit_in_as(asking);
+    settle(&mut e);
+
+    let copy = e
+        .catalog_photo_at(&path.with_file_name("IMG_1-Edit.JPG"))
+        .expect("copy added");
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.filters.collection, Some(quick));
+    assert!(library.in_quick(copy));
+    assert_eq!(library.selected(), Some(copy));
+    Ok(())
+}
+
+/// In a smart collection (which cannot be edited directly), Edit In does not
+/// leave the smart collection when the new TIFF does not match its rules.
+#[test]
+fn edit_in_in_smart_collection_keeps_source_when_copy_does_not_match() -> anyhow::Result<()> {
+    use crate::catalog::SmartRules;
+    use crate::collection_rules::{Combine, Group, Item, Rule, lua::Value};
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG", "IMG_2.JPG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let rules = Group::new(
+        Combine::Intersect,
+        vec![Item::Rule(Rule::new(
+            "fileFormat",
+            "==",
+            Some(Value::Str("DNG".into())),
+        ))],
+    );
+    let smart = library
+        .session
+        .create_smart_collection("DNGs", None, &SmartRules::new(&rules))?;
+    library.select_collection(smart);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !library.source_settled() && Instant::now() < deadline {
+        library.poll_smart();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(library.source_settled());
+    library.select(Some(ids[0]));
+    assert_eq!(writable_collection(library), None);
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    std::fs::write(&tiff, b"rendered")?;
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: None,
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff,
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (!e.core.library.as_ref().unwrap().source_settled()
+        || !e.edit_in.pending_smart.is_empty())
+        && Instant::now() < deadline
+    {
+        e.settle_smart_edits();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(e.core.library.as_ref().unwrap().source_settled());
+    assert!(e.edit_in.pending_smart.is_empty());
+
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(
+        library.filters.collection,
+        Some(smart),
+        "Edit In must not kick the user out of a smart collection"
+    );
+    assert_eq!(library.shown(), vec![ids[0]]);
+    assert_eq!(library.selected(), Some(ids[0]));
+    assert_eq!(
+        e.core.messages.quiet_line(),
+        "IMG_1-Edit.tif was added, outside the current view"
+    );
+    Ok(())
+}
+
+/// In a smart collection whose rules match the new Edit In copy (e.g. "Without
+/// Keywords"), Edit In waits for smart membership to settle and then selects
+/// the copy in place of its original without leaving the smart collection or
+/// emitting a false "outside the current view" note.
+#[test]
+fn edit_in_in_matching_smart_collection_selects_copy_after_settling() -> anyhow::Result<()> {
+    use crate::catalog::SmartRules;
+    use crate::collection_rules::{Combine, Group, Item, Rule};
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let rules = Group::new(
+        Combine::Intersect,
+        vec![Item::Rule(Rule::new("keywords", "empty", None))],
+    );
+    let smart = library.session.create_smart_collection(
+        "Without Keywords",
+        None,
+        &SmartRules::new(&rules),
+    )?;
+    library.select_collection(smart);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !library.source_settled() && Instant::now() < deadline {
+        library.poll_smart();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(library.source_settled());
+    library.select(Some(ids[0]));
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    std::fs::write(&tiff, b"rendered")?;
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: None,
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (!e.core.library.as_ref().unwrap().source_settled()
+        || !e.edit_in.pending_smart.is_empty())
+        && Instant::now() < deadline
+    {
+        e.settle_smart_edits();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(e.core.library.as_ref().unwrap().source_settled());
+    assert!(e.edit_in.pending_smart.is_empty());
+
+    let copy = e.catalog_photo_at(&tiff).expect("TIFF added");
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.filters.collection, Some(smart));
+    assert!(library.shown().contains(&copy));
+    assert_eq!(library.selected(), Some(copy));
+    assert_ne!(
+        e.core.messages.quiet_line(),
+        "IMG_1-Edit.tif was added, outside the current view"
+    );
+    Ok(())
+}
+
+/// Under an EXIF-backed Metadata filter (such as Camera), Edit In populates
+/// `photo_info` during import so the new TIFF matches the filter immediately,
+/// takes the original's place in selection, emits no false "hidden by the
+/// active filter" note, and keeps selection intact when background reads run.
+#[test]
+fn edit_in_keeps_exif_camera_filter_and_selects_matching_tiff() -> anyhow::Result<()> {
+    use crate::collection_rules::Attribute;
+    use crate::export::{Embed, Replace, export_with};
+    use crate::export_settings::ExportOptions;
+    use crate::metadata::PhotoInfo;
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let dng_path = library.photo(ids[0]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+    // Wait for initial photo_info backfill to finish, then record camera "ILCE-7M2".
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while library.session.reading_photo_info() && Instant::now() < deadline {
+        library.poll_photo_info();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    crate::catalog_environment::catalogs()
+        .open(&catalog)?
+        .fill_photo_info(&[(
+            ids[0],
+            Some(PhotoInfo {
+                camera: Some("SONY ILCE-7M2".into()),
+                ..Default::default()
+            }),
+        )])?;
+    library.reload()?;
+    library
+        .filters
+        .metadata
+        .insert(Attribute::Camera, [Some("SONY ILCE-7M2".into())].into());
+    library.filter();
+    assert_eq!(library.shown(), vec![ids[0]]);
+    library.select(Some(ids[0]));
+
+    let tiff = dng_path.with_file_name("IMG_1-Edit.tif");
+    let image = crate::rendered::Rendered {
+        width: 8,
+        height: 4,
+        pixels: vec![[0.5; 3]; 32],
+    };
+    let camera = crate::exif::CameraExif {
+        main: vec![
+            crate::exif::Field::ascii(0x010f, "SONY"),
+            crate::exif::Field::ascii(0x0110, "ILCE-7M2"),
+        ],
+        exif: vec![crate::exif::Field::ascii(0x9003, "2018:08:26 10:39:33")],
+        gps: Vec::new(),
+    };
+    export_with(
+        &tiff,
+        &dng_path,
+        &image,
+        &rawmakase_model::camera_data::Metadata::default(),
+        &ExportOptions::default(),
+        &Embed {
+            camera: Some(camera),
+            ..Default::default()
+        },
+        Replace::NoClobber,
+    )?;
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: None,
+            originals: vec![Some((ids[0], dng_path))],
+        },
+        &[Outcome::Exported {
+            path: tiff.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+
+    let copy = e.catalog_photo_at(&tiff).expect("TIFF added");
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(
+        library.filters.metadata.get(&Attribute::Camera),
+        Some(&[Some("SONY ILCE-7M2".into())].into()),
+        "the Camera metadata filter stays intact"
+    );
+    assert_eq!(
+        library.selected(),
+        Some(copy),
+        "the matching TIFF takes the original's place immediately"
+    );
+    assert!(library.shown().contains(&copy));
+    assert_eq!(
+        library.photo(copy).unwrap().captured,
+        "2018-08-26T10:39:33.000",
+        "EXIF capture time is populated during import"
+    );
+    assert_ne!(
+        e.core.messages.quiet_line(),
+        "IMG_1-Edit.tif was added, hidden by the active filter"
+    );
+
+    // Background photo_info polling does not drop selection.
+    let library = e.core.library.as_mut().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while library.session.reading_photo_info() && Instant::now() < deadline {
+        library.poll_photo_info();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    library.poll_photo_info();
+    assert_eq!(library.selected(), Some(copy));
+    Ok(())
+}
+
+/// If the captured collection is deleted or the original is removed from it
+/// before Edit In's file arrives, adding to the collection is skipped cleanly.
+#[test]
+fn edit_in_skips_deleted_or_unmembered_collection() -> anyhow::Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.DNG", "IMG_2.DNG"])?;
+    e.edit_in.launched = Some(Vec::new());
+    let library = e.core.library.as_mut().unwrap();
+    let deleted = library.create_collection(false, "Gone", None, &[ids[0]], false)?;
+    let kept = library.create_collection(false, "Kept", None, &[ids[1]], false)?;
+    let path0 = library.photo(ids[0]).unwrap().path.clone();
+    let path1 = library.photo(ids[1]).unwrap().path.clone();
+    let catalog = library.session.catalog().location().clone();
+
+    // Delete `deleted` and remove `ids[1]` from `kept` before files arrive.
+    library.delete_collection(deleted)?;
+    library.change_collection(kept, &[], &[ids[1]])?;
+
+    let tiff0 = path0.with_file_name("IMG_1-Edit.tif");
+    let tiff1 = path1.with_file_name("IMG_2-Edit.tif");
+    std::fs::write(&tiff0, b"rendered")?;
+    std::fs::write(&tiff1, b"rendered")?;
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog.clone()),
+            collection: Some(deleted),
+            originals: vec![Some((ids[0], path0))],
+        },
+        &[Outcome::Exported {
+            path: tiff0.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    e.edit_in_rendered(
+        Sending {
+            editor: dir.path().join("Editor.app"),
+            catalog: Some(catalog),
+            collection: Some(kept),
+            originals: vec![Some((ids[1], path1))],
+        },
+        &[Outcome::Exported {
+            path: tiff1.clone(),
+            notes: Vec::new(),
+            size: (0, 0),
+        }],
+    );
+    settle(&mut e);
+
+    let copy0 = e.catalog_photo_at(&tiff0).expect("copy0 added");
+    let copy1 = e.catalog_photo_at(&tiff1).expect("copy1 added");
+    let library = e.core.library.as_ref().unwrap();
+    assert!(library.collection(deleted).is_none());
+    assert!(
+        library
+            .session
+            .collection_photos()
+            .get(&kept)
+            .is_none_or(|m| !m.contains(&copy1)),
+        "copy1 must not join a collection its original left"
+    );
+    assert!(library.photo(copy0).unwrap().stack.is_some());
+    assert!(library.photo(copy1).unwrap().stack.is_some());
     Ok(())
 }
