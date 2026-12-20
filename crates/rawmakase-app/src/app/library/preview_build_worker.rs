@@ -491,7 +491,7 @@ impl Builder {
         let worker = shared.clone();
         let thread = crate::raw::spawn_background(move || {
             let pool = crate::raw::background_pool(2, "preview-build").ok();
-            let mut cache = previews.open().ok();
+            let mut cache = previews.open_writer().ok();
             // Discarded previews leave space in the file, given back while
             // nothing else is waiting, a short write at a time.
             let mut release = false;
@@ -552,7 +552,7 @@ impl Builder {
                     }));
                 let outcome = caught.unwrap_or_else(|panic| {
                     // The cache may have been left mid-write.
-                    cache = previews.open().ok();
+                    cache = previews.open_writer().ok();
                     let message = crate::app::worker::panic_message(&*panic);
                     Outcome::Failed(format!("stopped unexpectedly: {message}"))
                 });
