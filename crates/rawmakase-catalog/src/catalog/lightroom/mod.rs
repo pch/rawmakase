@@ -51,16 +51,24 @@ fn copy_keyword_export(lr: &mut LightroomWrite<'_>) -> Result<usize> {
     )
 }
 
+enum Framing {
+    Uncropped,
+    Cropped,
+    Compare([f64; 4]),
+}
+
 enum Properties {
     Unavailable,
     Absent,
     Present(TextOrBlob),
 }
 
-/// Lightroom's -1 excludes crop and straighten. Compare the unrotated edges
-/// with the camera crop Lightroom recorded, not with a guessed aspect ratio.
-/// Keep the settings when the framing can't be read.
-fn default_framing(text: &str, properties: Properties) -> Option<bool> {
+const WHOLE: [f64; 4] = [0., 0., 1., 1.];
+
+/// Lightroom's -1 excludes crop and straighten. Read the unrotated edges first
+/// so uncropped photos never query `Adobe_imageProperties`. Keep settings when
+/// the framing can't be read.
+fn parse_framing(text: &str) -> Option<Framing> {
     use crate::model::camera_raw::CROP;
     use rawmakase_interop::lr_develop::develop_fields;
     let settings = develop_fields(text).ok()?;
@@ -79,12 +87,11 @@ fn default_framing(text: &str, properties: Properties) -> Option<bool> {
         .count();
     // Reset Settings can leave the camera crop in properties but no crop in Develop.
     if corners == 0 && !settings.contains_key("CropAngle") && has_crop.is_none() {
-        return Some(true);
+        return Some(Framing::Uncropped);
     }
     if corners == 0 && has_crop == Some(true) {
         return None;
     }
-    const WHOLE: [f64; 4] = [0., 0., 1., 1.];
     let mut crop = WHOLE;
     // As in lr_develop, HasCrop=false ignores partial corners and the angle,
     // but four explicit corners take precedence over the flag.
@@ -92,7 +99,7 @@ fn default_framing(text: &str, properties: Properties) -> Option<bool> {
         if let Some(angle) = settings.get("CropAngle")
             && angle.parse::<f64>().ok()? != 0.
         {
-            return Some(false);
+            return Some(Framing::Cropped);
         }
         for (edge, value) in CROP.iter().zip(&mut crop) {
             if let Some(raw) = settings.get(edge.key) {
@@ -100,6 +107,14 @@ fn default_framing(text: &str, properties: Properties) -> Option<bool> {
             }
         }
     }
+    Some(Framing::Compare(crop))
+}
+
+/// Compare explicit unrotated edges with the camera crop Lightroom recorded,
+/// not with a guessed aspect ratio. Keep the settings when unreadable.
+fn matches_properties(crop: [f64; 4], properties: Properties) -> Option<bool> {
+    use crate::model::camera_raw::CROP;
+    use rawmakase_interop::lr_develop::develop_fields;
     // Without the properties schema, even a full frame may override a camera crop.
     let properties = match properties {
         Properties::Unavailable => return None,
@@ -173,21 +188,29 @@ fn copy_develop_settings(lr: &mut LightroomWrite<'_>) -> Result<()> {
             if let Some(bytes) = row.unadjusted.0
                 && let Ok(text) = std::str::from_utf8(&bytes)
             {
-                let properties = if has_properties && text.contains("Crop") {
-                    // No row means no recorded crop. An unreadable or oversized
-                    // value still returns a row so we keep the settings.
-                    lr.read_sqlite(
-                        sqlite_sql!(
-                            "SELECT CASE WHEN octet_length(propertiesString) < ? THEN propertiesString END
-                             FROM lr.Adobe_imageProperties WHERE image=? AND propertiesString IS NOT NULL LIMIT 1"
-                        ),
-                        &[&MAX_BYTES, &row.photo],
-                    )?.pop().map_or(Properties::Absent, Properties::Present)
-                } else {
-                    Properties::Unavailable
-                };
-                if default_framing(text, properties) == Some(true) {
-                    continue;
+                match parse_framing(text) {
+                    Some(Framing::Uncropped) => continue,
+                    Some(Framing::Compare(crop)) => {
+                        let properties = if has_properties {
+                            // No row means no recorded crop. An unreadable or oversized
+                            // value still returns a row so we keep the settings.
+                            lr.read_sqlite(
+                                sqlite_sql!(
+                                    "SELECT CASE WHEN octet_length(propertiesString) < ? THEN propertiesString END
+                                     FROM lr.Adobe_imageProperties WHERE image=? AND propertiesString IS NOT NULL LIMIT 1"
+                                ),
+                                &[&MAX_BYTES, &row.photo],
+                            )?
+                            .pop()
+                            .map_or(Properties::Absent, Properties::Present)
+                        } else {
+                            Properties::Unavailable
+                        };
+                        if matches_properties(crop, properties) == Some(true) {
+                            continue;
+                        }
+                    }
+                    Some(Framing::Cropped) | None => {}
                 }
             }
             lr.execute_sqlite(
