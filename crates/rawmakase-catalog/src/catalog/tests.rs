@@ -127,6 +127,7 @@ fn lightroom_develop_keeps_user_crops_but_not_the_cameras_starting_crop() -> Res
         ),
         ("s = { CropLeft = 0.2, CropTop = 0.3 }", None, true),
         ("s = { Exposure2012 = 0 }", Some(wide), false),
+        ("s = { Exposure2012 = }", Some(wide), true),
         (whole, None, false),
         (whole, Some("properties = { }"), false),
         ("s = { HasCrop = false }", Some(wide), true),
@@ -181,6 +182,45 @@ fn lightroom_develop_keeps_user_crops_but_not_the_cameras_starting_crop() -> Res
             cat.lightroom_develop(id)?.as_deref(),
             keep.then_some(text),
             "{text}, {properties:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lightroom_develop_keeps_explicit_full_frame_when_properties_are_unavailable() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("full-frame.lrcat");
+    fixture(&source)?;
+    Connection::open(&source)?.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
+         UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustmentsEx=-1, text=CASE image
+             WHEN 40 THEN 's = { CropLeft = 0, CropTop = 0, CropRight = 1, CropBottom = 1 }'
+             ELSE 's = { HasCrop = false }' END;
+         INSERT INTO Adobe_images(id_local,rootFile,masterImage) VALUES (42,30,40);
+         INSERT INTO Adobe_imageDevelopSettings VALUES (42,'s = { Exposure2012 = 0 }',-1);",
+    )?;
+    for (name, change, keep) in [
+        ("no-table", "", true),
+        (
+            "no-column",
+            "CREATE TABLE Adobe_imageProperties(image INTEGER)",
+            true,
+        ),
+        (
+            "no-row",
+            "ALTER TABLE Adobe_imageProperties ADD COLUMN propertiesString TEXT",
+            false,
+        ),
+    ] {
+        Connection::open(&source)?.execute_batch(change)?;
+        let out = dir.path().join(format!("{name}.rawmakase"));
+        import_lightroom(&Opener::for_tests(), &source, &out)?;
+        let cat = Catalog::open(&out)?;
+        assert_eq!(
+            cat.edited(&[PhotoId(40), PhotoId(41), PhotoId(42)])?,
+            [keep, keep, false],
+            "{name}"
         );
     }
     Ok(())

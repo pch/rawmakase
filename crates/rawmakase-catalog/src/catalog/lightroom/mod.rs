@@ -51,13 +51,22 @@ fn copy_keyword_export(lr: &mut LightroomWrite<'_>) -> Result<usize> {
     )
 }
 
+enum Properties {
+    Unavailable,
+    Absent,
+    Present(TextOrBlob),
+}
+
 /// Lightroom's -1 excludes crop and straighten. Compare the unrotated edges
 /// with the camera crop Lightroom recorded, not with a guessed aspect ratio.
 /// Keep the settings when the framing can't be read.
-fn default_framing(text: &str, properties: Option<TextOrBlob>) -> Option<bool> {
+fn default_framing(text: &str, properties: Properties) -> Option<bool> {
     use crate::model::camera_raw::CROP;
     use rawmakase_interop::lr_develop::develop_fields;
     let settings = develop_fields(text).ok()?;
+    if settings.values().any(String::is_empty) {
+        return None;
+    }
     let has_crop = match settings.get("HasCrop").map(String::as_str) {
         None => None,
         Some("true" | "1") => Some(true),
@@ -91,8 +100,11 @@ fn default_framing(text: &str, properties: Option<TextOrBlob>) -> Option<bool> {
             }
         }
     }
-    let Some(properties) = properties else {
-        return Some(crop == WHOLE);
+    // Without the properties schema, even a full frame may override a camera crop.
+    let properties = match properties {
+        Properties::Unavailable => return None,
+        Properties::Absent => return Some(crop == WHOLE),
+        Properties::Present(value) => value,
     };
     // The same serialized table as Develop, assigned to `properties` instead of `s`.
     let properties = std::str::from_utf8(properties.0.as_deref()?).ok()?;
@@ -170,9 +182,9 @@ fn copy_develop_settings(lr: &mut LightroomWrite<'_>) -> Result<()> {
                              FROM lr.Adobe_imageProperties WHERE image=? AND propertiesString IS NOT NULL LIMIT 1"
                         ),
                         &[&MAX_BYTES, &row.photo],
-                    )?.pop()
+                    )?.pop().map_or(Properties::Absent, Properties::Present)
                 } else {
-                    None
+                    Properties::Unavailable
                 };
                 if default_framing(text, properties) == Some(true) {
                     continue;
