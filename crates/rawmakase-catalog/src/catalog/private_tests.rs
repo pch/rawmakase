@@ -2,7 +2,6 @@ use super::lightroom::import_lightroom;
 use super::*;
 use crate::lr_develop::{convert_develop, develop_fields};
 use crate::storage::Identity;
-use anyhow::Context;
 use rusqlite::{Connection, OpenFlags};
 use std::path::PathBuf;
 #[test]
@@ -23,6 +22,12 @@ fn supplied_catalog_is_preserved_and_all_images_import() -> Result<()> {
             .query_row("SELECT original_catalog FROM sources", [], |r| r.get(0))?;
     assert!(archive.is_empty());
     assert_eq!(before, Identity::read(&source)?);
+    // The representative photos may have only the defaults, which aren't edits.
+    let copy = dir.path().join("copy.lrcat");
+    std::fs::copy(&source, &copy)?;
+    let db = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut current = db
+        .prepare("SELECT * FROM Adobe_imageDevelopSettings WHERE image=? ORDER BY rowid LIMIT 1")?;
     for (id, make, model) in [
         (PhotoId(350644), "Sony", "ILCE-7M2"),
         (PhotoId(1062257), "Fujifilm", "X100F"),
@@ -33,9 +38,7 @@ fn supplied_catalog_is_preserved_and_all_images_import() -> Result<()> {
             ..Default::default()
         };
         let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&m);
-        let text = c
-            .lightroom_develop(id)?
-            .context("Missing representative settings")?;
+        let text: String = current.query_row([id.0], |r| r.get("text"))?;
         let (recipe, warnings) = convert_develop(&text, &m, &profiles, None)?;
         recipe.validate()?;
         println!(
@@ -43,20 +46,33 @@ fn supplied_catalog_is_preserved_and_all_images_import() -> Result<()> {
             warnings.len()
         );
     }
-    let mut valid = 0;
-    let mut unsupported = 0;
+    let (mut valid, mut imported) = (0, 0);
     for p in photos {
-        if let Some(text) = c.lightroom_develop(p.id)? {
-            match develop_fields(&text) {
-                Ok(_) => valid += 1,
-                Err(_) => unsupported += 1,
-            }
+        let saved = c.lightroom_develop(p.id)?;
+        let mut rows = current.query([p.id.0])?;
+        let Some(row) = rows.next()? else {
+            assert!(saved.is_none());
+            continue;
+        };
+        let original: Option<String> = row.get("text")?;
+        let readable = original
+            .as_deref()
+            .is_some_and(|s| develop_fields(s).is_ok());
+        // Only readable defaults may be omitted. Even opaque edits must survive verbatim.
+        if saved.is_some()
+            || !readable
+            || row.get::<_, f64>("hasDevelopAdjustmentsEx").ok() != Some(-1.)
+        {
+            assert!(saved == original, "Develop settings changed for {:?}", p.id);
         }
+        valid += usize::from(readable);
+        imported += usize::from(saved.is_some());
     }
-    println!(
-        "8112 photos; 275 folders; 13 collections; Develop table parser: {valid} readable, {unsupported} preserved opaque"
-    );
     assert!(valid > 8000);
+    assert!(imported > 0);
+    println!(
+        "8112 photos; 275 folders; 13 collections; {valid} readable source records, {imported} imported"
+    );
     Ok(())
 }
 /// Every Lightroom spot and mask in a real catalog parses; those without AI convert
