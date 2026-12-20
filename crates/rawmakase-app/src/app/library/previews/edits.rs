@@ -1124,18 +1124,6 @@ impl Renders {
                     return None;
                 }
                 let stamp = Stamp::read(&path).ok()?;
-                if let Some((tag, target)) = source.earlier_preview() {
-                    // Do not hold the shared cache lock while reading the header.
-                    let earlier = cache(&cache_at)
-                        .as_ref()
-                        .and_then(|cache| cache.load_tagged_at(&path, &tag, &stamp).ok().flatten());
-                    if let Some(image) = earlier
-                        && super::matches_file(&path, target)
-                        && Stamp::read(&path).ok().as_ref() == Some(&stamp)
-                    {
-                        return Some(image);
-                    }
-                }
                 // The defaults resolve against the profile library as it is when
                 // the render reads it, which their request named as it was then.
                 // A render made while the library differs, before or after

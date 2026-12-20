@@ -109,13 +109,10 @@ pub fn identity_with_filter_tag(
     if let Some(tag) = filter_tag {
         ("extension filters", tag).hash(&mut h);
     }
-    let base = format!("{:016x}", h.finish());
-    // Offline lookups cannot read the file to find the relative turn. Keep
-    // the previous key as a prefix so an online build can reuse a match.
-    match record.orientation.filter(|_| record.recipe.is_none()) {
-        Some(target) => format!("{base}-lr{}", target.exif()),
-        None => base,
+    if let Some(target) = record.orientation.filter(|_| record.recipe.is_none()) {
+        target.hash(&mut h);
     }
+    format!("{:016x}", h.finish())
 }
 
 /// Whether the stored recipe `text` holds a film negative conversion, read from its
@@ -232,29 +229,6 @@ pub fn build_one(
         Ok(stamp) => stamp,
         Err(e) => return Outcome::Failed(format!("{e:#}")),
     };
-    if let Some(target) = item
-        .record
-        .orientation
-        .filter(|_| item.record.recipe.is_none())
-        && let Some(old) = item.identity.strip_suffix(&format!("-lr{}", target.exif()))
-        && cache
-            .sized_cached(&item.path, old, item.kind, item.edge)
-            .unwrap_or(false)
-        && super::previews::matches_file(&item.path, target)
-        && !cancel.is_cancelled()
-        && cache
-            .reuse_sized(
-                &item.path,
-                old,
-                &item.identity,
-                item.kind,
-                item.edge,
-                &stamp,
-            )
-            .unwrap_or(false)
-    {
-        return Outcome::Fresh;
-    }
     let image = match render(item, backend, cancel) {
         Ok(image) => image,
         Err(_) if cancel.is_cancelled() => return Outcome::Cancelled,
@@ -1138,20 +1112,28 @@ mod tests {
         };
         close(view(&base, [0.12, 0.15]), [0., 0.]);
         close(view(&base, [0.78, 0.70]), [1., 1.]);
-        for flip in 0..8 {
+        use crate::lr_develop::orientation;
+        assert_eq!(orientation("?"), None);
+        for (source, flip) in (1..=8).zip([0, 1, 3, 2, 4, 6, 7, 5]) {
             m.flip = flip;
             let frame = ImageFrame::for_metadata(&m);
-            for code in ["AB", "BA", "CD", "DC", "CB", "BC", "AD", "DA"] {
-                let target = crate::lr_develop::orientation(code).unwrap();
+            job.record.orientation = None;
+            let original = item_recipe(&job, &m, &[])?;
+            for (exif, code) in (1..=8).zip(["AB", "BA", "CD", "DC", "CB", "BC", "AD", "DA"]) {
+                let target = orientation(code).unwrap();
+                assert_eq!(target.exif(), exif);
                 job.record.orientation = Some(target);
                 let r = item_recipe(&job, &m, &[])?;
                 r.validate()?;
+                if source == exif {
+                    assert_eq!(r, original);
+                }
                 // A rendered file is decoded upright. Lightroom still writes sensor
                 // coordinates, so it must produce the same image-space edits.
                 let [width, height] = frame.size();
                 let rendered = Metadata {
                     source: crate::camera_data::Source::Rendered,
-                    rendered_orientation: crate::model::orientation::Orientation::source(&m).exif(),
+                    rendered_orientation: source,
                     width: width as u32,
                     height: height as u32,
                     ..Default::default()
@@ -1167,8 +1149,21 @@ mod tests {
                 assert_eq!(r.red_eye, baked.red_eye);
                 assert_eq!(r.straighten, if target.mirrored { 5. } else { -5. });
                 let g = Geometry::for_metadata(&m, &r);
-                let expected =
-                    |p| crate::app::library::zoom::Turn::between(1, target).point(view(&base, p));
+                // Independent EXIF oracle in displayed coordinates (y down).
+                let expected = |p| {
+                    let [x, y] = view(&base, p);
+                    match exif {
+                        1 => [x, y],
+                        2 => [1. - x, y],
+                        3 => [1. - x, 1. - y],
+                        4 => [x, 1. - y],
+                        5 => [y, x],
+                        6 => [1. - y, x],
+                        7 => [1. - y, 1. - x],
+                        8 => [y, 1. - x],
+                        _ => unreachable!(),
+                    }
+                };
                 for p in [[0.12, 0.15], [0.78, 0.70], [0.3, 0.4]] {
                     close(view(&g, p), expected(p));
                 }
@@ -1212,22 +1207,8 @@ mod tests {
         ] {
             job.kind = kind;
             job.edge = edge;
-            let key = |record: &EditRecord| identity(record, &job.defaults, "", job.demosaic);
-            job.record.orientation = None;
-            job.identity = key(&job.record);
-            assert!(matches!(
-                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
-                Outcome::Built(_)
-            ));
-            job.record.orientation = crate::lr_develop::orientation("AB");
-            job.identity = key(&job.record);
-            assert!(matches!(
-                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
-                Outcome::Fresh
-            ));
-            assert!(cache.sized_cached(&job.path, &job.identity, kind, edge)?);
             job.record.orientation = crate::lr_develop::orientation("BC");
-            job.identity = key(&job.record);
+            job.identity = identity(&job.record, &job.defaults, "", job.demosaic);
             assert!(matches!(
                 build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
                 Outcome::Built(_)

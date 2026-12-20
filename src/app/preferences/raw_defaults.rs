@@ -133,13 +133,11 @@ impl Editor {
             .core
             .raw_defaults()
             .resolve(m, &self.core.document.profiles);
-        if self.core.document.origin != EditOrigin::Saved {
-            crate::edits::orient(
-                &mut resolved.recipe,
-                m,
-                self.core.document.lightroom_orientation,
-            );
-        }
+        crate::edits::orient(
+            &mut resolved.recipe,
+            m,
+            self.core.document.lightroom_orientation,
+        );
         Some(resolved)
     }
     /// Resolves the open photo's raw defaults again (its profiles arrived, or
@@ -217,7 +215,6 @@ impl Editor {
         crate::app::library::PreviewDefaults {
             develop: self.core.raw_defaults().clone(),
             profiles: self.core.profile_library().into(),
-            orientation: None,
         }
     }
     /// Renders the Library's previews of photos without an edit again, e.g. as

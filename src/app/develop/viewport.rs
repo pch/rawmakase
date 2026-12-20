@@ -149,13 +149,15 @@ impl Editor {
             None => self.library_host_ref().and_then(|l| {
                 let id = self.core.document.catalog_photo?;
                 let t = l.thumbnail(id)?;
-                // A file thumbnail already shows the catalog orientation when there is one.
-                let then = if l.has_edited_thumbnail(id)
-                    || self.core.library.as_ref()?.photo(id)?.orientation.is_some()
-                {
+                let then = if l.has_edited_thumbnail(id) {
                     self.preview.opened_orientation
                 } else {
-                    Some(Orientation::of(&Default::default()))
+                    let turn = l.cache.thumbnail_turn(l.photo(id)?).unwrap_or_default();
+                    Some(Orientation {
+                        turns: turn.quarters,
+                        flip_x: turn.flip_x,
+                        flip_y: turn.flip_y,
+                    })
                 };
                 Some(navigator::Photo::turned(t.id(), t.size_vec2(), turns(then)))
             }),

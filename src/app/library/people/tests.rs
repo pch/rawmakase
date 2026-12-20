@@ -595,8 +595,11 @@ fn the_loupe_places_faces_only_over_an_unedited_photo() -> Result<()> {
     let ctx = egui::Context::default();
     let (_d, path, ids) = catalog_of_faces(1, |_| 0)?;
     let mut e = editor_of(&path, &ctx)?;
-    let library = e.library_host().unwrap();
+    let mut library = e.library_host().unwrap();
     assert!(library.loupe_places_faces(ids[0]));
+    library.session.photos_mut_for_tests()[0].orientation = crate::lr_develop::orientation("CD");
+    assert!(!library.loupe_places_faces(ids[0]));
+    library.session.photos_mut_for_tests()[0].orientation = None;
     library
         .session
         .catalog()
@@ -3563,6 +3566,11 @@ fn the_magnifier_tracks_the_nearer_eye_of_each_face() -> Result<()> {
         assert!((eye.face - width).abs() < 1e-5, "{eye:?}");
     }
     assert_eq!(main, 1, "the larger face first");
+    library.session.photos_mut_for_tests()[0].orientation = crate::lr_develop::orientation("BA");
+    assert!(matches!(
+        library.library_magnifier_eyes(true, id, shown, as_found),
+        Eyes::Missing(_)
+    ));
     // Where the view has nothing to place them on, it says why.
     let offline = Shows::Unplaced("Offline: eyes need the original");
     assert_eq!(

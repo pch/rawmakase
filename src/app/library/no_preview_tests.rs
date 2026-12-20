@@ -140,7 +140,6 @@ fn library_with(make: impl FnOnce(&Path) -> PathBuf) -> Result<(tempfile::TempDi
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews")),
     );
     library.set_defaults(PreviewDefaults {
-        orientation: None,
         develop: Default::default(),
         profiles: crate::camera_profiles::ProfileLibrary::default()
             .fingerprint()
@@ -292,14 +291,7 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
         sent.try_recv().is_none(),
         "rendered before its thumbnail failed"
     );
-    results.send(previews::PreviewResult {
-        target: None,
-        path: photo.path.clone(),
-        image: None,
-        display: Default::default(),
-        cache_error: None,
-        skipped: false,
-    })?;
+    results.send(previews::PreviewResult::new(photo.path.clone(), None))?;
     library.cache.poll();
     library.request_previews_in(PreviewSlot::Grid, &photo);
     let Some(previews::EditJob::Render {
@@ -314,7 +306,7 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
     assert!(!ahead);
     assert_eq!(
         source.tag(),
-        previews::EditSource::Defaults(library.defaults.clone()).tag()
+        previews::EditSource::Defaults(library.defaults.clone(), None).tag()
     );
     // Asked for once.
     library.request_previews_in(PreviewSlot::Grid, &photo);
@@ -382,14 +374,7 @@ fn without_its_thumbnail(
     let (renders, rendered) = std::sync::mpsc::channel();
     library.cache.edit_rx = rendered;
     library.request_previews_in(PreviewSlot::Grid, &photo);
-    results.send(previews::PreviewResult {
-        target: None,
-        path: photo.path,
-        image: None,
-        display: Default::default(),
-        cache_error: None,
-        skipped: false,
-    })?;
+    results.send(previews::PreviewResult::new(photo.path, None))?;
     library.cache.poll();
     Ok((sent, renders))
 }
@@ -406,7 +391,6 @@ fn other_defaults() -> PreviewDefaults {
             |_| None,
         )),
         profiles: "".into(),
-        orientation: None,
     }
 }
 
@@ -438,7 +422,10 @@ fn a_defaults_change_drops_a_developed_thumbnail_still_rendering() -> Result<()>
     let Some(previews::EditJob::Render { source, .. }) = sent.try_recv() else {
         panic!("not developed again");
     };
-    assert_eq!(source.tag(), previews::EditSource::Defaults(defaults).tag());
+    assert_eq!(
+        source.tag(),
+        previews::EditSource::Defaults(defaults, None).tag()
+    );
     Ok(())
 }
 
@@ -569,16 +556,7 @@ fn a_developed_thumbnail_that_failed_is_tried_again_with_the_files() -> Result<(
     library.cache.thumb_rx = answered;
     let (renders, rendered) = std::sync::mpsc::channel();
     library.cache.edit_rx = rendered;
-    let thumbnail_fails = || {
-        results.send(previews::PreviewResult {
-            target: None,
-            path: photo.path.clone(),
-            image: None,
-            display: Default::default(),
-            cache_error: None,
-            skipped: false,
-        })
-    };
+    let thumbnail_fails = || results.send(previews::PreviewResult::new(photo.path.clone(), None));
     library.request_previews_in(PreviewSlot::Grid, &photo);
     thumbnail_fails()?;
     library.cache.poll();
@@ -662,16 +640,7 @@ fn a_developed_thumbnail_rendering_as_the_files_are_checked_is_tried_again() -> 
     library.cache.thumb_rx = answered;
     let (renders, rendered) = std::sync::mpsc::channel();
     library.cache.edit_rx = rendered;
-    let thumbnail_fails = || {
-        results.send(previews::PreviewResult {
-            target: None,
-            path: photo.path.clone(),
-            image: None,
-            display: Default::default(),
-            cache_error: None,
-            skipped: false,
-        })
-    };
+    let thumbnail_fails = || results.send(previews::PreviewResult::new(photo.path.clone(), None));
     library.request_previews_in(PreviewSlot::Grid, &photo);
     thumbnail_fails()?;
     library.cache.poll();
@@ -712,6 +681,9 @@ fn a_developed_thumbnail_that_failed_is_tried_again_with_new_defaults() -> Resul
     let Some(previews::EditJob::Render { source, .. }) = sent.try_recv() else {
         panic!("not developed again");
     };
-    assert_eq!(source.tag(), previews::EditSource::Defaults(defaults).tag());
+    assert_eq!(
+        source.tag(),
+        previews::EditSource::Defaults(defaults, None).tag()
+    );
     Ok(())
 }

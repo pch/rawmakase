@@ -63,6 +63,23 @@ fn wait_for_thumbnail(library: &mut Library, ctx: &egui::Context, path: &Path) {
     library.sync_textures(ctx);
 }
 
+#[test]
+fn the_navigator_does_not_turn_a_library_thumbnail_twice() -> Result<()> {
+    let (_directory, mut library) = red_library(&["a.png"])?;
+    let ctx = egui::Context::default();
+    library.session.photos_mut_for_tests()[0].orientation = crate::lr_develop::orientation("BC");
+    let photo = library.session.photos()[0].clone();
+    library.request_previews_in(PreviewSlot::Grid, &photo);
+    wait_for_thumbnail(&mut library, &ctx, &photo.path);
+    let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
+    editor.set_library(library);
+    editor.core.document.catalog_photo = Some(photo.id);
+    editor.core.document.edit.setup_mut().rotation = 1;
+    let shown = editor.navigator_view().0.unwrap();
+    assert_eq!((shown.turns, shown.size), (0, egui::vec2(64., 96.)));
+    Ok(())
+}
+
 /// Issue 550 and a chosen profile on macOS: Develop converted its pixels to
 /// the monitor, the grid showed sRGB as device RGB.
 #[test]
@@ -117,14 +134,9 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
     assert_eq!(asked[0].display, p3());
 
     library.set_display(None);
-    result_tx.try_send(previews::PreviewResult {
-        target: None,
-        path: path.clone(),
-        image: Some(image::RgbImage::new(4, 4)),
-        display: p3(),
-        cache_error: None,
-        skipped: false,
-    })?;
+    let mut result = previews::PreviewResult::new(path.clone(), Some(image::RgbImage::new(4, 4)));
+    result.display = p3();
+    result_tx.try_send(result)?;
     library.cache.poll();
     assert!(!library.cache.thumbs().contains_key(&path));
     assert!(!library.cache.pending.contains(&path));

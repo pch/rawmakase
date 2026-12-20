@@ -4,6 +4,7 @@ use super::db::{Reads, Write, sql};
 use super::value::row;
 use super::{Catalog, PhotoId};
 use crate::edits::{Original, SavedEdit, local_edits};
+use crate::model::orientation::Orientation;
 use crate::storage::Identity;
 use crate::{export_settings::ExportOptions, model::recipe::Recipe};
 use anyhow::{Context, Result};
@@ -171,11 +172,9 @@ impl Catalog {
     }
     /// Refresh the adjustment flag and the file preview's orientation together:
     /// saving a recipe supersedes Lightroom's orientation and clearing it restores it.
-    pub fn preview_states(
-        &self,
-        ids: &[PhotoId],
-    ) -> Result<Vec<(bool, Option<crate::model::orientation::Orientation>)>> {
+    pub fn preview_states(&self, ids: &[PhotoId]) -> Result<Vec<(bool, Option<Orientation>)>> {
         row! {
+            #[derive(Default)]
             struct State {
                 edited: bool,
                 orientation: Option<String>,
@@ -192,16 +191,12 @@ impl Catalog {
                         ),
                         &[id],
                     )?;
-                    Ok(state
-                        .map(|row| {
-                            (
-                                row.edited,
-                                row.orientation
-                                    .as_deref()
-                                    .and_then(crate::lr_develop::orientation),
-                            )
-                        })
-                        .unwrap_or_default())
+                    let row = state.unwrap_or_default();
+                    let target = row
+                        .orientation
+                        .as_deref()
+                        .and_then(crate::lr_develop::orientation);
+                    Ok((row.edited, target))
                 })
                 .collect()
         })
@@ -395,7 +390,7 @@ pub enum PreviewEdit {
     /// A saved RAWmakase recipe, with its spots and masks, or why it can't be read.
     Saved(Result<Box<Recipe>, String>),
     /// Lightroom develop settings from an imported catalog.
-    Lightroom(String, Option<crate::model::orientation::Orientation>),
+    Lightroom(String, Option<Orientation>),
     None,
 }
 

@@ -506,6 +506,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
         )?;
         assert_eq!(resolved.origin, origin);
         assert_eq!(resolved.recipe.rotation, u8::from(origin != Origin::Saved));
+        assert_eq!(editor.photo_defaults().unwrap().recipe.rotation, 1);
         assert!(!editor.core.document.edit.save_state().needs_save());
         assert_eq!(
             *editor.core.document.edit.recipe(),

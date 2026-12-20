@@ -739,16 +739,26 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
     if let Some(profile) = &prepared.profile {
         layout(profile, prepared.decoder.color_type())?;
     }
+    Ok(edit_facts(path, &prepared))
+}
+
+/// Header facts for a Lightroom edit of an already opened raster. Unlike a new
+/// HDR edit, it doesn't need a peak measured from decoded pixels.
+pub fn edit_metadata(path: &Path) -> Result<Metadata> {
+    Ok(edit_facts(path, &prepare(path)?))
+}
+
+fn edit_facts(path: &Path, prepared: &Prepared) -> Metadata {
     let (w, h) = prepared.decoder.dimensions();
     let (width, height) = oriented_dimensions(w, h, prepared.orientation);
-    Ok(Metadata {
+    Metadata {
         // As `open` finds it, from the infrared page's tags alone.
         has_infrared: infrared::may_have(prepared.decoder.color_type(), false)
             && infrared::present(path, w, h),
         grey_file: !prepared.decoder.color_type().has_color(),
         rendered_orientation: applied_orientation(prepared.rendered, prepared.orientation),
         ..rendered_metadata(path, width, height, prepared.linear_scan)
-    })
+    }
 }
 
 fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
@@ -781,14 +791,6 @@ fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) ->
         linear_scan,
         ..Default::default()
     }
-}
-
-pub(crate) fn orientation(path: &Path) -> Option<u8> {
-    let mut file = open_decoder(path).ok()?;
-    Some(applied_orientation(
-        file.rendered,
-        file.decoder.orientation().ok()?,
-    ))
 }
 
 /// The size of the image at `path` as shown, after its orientation, from its

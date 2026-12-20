@@ -125,6 +125,12 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         }
         let view_aspect = drawn.width() / drawn.height().max(1.);
         match shows {
+            Shows::AsFound
+                if self.photo(photo).and_then(|p| self.cache.thumbnail_turn(p))
+                    != Some(Default::default()) =>
+            {
+                Eyes::Missing("Faces don't fit this orientation")
+            }
             Shows::AsFound => self.magnifier_eyes(true, photo, view_aspect, view_aspect, Some),
             Shows::Framed(framing) => {
                 let [l, t, r, b] = framing.crop;

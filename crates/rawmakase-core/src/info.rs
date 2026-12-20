@@ -33,8 +33,6 @@ pub struct Metadata {
     pub width: u32,
     /// The decoded image's height in pixels, as `width` is.
     pub height: u32,
-    /// EXIF orientation of the source (1–8), including a turn the decoder already applied.
-    pub orientation: u8,
     /// A rendered file (a JPEG, a TIFF…) rather than a RAW: its Temp and
     /// Tint are relative, as in Lightroom.
     pub rendered: bool,
@@ -58,7 +56,6 @@ impl Metadata {
             focal: m.focal,
             width: m.width,
             height: m.height,
-            orientation: rawmakase_model::model::orientation::Orientation::source(m).exif(),
             rendered: m.is_rendered(),
             monochrome: m.monochrome,
             camera_look: m.camera_look.clone(),

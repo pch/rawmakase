@@ -14,6 +14,7 @@ use crate::app::view::magnifier::StandInAt;
 use crate::app::view::navigator::Zoom;
 use crate::app::worker::Latest;
 use crate::catalog::{Photo, PhotoId};
+use crate::model::orientation::Orientation;
 use eframe::egui::{self, Color32, Vec2};
 use std::path::PathBuf;
 use std::sync::{
@@ -32,7 +33,7 @@ type Key = (
     PathBuf,
     [u32; 2],
     DisplayProfile,
-    Option<crate::model::orientation::Orientation>,
+    Option<Orientation>,
 );
 /// What a request reads, whatever the view's size: the photo, its file, the
 /// display profile and, for an offline RAW, its stored preview's identity.
@@ -41,7 +42,7 @@ type Source = (
     PathBuf,
     DisplayProfile,
     Option<String>,
-    Option<crate::model::orientation::Orientation>,
+    Option<Orientation>,
 );
 
 struct Job {
@@ -56,7 +57,7 @@ struct Job {
     /// For an offline RAW: the identity of its stored Standard preview, read
     /// from the preview cache instead of the file.
     stored: Option<String>,
-    orientation: Option<crate::model::orientation::Orientation>,
+    orientation: Option<Orientation>,
     display: DisplayProfile,
     cancel: Arc<AtomicBool>,
 }
@@ -749,7 +750,7 @@ impl<
                 let shows = if self.loupe_places_faces(photo.id) {
                     super::people::Shows::AsFound
                 } else {
-                    super::people::Shows::Unplaced("Offline: eyes need the original")
+                    super::people::Shows::Unplaced("Eyes need the original frame")
                 };
                 self.library_magnifier_eyes(m.tracks_eyes(), photo.id, fit, shows)
             }

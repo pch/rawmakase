@@ -176,15 +176,21 @@ fn convert(
     } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
-    let crate::edits::Resolved {
-        recipe: after,
-        warnings,
-        ..
-    } = crate::edits::Start::Lightroom(
-        packet.to_owned(),
-        record.orientation.filter(|_| record.recipe.is_none()),
-    )
-    .resolve(&metadata, &profiles)?;
+    let (mut after, warnings) = crate::edits::lightroom_edit(packet, &metadata, &profiles)?;
+    // Rotate and Flip aren't in XMP. Carry the saved turn over to the new crop.
+    if record.recipe.is_some() {
+        use crate::model::orientation::{Mirror, Orientation, mirror};
+        Orientation {
+            turns: before.recipe.rotation,
+            mirrored: before.recipe.flip_x,
+        }
+        .apply(&mut after);
+        if before.recipe.flip_y {
+            mirror(&mut after, Mirror::Vertical);
+        }
+    } else {
+        crate::edits::orient(&mut after, &metadata, record.orientation);
+    }
     // A History this release can't read is left as it is, and so the photo.
     let ready = (|| {
         let saved = match history {

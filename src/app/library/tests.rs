@@ -20,14 +20,10 @@ fn develop_workspace_drains_library_preview_results() -> Result<()> {
         let path = directory.path().join(format!("{index}.ARW"));
         library.cache.pending.insert(path.clone());
         library.cache.progress.queued();
-        tx.try_send(previews::PreviewResult {
-            target: None,
+        tx.try_send(previews::PreviewResult::new(
             path,
-            image: Some(image::RgbImage::new(16, 16)),
-            display: Default::default(),
-            cache_error: None,
-            skipped: false,
-        })?;
+            Some(image::RgbImage::new(16, 16)),
+        ))?;
     }
     let mut editor = crate::app::Editor::with_context(&ctx, None, Default::default(), None);
     editor.set_library(library);
@@ -2538,14 +2534,10 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     // The new one comes from the worker: shown, and not asked for again.
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
     library.cache.thumb_rx = rx_results;
-    results.send(super::previews::PreviewResult {
-        target: None,
-        path: photo.path.clone(),
-        image: Some(image::RgbImage::new(3, 3)),
-        display: Default::default(),
-        cache_error: None,
-        skipped: false,
-    })?;
+    results.send(super::previews::PreviewResult::new(
+        photo.path.clone(),
+        Some(image::RgbImage::new(3, 3)),
+    ))?;
     library.cache.poll();
     library.sync_textures(&ctx);
     library
@@ -2575,13 +2567,11 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
     library.file_rewritten(&photo.path);
     let (results, rx_results) = std::sync::mpsc::sync_channel(2);
     library.cache.thumb_rx = rx_results;
-    let result = |size| super::previews::PreviewResult {
-        target: None,
-        path: photo.path.clone(),
-        image: Some(image::RgbImage::new(size, size)),
-        display: Default::default(),
-        cache_error: None,
-        skipped: false,
+    let result = |size| {
+        super::previews::PreviewResult::new(
+            photo.path.clone(),
+            Some(image::RgbImage::new(size, size)),
+        )
     };
     results.send(result(3))?;
     library.cache.poll();
@@ -2655,14 +2645,9 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     let path = library.session.photos()[0].path.clone();
     library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
-    result_tx.try_send(previews::PreviewResult {
-        target: None,
-        path: path.clone(),
-        image: None,
-        display: Default::default(),
-        cache_error: None,
-        skipped: true,
-    })?;
+    let mut skipped = previews::PreviewResult::new(path.clone(), None);
+    skipped.skipped = true;
+    result_tx.try_send(skipped)?;
     library.cache.poll();
     assert!(!library.cache.pending.contains(&path));
     assert!(!library.cache.failed.contains(&path));

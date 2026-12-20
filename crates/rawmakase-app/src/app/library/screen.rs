@@ -570,10 +570,8 @@ fn render(
     );
     if !edited && !crate::storage::is_raw(path) {
         let edge = view[0].max(view[1]);
-        let image = if let Some(EditSource::Defaults(defaults)) = edit
-            && let Some(target) = defaults.orientation
-        {
-            thumbnails::oriented(path, target, edge)?
+        let image = if let Some(EditSource::Defaults(_, Some(target))) = edit {
+            thumbnails::oriented(path, *target, edge)?
         } else {
             crate::raster::decode_reaching(path, edge)?
         };
@@ -639,7 +637,7 @@ mod tests {
         let libraries = crate::libraries::Libraries::default();
         let target = crate::lr_develop::orientation("DA");
         for source in [
-            EditSource::defaults(&Default::default(), target),
+            EditSource::Defaults(Default::default(), target),
             EditSource::Lightroom("s = { Exposure2012 = 0.1 }".into(), target),
         ] {
             let image = render(&path, &libraries, [64, 64], Some(&source), Cancel::NEVER)?;

@@ -1171,7 +1171,11 @@ impl Preset {
                 if !own {
                     r.crop = super::crop::at_least_minimum(r.crop);
                 }
-                r.straighten = frame.handed(straighten);
+                r.straighten = if own {
+                    straighten
+                } else {
+                    frame.handed(straighten)
+                };
             }
         }
         // Lightroom's Constrain Crop, not to be confused with `CropConstrainToUnitSquare`.

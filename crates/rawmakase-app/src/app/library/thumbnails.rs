@@ -422,6 +422,7 @@ pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
 
 /// The Library's thumbnail of `path`, within 640 pixels, from the file's
 /// embedded preview or its rendered image ([`crate::thumbnail::within`]).
+#[cfg(any(test, feature = "test-support"))]
 pub fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
     thumbnail_of(path, 640)
 }

@@ -78,7 +78,7 @@ pub struct Turn {
     pub flip_y: bool,
 }
 impl Turn {
-    pub fn between(source: u8, target: crate::model::orientation::Orientation) -> Self {
+    pub(crate) fn between(source: u8, target: crate::model::orientation::Orientation) -> Self {
         let delta = target.relative_to(crate::model::orientation::Orientation::from_exif(source));
         Self {
             quarters: delta.turns,
@@ -87,7 +87,7 @@ impl Turn {
         }
     }
     /// `image` turned and flipped.
-    pub fn apply(self, image: image::RgbImage) -> image::RgbImage {
+    pub(crate) fn apply(self, image: image::RgbImage) -> image::RgbImage {
         use image::imageops;
         let mut image = match self.quarters % 4 {
             1 => imageops::rotate90(&image),

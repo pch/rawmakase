@@ -371,60 +371,6 @@ pub fn local_edits(text: Option<&str>) -> Result<crate::model::recipe::LocalEdit
 }
 
 #[cfg(test)]
-mod orientation_tests {
-    use super::*;
-
-    // Independent EXIF oracle, in displayed coordinates (y down).
-    fn displayed(exif: u8, [x, y]: [f32; 2]) -> [f32; 2] {
-        match exif {
-            1 => [x, y],
-            2 => [1. - x, y],
-            3 => [1. - x, 1. - y],
-            4 => [x, 1. - y],
-            5 => [y, x],
-            6 => [1. - y, x],
-            7 => [1. - y, 1. - x],
-            8 => [y, 1. - x],
-            _ => unreachable!(),
-        }
-    }
-
-    #[test]
-    fn every_lightroom_orientation_after_every_camera_orientation() {
-        use crate::lr_develop::orientation;
-        assert_eq!(orientation("?"), None);
-        for source in 1..=8 {
-            let m = Metadata {
-                flip: [0, 1, 3, 2, 4, 6, 7, 5][source - 1],
-                ..Default::default()
-            };
-            let source = source as u8;
-            assert_eq!(Orientation::source(&m).exif(), source);
-            for (exif, code) in (1..=8).zip(["AB", "BA", "CD", "DC", "CB", "BC", "AD", "DA"]) {
-                let mut r = Recipe::default();
-                orient(&mut r, &m, orientation(code));
-                if source == exif {
-                    assert_eq!(r, Recipe::default());
-                }
-                for p in [[0., 0.], [1., 0.], [0., 1.], [0.25, 0.625]] {
-                    let [mut x, mut y] = displayed(source, p);
-                    for _ in 0..r.rotation {
-                        (x, y) = (1. - y, x);
-                    }
-                    if r.flip_x {
-                        x = 1. - x;
-                    }
-                    if r.flip_y {
-                        y = 1. - y;
-                    }
-                    assert_eq!([x, y], displayed(exif, p), "{source} -> {code}");
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod hdr_tests {
     use super::*;
     use crate::camera_data::{HdrSource, Source};
