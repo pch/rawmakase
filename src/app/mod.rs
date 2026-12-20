@@ -22,6 +22,14 @@ pub(crate) struct Editor {
     pub(in crate::app) core: Box<core::AppCore>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
+    /// The key map's commands chosen from the menu, run by the next frame's
+    /// keys ([`crate::app::shell::frame_keys::FrameKeys::choose`]).
+    #[cfg(any(target_os = "macos", test))]
+    menu_commands: Vec<&'static str>,
+    /// Menu items chosen after a key map command's, for the frames after its
+    /// ([`Editor::menu_actions`]).
+    #[cfg(any(target_os = "macos", test))]
+    menu_later: Vec<crate::platform::menu::Action>,
     view: Box<ViewState>,
     preview: Box<PreviewState>,
     context: egui::Context,
@@ -633,6 +641,10 @@ impl Editor {
             core,
             #[cfg(target_os = "macos")]
             native_menu: false,
+            #[cfg(any(target_os = "macos", test))]
+            menu_commands: Vec::new(),
+            #[cfg(any(target_os = "macos", test))]
+            menu_later: Vec::new(),
             view: Box::new(ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,

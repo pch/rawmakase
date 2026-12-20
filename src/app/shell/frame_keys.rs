@@ -306,6 +306,10 @@ fn taken_id() -> egui::Id {
 fn effective_id() -> egui::Id {
     egui::Id::new("keymap-effective")
 }
+/// The frame's commands chosen from the menu: its pass, and their ids.
+fn chosen_id() -> egui::Id {
+    egui::Id::new("keymap-chosen-commands")
+}
 fn live_id() -> egui::Id {
     egui::Id::new("keymap-live")
 }
@@ -375,6 +379,41 @@ impl<'a> FrameKeys<'a> {
         state.menu = chords;
         self.set_state(state);
     }
+    /// Commands chosen from the macOS menu: each is a press for the frame's
+    /// handlers (a [`Press`] with `chosen` set), which the first live binding
+    /// of it that a handler takes runs once, as a press of its key.
+    #[cfg_attr(
+        not(any(target_os = "macos", test)),
+        allow(dead_code, reason = "the macOS menu's alone")
+    )]
+    pub(in crate::app) fn choose(&self, commands: Vec<&'static str>) {
+        if commands.is_empty() {
+            return;
+        }
+        let mut chosen = self.chosen();
+        chosen.extend(commands);
+        let pass = self.ctx.cumulative_pass_nr();
+        self.ctx
+            .data_mut(|d| d.insert_temp(chosen_id(), (pass, chosen)));
+    }
+    /// The commands chosen from the menu that no handler took in the last
+    /// frame.
+    #[cfg(all(test, not(target_os = "windows")))]
+    pub(in crate::app) fn chosen_left(&self) -> Vec<&'static str> {
+        let state = self
+            .ctx
+            .data(|d| d.get_temp::<Taken>(taken_id()))
+            .unwrap_or_default();
+        let chosen = self
+            .ctx
+            .data(|d| d.get_temp::<(u64, Vec<&'static str>)>(chosen_id()))
+            .map(|(_, c)| c)
+            .unwrap_or_default();
+        chosen_presses(&chosen)
+            .filter(|p| !state.presses.contains(p))
+            .filter_map(|p| p.chosen)
+            .collect()
+    }
     /// The first press of a key that isn't a modifier, which Preferences
     /// binds, out of egui's input so nothing else sees it. A modifier pressed
     /// alone (egui-winit sends Shift, Control, Alt and Super as keys of their
@@ -403,20 +442,24 @@ impl<'a> FrameKeys<'a> {
     /// taken: for a handler that walks [`Self::presses`] and takes the press
     /// it acts on.
     pub(in crate::app) fn is(&self, press: &Press, binding: &Binding) -> bool {
+        if let Some(command) = press.chosen {
+            return command == binding.command && self.chosen_runs(binding);
+        }
         matches_any(&self.chords_of(binding), press, binding.variants) && self.runs(press, binding)
     }
     /// Whether `press` is one of `binding`'s chords in effect, `free`
     /// modifiers aside as well as its variants, whatever its repeats and
     /// whoever takes it: for a handler that gives way to another's key.
     pub(in crate::app) fn has_chord(&self, press: &Press, binding: &Binding, free: Mods) -> bool {
-        self.chords_of(binding).iter().any(|d| {
-            d.takes_key(
-                press.key,
-                press.physical,
-                press.mods,
-                binding.variants.with(free),
-            )
-        })
+        press.chosen.is_none()
+            && self.chords_of(binding).iter().any(|d| {
+                d.takes_key(
+                    press.key,
+                    press.physical,
+                    press.mods,
+                    binding.variants.with(free),
+                )
+            })
     }
 
     /// The first press, in the binding's chord order, that `binding` matches
@@ -424,6 +467,13 @@ impl<'a> FrameKeys<'a> {
     /// when the binding consumes. Its modifiers.
     pub(in crate::app) fn take(&self, binding: &Binding) -> Option<Mods> {
         let open = self.presses();
+        if let Some(chosen) = open
+            .iter()
+            .find(|p| self.is(p, binding) && p.chosen.is_some())
+        {
+            self.take_press(chosen);
+            return Some(Mods::NONE);
+        }
         let chords = self.chords_of(binding);
         let (default, press) = chords.iter().find_map(|d| {
             open.iter()
@@ -481,6 +531,12 @@ impl<'a> FrameKeys<'a> {
         Some((index, press.mods))
     }
 
+    /// Whether `binding`'s handler can take a press chosen from the menu: its
+    /// context is live and none of its guards holds.
+    fn chosen_runs(&self, binding: &Binding) -> bool {
+        let live = self.ctx.data(|d| d.get_temp::<Live>(live_id()));
+        live.is_none_or(|l| l.runs(binding))
+    }
     /// Whether `binding`, which matches `press`, runs it under
     /// [`keymap::arbitrate`]'s precedence rules.
     fn runs(&self, press: &Press, binding: &Binding) -> bool {
@@ -517,6 +573,14 @@ impl<'a> FrameKeys<'a> {
             let key = crate::app::shell::key_match::shortcut_key(p.key, p.physical);
             state.menu.iter().any(|c| c.key == key && c.mods == p.mods)
         };
+        // A frame that runs a menu item leaves the keys pressed with it: they
+        // could act first, on another selection, in a handler run before.
+        let chosen = self.chosen();
+        if !chosen.is_empty() {
+            return chosen_presses(&chosen)
+                .filter(|p| !state.presses.contains(p))
+                .collect();
+        }
         self.read()
             .into_iter()
             .filter(|p| !state.presses.contains(p) && !menu(p))
@@ -542,6 +606,10 @@ impl<'a> FrameKeys<'a> {
     /// Takes `press` out of egui's input, that one event alone, so no widget
     /// drawn after sees it either.
     pub(in crate::app) fn remove_press(&self, press: &Press) {
+        if press.chosen.is_some() {
+            // Chosen from the menu: in no input, only taken.
+            return self.take_press(press);
+        }
         self.remove(|p| p == press);
     }
 
@@ -562,6 +630,15 @@ impl<'a> FrameKeys<'a> {
     }
     fn set_state(&self, state: Taken) {
         self.ctx.data_mut(|d| d.insert_temp(taken_id(), state));
+    }
+    /// The commands [`Self::choose`] gave this frame.
+    fn chosen(&self) -> Vec<&'static str> {
+        let pass = self.ctx.cumulative_pass_nr();
+        self.ctx
+            .data(|d| d.get_temp::<(u64, Vec<&'static str>)>(chosen_id()))
+            .filter(|(p, _)| *p == pass)
+            .map(|(_, c)| c)
+            .unwrap_or_default()
     }
     fn taken(&self) -> Vec<Press> {
         self.state().presses
@@ -598,9 +675,11 @@ impl<'a> FrameKeys<'a> {
                 .map(|(p, _)| *p),
         );
         let kept = || before.iter().zip(&keep).filter(|(_, k)| **k).zip(&left);
+        // A press chosen from the menu stays taken: it was never in the input.
         let presses = kept()
             .filter(|((p, _), _)| state.presses.contains(p))
             .map(|(_, renumbered)| *renumbered)
+            .chain(state.presses.iter().filter(|p| p.chosen.is_some()).copied())
             .collect();
         let reserved = kept()
             .filter_map(|((p, _), renumbered)| {
@@ -619,6 +698,15 @@ impl<'a> FrameKeys<'a> {
             menu: state.menu,
         });
     }
+}
+
+/// The presses `chosen`, chosen from the menu, make.
+fn chosen_presses(chosen: &[&'static str]) -> impl Iterator<Item = Press> {
+    let press = |c: &&'static str| Press {
+        chosen: Some(*c),
+        ..Press::new(KeyCode::F35, None, Mods::NONE, false)
+    };
+    number(chosen.iter().map(press)).into_iter()
 }
 
 /// `presses` with each numbered among the identical ones before it.

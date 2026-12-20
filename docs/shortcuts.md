@@ -189,6 +189,19 @@ types `'` on the 4 key), the digit's command comes first.
 
 ## macOS menu
 
+The menu bar has Lightroom Classic's items for the key map's commands: Photo's
+Open in Loupe, Stacking, Create Virtual Copy, Rotate, Set Flag, Set Rating, Set
+Color Label, Develop Settings (with Match Total Exposures) and the delete items;
+Develop's New Snapshot…, New Preset…, Enable Auto Sync, Reset Crop and Set
+Before; and
+Tools' Crop, Spot Removal, White Balance Selector, Masking (Create New Mask),
+Targeted Adjustment and Guided Upright. An item runs its command as its key
+does and is on wherever the key would run it (never over the People view).
+Keys pressed in the same instant as an item is chosen are left, so none acts
+first on another selection; items chosen together run one after another. With a tool open, the tool keeps
+its keys (X turns the crop, plain Delete takes a spot away), while the menu's
+Rejected and Delete Photos…, and Delete with Cmd or Option, still go to the photo.
+
 The menu bar shows a command's key when it holds Cmd, every place the command
 works has it, and no other command shares it: Preferences… (Cmd+,), Export…
 (Cmd+Shift+E, the Library's and Develop's) and Keyboard Shortcuts (Cmd+/) by

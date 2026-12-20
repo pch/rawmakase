@@ -116,6 +116,9 @@ pub(super) struct Fixture {
     pub(super) surround: Surround,
     /// What the text field holds, while one has the keyboard.
     pub(super) field: String,
+    /// Whether the next frame's first pass is discarded, as a menu row too
+    /// wide for its menu has it, so the frame runs a second pass.
+    pub(super) discard_once: bool,
 }
 
 /// A key event as egui-winit sends it.
@@ -307,6 +310,7 @@ impl Template {
             ids: self.ids.clone(),
             surround: Surround::Nothing,
             field: String::new(),
+            discard_once: false,
         };
         f.set_up(place)
     }
@@ -535,6 +539,7 @@ impl Fixture {
         let surround = self.surround;
         let mut left = None;
         let (e, field) = (&mut self.e, &mut self.field);
+        let discard = std::mem::take(&mut self.discard_once);
         let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200., 800.))),
             events,
@@ -560,6 +565,9 @@ impl Fixture {
                 }
                 if editor {
                     e.draw(ui);
+                }
+                if discard && ui.ctx().current_pass_index() == 0 {
+                    ui.ctx().request_discard("a test's second pass");
                 }
                 left = watch.map(|key| {
                     ui.ctx().input(|i| {

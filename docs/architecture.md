@@ -734,7 +734,9 @@ Some features span several owners; each module's docs describe its part:
 - `window_platform::menu` owns the macOS menu objects and queues typed actions, waking the
   UI without reaching editor state (with plain action and key-equivalent data in
   `platform::menu`); `app::shell::native_menu` owns availability and
-  revalidates each action before calling the existing editor operations. Close and
+  revalidates each action before calling the existing editor operations; an item for a
+  key map command becomes a press of that command for the frame's key handlers
+  (`FrameKeys::choose`). Close and
   Quit keep the normal save guard. `window_platform::titlebar` owns the macOS header's
   drag area and double-click.
 - `window_platform::tablet` translates pen motion, tip contact and barrel buttons

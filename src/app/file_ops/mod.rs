@@ -2095,34 +2095,41 @@ impl Editor {
 
     /// Delete and Backspace in Develop, as in the Library: for the
     /// filmstrip's selection when the open photo is in it, else the open
-    /// photo. Not while a tool is open, as tools take Delete for their own
-    /// spots, masks and guides, nor behind a menu or a dialog.
+    /// photo. Not behind a menu or a dialog, nor plain Delete while a tool is
+    /// open, as tools take it for their own spots, masks and guides.
     pub(in crate::app) fn develop_delete_key(&mut self, ctx: &egui::Context) {
-        if !self.view.is(crate::app::develop::state::Tool::None)
-            || egui::Popup::is_any_open(ctx)
-            || self.command_modal()
-        {
+        if egui::Popup::is_any_open(ctx) || self.command_modal() {
             return;
         }
         // Which of the delete commands was pressed (see `Library::delete_command`).
         use crate::app::shell::commands::registry::bindings as b;
-        let pressed = self
-            .keys(ctx)
-            .take_first(&[
-                &b::DEVELOP_DELETE,
-                &b::DEVELOP_REMOVE_FROM_CATALOG,
-                &b::DEVELOP_DELETE_REJECTED,
-                &b::DEVELOP_TRASH,
-            ])
-            .map(|(i, _)| {
-                use crate::app::library::DeleteKey;
-                [
-                    DeleteKey::Delete,
-                    DeleteKey::Remove,
-                    DeleteKey::DeleteRejected,
-                    DeleteKey::Trash,
-                ][i]
-            });
+        let bindings = [
+            &b::DEVELOP_DELETE,
+            &b::DEVELOP_REMOVE_FROM_CATALOG,
+            &b::DEVELOP_DELETE_REJECTED,
+            &b::DEVELOP_TRASH,
+        ];
+        let keys = self.keys(ctx);
+        // An open tool keeps plain Delete; the other delete keys and the
+        // menu's items still reach the photo.
+        let tool = !self.view.is(crate::app::develop::state::Tool::None);
+        let pressed = keys.presses().into_iter().find_map(|p| {
+            let i = bindings.iter().position(|b| keys.is(&p, b))?;
+            if tool && i == 0 && p.chosen.is_none() {
+                return None;
+            }
+            keys.take_press(&p);
+            Some(i)
+        });
+        let pressed = pressed.map(|i| {
+            use crate::app::library::DeleteKey;
+            [
+                DeleteKey::Delete,
+                DeleteKey::Remove,
+                DeleteKey::DeleteRejected,
+                DeleteKey::Trash,
+            ][i]
+        });
         let (Some(command), Some(open), Some(library)) = (
             pressed,
             self.core.document.catalog_photo,

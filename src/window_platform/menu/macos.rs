@@ -60,74 +60,7 @@ impl Menu {
         let (send, receive) = mpsc::channel();
         // Each item's fixed key is `Action::fixed_key_equivalent`'s; the key
         // map's items get theirs from `set_key_equivalents`.
-        type Entry = (Action, &'static str);
-        // A menu's entries, or a submenu's when it has a title, as Photo's
-        // Stacking; a menu named again is the one made before.
-        let definitions: &[(&str, Option<&str>, &[Entry])] = &[
-            (
-                "File",
-                None,
-                &[
-                    (Action::NewCatalog, "New Catalog…"),
-                    (Action::OpenCatalog, "Open Catalog…"),
-                    (Action::AddFolder, "Add Folder…"),
-                    (Action::ImportPhotos, "Import Photos…"),
-                    (Action::FindMissingPhotos, "Find Missing Photos"),
-                    (Action::Export, "Export…"),
-                    (Action::Close, "Close Window"),
-                ],
-            ),
-            (
-                "Edit",
-                None,
-                &[
-                    (Action::Undo, "Undo"),
-                    (Action::Redo, "Redo"),
-                    (Action::Cut, "Cut"),
-                    (Action::Copy, "Copy"),
-                    (Action::Paste, "Paste"),
-                    (Action::SelectAll, "Select All"),
-                ],
-            ),
-            (
-                "Photo",
-                None,
-                &[(Action::EditIn, "Edit in External Editor")],
-            ),
-            (
-                "Photo",
-                Some("Photo Merge"),
-                &[(Action::MergeHdr, "HDR…"), (Action::MergePano, "Panorama…")],
-            ),
-            (
-                "Photo",
-                Some("Stacking"),
-                &[(Action::AutoStack, "Auto-Stack by Capture Time…")],
-            ),
-            (
-                "View",
-                None,
-                &[
-                    (Action::Library, "Library"),
-                    (Action::Develop, "Develop"),
-                    (Action::Sidebar, "Show Sidebar"),
-                    (Action::Inspector, "Show Inspector"),
-                    (Action::Filmstrip, "Show Filmstrip"),
-                    (Action::Histogram, "Show Histogram"),
-                    (Action::Vectorscope, "Show Vectorscope"),
-                    (Action::LightsOut, "Lights Out"),
-                    (Action::Fullscreen, "Enter Full Screen"),
-                ],
-            ),
-            (
-                "Help",
-                None,
-                &[
-                    (Action::Shortcuts, "Keyboard Shortcuts"),
-                    (Action::ReportIssue, "Report an Issue…"),
-                ],
-            ),
-        ];
+        let definitions = super::MENUS;
         let actions = std::iter::once(Action::Preferences)
             .chain(
                 definitions
@@ -180,21 +113,17 @@ impl Menu {
             top.setAutoenablesItems(false);
             let sub = match nested {
                 Some(nested) => {
-                    let sub = submenu(&top, nested, mtm);
+                    let sub = top
+                        .itemWithTitle(&NSString::from_str(nested))
+                        .and_then(|item| item.submenu())
+                        .unwrap_or_else(|| submenu(&top, nested, mtm));
                     sub.setAutoenablesItems(false);
                     sub
                 }
                 None => top.clone(),
             };
             for (action, label) in *entries {
-                if matches!(
-                    action,
-                    Action::Cut
-                        | Action::Sidebar
-                        | Action::Fullscreen
-                        | Action::Export
-                        | Action::Close
-                ) {
+                if super::separated(*action) {
                     sub.addItem(&NSMenuItem::separatorItem(mtm));
                 }
                 sub.addItem(&menu.item(*action, label));
