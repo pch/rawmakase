@@ -3122,6 +3122,38 @@ fn lightroom_unresolved_auto_placeholders_are_measured() -> Result<()> {
     assert!((r.sharpening - 40. / 150.).abs() < 1e-6);
     Ok(())
 }
+#[test]
+fn lightroom_catalog_but_not_xmp_clears_the_camera_crop_when_omitted() -> Result<()> {
+    let camera = [0., 0.079, 1., 0.921];
+    let whole = [0., 0., 1., 1.];
+    let m = Metadata {
+        width: 6000,
+        height: 4000,
+        camera_crop: Some(camera),
+        ..Default::default()
+    };
+    let convert = |text: &str| -> Result<Recipe> {
+        let (r, warnings) = crate::lr_develop::convert_develop(text, &m, &[], None)?;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        Ok(r)
+    };
+    let uncropped = convert("s = { Exposure2012 = 0.5 }")?;
+    assert_eq!(uncropped.crop, whole);
+    assert_eq!(uncropped.exposure, 0.5);
+    let kept = convert("s = { CropTop = 0.079, CropBottom = 0.921 }")?;
+    assert_eq!(kept.crop, camera);
+    assert_eq!(convert("s = { CropLeft = 0.2 }")?.crop, [0.2, 0., 1., 1.]);
+    assert_eq!(convert("s = { CropAngle = 5 }")?.straighten, -5.);
+    assert_eq!(convert("s = { HasCrop = true }")?.crop, camera);
+    assert_eq!(convert("s = { HasCrop = false }")?.crop, whole);
+
+    let sidecar = xml(r#"c:Exposure2012="0.5""#, "");
+    assert_eq!(convert(&sidecar)?.crop, camera);
+    let reset = xml(r#"c:Exposure2012="0.5" c:HasCrop="False""#, "");
+    assert_eq!(convert(&reset)?.crop, whole);
+    Ok(())
+}
+
 /// A Lightroom catalog leaves crop corners at their defaults out of the record (Lightroom
 /// 5 writes no CropLeft or CropRight for a crop that keeps the full width), so its angle
 /// still turns the crop.
