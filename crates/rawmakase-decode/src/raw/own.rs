@@ -374,12 +374,14 @@ impl Own {
                 tile[r * n + c] = if v == 3 { 1 } else { v };
             }
         }
-        Ok(Some(Cfa {
+        let mut mosaic = Cfa {
             width: w as u32,
             height: h as u32,
             pattern: tile,
             data,
-        }))
+        };
+        super::hot_pixels::suppress(&mut mosaic, cancel)?;
+        Ok(Some(mosaic))
     }
 }
 
@@ -740,6 +742,44 @@ mod tests {
         out.extend(dir);
         out.extend(block);
         out
+    }
+
+    #[test]
+    fn a_hot_pixel_does_not_reach_development_denoise_or_merge() {
+        use crate::camera_data::{Decode, Demosaic};
+        use crate::raw::Raw;
+
+        let open = |sample| {
+            let mut samples = [128; 16 * 16];
+            samples[8 * 16 + 8] = sample;
+            Raw::open_bytes(raf(&[], 16, 16, &samples)).unwrap()
+        };
+        let clean = || open(128);
+        let hot = || open(16383);
+        for decode in [Decode::Full(Demosaic::Rawmakase), Decode::Half] {
+            let expected = clean().develop(decode, Cancel::NEVER).unwrap();
+            let image = hot().develop(decode, Cancel::NEVER).unwrap();
+            assert_eq!(image.scale_clipped, 0);
+            assert!(image.pixels == expected.pixels);
+        }
+        let packed = hot().packed_bayer(Cancel::NEVER).unwrap();
+        assert_eq!(
+            packed.planes,
+            clean().packed_bayer(Cancel::NEVER).unwrap().planes
+        );
+        assert!(!packed.clipped.contains(&true));
+        let frame = hot()
+            .develop_frame(Demosaic::Rawmakase, Cancel::NEVER)
+            .unwrap();
+        let clean_frame = clean()
+            .develop_frame(Demosaic::Rawmakase, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(frame.pixels, clean_frame.pixels);
+        assert!(!frame.clipped.contains(&true));
+        let half = hot().develop_frame_half(Cancel::NEVER).unwrap();
+        let clean_half = clean().develop_frame_half(Cancel::NEVER).unwrap();
+        assert_eq!(half.pixels, clean_half.pixels);
+        assert!(!half.clipped.contains(&true));
     }
 
     /// RAWmakase's own decoders develop X-Trans data with its X-Trans
