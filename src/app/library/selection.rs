@@ -134,8 +134,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             } else if keys.is(press, &b::LOUPE_CLOSE) {
                 self.close_loupe()
             } else if let Some(command) = delete_command(keys, press, &DELETE_LOUPE) {
-                // The Loupe's photo, once per press.
-                let ids = self.selection.active.into_iter().collect();
+                // Once per press, for the selection, as in the grid and Develop.
+                let ids = self.selected_ids();
                 self.delete_command(command, ids)
             } else if keys.is(press, &b::LOUPE_RENAME) {
                 let ids = self.selection.active.into_iter().collect();

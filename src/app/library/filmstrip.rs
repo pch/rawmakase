@@ -531,7 +531,7 @@ impl<
                     | cell::PhotoAction::AddToCollection(_)
                     | cell::PhotoAction::RemoveFromCollection
             );
-            let develop = self.photo_action(ui.ctx(), photo, menu, whole_selection);
+            let develop = self.photo_action(ui.ctx(), photo, menu, whole_selection, module);
             return (develop.map(Pick::Develop), edited);
         }
         let context = crate::app::ui::widgets::context_clicked(&response);

@@ -191,15 +191,57 @@ impl LibraryCore {
         Ok(())
     }
     /// Adds photos after the collection's last and removes others, in the
-    /// catalog and as shown, for commands.
+    /// catalog and as shown, for commands. A Loupe whose photo left the view
+    /// stays open on the next photo that stays visible, or the one before when
+    /// the last went.
     pub fn change_collection(
         &mut self,
         collection: crate::catalog::CollectionId,
         add: &[PhotoId],
         remove: &[PhotoId],
     ) -> Result<MembershipChange> {
+        let before = self
+            .loupe_open()
+            .then(|| {
+                let active = self.selection.active.filter(|id| remove.contains(id))?;
+                let at = self.position(active)?;
+                let order: Vec<PhotoId> = self
+                    .visible
+                    .iter()
+                    .map(|i| self.session.photos()[*i].id)
+                    .collect();
+                Some((active, at, order))
+            })
+            .flatten();
         let change = self.session.change_collection(collection, add, remove)?;
         self.show_members();
+        if let Some((gone, at, order)) = before
+            && self.position(gone).is_none()
+        {
+            let shown: std::collections::HashSet<PhotoId> = self
+                .visible
+                .iter()
+                .map(|i| self.session.photos()[*i].id)
+                .collect();
+            let successor = order[at + 1..]
+                .iter()
+                .copied()
+                .find(|id| shown.contains(id))
+                .map(|id| (id, 1))
+                .or_else(|| {
+                    order[..at]
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|id| shown.contains(id))
+                        .map(|id| (id, -1))
+                });
+            if let Some((id, direction)) = successor {
+                self.select(Some(id));
+                self.loupe_direction = direction;
+                self.scroll_to_active = true;
+            }
+        }
         Ok(change)
     }
     /// Puts photos back where they were and removes others, in the catalog

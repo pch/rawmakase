@@ -347,11 +347,13 @@ fn trash_in_loupe(e: &mut Editor) {
 
 #[test]
 fn the_loupe_shows_the_next_photo_after_its_photo_is_trashed() -> anyhow::Result<()> {
-    let (_d, mut e, trash) = editor(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let (d, mut e, trash) = editor(&["a.RAF", "b.RAF", "c.RAF"])?;
     let (a, b, c) = (id(&e, "a.RAF"), id(&e, "b.RAF"), id(&e, "c.RAF"));
-    // Several photos selected in the grid, then the Loupe on the middle one:
-    // none of the others stands in for it once it is gone.
-    select(&mut e, &[a, c]);
+    // a is missing on disk while [a, b] are selected with b active: Move to
+    // Trash skips a and trashes b; the surviving selected photo a does not
+    // stand in for b, and the Loupe moves on to c (#1105).
+    std::fs::remove_file(d.path().join("photos/a.RAF"))?;
+    select(&mut e, &[a, b]);
     let mut library = e.library_host().unwrap();
     library.make_active(b);
     library.open_loupe();
@@ -368,6 +370,60 @@ fn the_loupe_shows_the_next_photo_after_its_photo_is_trashed() -> anyhow::Result
     let library = e.core.library.as_ref().unwrap();
     assert!(library.loupe_open(), "the Loupe stays open");
     assert_eq!(library.selected(), Some(a));
+    Ok(())
+}
+
+#[test]
+fn delete_in_loupe_trashes_the_whole_selection_and_advances_to_the_next_photo() -> anyhow::Result<()>
+{
+    let (d, mut e, trash) = editor(&["a.RAF", "b.RAF", "c.RAF", "d.RAF", "e.RAF"])?;
+    let (a, b, c, d_id, e_id) = (
+        id(&e, "a.RAF"),
+        id(&e, "b.RAF"),
+        id(&e, "c.RAF"),
+        id(&e, "d.RAF"),
+        id(&e, "e.RAF"),
+    );
+    select(&mut e, &[b, c]);
+    let mut library = e.library_host().unwrap();
+    library.make_active(b);
+    library.open_loupe();
+    frame(&mut e, Vec::new());
+    tap(&mut e, Key::Delete, Modifiers::NONE);
+    settle(&mut e);
+    let (title, _, actions) = e.file_ops.question().expect("it asks");
+    assert_eq!(
+        title,
+        "Move the 2 selected photos to the Trash, or just remove them from the catalog?"
+    );
+    assert_eq!(actions, ["Remove from Catalog", "Move to Trash"]);
+    tap(&mut e, Key::Tab, Modifiers::NONE);
+    tap(&mut e, Key::Tab, Modifiers::NONE);
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    assert!(trash.join("b.RAF").is_file() && trash.join("c.RAF").is_file());
+    assert!(d.path().join("photos/a.RAF").is_file());
+    assert!(d.path().join("photos/d.RAF").is_file());
+    assert!(d.path().join("photos/e.RAF").is_file());
+    let library = e.core.library.as_ref().unwrap();
+    assert!(library.loupe_open(), "the Loupe stays open");
+    assert_eq!(library.selected(), Some(d_id));
+    assert_eq!(library.selected_photos(), vec![d_id]);
+    // Trashing the trailing multi-selection moves to the surviving photo before it.
+    select(&mut e, &[d_id, e_id]);
+    trash_in_loupe(&mut e);
+    assert!(trash.join("d.RAF").is_file() && trash.join("e.RAF").is_file());
+    let library = e.core.library.as_ref().unwrap();
+    assert!(library.loupe_open(), "the Loupe stays open");
+    assert_eq!(library.selected(), Some(a));
+    assert_eq!(library.selected_photos(), vec![a]);
+    // Trashing the last photo empties the selection cleanly.
+    trash_in_loupe(&mut e);
+    assert!(trash.join("a.RAF").is_file());
+    assert!(ids_left(&e).is_empty());
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.selected(), None);
+    assert!(library.selected_photos().is_empty());
     Ok(())
 }
 
