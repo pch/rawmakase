@@ -563,6 +563,7 @@ fn go_to_collection_lists_the_photos_collections_and_shows_one() -> Result<()> {
         &photo,
         super::cell::PhotoAction::GoToCollection(picks),
         true,
+        super::Module::Library,
     );
     assert_eq!(l.filters.collection, Some(picks));
     Ok(())
@@ -613,7 +614,13 @@ fn remove_from_collection_takes_the_selection_out_of_the_collection_shown() -> R
     l.select(Some(copy));
     l.selection.selected.insert(ids[1]);
     let photo = l.photo(copy).unwrap().clone();
-    l.photo_action(&l_ctx(), &photo, PhotoAction::RemoveFromCollection, true);
+    l.photo_action(
+        &l_ctx(),
+        &photo,
+        PhotoAction::RemoveFromCollection,
+        true,
+        super::Module::Library,
+    );
     e.sync_undo();
     assert_eq!(members(&mut e, picks), [ids[0], ids[2]]);
     assert_eq!(sorted(library(&mut e).shown()), [ids[0], ids[2]]);
@@ -1040,5 +1047,191 @@ fn undo_keeps_the_order_when_the_photo_added_is_gone() -> Result<()> {
         library(&mut e).session.catalog().collection_order(picks)?,
         ids
     );
+    Ok(())
+}
+
+/// Remove from Collection in the filmstrip menu and Delete in the Loupe take
+/// every selected photo out of the collection, keep the Loupe open on the next
+/// surviving photo (or previous when trailing photos leave, and close it when
+/// none remain), and act on a single photo when right-clicked outside the
+/// selection or in Compare (#1694).
+#[test]
+fn remove_from_collection_in_loupe_and_filmstrip_menu_acts_on_the_selection() -> Result<()> {
+    use crate::app::library::cell::PhotoAction;
+    let draw_frame = |e: &mut Editor| {
+        let ctx = e.context.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+    };
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF", "e.RAF"])?;
+    let picks = library(&mut e).create_collection(false, "Picks", None, &ids, false)?;
+    library(&mut e).select_collection(picks);
+    // Display order of the collection, which Loupe steps along.
+    let shown = library(&mut e).shown();
+    assert_eq!(shown.len(), 5);
+    // Filmstrip menu outside the grid (`whole_selection = false`) on a
+    // selected photo removes the whole selection and keeps the Loupe open on
+    // the next surviving photo.
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[1]));
+        l.select_range_to(shown[2]);
+        l.make_active(shown[1]);
+        l.open_loupe();
+        let photo = l.photo(shown[2]).unwrap().clone();
+        l.photo_action(
+            &l_ctx(),
+            &photo,
+            PhotoAction::RemoveFromCollection,
+            false,
+            super::Module::Library,
+        );
+    }
+    draw_frame(&mut e);
+    e.sync_undo();
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[3], shown[4]])
+    );
+    {
+        let l = library(&mut e);
+        assert!(
+            l.loupe_open(),
+            "the Loupe stays open after collection removal"
+        );
+        assert_eq!(l.selected(), Some(shown[3]));
+        assert_eq!(l.selected_photos(), vec![shown[3]]);
+    }
+    // Undo restores the removed photos and Redo advances to the successor again.
+    e.undo();
+    assert_eq!(sorted(members(&mut e, picks)), sorted(shown.clone()));
+    e.redo();
+    draw_frame(&mut e);
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[3], shown[4]])
+    );
+    {
+        let l = library(&mut e);
+        assert!(l.loupe_open(), "Redo keeps the Loupe open on the successor");
+        assert_eq!(l.selected(), Some(shown[3]));
+    }
+    e.undo();
+    assert_eq!(sorted(members(&mut e, picks)), sorted(shown.clone()));
+    // Outside the selection: only the right-clicked photo leaves, keeping the
+    // selection and Loupe on its photo.
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[0]));
+        l.select_range_to(shown[1]);
+        l.open_loupe();
+        let photo = l.photo(shown[4]).unwrap().clone();
+        l.photo_action(
+            &l_ctx(),
+            &photo,
+            PhotoAction::RemoveFromCollection,
+            false,
+            super::Module::Library,
+        );
+    }
+    draw_frame(&mut e);
+    e.sync_undo();
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[1], shown[2], shown[3]])
+    );
+    assert!(library(&mut e).loupe_open());
+    assert_eq!(library(&mut e).selected_photos(), vec![shown[0], shown[1]]);
+    // Delete in the Loupe removes the trailing multi-selection and moves to the
+    // surviving photo before it.
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[2]));
+        l.select_range_to(shown[3]);
+        l.open_loupe();
+    }
+    crate::app::testing::press(&mut e, egui::Key::Delete, egui::Modifiers::NONE);
+    e.sync_undo();
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[1]])
+    );
+    {
+        let l = library(&mut e);
+        assert!(
+            l.loupe_open(),
+            "the Loupe moves to the surviving photo before"
+        );
+        assert_eq!(l.selected(), Some(shown[1]));
+        assert_eq!(l.selected_photos(), vec![shown[1]]);
+    }
+    // In Compare, Select and Candidate are both in `selection.selected`, so
+    // Remove from Collection on Candidate removes only Candidate, never Select;
+    // entering Develop while the Library view is Compare still uses the
+    // filmstrip selection.
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[0]));
+        l.select_range_to(shown[1]);
+        l.make_active(shown[0]);
+        l.open_compare();
+        let photo = l.photo(shown[1]).unwrap().clone();
+        l.photo_action(
+            &l_ctx(),
+            &photo,
+            PhotoAction::RemoveFromCollection,
+            false,
+            super::Module::Library,
+        );
+    }
+    e.sync_undo();
+    assert_eq!(members(&mut e, picks), [shown[0]]);
+    e.undo();
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[1]])
+    );
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[0]));
+        l.select_range_to(shown[1]);
+        l.open_compare();
+        assert!(l.compare_open());
+        let photo = l.photo(shown[1]).unwrap().clone();
+        l.photo_action(
+            &l_ctx(),
+            &photo,
+            PhotoAction::RemoveFromCollection,
+            false,
+            super::Module::Develop,
+        );
+    }
+    e.sync_undo();
+    assert!(members(&mut e, picks).is_empty());
+    e.undo();
+    assert_eq!(
+        sorted(members(&mut e, picks)),
+        sorted(vec![shown[0], shown[1]])
+    );
+    // Removing the last remaining photo in Loupe closes Loupe cleanly.
+    {
+        let mut l = library(&mut e);
+        l.select(Some(shown[0]));
+        l.select_range_to(shown[1]);
+        l.open_loupe();
+    }
+    crate::app::testing::press(&mut e, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(members(&mut e, picks).is_empty());
+    assert!(!library(&mut e).loupe_open());
+    assert_eq!(library(&mut e).selected(), None);
     Ok(())
 }

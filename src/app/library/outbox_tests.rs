@@ -9,7 +9,7 @@ fn choose(e: &mut Editor, id: PhotoId, action: PhotoAction) {
     let ctx = e.context.clone();
     let mut library = e.library_host().unwrap();
     let photo = library.photo(id).unwrap().clone();
-    library.photo_action(&ctx, &photo, action, true);
+    library.photo_action(&ctx, &photo, action, true, Module::Library);
 }
 
 /// What the editor does with the Library's requests at the end of a frame.
@@ -210,7 +210,13 @@ fn the_filmstrip_merges_the_selection_its_photo_is_in() -> anyhow::Result<()> {
     assert!(MenuTarget::PhotoInSelection.merges() && MenuTarget::PhotoInSelection.single());
     assert!(!library.menu_target(ids[2], whole_selection).merges());
     let photo = library.photo(ids[1]).unwrap().clone();
-    library.photo_action(&ctx, &photo, PhotoAction::MergeHdr, whole_selection);
+    library.photo_action(
+        &ctx,
+        &photo,
+        PhotoAction::MergeHdr,
+        whole_selection,
+        Module::Develop,
+    );
     carry_out(&mut e);
     assert_eq!(
         e.merge_hdr.dialog_photos(),
@@ -263,6 +269,7 @@ fn export_in_the_filmstrip_menu_exports_the_selection_its_photo_is_in() -> anyho
             &photo,
             PhotoAction::Export { previous: false },
             whole_selection,
+            Module::Develop,
         );
         carry_out(&mut e);
         assert_eq!(
@@ -312,5 +319,111 @@ fn export_from_a_menu_is_not_opened_over_another_window() -> anyhow::Result<()> 
             .line()
             .contains("Finish what the open window asks")
     );
+    Ok(())
+}
+
+/// Move to Trash… and Remove from Catalog… in the filmstrip's menu act on the
+/// selection the photo is in, outside the grid too (Develop and the Loupe); a
+/// photo outside the selection goes alone (#1694).
+#[test]
+fn trash_and_remove_in_the_filmstrip_menu_act_on_the_selection_its_photo_is_in()
+-> anyhow::Result<()> {
+    // Develop: photo 0 open, 1 and 2 Cmd-clicked in the filmstrip; menu on 0, 2, then 3.
+    for (clicked, expected) in [(0, 0..3), (2, 0..3), (3, 3..4)] {
+        let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
+        e.core.module = crate::app::Module::Develop;
+        let ctx = e.context.clone();
+        let mut library = e.library_host().unwrap();
+        library.make_active(ids[0]);
+        for id in [ids[1], ids[2]] {
+            assert!(library.develop_select(id, Some(ids[0]), eframe::egui::Modifiers::COMMAND));
+        }
+        let photo = library.photo(ids[clicked]).unwrap().clone();
+        // As the filmstrip does outside the grid.
+        library.photo_action(&ctx, &photo, PhotoAction::Trash, false, Module::Develop);
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Trash(ids[expected].to_vec()))),
+            "Develop Trash on photo {clicked}"
+        );
+    }
+    // Entering Develop while the Library's view is still Compare must still
+    // act on the whole filmstrip selection.
+    {
+        let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF", "d.RAF"])?;
+        let ctx = e.context.clone();
+        {
+            let mut library = e.library_host().unwrap();
+            library.make_active(ids[0]);
+            library.select_range_to(ids[1]);
+            library.open_compare();
+            assert!(library.compare_open());
+        }
+        e.core.module = crate::app::Module::Develop;
+        let mut library = e.library_host().unwrap();
+        // ids[0] and ids[1] are already selected from Compare; Cmd-click ids[2]
+        // to grow the selection to all three.
+        assert!(library.develop_select(ids[2], Some(ids[0]), eframe::egui::Modifiers::COMMAND));
+        let photo = library.photo(ids[2]).unwrap().clone();
+        library.photo_action(&ctx, &photo, PhotoAction::Trash, false, Module::Develop);
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Trash(ids[0..3].to_vec()))),
+            "Develop Trash after Compare must still use the selection"
+        );
+        library.photo_action(&ctx, &photo, PhotoAction::Remove, false, Module::Develop);
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Remove(ids[0..3].to_vec()))),
+            "Develop Remove after Compare must still use the selection"
+        );
+    }
+    // Loupe: Remove from Catalog… on a selected photo takes the whole
+    // selection; on an unselected photo takes that photo alone.
+    for (clicked, expected) in [(0, 0..2), (1, 0..2), (2, 2..3)] {
+        let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+        let ctx = e.context.clone();
+        let mut library = e.library_host().unwrap();
+        library.make_active(ids[0]);
+        library.select_range_to(ids[1]);
+        library.open_loupe();
+        let photo = library.photo(ids[clicked]).unwrap().clone();
+        library.photo_action(&ctx, &photo, PhotoAction::Remove, false, Module::Library);
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Remove(ids[expected].to_vec()))),
+            "Loupe Remove on photo {clicked}"
+        );
+    }
+    // Compare: Select and Candidate are both in `selection.selected`, so Trash
+    // and Remove from the filmstrip menu act only on the right-clicked photo.
+    {
+        let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+        let ctx = e.context.clone();
+        let mut library = e.library_host().unwrap();
+        library.make_active(ids[0]);
+        library.select_range_to(ids[1]);
+        library.make_active(ids[0]);
+        library.open_compare();
+        let candidate = library.photo(ids[1]).unwrap().clone();
+        library.photo_action(&ctx, &candidate, PhotoAction::Trash, false, Module::Library);
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Trash(vec![ids[1]]))),
+            "Compare Trash must not take Select with Candidate"
+        );
+        library.photo_action(
+            &ctx,
+            &candidate,
+            PhotoAction::Remove,
+            false,
+            Module::Library,
+        );
+        assert_eq!(
+            library.next_request(),
+            Some(Request::File(FileRequest::Remove(vec![ids[1]]))),
+            "Compare Remove must not take Select with Candidate"
+        );
+    }
     Ok(())
 }

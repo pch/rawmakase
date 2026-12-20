@@ -326,7 +326,8 @@ impl<
             self.messages.fail(format!("Order not changed: {e:#}"));
         }
         if let Some((photo, menu)) = metadata_edit
-            && let Some(id) = self.photo_action(ui.ctx(), &photo, menu, true)
+            && let Some(id) =
+                self.photo_action(ui.ctx(), &photo, menu, true, super::Module::Library)
         {
             action = Action::Develop(id);
         }
@@ -341,6 +342,7 @@ impl<
         photo: &Photo,
         action: cell::PhotoAction,
         whole_selection: bool,
+        module: super::Module,
     ) -> Option<PhotoId> {
         use cell::PhotoAction;
         match action {
@@ -408,12 +410,11 @@ impl<
                     super::PreviewsRequest::DiscardEditable(scope),
                 ));
             }
+            // The selection the photo is in, from the filmstrip too, as
+            // Delete and Export (except in Compare, where the selection is
+            // always the Select and Candidate pair).
             PhotoAction::Remove => {
-                let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
-                    self.selected_ids()
-                } else {
-                    vec![photo.id]
-                };
+                let ids = self.delete_menu_scope(photo.id, module);
                 self.request_removal(ids);
             }
             PhotoAction::Rename => {
@@ -425,11 +426,7 @@ impl<
                 self.request_rename(ids);
             }
             PhotoAction::Trash => {
-                let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
-                    self.selected_ids()
-                } else {
-                    vec![photo.id]
-                };
+                let ids = self.delete_menu_scope(photo.id, module);
                 self.request_trash(ids);
             }
             // The selection the photo is in, from the filmstrip too, as
@@ -479,11 +476,7 @@ impl<
             }
             PhotoAction::GoToCollection(id) => self.select_collection(id),
             PhotoAction::RemoveFromCollection => {
-                let ids = if whole_selection && self.selection.selected.contains(&photo.id) {
-                    self.selected_ids()
-                } else {
-                    vec![photo.id]
-                };
+                let ids = self.delete_menu_scope(photo.id, module);
                 self.remove_from_collection(ids);
             }
             PhotoAction::AddToCollection(id) => {
@@ -596,6 +589,17 @@ impl<
             self.selected_ids()
         } else {
             vec![id]
+        }
+    }
+    /// Like [`Self::menu_scope`], except in Library Compare where
+    /// `selection.selected` is always the Select and Candidate pair: deleting
+    /// or removing from the filmstrip menu there acts only on the right-clicked
+    /// photo so it never takes the keeper with the candidate.
+    fn delete_menu_scope(&self, id: PhotoId, module: super::Module) -> Vec<PhotoId> {
+        if module == super::Module::Library && self.compare_open() {
+            vec![id]
+        } else {
+            self.menu_scope(id)
         }
     }
     /// Lightroom's Sort: the order from a menu, its direction from the arrow.

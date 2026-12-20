@@ -191,15 +191,27 @@ impl LibraryCore {
         Ok(())
     }
     /// Adds photos after the collection's last and removes others, in the
-    /// catalog and as shown, for commands.
+    /// catalog and as shown, for commands. A Loupe whose photo left the view
+    /// stays open on the next photo that stays, or the one before when the
+    /// last went.
     pub fn change_collection(
         &mut self,
         collection: crate::catalog::CollectionId,
         add: &[PhotoId],
         remove: &[PhotoId],
     ) -> Result<MembershipChange> {
+        let gone = self.selection.active;
+        let successor = self.loupe_successor(remove);
         let change = self.session.change_collection(collection, add, remove)?;
         self.show_members();
+        if let Some((id, direction)) = successor
+            && gone.is_some_and(|gone| self.position(gone).is_none())
+            && self.position(id).is_some()
+        {
+            self.select(Some(id));
+            self.loupe_direction = direction;
+            self.scroll_to_active = true;
+        }
         Ok(change)
     }
     /// Puts photos back where they were and removes others, in the catalog
