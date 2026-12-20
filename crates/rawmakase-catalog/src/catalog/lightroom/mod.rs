@@ -3,6 +3,7 @@
 pub(super) mod history;
 use super::{Catalog, Opener};
 use crate::catalog::db::{LightroomWrite, Reads, sql, sqlite_sql};
+use crate::catalog::value::{TextOrBlob, row};
 use anyhow::{Context, Result, ensure};
 pub use history::HistoryStep;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
@@ -48,6 +49,148 @@ fn copy_keyword_export(lr: &mut LightroomWrite<'_>) -> Result<usize> {
         ),
         &[],
     )
+}
+
+/// Lightroom's -1 excludes crop and straighten. Compare the unrotated edges
+/// with the camera crop Lightroom recorded, not with a guessed aspect ratio.
+/// Keep the settings when the framing can't be read.
+fn default_framing(text: &str, properties: Option<TextOrBlob>) -> Option<bool> {
+    use crate::model::camera_raw::CROP;
+    use rawmakase_interop::lr_develop::develop_fields;
+    let settings = develop_fields(text).ok()?;
+    let has_crop = match settings.get("HasCrop").map(String::as_str) {
+        None => None,
+        Some("true" | "1") => Some(true),
+        Some("false" | "0") => Some(false),
+        _ => return None,
+    };
+    let corners = CROP
+        .iter()
+        .filter(|edge| settings.contains_key(edge.key))
+        .count();
+    // Reset Settings can leave the camera crop in properties but no crop in Develop.
+    if corners == 0 && !settings.contains_key("CropAngle") && has_crop.is_none() {
+        return Some(true);
+    }
+    if corners == 0 && has_crop == Some(true) {
+        return None;
+    }
+    const WHOLE: [f64; 4] = [0., 0., 1., 1.];
+    let mut crop = WHOLE;
+    // As in lr_develop, HasCrop=false ignores partial corners and the angle,
+    // but four explicit corners take precedence over the flag.
+    if has_crop != Some(false) || corners == 4 {
+        if let Some(angle) = settings.get("CropAngle")
+            && angle.parse::<f64>().ok()? != 0.
+        {
+            return Some(false);
+        }
+        for (edge, value) in CROP.iter().zip(&mut crop) {
+            if let Some(raw) = settings.get(edge.key) {
+                *value = raw.parse().ok()?;
+            }
+        }
+    }
+    let Some(properties) = properties else {
+        return Some(crop == WHOLE);
+    };
+    // The same serialized table as Develop, assigned to `properties` instead of `s`.
+    let properties = std::str::from_utf8(properties.0.as_deref()?).ok()?;
+    let assignment = properties.trim_start().strip_prefix("properties")?;
+    let defaults = develop_fields(&format!("s{assignment}")).ok()?;
+    if !defaults.keys().any(|k| k.starts_with("defaultCrop")) {
+        return Some(crop == WHOLE);
+    }
+    let mut camera = WHOLE;
+    for (edge, value) in CROP.iter().zip(&mut camera) {
+        *value = defaults
+            .get(&format!("default{}", edge.key))?
+            .parse()
+            .ok()?;
+    }
+    let valid =
+        |r: [f64; 4]| r[0] < r[2] && r[1] < r[3] && r.iter().all(|v| (0.0..=1.0).contains(v));
+    // Lightroom writes crop edges to six decimal places.
+    Some(
+        valid(crop) && valid(camera) && crop.iter().zip(camera).all(|(a, b)| (a - b).abs() <= 1e-6),
+    )
+}
+
+fn copy_develop_settings(lr: &mut LightroomWrite<'_>) -> Result<()> {
+    if !lr.has_column("Adobe_imageDevelopSettings", "hasDevelopAdjustmentsEx")? {
+        // The older hasDevelopAdjustments column isn't known to mean the same thing.
+        lr.execute_sqlite(
+            sqlite_sql!(
+                "UPDATE photos SET lightroom_develop=(SELECT text FROM lr.Adobe_imageDevelopSettings
+                 WHERE image=photos.id LIMIT 1)"
+            ),
+            &[],
+        )?;
+        return Ok(());
+    }
+    // Apply develop_fields' size limit before fetching either table into Rust.
+    const MAX_BYTES: i64 = 16_000_000;
+    let has_properties = lr.has_table("Adobe_imageProperties")?
+        && lr.has_column("Adobe_imageProperties", "propertiesString")?
+        && lr.has_column("Adobe_imageProperties", "image")?;
+    row! {
+        struct Develop {
+            photo: super::PhotoId,
+            rowid: i64,
+            unadjusted: TextOrBlob,
+        }
+    }
+    // Choose one row per image before inspecting the flag. Only fetch candidates
+    // for omission, at most four settings strings at a time. Copy the rest verbatim.
+    let mut first = i64::MIN;
+    loop {
+        let rows: Vec<Develop> = lr.read_sqlite(
+            sqlite_sql!(
+                "SELECT p.id, d.rowid,
+                    CASE WHEN typeof(d.hasDevelopAdjustmentsEx) IN ('integer','real')
+                              AND d.hasDevelopAdjustmentsEx = -1 AND octet_length(d.text) < ?
+                         THEN d.text END
+                 FROM photos p JOIN lr.Adobe_imageDevelopSettings d ON d.rowid = (
+                     SELECT rowid FROM lr.Adobe_imageDevelopSettings WHERE image=p.id ORDER BY rowid LIMIT 1)
+                 WHERE p.id >= ? AND d.text IS NOT NULL ORDER BY p.id LIMIT 4"
+            ),
+            &[&MAX_BYTES, &first],
+        )?;
+        let next = rows.last().and_then(|row| row.photo.0.checked_add(1));
+        for row in rows {
+            if let Some(bytes) = row.unadjusted.0
+                && let Ok(text) = std::str::from_utf8(&bytes)
+            {
+                let properties = if has_properties && text.contains("Crop") {
+                    // No row means no recorded crop. An unreadable or oversized
+                    // value still returns a row so we keep the settings.
+                    lr.read_sqlite(
+                        sqlite_sql!(
+                            "SELECT CASE WHEN octet_length(propertiesString) < ? THEN propertiesString END
+                             FROM lr.Adobe_imageProperties WHERE image=? AND propertiesString IS NOT NULL LIMIT 1"
+                        ),
+                        &[&MAX_BYTES, &row.photo],
+                    )?.pop()
+                } else {
+                    None
+                };
+                if default_framing(text, properties) == Some(true) {
+                    continue;
+                }
+            }
+            lr.execute_sqlite(
+                sqlite_sql!(
+                    "UPDATE photos SET lightroom_develop=(
+                        SELECT text FROM lr.Adobe_imageDevelopSettings WHERE rowid=?
+                     ) WHERE id=?"
+                ),
+                &[&row.rowid, &row.photo],
+            )?;
+        }
+        let Some(id) = next else { break };
+        first = id;
+    }
+    Ok(())
 }
 
 /// Copies what `AgLibraryCollectionContent` keeps of each collection
@@ -249,13 +392,7 @@ fn copy_tables(lr: &mut LightroomWrite<'_>) -> Result<()> {
         )?;
     }
     if lr.has_table("Adobe_imageDevelopSettings")? {
-        lr.execute_sqlite(
-            sqlite_sql!(
-                "UPDATE photos SET lightroom_develop=(SELECT text FROM lr.Adobe_imageDevelopSettings
-                 WHERE image=photos.id LIMIT 1)"
-            ),
-            &[],
-        )?;
+        copy_develop_settings(lr)?;
     }
     if lr.has_table("Adobe_libraryImageDevelopHistoryStep")? {
         lr.execute_sqlite(history::COPY_LIGHTROOM_HISTORY, &[])?;

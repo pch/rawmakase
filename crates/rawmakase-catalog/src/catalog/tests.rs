@@ -30,6 +30,221 @@ pub(super) fn fixture(path: &Path) -> Result<()> {
     Ok(())
 }
 #[test]
+fn lightroom_develop_defaults_leave_the_photo_unedited_but_keep_its_history() -> Result<()> {
+    use crate::edits::{Origin, Start, resolve};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("defaults.lrcat");
+    fixture(&source)?;
+    let db = Connection::open(&source)?;
+    db.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
+         UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustmentsEx = CASE image WHEN 40 THEN -1.0 ELSE 1.0 END;
+         INSERT INTO Adobe_libraryImageDevelopHistoryStep VALUES
+            (40, 1, 10, 'Crop Rectangle', 's = { CropLeft = 0.2 }'),
+            (40, 2, 20, 'Reset Settings', 's = { Exposure2012 = 0 }');
+         CREATE TABLE Adobe_libraryImageDevelopSnapshot(id_local INTEGER, image INTEGER, name TEXT, text BLOB);
+         INSERT INTO Adobe_libraryImageDevelopSnapshot VALUES (1,40,'Before reset','s = { CropLeft = 0.2 }');",
+    )?;
+    // Identical settings on the master and its virtual copy. Only the copy has an edit.
+    let text = r#"s = { CameraProfile = "Adobe Standard", Look = { Name = "Adobe Color" }, Exposure2012 = 0 }"#;
+    db.execute("UPDATE Adobe_imageDevelopSettings SET text=?", [text])?;
+    drop(db);
+    let out = dir.path().join("import.rawmakase");
+    import_lightroom(&Opener::for_tests(), &source, &out)?;
+    let cat = Catalog::open(&out)?;
+    let (master, copy) = (PhotoId(40), PhotoId(41));
+    assert_eq!(cat.lightroom_develop(master)?, None);
+    assert_eq!(cat.lightroom_develop(copy)?.as_deref(), Some(text));
+    assert_eq!(cat.lightroom_history(master)?.len(), 2);
+    assert_eq!(cat.snapshots(master)?[0].name, "Before reset");
+    assert!(matches!(cat.preview_edit(master)?, PreviewEdit::None));
+    assert!(matches!(cat.preview_edit(copy)?, PreviewEdit::Lightroom(_)));
+    assert_eq!(cat.edited(&[master, copy])?, [false, true]);
+    let facts = cat.edit_facts()?;
+    for photo in cat.photos()? {
+        let edited = photo.id == copy;
+        assert_eq!(photo.has_lightroom_edits, edited);
+        assert_eq!(photo.edited, edited);
+        assert_eq!(cat.has_edit(photo.id)?, edited);
+        assert_eq!(facts.get(&photo.id).is_some_and(|f| f.adjusted), edited);
+    }
+    let record = cat.edit_record(master)?;
+    let defaults = crate::raw_defaults::brighter_defaults();
+    let metadata = crate::camera_data::Metadata {
+        camera_crop: Some([0., 0.08, 1., 0.92]),
+        ..Default::default()
+    };
+    let path = dir.path().join("image.ARW");
+    let now = resolve(&record, &path, &metadata, &[], &defaults)?;
+    let later = Start::capture(&record, &path, defaults.into())?.resolve(&metadata, &[])?;
+    assert_eq!(now.origin, Origin::Defaults);
+    assert_eq!(now.recipe.exposure, 0.7);
+    assert_eq!(Some(now.recipe.crop), metadata.camera_crop);
+    assert_eq!(later.recipe, now.recipe);
+    Ok(())
+}
+
+#[test]
+fn lightroom_develop_keeps_user_crops_but_not_the_cameras_starting_crop() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("crops.lrcat");
+    fixture(&source)?;
+    let db = Connection::open(&source)?;
+    db.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
+         CREATE TABLE Adobe_imageProperties(image INTEGER, propertiesString TEXT);",
+    )?;
+    let wide = "properties = { defaultCropLeft = 0.0, defaultCropTop = 0.08, defaultCropRight = 1, defaultCropBottom = 0.92, loupeFocusPoint = { x = 0.1 } }";
+    let strip = "s = { CropTop = 0.0800001, CropBottom = 0.92 }";
+    let whole = "s = { CropLeft = 0, CropTop = 0, CropRight = 1, CropBottom = 1, CropAngle = 0 }";
+    let cases = [
+        (strip, Some(wide), false),
+        (
+            "s = { HasCrop = true, CropLeft = 0, CropTop = 0.08, CropRight = 1, CropBottom = 0.92 }",
+            Some(wide),
+            false,
+        ),
+        (strip, None, true),
+        (strip, Some("properties = { defaultCropTop = 0.08 }"), true),
+        (strip, Some("broken"), true),
+        (
+            strip,
+            Some(
+                "properties = { defaultCropLeft = 0, defaultCropTop = NaN, defaultCropRight = 1, defaultCropBottom = 0.92 }",
+            ),
+            true,
+        ),
+        (
+            "s = { CropTop = 0.081, CropBottom = 0.92 }",
+            Some(wide),
+            true,
+        ),
+        ("s = { CropAngle = -2.5 }", None, true),
+        (
+            "s = { CropLeft = 0.1, CropRight = 0.9, CropAngle = 1 }",
+            None,
+            true,
+        ),
+        ("s = { CropLeft = 0.2, CropTop = 0.3 }", None, true),
+        ("s = { Exposure2012 = 0 }", Some(wide), false),
+        (whole, None, false),
+        (whole, Some("properties = { }"), false),
+        ("s = { HasCrop = false }", Some(wide), true),
+        (whole, Some(wide), true),
+        (
+            "s = { HasCrop = false, CropLeft = 0.2, CropAngle = 4 }",
+            None,
+            false,
+        ),
+        (
+            "s = { HasCrop = false, CropLeft = 0.1, CropTop = 0, CropRight = 0.9, CropBottom = 1 }",
+            None,
+            true,
+        ),
+        ("s = { HasCrop = true }", None, true),
+        ("s = { CropTop = NaN }", None, true),
+        ("s = { CropAngle = inf }", None, true),
+        ("s = { bad", None, true),
+    ];
+    for (index, (text, properties, _)) in cases.iter().enumerate() {
+        let id = 42 + index as i64;
+        db.execute(
+            "INSERT INTO Adobe_images(id_local,rootFile,masterImage) VALUES (?,30,40)",
+            [id],
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_imageDevelopSettings VALUES (?,?,-1)",
+            params![id, text],
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_imageProperties VALUES (?,?)",
+            params![id, properties],
+        )?;
+    }
+    // Unreadable properties aren't evidence that full frame is the default.
+    db.execute(
+        "UPDATE Adobe_imageDevelopSettings SET text=?, hasDevelopAdjustmentsEx=-1 WHERE image=40",
+        [whole],
+    )?;
+    db.execute(
+        "INSERT INTO Adobe_imageProperties VALUES (40, CAST(X'FF' AS TEXT))",
+        [],
+    )?;
+    drop(db);
+    let out = dir.path().join("import.rawmakase");
+    import_lightroom(&Opener::for_tests(), &source, &out)?;
+    let cat = Catalog::open(&out)?;
+    assert_eq!(cat.lightroom_develop(PhotoId(40))?.as_deref(), Some(whole));
+    for (index, (text, properties, keep)) in cases.into_iter().enumerate() {
+        let id = PhotoId(42 + index as i64);
+        assert_eq!(
+            cat.lightroom_develop(id)?.as_deref(),
+            keep.then_some(text),
+            "{text}, {properties:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lightroom_develop_preserves_uncertain_flags_and_uses_one_settings_row() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("flags.lrcat");
+    fixture(&source)?;
+    Connection::open(&source)?.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustments;
+         UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustments=0;",
+    )?;
+    let legacy = dir.path().join("legacy.rawmakase");
+    import_lightroom(&Opener::for_tests(), &source, &legacy)?;
+    assert_eq!(
+        Catalog::open(&legacy)?.edited(&[PhotoId(40), PhotoId(41)])?,
+        [true, true]
+    );
+
+    // A TEXT column would compare equal to -1 under SQLite's affinity rules.
+    Connection::open(&source)?.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx TEXT;
+         UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustmentsEx='-1';",
+    )?;
+    let strings = dir.path().join("strings.rawmakase");
+    import_lightroom(&Opener::for_tests(), &source, &strings)?;
+    assert!(Catalog::open(&strings)?.has_edit(PhotoId(40))?);
+
+    // More than one batch. The first record wins, even when a later one has a different flag.
+    Connection::open(&source)?.execute_batch(
+        "ALTER TABLE Adobe_imageDevelopSettings DROP COLUMN hasDevelopAdjustmentsEx;
+         ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
+         CREATE TABLE Adobe_imageProperties(image INTEGER);
+         UPDATE Adobe_imageDevelopSettings SET text='s = { CropTop = 0.2 }', hasDevelopAdjustmentsEx=-1 WHERE image=41;
+         WITH RECURSIVE ids(n) AS (VALUES(42) UNION ALL SELECT n+1 FROM ids WHERE n<300)
+         INSERT INTO Adobe_images(id_local,rootFile,masterImage) SELECT n,30,40 FROM ids;
+         INSERT INTO Adobe_imageDevelopSettings
+             SELECT id_local, 's = { Exposure2012 = 0 }', NULL,
+                    CASE id_local % 4 WHEN 0 THEN -1 WHEN 1 THEN 0 WHEN 2 THEN 1 ELSE 7 END
+             FROM Adobe_images WHERE id_local>=42;
+         INSERT INTO Adobe_imageDevelopSettings VALUES (300, 's = { Exposure2012 = 2 }', NULL, 1);
+         INSERT INTO Adobe_imageDevelopSettings VALUES (42, 's = {}', NULL, -1);
+         INSERT INTO Adobe_images(id_local,rootFile,masterImage) VALUES (301,30,40);
+         INSERT INTO Adobe_imageDevelopSettings VALUES (301,NULL,NULL,1),(301,'s = {}',NULL,1);",
+    )?;
+    let out = dir.path().join("import.rawmakase");
+    import_lightroom(&Opener::for_tests(), &source, &out)?;
+    let cat = Catalog::open(&out)?;
+    assert!(cat.has_edit(PhotoId(40))?); // NULL flag
+    assert!(cat.has_edit(PhotoId(41))?); // No propertiesString column to explain the crop.
+    assert_eq!(cat.lightroom_develop(PhotoId(301))?, None);
+    for id in 42..=300 {
+        assert_eq!(
+            cat.lightroom_develop(PhotoId(id))?.as_deref(),
+            (id % 4 != 0).then_some("s = { Exposure2012 = 0 }"),
+            "photo {id}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn lightroom_folder_stacks_are_imported_with_their_top_and_collapse() -> Result<()> {
     let d = tempfile::tempdir()?;
     let source = d.path().join("stacks.lrcat");
