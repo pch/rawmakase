@@ -34,6 +34,21 @@ pub(super) fn process_pixel(
     let rgb = profile_stage(scene, r, lut);
     color_stage(rgb, r, lut, local.map(|l| l.delta))
 }
+/// Point-wise per-pixel development for 3D `.cube` LUT baking: runs S1–S4 and the
+/// full color, curve, look, and grading stages without spatial neighborhoods (no
+/// spatial Laplacian base, Clarity, Dehaze, or masks).
+pub(crate) fn process_pixel_pointwise(
+    p: [f32; 3],
+    r: &Recipe,
+    lut: &CurveSet,
+    camera: Camera,
+) -> [f32; 3] {
+    let (scene, lum) = scene_input(p, r, lut, camera, None);
+    let gain = lut.local.as_ref().map_or(1., |map| map.point_gain(lum));
+    let scene = lut.scene.global.apply(scene.map(|v| v * gain));
+    let rgb = profile_stage(scene, r, lut);
+    color_stage(rgb, r, lut, None)
+}
 /// Camera sample to linear display RGB after the camera profile's look and tone curve,
 /// through the scene stages S1–S4 (see `docs/scene-tone-stage.md`).
 pub(super) fn tone_stage(

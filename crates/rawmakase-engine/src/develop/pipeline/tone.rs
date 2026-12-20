@@ -1,7 +1,7 @@
 //! Tone preparation: the curve tables a render looks up, and what it measures from the photo first (the scene tone stage's measures, the contrast pivot).
 use super::*;
 
-pub(super) struct CurveSet {
+pub(crate) struct CurveSet {
     /// Where the stage stops.
     pub(super) output: PixelOutput,
     /// The color space the finished pixels are encoded in: sRGB but for an export
@@ -819,6 +819,58 @@ impl CurveSet {
     }
     pub(super) fn new_for(r: &Recipe, is_rendered: bool) -> Self {
         Self::new_inner(r, is_rendered, true, true)
+    }
+    /// Builds a [`CurveSet`] for baking a point-wise sRGB 3D `.cube` LUT over a
+    /// rendered pseudo-scene. Uses canonical rendered
+    /// [`crate::develop::scene_tone::PhotoMeasures`] (matching
+    /// [`crate::develop::rendered::scene_from_rendered`] as the exact identity at
+    /// default settings) and, when Shadows or Highlights are non-zero, derives their
+    /// curves from a smooth canonical rendered ramp without spatial Clarity or Dehaze.
+    pub(crate) fn for_pointwise_lut(r: &Recipe, camera: Camera) -> Self {
+        let mut lut = Self::new_inner(r, true, true, false);
+        let measures = crate::develop::scene_tone::PhotoMeasures {
+            rendered: true,
+            ..Default::default()
+        };
+        lut.measure(measures, None, r);
+        if r.shadows != 0. || r.highlights != 0. {
+            const REF_W: u32 = 64;
+            const REF_H: u32 = 64;
+            let mut lum = Vec::with_capacity((REF_W * REF_H) as usize);
+            for y in 0..REF_H {
+                let dy = (y as f32 / (REF_H - 1) as f32 - 0.5) * 0.02;
+                for x in 0..REF_W {
+                    let v = ((x as f32 + 0.5) / REF_W as f32 + dy).clamp(0., 1.);
+                    let lin = crate::color::srgb_decode(v);
+                    let pro = mul(crate::camera_profiles::RGB_TO_PRO, [lin; 3]);
+                    let scene_in = crate::develop::rendered::scene_from_rendered(pro);
+                    let color = scene_color(scene_in, r, &lut, camera, None);
+                    let exposed = exposure_stage(color, &lut, None);
+                    lum.push(crate::develop::scene_tone::luminance(exposed));
+                }
+            }
+            let base = Arc::new(
+                crate::develop::local_tone::MapBase::new_with(lum, [REF_W, REF_H], None)
+                    .with_rendered(true)
+                    .with_exposure(r.exposure),
+            );
+            let sliders = crate::develop::local_tone::Sliders {
+                shadows: r.shadows,
+                highlights: r.highlights,
+                clarity: 0.,
+                mask_clarity: false,
+                hdr: false,
+                sensor_white: measures.sensor_white + r.exposure,
+            };
+            lut.local = Some(crate::develop::local_tone::LocalToneMap::from_base_with(
+                &base,
+                [REF_W, REF_H],
+                sliders,
+                false,
+                None,
+            ));
+        }
+        lut
     }
     fn new_inner(r: &Recipe, is_rendered: bool, build_basic: bool, build_scene: bool) -> Self {
         let photo = crate::develop::basic_tone::PhotoTone {

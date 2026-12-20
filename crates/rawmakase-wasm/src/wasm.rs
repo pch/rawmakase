@@ -254,6 +254,12 @@ impl WasmEditor {
             .map_err(js_err)?;
         Ok(Uint8Array::from(bytes.as_slice()))
     }
+
+    /// Exports the current active look and Develop edits as an Adobe/DaVinci
+    /// `.cube` 3D LUT string (`size == 0` defaults to `33`).
+    pub fn export_cube_lut(&self, size: u32, title: &str) -> Result<String, JsValue> {
+        self.session.export_cube_lut(size, title).map_err(js_err)
+    }
 }
 
 #[cfg(feature = "webgpu")]

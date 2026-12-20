@@ -658,6 +658,22 @@ impl Session {
         Ok(out)
     }
 
+    /// Exports the current active look, preset, and Develop adjustments as an
+    /// Adobe/DaVinci `.cube` 3D LUT over a `size × size × size` sRGB lattice
+    /// (`size == 0` defaults to `33`).
+    pub fn export_cube_lut(&self, size: u32, title: &str) -> Result<String> {
+        let photo = self
+            .photo
+            .as_ref()
+            .ok_or_else(|| anyhow!("No photo is open"))?;
+        let lut_size = if size == 0 {
+            develop::DEFAULT_LUT_SIZE
+        } else {
+            size
+        };
+        develop::export_cube_lut(&photo.recipe, &photo.image.metadata, lut_size, title)
+    }
+
     fn photo_mut(&mut self) -> Result<&mut OpenPhoto> {
         self.photo
             .as_mut()
@@ -1259,5 +1275,88 @@ mod tests {
         // Confirm sRGB bytes would have counted differently (crushed red in bin 0).
         let srgb = pack_frame(&rendered, "cpu", 1.0);
         assert_ne!(frame.histogram.r, srgb.histogram.r);
+    }
+
+    #[test]
+    fn exports_33_cubed_identity_and_edited_cube_luts_on_jpeg_and_raw() {
+        let mut session = Session::new();
+        assert!(session.export_cube_lut(33, "Empty").is_err());
+
+        session
+            .open_photo(sample_jpeg_bytes(), "sample.jpg", 800)
+            .unwrap();
+        // Default size (0 -> 33) produces 35,937 entries with valid Adobe .cube headers.
+        let cube33 = session.export_cube_lut(0, "Neutral Look").unwrap();
+        let lines: Vec<&str> = cube33.lines().collect();
+        assert_eq!(lines[1], "TITLE \"Neutral Look\"");
+        assert_eq!(lines[2], "LUT_3D_SIZE 33");
+        assert_eq!(lines[3], "DOMAIN_MIN 0.0 0.0 0.0");
+        assert_eq!(lines[4], "DOMAIN_MAX 1.0 1.0 1.0");
+        let data_lines = &lines[6..];
+        assert_eq!(data_lines.len(), 33 * 33 * 33);
+        assert_eq!(data_lines[0], "0.000000 0.000000 0.000000");
+        let last_rgb: Vec<f32> = data_lines[data_lines.len() - 1]
+            .split_whitespace()
+            .map(|v| v.parse::<f32>().unwrap())
+            .collect();
+        assert_eq!(last_rgb.len(), 3);
+        assert!(
+            last_rgb.iter().all(|v| (v - 1.0).abs() < 1e-4),
+            "Expected white corner near 1.0, got {last_rgb:?}"
+        );
+
+        // Invalid size errors cleanly.
+        assert!(session.export_cube_lut(1, "Too small").is_err());
+        assert!(session.export_cube_lut(66, "Too large").is_err());
+
+        // Real DNG + Fuji film look + Develop sliders.
+        session
+            .open_photo(sample_dng_bytes(), "fujifilm-x100vi-d65.dng", 800)
+            .unwrap();
+        session.set_look("classic-chrome-ish", 1.25, true).unwrap();
+        session
+            .set_params(ParamsPatch {
+                exposure: Some(0.5),
+                contrast: Some(20.),
+                highlights: Some(-25.),
+                shadows: Some(30.),
+                hsl_entry: Some(HslEntryPatch {
+                    band: 0,
+                    channel: 1,
+                    value: 25.,
+                }),
+                grading: Some(ColorGradingPatch {
+                    shadows: Some(GradingWheel {
+                        hue: 210.,
+                        sat: 25.,
+                        lum: 0.,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let cc_cube = session.export_cube_lut(9, "Classic Chrome Edit").unwrap();
+        assert!(cc_cube.contains("TITLE \"Classic Chrome Edit\""));
+        assert!(cc_cube.contains("LUT_3D_SIZE 9"));
+        let cc_data: Vec<&str> = cc_cube.lines().skip(6).collect();
+        assert_eq!(cc_data.len(), 9 * 9 * 9);
+        assert_ne!(cc_data[364], "0.500000 0.500000 0.500000");
+
+        // After resetting color grading, Acros-ish produces pure monochrome triples across the entire cube.
+        session.reset().unwrap();
+        session.set_look("acros-ish", 1.0, true).unwrap();
+        let acros_cube = session.export_cube_lut(5, "Acros").unwrap();
+        for line in acros_cube.lines().skip(6) {
+            let rgb: Vec<f32> = line
+                .split_whitespace()
+                .map(|v| v.parse::<f32>().unwrap())
+                .collect();
+            assert_eq!(rgb.len(), 3);
+            assert!(
+                (rgb[0] - rgb[1]).abs() < 1e-4 && (rgb[1] - rgb[2]).abs() < 1e-4,
+                "Expected monochrome Acros entry, got {line}"
+            );
+        }
     }
 }
