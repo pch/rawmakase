@@ -118,6 +118,7 @@ fn a_thumbnail_converted_for_the_last_profile_is_asked_for_again() -> Result<()>
 
     library.set_display(None);
     result_tx.try_send(previews::PreviewResult {
+        target: None,
         path: path.clone(),
         image: Some(image::RgbImage::new(4, 4)),
         display: p3(),

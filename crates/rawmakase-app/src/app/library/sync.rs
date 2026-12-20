@@ -455,7 +455,8 @@ fn save_unedited(
 /// Whether two reads of a photo's record hold the same edit, its own or
 /// Lightroom's.
 fn same_edit(was: &edits::EditRecord, now: &edits::EditRecord) -> bool {
-    (&was.recipe, &was.local, &was.lightroom) == (&now.recipe, &now.local, &now.lightroom)
+    (&was.recipe, &was.local, &was.lightroom, was.orientation)
+        == (&now.recipe, &now.local, &now.lightroom, now.orientation)
 }
 
 /// One photo of an extension's proposal, as the worker applies it: the

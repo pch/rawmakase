@@ -125,8 +125,9 @@ fn resolve_edit(job: &ReferenceJob) -> EditSource {
             Ok(Some(saved)) => return EditSource::saved(saved.recipe),
             Ok(None) => {
                 if let Some(text) = record.lightroom() {
-                    return EditSource::Lightroom(text.to_owned());
+                    return EditSource::Lightroom(text.to_owned(), record.orientation);
                 }
+                return EditSource::defaults(&job.source.defaults, record.orientation);
             }
             // A protected or unreadable edit: Develop shows the defaults too.
             Err(_) => {}

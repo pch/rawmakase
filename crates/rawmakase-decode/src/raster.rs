@@ -746,6 +746,7 @@ pub(crate) fn metadata(path: &Path) -> Result<Metadata> {
         has_infrared: infrared::may_have(prepared.decoder.color_type(), false)
             && infrared::present(path, w, h),
         grey_file: !prepared.decoder.color_type().has_color(),
+        rendered_orientation: applied_orientation(prepared.rendered, prepared.orientation),
         ..rendered_metadata(path, width, height, prepared.linear_scan)
     })
 }
@@ -780,6 +781,14 @@ fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) ->
         linear_scan,
         ..Default::default()
     }
+}
+
+pub(crate) fn orientation(path: &Path) -> Option<u8> {
+    let mut file = open_decoder(path).ok()?;
+    Some(applied_orientation(
+        file.rendered,
+        file.decoder.orientation().ok()?,
+    ))
 }
 
 /// The size of the image at `path` as shown, after its orientation, from its
@@ -817,11 +826,15 @@ pub fn decode_reaching(path: &Path, edge: u32) -> Result<RgbImage> {
 /// upright by: the whole image's, read in the same opening of the file.
 pub fn decode_reaching_upright(path: &Path, edge: u32) -> Result<(RgbImage, u8)> {
     let prepared = prepare_reaching(path, Some(edge))?;
-    let orientation = match prepared.rendered {
-        1 => prepared.orientation.to_exif(),
-        own => own,
-    };
+    let orientation = applied_orientation(prepared.rendered, prepared.orientation);
     Ok((decode_from(prepared, path)?, orientation))
+}
+
+fn applied_orientation(rendered: u8, orientation: Orientation) -> u8 {
+    match rendered {
+        1 => orientation.to_exif(),
+        own => own,
+    }
 }
 
 fn decode_from(prepared: Prepared, path: &Path) -> Result<RgbImage> {
@@ -924,6 +937,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
         refused,
         hdr,
         gain_map,
+        rendered,
         ..
     } = prepare(path)?;
     if let Some(refused) = refused {
@@ -1004,6 +1018,7 @@ pub(crate) fn open(path: &Path, cancel: Cancel<'_>) -> Result<CameraImage> {
     let metadata = Metadata {
         has_infrared: infrared.is_some(),
         grey_file,
+        rendered_orientation: applied_orientation(rendered, orientation),
         ..rendered_metadata(path, width, height, linear_scan)
     };
     let image = CameraImage {
@@ -1099,6 +1114,7 @@ pub fn open_bytes(bytes: &[u8], filename: &str, cancel: Cancel<'_>) -> Result<Ca
         daylight_wb: [1.; 3],
         matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
         source: Source::Rendered,
+        rendered_orientation: orientation.to_exif(),
         ..Default::default()
     };
     Ok(CameraImage {
@@ -2140,6 +2156,8 @@ mod tests {
         assert_eq!((im.width, im.height), (1, 2));
         assert_eq!((im.metadata.width, im.metadata.height), (1, 2));
         assert_eq!(im.metadata.flip, 0);
+        assert_eq!(im.metadata.rendered_orientation, 6);
+        assert_eq!(super::metadata(&path)?.rendered_orientation, 6);
         assert_eq!(im.pixels.len(), 2);
         Ok(())
     }

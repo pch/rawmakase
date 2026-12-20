@@ -109,7 +109,13 @@ pub fn identity_with_filter_tag(
     if let Some(tag) = filter_tag {
         ("extension filters", tag).hash(&mut h);
     }
-    format!("{:016x}", h.finish())
+    let base = format!("{:016x}", h.finish());
+    // Offline lookups cannot read the file to find the relative turn. Keep
+    // the previous key as a prefix so an online build can reuse a match.
+    match record.orientation.filter(|_| record.recipe.is_none()) {
+        Some(target) => format!("{base}-lr{}", target.exif()),
+        None => base,
+    }
 }
 
 /// Whether the stored recipe `text` holds a film negative conversion, read from its
@@ -226,6 +232,29 @@ pub fn build_one(
         Ok(stamp) => stamp,
         Err(e) => return Outcome::Failed(format!("{e:#}")),
     };
+    if let Some(target) = item
+        .record
+        .orientation
+        .filter(|_| item.record.recipe.is_none())
+        && let Some(old) = item.identity.strip_suffix(&format!("-lr{}", target.exif()))
+        && cache
+            .sized_cached(&item.path, old, item.kind, item.edge)
+            .unwrap_or(false)
+        && super::previews::matches_file(&item.path, target)
+        && !cancel.is_cancelled()
+        && cache
+            .reuse_sized(
+                &item.path,
+                old,
+                &item.identity,
+                item.kind,
+                item.edge,
+                &stamp,
+            )
+            .unwrap_or(false)
+    {
+        return Outcome::Fresh;
+    }
     let image = match render(item, backend, cancel) {
         Ok(image) => image,
         Err(_) if cancel.is_cancelled() => return Outcome::Cancelled,
@@ -1079,6 +1108,157 @@ mod tests {
             asked,
             filters: None,
         }
+    }
+
+    #[test]
+    fn lightroom_frames_the_same_sensor_crop_and_local_edits_in_every_orientation()
+    -> anyhow::Result<()> {
+        use crate::develop::Geometry;
+        use crate::model::{image_frame::ImageFrame, masks::MaskShape, retouch::RetouchShape};
+        let mut job = item(true, None, "test");
+        job.record.lightroom = Some(r#"s = {
+            CropLeft = 0.12, CropTop = 0.15, CropRight = 0.78, CropBottom = 0.70, CropAngle = 5,
+            RetouchInfo = { { centerX = 0.3, centerY = 0.4, sourceX = 0.55, sourceY = 0.45, radius = 0.01 } },
+            RedEyeInfo = { { pupil = { ellipse = { centerX = 0.3, centerY = 0.4, sizeX = 0.01, sizeY = 0.02 } } } },
+            GradientBasedCorrections = { { LocalExposure2012 = 0.5, CorrectionMasks = {
+                { What = "Mask/Gradient", FullX = 0.3, FullY = 0.4, ZeroX = 0.55, ZeroY = 0.45 } } } }
+        }"#.into());
+        let mut m = Metadata {
+            width: 1200,
+            height: 800,
+            ..Default::default()
+        };
+        let base = Geometry::for_metadata(&m, &item_recipe(&job, &m, &[])?);
+        let view = |g: &Geometry, [x, y]: [f32; 2]| g.view(x * 1200. - 0.5, y * 800. - 0.5);
+        let close = |a: [f32; 2], b: [f32; 2]| {
+            assert!(
+                a.into_iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5),
+                "{a:?} vs {b:?}"
+            );
+        };
+        close(view(&base, [0.12, 0.15]), [0., 0.]);
+        close(view(&base, [0.78, 0.70]), [1., 1.]);
+        for flip in 0..8 {
+            m.flip = flip;
+            let frame = ImageFrame::for_metadata(&m);
+            for code in ["AB", "BA", "CD", "DC", "CB", "BC", "AD", "DA"] {
+                let target = crate::lr_develop::orientation(code).unwrap();
+                job.record.orientation = Some(target);
+                let r = item_recipe(&job, &m, &[])?;
+                r.validate()?;
+                // A rendered file is decoded upright. Lightroom still writes sensor
+                // coordinates, so it must produce the same image-space edits.
+                let [width, height] = frame.size();
+                let rendered = Metadata {
+                    source: crate::camera_data::Source::Rendered,
+                    rendered_orientation: crate::model::orientation::Orientation::source(&m).exif(),
+                    width: width as u32,
+                    height: height as u32,
+                    ..Default::default()
+                };
+                let baked = item_recipe(&job, &rendered, &[])?;
+                assert_eq!(
+                    (r.rotation, r.flip_x, r.flip_y),
+                    (baked.rotation, baked.flip_x, baked.flip_y)
+                );
+                assert_eq!((r.crop, r.straighten), (baked.crop, baked.straighten));
+                assert_eq!(r.masks, baked.masks);
+                assert_eq!(r.retouch, baked.retouch);
+                assert_eq!(r.red_eye, baked.red_eye);
+                assert_eq!(r.straighten, if target.mirrored { 5. } else { -5. });
+                let g = Geometry::for_metadata(&m, &r);
+                let expected =
+                    |p| crate::app::library::zoom::Turn::between(1, target).point(view(&base, p));
+                for p in [[0.12, 0.15], [0.78, 0.70], [0.3, 0.4]] {
+                    close(view(&g, p), expected(p));
+                }
+                let MaskShape::Linear { from, to } = r.masks[0].components[0].shape else {
+                    panic!()
+                };
+                let RetouchShape::Spot { center, .. } = r.retouch[0].shape else {
+                    panic!()
+                };
+                let [dx, dy] = r.retouch[0].offset;
+                let project = |p| {
+                    let [x, y] = frame.to_source(p);
+                    g.view(x, y)
+                };
+                for p in [from, center, r.red_eye[0].center] {
+                    close(project(p), expected([0.3, 0.4]));
+                }
+                for p in [to, [center[0] + dx, center[1] + dy]] {
+                    close(project(p), expected([0.55, 0.45]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn built_previews_render_the_catalog_turn_once() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut job = item(true, None, "test");
+        job.path = dir.path().join("photo.png");
+        image::RgbImage::from_fn(96, 64, |x, _| {
+            image::Rgb([if x < 48 { 20 } else { 210 }; 3])
+        })
+        .save(&job.path)?;
+        job.record.lightroom = Some("s = { Exposure2012 = 0.2 }".into());
+        let backend = ExportBackend::cpu_only();
+        let mut cache = PreviewCache::open(&dir.path().join("cache.db"))?;
+        for (kind, edge, size) in [
+            (PreviewKind::Standard, 48, (32, 48)),
+            (PreviewKind::OneToOne, 0, (64, 96)),
+        ] {
+            job.kind = kind;
+            job.edge = edge;
+            let key = |record: &EditRecord| identity(record, &job.defaults, "", job.demosaic);
+            job.record.orientation = None;
+            job.identity = key(&job.record);
+            assert!(matches!(
+                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
+                Outcome::Built(_)
+            ));
+            job.record.orientation = crate::lr_develop::orientation("AB");
+            job.identity = key(&job.record);
+            assert!(matches!(
+                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
+                Outcome::Fresh
+            ));
+            assert!(cache.sized_cached(&job.path, &job.identity, kind, edge)?);
+            job.record.orientation = crate::lr_develop::orientation("BC");
+            job.identity = key(&job.record);
+            assert!(matches!(
+                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
+                Outcome::Built(_)
+            ));
+            let image = cache.load_sized(&job.path, &job.identity, kind)?.unwrap();
+            assert_eq!(image.dimensions(), size);
+            assert!(image.get_pixel(8, 8)[0] < image.get_pixel(8, size.1 - 8)[0]);
+            assert!(matches!(
+                build_one(&job, Some(&mut cache), render, &backend, Cancel::NEVER),
+                Outcome::Fresh
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_unsaved_preview_identities_follow_catalog_orientation() {
+        let defaults = DevelopDefaults::default();
+        let key = |r: &EditRecord| identity(r, &defaults, "", Demosaic::default());
+        let mut a = EditRecord::default();
+        let mut b = EditRecord {
+            orientation: crate::lr_develop::orientation("CD"),
+            ..a.clone()
+        };
+        assert_ne!(key(&a), key(&b));
+        a.lightroom = Some("s = { Exposure2012 = 1 }".into());
+        b.lightroom.clone_from(&a.lightroom);
+        assert_ne!(key(&a), key(&b));
+        a.recipe = Some("{}".into());
+        b.recipe.clone_from(&a.recipe);
+        assert_eq!(key(&a), key(&b));
     }
 
     /// A quiet refresh that looked at a photo before it was asked for, and

@@ -457,6 +457,7 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
         "UPDATE photos SET lightroom_develop='s = { Exposure2012 = 0.25, Contrast2012 = 10 }' WHERE id=?",
         [ids[1].0.0],
     )?;
+    rusqlite::Connection::open(&catalog)?.execute("UPDATE photos SET orientation='BC'", [])?;
     drop(c);
     let ctx = egui::Context::default();
     let library = crate::app::library::Library::load(&catalog, ctx.clone())?;
@@ -504,6 +505,8 @@ fn develop_opens_photos_with_the_edit_the_catalog_resolves() -> anyhow::Result<(
             editor.core.raw_defaults(),
         )?;
         assert_eq!(resolved.origin, origin);
+        assert_eq!(resolved.recipe.rotation, u8::from(origin != Origin::Saved));
+        assert!(!editor.core.document.edit.save_state().needs_save());
         assert_eq!(
             *editor.core.document.edit.recipe(),
             resolved.recipe,

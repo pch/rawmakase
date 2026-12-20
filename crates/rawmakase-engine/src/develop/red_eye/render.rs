@@ -64,6 +64,7 @@ impl Placed {
         } else {
             ([rx, ry], op.correlation)
         };
+        let correlation = frame.handed(correlation);
         let center = frame.to_source(op.center);
         let half = half(op);
         // The catchlight's offset turns with the image (as positions do), in units of
@@ -72,7 +73,7 @@ impl Placed {
             EyeKind::Pet {
                 catchlight: Some(c),
             } => {
-                let o = crate::model::image_frame::turn(frame.turns, 0.5 + c[0], 0.5 + c[1]);
+                let o = frame.to_unrotated([0.5 + c[0], 0.5 + c[1]]);
                 let o = [o[0] - 0.5, o[1] - 0.5];
                 Some([
                     center[0] + o[0] * radius[0] * half,

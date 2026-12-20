@@ -49,6 +49,8 @@ enum Lane {
 pub enum Source {
     /// The file itself: a JPEG, TIFF or PNG.
     File,
+    /// File pixels, turned from the decoder's orientation to the catalog's.
+    Oriented(crate::model::orientation::Orientation),
     /// The photo's 1:1 preview stored under this identity
     /// (`preview_build::identity`), for a RAW or an edited photo.
     Stored(String),
@@ -76,8 +78,16 @@ pub struct Turn {
     pub flip_y: bool,
 }
 impl Turn {
+    pub fn between(source: u8, target: crate::model::orientation::Orientation) -> Self {
+        let delta = target.relative_to(crate::model::orientation::Orientation::from_exif(source));
+        Self {
+            quarters: delta.turns,
+            flip_x: delta.mirrored,
+            flip_y: false,
+        }
+    }
     /// `image` turned and flipped.
-    fn apply(self, image: image::RgbImage) -> image::RgbImage {
+    pub fn apply(self, image: image::RgbImage) -> image::RgbImage {
         use image::imageops;
         let mut image = match self.quarters % 4 {
             1 => imageops::rotate90(&image),
@@ -110,8 +120,14 @@ impl Turn {
 }
 impl Source {
     /// The 1:1 preview stored under `identity`, else the file.
-    pub fn stored_or_file(identity: Option<&str>) -> Self {
-        identity.map_or(Self::File, |identity| Self::Stored(identity.into()))
+    pub fn stored_or_file(
+        identity: Option<&str>,
+        target: Option<crate::model::orientation::Orientation>,
+    ) -> Self {
+        identity.map_or_else(
+            || target.map_or(Self::File, Self::Oriented),
+            |identity| Self::Stored(identity.into()),
+        )
     }
 }
 
@@ -473,6 +489,9 @@ fn region(
                     .ok_or_else(|| anyhow::anyhow!("no Standard preview"))?
             }
             Source::File => crate::raster::decode(&job.path)?,
+            Source::Oriented(target) => {
+                crate::app::library::thumbnails::oriented(&job.path, *target, u32::MAX)?
+            }
             Source::Embedded(turn) => turn.apply(crate::thumbnail::whole(&job.path)?),
         };
         *held = Some(Held {

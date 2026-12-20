@@ -92,6 +92,8 @@ pub struct Document {
     /// The photo's Lightroom settings, as read with its edit, to apply once its
     /// profiles arrive.
     pub pending_lightroom: Option<String>,
+    /// Captured with the starting edit. Lightroom stores this on the photo, not in its settings.
+    pub lightroom_orientation: Option<crate::model::orientation::Orientation>,
     /// The photo's file as it was when it was opened: what an export of the edit
     /// shown checks it still has. For a photo opened from its editable preview,
     /// the original's identity the catalog recorded for the copy.

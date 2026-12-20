@@ -151,6 +151,10 @@ pub struct Metadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_crop: Option<[f32; 4]>,
     pub flip: i32,
+    /// EXIF orientation already applied to a rendered file's pixels. Unlike
+    /// a RAW's `flip`, this must not turn the pixels again.
+    #[serde(skip)]
+    pub rendered_orientation: u8,
     pub xtrans: bool,
     #[serde(default)]
     pub fuji_dynamic_range: u32,

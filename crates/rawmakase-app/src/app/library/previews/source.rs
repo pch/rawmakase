@@ -1,5 +1,6 @@
 //! What an edited preview is rendered from, and the tag it is kept under.
 use crate::edits::Start;
+use crate::model::orientation::Orientation;
 use crate::model::recipe::Recipe;
 use rawmakase_cancel::Cancel;
 use std::{path::Path, sync::Arc};
@@ -13,7 +14,7 @@ pub enum EditSource {
     /// developing it would.
     Unreadable(String),
     /// Lightroom develop settings from an imported catalog.
-    Lightroom(String),
+    Lightroom(String, Option<Orientation>),
     /// No edit: the raw defaults, as Develop would open the photo.
     Defaults(PreviewDefaults),
 }
@@ -27,6 +28,7 @@ pub enum EditSource {
 pub struct PreviewDefaults {
     pub develop: Arc<crate::raw_defaults::DevelopDefaults>,
     pub profiles: Arc<str>,
+    pub orientation: Option<Orientation>,
 }
 /// A saved recipe and what identifies it: a hash of its text in the catalog's
 /// stored form, which names its profile and calibration by content. The same edit
@@ -40,6 +42,12 @@ pub struct SavedRecipe {
 }
 
 impl EditSource {
+    pub fn defaults(defaults: &PreviewDefaults, orientation: Option<Orientation>) -> Self {
+        Self::Defaults(PreviewDefaults {
+            orientation,
+            ..defaults.clone()
+        })
+    }
     /// The source of a saved RAWmakase recipe.
     pub fn saved(recipe: Recipe) -> Self {
         Self::saved_with_filters(recipe, None)
@@ -105,7 +113,7 @@ impl EditSource {
         match edit {
             PreviewEdit::Saved(Ok(recipe)) => Some(Self::saved_with_filters(*recipe, filters)),
             PreviewEdit::Saved(Err(why)) => Some(Self::Unreadable(why)),
-            PreviewEdit::Lightroom(text) => Some(Self::Lightroom(text)),
+            PreviewEdit::Lightroom(text, target) => Some(Self::Lightroom(text, target)),
             PreviewEdit::None => None,
         }
     }
@@ -122,8 +130,10 @@ impl EditSource {
         let start = match edit {
             Some(Self::Recipe(saved)) => return Ok((*saved.recipe).clone()),
             Some(Self::Unreadable(why)) => anyhow::bail!("{why}"),
-            Some(Self::Lightroom(text)) => Start::Lightroom(text.clone()),
-            Some(Self::Defaults(defaults)) => Start::Defaults(defaults.develop.clone()),
+            Some(Self::Lightroom(text, target)) => Start::Lightroom(text.clone(), *target),
+            Some(Self::Defaults(defaults)) => {
+                Start::Defaults(defaults.develop.clone(), defaults.orientation)
+            }
             None => Start::AdobeDefault,
         };
         let (profiles, _) = libraries.profiles.installed(m);
@@ -136,6 +146,16 @@ impl EditSource {
             cancel,
         );
         Ok(start.resolve(m, &profiles)?.recipe)
+    }
+    /// The tag before catalog orientation was taken into account, and the
+    /// orientation the file must have for those pixels to still be correct.
+    pub(super) fn earlier_preview(&self) -> Option<(String, Orientation)> {
+        let (earlier, target) = match self {
+            Self::Lightroom(text, Some(target)) => (Self::Lightroom(text.clone(), None), *target),
+            Self::Defaults(d) => (Self::defaults(d, None), d.orientation?),
+            _ => return None,
+        };
+        Some((earlier.preview_tag(PreviewAi::Off), target))
     }
     /// Identifies this edit, developed by this build's RAW decoder
     /// (`raw::developed`) and, for a converted negative, its conversion
@@ -161,9 +181,21 @@ impl EditSource {
                 }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
-            Self::Lightroom(text) => ("lightroom", text).hash(&mut h),
-            Self::Defaults(PreviewDefaults { develop, profiles }) => {
-                ("defaults", format!("{develop:?}"), profiles).hash(&mut h)
+            Self::Lightroom(text, orientation) => {
+                ("lightroom", text).hash(&mut h);
+                if let Some(target) = orientation {
+                    target.hash(&mut h);
+                }
+            }
+            Self::Defaults(PreviewDefaults {
+                develop,
+                profiles,
+                orientation,
+            }) => {
+                ("defaults", format!("{develop:?}"), profiles).hash(&mut h);
+                if let Some(target) = orientation {
+                    target.hash(&mut h);
+                }
             }
         }
         crate::raw::developed().hash(&mut h);
@@ -193,7 +225,7 @@ impl EditSource {
     pub fn profile_library(&self) -> Option<&str> {
         match self {
             Self::Defaults(defaults) => Some(&defaults.profiles),
-            Self::Recipe(_) | Self::Unreadable(_) | Self::Lightroom(_) => None,
+            Self::Recipe(_) | Self::Unreadable(_) | Self::Lightroom(..) => None,
         }
     }
     /// Whether this edit renders AI Denoise, as far as the Library tells without

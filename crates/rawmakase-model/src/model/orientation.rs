@@ -8,6 +8,86 @@
 //! `develop/orientation.rs`, so a change here runs those too.
 use crate::model::recipe::Recipe;
 
+/// A clockwise turn followed by an optional horizontal reflection. EXIF and
+/// Lightroom both describe the final orientation, not a turn relative to the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Orientation {
+    pub turns: u8,
+    pub mirrored: bool,
+}
+
+impl Orientation {
+    pub fn from_exif(exif: u8) -> Self {
+        let turns = match exif {
+            5 | 6 => 1,
+            3 | 4 => 2,
+            7 | 8 => 3,
+            _ => 0,
+        };
+        Self {
+            turns,
+            mirrored: matches!(exif, 2 | 4 | 5 | 7),
+        }
+    }
+
+    pub fn exif(self) -> u8 {
+        [[1, 2], [6, 5], [3, 4], [8, 7]][(self.turns % 4) as usize][self.mirrored as usize]
+    }
+
+    /// The RAW decoder's flip code is not the EXIF number.
+    pub fn from_flip(flip: i32) -> Self {
+        Self::from_exif(match flip {
+            1 => 2,
+            2 => 4,
+            3 => 3,
+            4 => 5,
+            5 => 8,
+            6 => 6,
+            7 => 7,
+            _ => 1,
+        })
+    }
+
+    pub fn source(m: &crate::camera_data::Metadata) -> Self {
+        if m.is_rendered() {
+            Self::from_exif(m.rendered_orientation)
+        } else {
+            Self::from_flip(m.flip)
+        }
+    }
+
+    /// The operation on the already upright photo that gives this orientation.
+    /// Moving the source reflection past the relative turn reverses that turn.
+    pub fn relative_to(self, source: Self) -> Self {
+        let turns = (self.turns + 4 - source.turns) % 4;
+        Self {
+            turns: if source.mirrored {
+                (4 - turns) % 4
+            } else {
+                turns
+            },
+            mirrored: self.mirrored != source.mirrored,
+        }
+    }
+
+    /// As with the Crop panel, the crop follows the photo. Local edits stay in
+    /// image space and Upright stays in the recorded frame.
+    pub fn apply(self, r: &mut Recipe) {
+        match self.turns {
+            1 => turn(r, QuarterTurn::Right),
+            2 => {
+                turn(r, QuarterTurn::Right);
+                turn(r, QuarterTurn::Right);
+            }
+            3 => turn(r, QuarterTurn::Left),
+            _ => {}
+        }
+        if self.mirrored {
+            mirror(r, Mirror::Horizontal);
+        }
+    }
+}
+
 /// A quarter turn of the photo as shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuarterTurn {

@@ -17,6 +17,7 @@ use std::{
 /// the result carries back.
 pub struct ThumbJob {
     pub path: PathBuf,
+    pub(crate) target: Option<crate::model::orientation::Orientation>,
     pub display: DisplayProfile,
     /// The file was rewritten since its cached thumbnail was made: bypass the
     /// cache and regenerate from disk.
@@ -28,6 +29,7 @@ impl ThumbJob {
         Self {
             path,
             display,
+            target: None,
             renew: false,
         }
     }
@@ -42,6 +44,7 @@ impl From<PathBuf> for ThumbJob {
 
 pub struct PreviewResult {
     pub path: PathBuf,
+    pub target: Option<crate::model::orientation::Orientation>,
     /// Converted to [`Self::display`]; the cache keeps it as sRGB.
     pub image: Option<image::RgbImage>,
     pub display: DisplayProfile,
@@ -108,7 +111,7 @@ pub fn spawn(
     spawn_with_epochs(
         previews,
         wake,
-        crate::app::library::thumbnails::thumbnail,
+        |path| crate::thumbnail::within_upright(path, 640),
         shown,
         ThumbEpochs::default(),
     )
@@ -122,7 +125,7 @@ pub(crate) fn spawn_with_default_thumbnail(
     spawn_with_epochs(
         previews,
         wake,
-        crate::app::library::thumbnails::thumbnail,
+        |path| crate::thumbnail::within_upright(path, 640),
         shown,
         epochs,
     )
@@ -138,12 +141,18 @@ pub fn spawn_with(
     thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
     shown: ShownFiles,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
-    spawn_with_epochs(previews, wake, thumbnail, shown, ThumbEpochs::default())
+    spawn_with_epochs(
+        previews,
+        wake,
+        move |p| thumbnail(p).map(|im| (im, None)),
+        shown,
+        ThumbEpochs::default(),
+    )
 }
 pub(crate) fn spawn_with_epochs(
     previews: Previews,
     wake: Wake,
-    thumbnail: fn(&Path) -> anyhow::Result<image::RgbImage>,
+    thumbnail: impl Fn(&Path) -> anyhow::Result<(image::RgbImage, Option<u8>)> + Send + Sync + 'static,
     shown: ShownFiles,
     epochs: ThumbEpochs,
 ) -> Worker<SyncSender<ThumbJob>, PreviewResult> {
@@ -198,6 +207,7 @@ pub(crate) fn spawn_with_epochs(
             let not_full = Condvar::new();
             let process = |ThumbJob {
                                path,
+                               target,
                                display,
                                renew,
                            }: ThumbJob,
@@ -209,6 +219,7 @@ pub(crate) fn spawn_with_epochs(
                 if !wanted(&shown, &path) {
                     let skipped = PreviewResult {
                         path,
+                        target,
                         image: None,
                         display,
                         cache_error: None,
@@ -230,7 +241,7 @@ pub(crate) fn spawn_with_epochs(
                     } else {
                         cache
                             .as_ref()
-                            .and_then(|cache| match cache.load_cached(&path) {
+                            .and_then(|cache| match cache.load_upright(&path) {
                                 Ok(image) => image,
                                 Err(error) => {
                                     cache_error = Some(error.to_string());
@@ -238,17 +249,32 @@ pub(crate) fn spawn_with_epochs(
                                 }
                             })
                     };
-                    let mut image = cached.or_else(|| {
+                    let upright = cached.or_else(|| {
                         let epoch = epochs.current(&path);
                         let stamp = Stamp::read(&path).ok()?;
-                        let image = thumbnail(&path).ok()?;
+                        let (image, source) = thumbnail(&path).ok()?;
                         if epochs.current(&path) == epoch
                             && let Some(cache) = cache.as_mut()
-                            && let Err(error) = cache.store_unchecked(&path, &stamp, &image)
+                            && let Err(error) = match source {
+                                Some(o) => cache.store_upright(&path, &stamp, &image, o),
+                                None => cache.store_unchecked(&path, &stamp, &image),
+                            }
                         {
                             cache_error = Some(error.to_string());
                         }
-                        Some(image)
+                        Some((image, source))
+                    });
+                    let mut image = upright.map(|(image, source)| {
+                        let Some(target) = target else { return image };
+                        // Older cache rows did not record the camera orientation.
+                        let source = source.or_else(|| crate::photo::source_orientation(&path));
+                        match source {
+                            Some(source) => {
+                                crate::app::library::zoom::Turn::between(source, target)
+                                    .apply(image)
+                            }
+                            None => image,
+                        }
                     });
                     if let Some(image) = &mut image {
                         display.convert(image);
@@ -264,6 +290,7 @@ pub(crate) fn spawn_with_epochs(
                 if result_tx
                     .send(PreviewResult {
                         path,
+                        target,
                         image,
                         display,
                         cache_error,
@@ -434,6 +461,7 @@ mod tests {
         // dispatcher queue so the dispatcher enters `not_full.wait`.
         for i in 0..20 {
             let _ = tx.try_send(ThumbJob {
+                target: None,
                 path: dir.path().join(format!("{i}.png")),
                 display: DisplayProfile::default(),
                 renew: false,
@@ -462,6 +490,56 @@ mod tests {
         done_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("thumbnail dispatcher hung after all workers unwound");
+    }
+
+    #[test]
+    fn copies_share_the_camera_thumbnail_but_not_the_catalog_turn() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("photo.ARW");
+        std::fs::write(&path, b"synthetic")?;
+        let previews = Previews::new(dir.path().join("previews.sqlite3"));
+        let (tx, rx, thread) = spawn_with_epochs(
+            previews.clone(),
+            crate::app::shell::host::noop_wake(),
+            |_| {
+                Ok((
+                    image::RgbImage::from_fn(16, 32, |_, y| {
+                        image::Rgb([if y < 16 { 220 } else { 20 }; 3])
+                    }),
+                    Some(6),
+                ))
+            },
+            ShownFiles::default(),
+            ThumbEpochs::default(),
+        );
+        let read = |code| -> anyhow::Result<image::RgbImage> {
+            let target = crate::lr_develop::orientation(code);
+            tx.send(ThumbJob {
+                target,
+                ..path.clone().into()
+            })?;
+            let result = rx.recv_timeout(Duration::from_secs(5))?;
+            assert_eq!(result.target, target);
+            assert!(result.cache_error.is_none());
+            Ok(result.image.unwrap())
+        };
+        let turned = read("BA")?;
+        assert_eq!(turned.dimensions(), (32, 16));
+        assert_eq!(turned.get_pixel(0, 0)[0], 20);
+        std::fs::remove_file(&path)?;
+        let same = read("BC")?;
+        assert_eq!(same.dimensions(), (16, 32));
+        assert!(same.get_pixel(0, 0)[0] > 200);
+        let landscape = read("AB")?;
+        assert_eq!(landscape.dimensions(), (32, 16));
+        assert!(landscape.get_pixel(0, 0)[0] > 200);
+        let mut cache = previews.open()?;
+        assert_eq!(cache.load_upright(&path)?.unwrap().1, Some(6));
+        cache.invalidate_file(&path)?;
+        assert!(cache.load_upright(&path)?.is_none());
+        drop(tx);
+        thread.join().unwrap();
+        Ok(())
     }
 
     #[test]
@@ -562,6 +640,7 @@ mod tests {
         );
         // Renewing bypasses the cached 10x8 thumbnail and stores the new 20x14 one.
         tx.send(ThumbJob {
+            target: None,
             path: path.clone(),
             display: DisplayProfile::default(),
             renew: true,
@@ -580,6 +659,7 @@ mod tests {
         // previews must remain intact.
         std::fs::write(&path, b"no embedded preview")?;
         tx.send(ThumbJob {
+            target: None,
             path: path.clone(),
             display: DisplayProfile::default(),
             renew: true,
@@ -602,6 +682,7 @@ mod tests {
 
         std::fs::remove_file(&path)?;
         tx.send(ThumbJob {
+            target: None,
             path: path.clone(),
             display: DisplayProfile::default(),
             renew: true,
@@ -647,7 +728,7 @@ mod tests {
         let (tx, rx, thread) = spawn_with_epochs(
             previews.clone(),
             crate::app::shell::host::noop_wake(),
-            decode_and_bump,
+            |p| decode_and_bump(p).map(|im| (im, None)),
             ShownFiles::default(),
             epochs,
         );

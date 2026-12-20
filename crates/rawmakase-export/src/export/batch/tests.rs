@@ -299,6 +299,36 @@ fn listing(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn batch_uses_the_captured_lightroom_turn_even_without_adjustments() -> Result<()> {
+    let f = fixture(&["a.png", "b.png"])?;
+    for (_, path) in &f.photos {
+        image::RgbImage::from_fn(96, 64, |x, _| {
+            image::Rgb([if x < 48 { 20 } else { 210 }; 3])
+        })
+        .save(path)?;
+    }
+    f.catalog.db_for_tests().execute_batch(
+        "UPDATE photos SET orientation='BC';
+         UPDATE photos SET orientation='DA', lightroom_develop='s = { Exposure2012 = 0.2 }' WHERE filename='b.png';",
+    )?;
+    let photos = f.batch_photos()?;
+    f.catalog
+        .db_for_tests()
+        .execute("UPDATE photos SET orientation='AB'", [])?;
+    let outcomes = run_all(&f.batch(photos, settings(&f.out())));
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, clockwise) in outcomes.iter().zip([true, false]) {
+        let image = image::open(exported(outcome))?.into_rgb16();
+        assert_eq!(image.dimensions(), (64, 96));
+        assert_eq!(
+            image.get_pixel(32, 12)[0] < image.get_pixel(32, 84)[0],
+            clockwise
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn every_photo_is_exported_with_its_own_edit_or_said_why_not() -> Result<()> {
     let mut f = fixture(&["a.dng", "b.dng", "c.dng", "d.dng", "e.dng"])?;
     let [(a, a_path), (b, b_path), _, (d, d_path), (_, e_path)] = &f.photos[..] else {

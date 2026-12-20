@@ -180,7 +180,11 @@ fn convert(
         recipe: after,
         warnings,
         ..
-    } = crate::edits::Start::Lightroom(packet.to_owned()).resolve(&metadata, &profiles)?;
+    } = crate::edits::Start::Lightroom(
+        packet.to_owned(),
+        record.orientation.filter(|_| record.recipe.is_none()),
+    )
+    .resolve(&metadata, &profiles)?;
     // A History this release can't read is left as it is, and so the photo.
     let ready = (|| {
         let saved = match history {

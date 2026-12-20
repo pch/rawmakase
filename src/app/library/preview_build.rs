@@ -909,7 +909,9 @@ fn stand_in_framing(
     match record.saved(path) {
         Ok(Some(saved)) => Some(Framing::of(&saved.recipe)),
         Ok(None)
-            if record.lightroom.is_none() && !(raw && raw_defaults_may_frame(defaults, camera)) =>
+            if record.lightroom.is_none()
+                && record.orientation.is_none()
+                && !(raw && raw_defaults_may_frame(defaults, camera)) =>
         {
             Some(Framing::default())
         }

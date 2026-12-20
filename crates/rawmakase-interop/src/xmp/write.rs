@@ -530,10 +530,10 @@ pub(super) fn settings(r: &Recipe, shown: &Metadata, photo: Option<Frame<'_>>) -
     // Lightroom's crop is turned with the photo, and its angle turns the other way
     // (`crop.rs`). The corners are found for the angle as written, to 0.01°, so that
     // reading them back gives this crop.
-    let frame = ImageFrame::for_metadata(shown);
+    let frame = ImageFrame::for_lightroom(shown);
     let [w, h] = frame.size();
     let size = if frame.turns % 2 == 1 { [h, w] } else { [w, h] };
-    let straighten = (r.straighten * 100.).round() / 100.;
+    let straighten = (frame.handed(r.straighten) * 100.).round() / 100.;
     let (crop, angle) = super::crop::to_lightroom(
         frame.rect_to_unrotated(photo.and_then(|p| p.crop).unwrap_or(r.crop)),
         straighten,

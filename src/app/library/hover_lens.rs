@@ -903,7 +903,7 @@ impl<
         // Where the 1:1 pixels come from, and for a RAW's camera preview how
         // the photo drawn frames it, and the photo's size.
         let read = if !self.develops(&photo) {
-            Some((Source::File, None))
+            Some((Source::stored_or_file(None, photo.orientation), None))
         } else {
             let stamp = self.edit_stamp(ctx, photo.id);
             let lens = &mut self.ui.hover_lens;
@@ -915,6 +915,9 @@ impl<
             match found {
                 // Over the file's own thumbnail, the file's picture, as it
                 // is drawn: upright, and not cropped.
+                Some(_) if target.drawn == Drawn::File && photo.orientation.is_some() => {
+                    Some((Source::stored_or_file(None, photo.orientation), None))
+                }
                 Some(f) if target.drawn == Drawn::File => {
                     let framing = Framing::default();
                     Some((

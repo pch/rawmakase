@@ -20,12 +20,20 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 /// frame, or the camera's aspect-ratio crop when the JPEG is nearer that ratio, as
 /// a Sony shot at 16:9 embeds a 16:9 JPEG of its 3:2 sensor (#1256). Read from
 /// the photo's metadata `m`, so the JPEG is placed before anything is decoded.
-fn embedded_frame(m: &crate::camera_data::Metadata, size: Vec2) -> [f32; 4] {
+fn embedded_frame(
+    m: &crate::camera_data::Metadata,
+    size: Vec2,
+    target: Option<crate::model::orientation::Orientation>,
+) -> [f32; 4] {
     let whole = [0., 0., 1., 1.];
     let Some(camera) = m.camera_crop else {
         return whole;
     };
-    let frame = crate::model::image_frame::ImageFrame::for_metadata(m);
+    let mut frame = crate::model::image_frame::ImageFrame::for_metadata(m);
+    if let Some(target) = target {
+        frame.turns = target.turns;
+        frame.mirrored = target.mirrored;
+    }
     let camera = frame.rect_from_unrotated(camera);
     let off = |[l, t, r, b]: [f32; 4]| {
         (frame.aspect() * (r - l) / (b - t) / (size.x / size.y))
@@ -141,9 +149,10 @@ impl Editor {
             None => self.library_host_ref().and_then(|l| {
                 let id = self.core.document.catalog_photo?;
                 let t = l.thumbnail(id)?;
-                // An edited thumbnail shows the edit the photo opened with; the
-                // camera's preview, none.
-                let then = if l.has_edited_thumbnail(id) {
+                // A file thumbnail already shows the catalog orientation when there is one.
+                let then = if l.has_edited_thumbnail(id)
+                    || self.core.library.as_ref()?.photo(id)?.orientation.is_some()
+                {
                     self.preview.opened_orientation
                 } else {
                     Some(Orientation::of(&Default::default()))
@@ -611,7 +620,14 @@ impl Editor {
             let metadata = (self.core.document.metadata.as_ref())
                 .or_else(|| self.core.document.full().map(|im| &im.metadata));
             let then = match (self.preview.embedded, metadata) {
-                (true, Some(m)) => Some(embedded_frame(m, texture.size_vec2())),
+                (true, Some(m)) => {
+                    let target = self
+                        .core
+                        .document
+                        .catalog_photo
+                        .and_then(|id| self.core.library.as_ref()?.photo(id)?.orientation);
+                    Some(embedded_frame(m, texture.size_vec2(), target))
+                }
                 _ => self
                     .preview
                     .crop

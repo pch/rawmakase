@@ -314,6 +314,7 @@ fn render_of_the_defaults(
     let source = EditSource::Defaults(PreviewDefaults {
         develop: Default::default(),
         profiles: profiles.into(),
+        orientation: None,
     });
     tx.send(EditJob::Render {
         id: PhotoId(1),

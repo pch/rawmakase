@@ -140,6 +140,7 @@ fn library_with(make: impl FnOnce(&Path) -> PathBuf) -> Result<(tempfile::TempDi
         crate::catalog::preview_cache::Previews::new(directory.path().join("previews")),
     );
     library.set_defaults(PreviewDefaults {
+        orientation: None,
         develop: Default::default(),
         profiles: crate::camera_profiles::ProfileLibrary::default()
             .fingerprint()
@@ -292,6 +293,7 @@ fn a_photo_without_an_edit_or_a_thumbnail_is_developed_with_the_defaults() -> Re
         "rendered before its thumbnail failed"
     );
     results.send(previews::PreviewResult {
+        target: None,
         path: photo.path.clone(),
         image: None,
         display: Default::default(),
@@ -381,6 +383,7 @@ fn without_its_thumbnail(
     library.cache.edit_rx = rendered;
     library.request_previews_in(PreviewSlot::Grid, &photo);
     results.send(previews::PreviewResult {
+        target: None,
         path: photo.path,
         image: None,
         display: Default::default(),
@@ -403,6 +406,7 @@ fn other_defaults() -> PreviewDefaults {
             |_| None,
         )),
         profiles: "".into(),
+        orientation: None,
     }
 }
 
@@ -567,6 +571,7 @@ fn a_developed_thumbnail_that_failed_is_tried_again_with_the_files() -> Result<(
     library.cache.edit_rx = rendered;
     let thumbnail_fails = || {
         results.send(previews::PreviewResult {
+            target: None,
             path: photo.path.clone(),
             image: None,
             display: Default::default(),
@@ -659,6 +664,7 @@ fn a_developed_thumbnail_rendering_as_the_files_are_checked_is_tried_again() -> 
     library.cache.edit_rx = rendered;
     let thumbnail_fails = || {
         results.send(previews::PreviewResult {
+            target: None,
             path: photo.path.clone(),
             image: None,
             display: Default::default(),

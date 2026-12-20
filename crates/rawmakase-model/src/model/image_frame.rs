@@ -14,6 +14,8 @@ pub struct ImageFrame {
     pub inset: [f32; 4],
     /// Quarter turns of the camera orientation.
     pub turns: u8,
+    /// A horizontal reflection after the camera turn.
+    pub mirrored: bool,
 }
 impl ImageFrame {
     pub fn new(im: &CameraImage) -> Self {
@@ -35,12 +37,7 @@ impl ImageFrame {
         } else {
             1.
         };
-        let turns = match m.flip {
-            3 => 2,
-            5 => 3,
-            6 => 1,
-            _ => 0,
-        };
+        let orientation = super::orientation::Orientation::from_flip(m.flip);
         Self {
             width,
             height,
@@ -58,8 +55,37 @@ impl ImageFrame {
                 cw,
                 ch,
             ],
-            turns,
+            turns: orientation.turns,
+            mirrored: orientation.mirrored,
         }
+    }
+    /// Lightroom positions refer to the recorded pixels even for rendered files,
+    /// whose decoder has already turned the pixels and dimensions upright.
+    pub fn for_lightroom(m: &crate::camera_data::Metadata) -> Self {
+        let mut frame = Self::for_metadata(m);
+        if m.is_rendered() {
+            let source = super::orientation::Orientation::source(m);
+            frame.turns = source.turns;
+            frame.mirrored = source.mirrored;
+            if frame.turns % 2 == 1 {
+                std::mem::swap(&mut frame.width, &mut frame.height);
+            }
+        }
+        frame
+    }
+    /// The turns and flips from recorded pixels to the displayed photo. Moving
+    /// the recipe's turn past a camera reflection reverses the turn.
+    pub fn displayed(&self, r: &super::recipe::Recipe) -> (u8, bool, bool) {
+        let rotation = if self.mirrored {
+            4 - r.rotation % 4
+        } else {
+            r.rotation
+        };
+        (
+            (self.turns + rotation) % 4,
+            self.mirrored != r.flip_x,
+            r.flip_y,
+        )
     }
     /// Oriented size in decoded pixels.
     pub fn size(&self) -> [f32; 2] {
@@ -86,12 +112,21 @@ impl ImageFrame {
     pub fn to_image(&self, sx: f32, sy: f32) -> [f32; 2] {
         let x = ((sx + 0.5) / self.width as f32 - self.inset[0]) / self.inset[2];
         let y = ((sy + 0.5) / self.height as f32 - self.inset[1]) / self.inset[3];
-        turn((4 - self.turns) % 4, x, y)
+        self.from_unrotated([x, y])
     }
     /// Image-space position of a point in the unrotated frame (normalised to the
     /// default crop, before the camera orientation), where Lightroom keeps positions.
     pub fn from_unrotated(&self, p: [f32; 2]) -> [f32; 2] {
-        turn((4 - self.turns) % 4, p[0], p[1])
+        let [x, y] = turn((4 - self.turns) % 4, p[0], p[1]);
+        [if self.mirrored { 1. - x } else { x }, y]
+    }
+    /// The inverse of [`Self::from_unrotated`].
+    pub fn to_unrotated(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        turn(self.turns, if self.mirrored { 1. - x } else { x }, y)
+    }
+    /// A reflection reverses the sign of an angle or an ellipse's tilt.
+    pub fn handed(&self, v: f32) -> f32 {
+        if self.mirrored { -v } else { v }
     }
     /// Image-space `[left, top, right, bottom]` of a rectangle in the unrotated frame,
     /// such as the camera's aspect-ratio crop.
@@ -103,13 +138,13 @@ impl ImageFrame {
     /// The unrotated frame's `[left, top, right, bottom]` of an image-space rectangle,
     /// as Lightroom records crops; the inverse of [`Self::rect_from_unrotated`].
     pub fn rect_to_unrotated(&self, [l, t, r, b]: [f32; 4]) -> [f32; 4] {
-        let [x0, y0] = turn(self.turns, l, t);
-        let [x1, y1] = turn(self.turns, r, b);
+        let [x0, y0] = self.to_unrotated([l, t]);
+        let [x1, y1] = self.to_unrotated([r, b]);
         [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)]
     }
     /// Decoded sample coordinates of an image-space position.
     pub fn to_source(&self, p: [f32; 2]) -> [f32; 2] {
-        let [x, y] = turn(self.turns, p[0], p[1]);
+        let [x, y] = self.to_unrotated(p);
         [
             (self.inset[0] + x * self.inset[2]) * self.width as f32 - 0.5,
             (self.inset[1] + y * self.inset[3]) * self.height as f32 - 0.5,
@@ -281,7 +316,7 @@ mod tests {
     }
     #[test]
     fn image_frame_round_trips_every_orientation() {
-        for flip in [0, 3, 5, 6] {
+        for flip in 0..8 {
             let f = ImageFrame::new(&image(flip));
             for p in [[0.1, 0.2], [0.5, 0.5], [0.93, 0.07]] {
                 let [x, y] = f.to_source(p);
@@ -289,7 +324,7 @@ mod tests {
                 assert!((p[0] - q[0]).abs() < 1e-5 && (p[1] - q[1]).abs() < 1e-5);
             }
             let size = f.size();
-            let turned = flip == 5 || flip == 6;
+            let turned = flip >= 4;
             assert_eq!(size, if turned { [190., 280.] } else { [280., 190.] });
         }
     }

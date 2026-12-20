@@ -38,6 +38,7 @@ fn lightroom_develop_defaults_leave_the_photo_unedited_but_keep_its_history() ->
     let db = Connection::open(&source)?;
     db.execute_batch(
         "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
+         UPDATE Adobe_images SET orientation='CD';
          UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustmentsEx = CASE image WHEN 40 THEN -1.0 ELSE 1.0 END;
          INSERT INTO Adobe_libraryImageDevelopHistoryStep VALUES
             (40, 1, 10, 'Crop Rectangle', 's = { CropLeft = 0.2 }'),
@@ -58,11 +59,15 @@ fn lightroom_develop_defaults_leave_the_photo_unedited_but_keep_its_history() ->
     assert_eq!(cat.lightroom_history(master)?.len(), 2);
     assert_eq!(cat.snapshots(master)?[0].name, "Before reset");
     assert!(matches!(cat.preview_edit(master)?, PreviewEdit::None));
-    assert!(matches!(cat.preview_edit(copy)?, PreviewEdit::Lightroom(_)));
+    assert!(matches!(
+        cat.preview_edit(copy)?,
+        PreviewEdit::Lightroom(..)
+    ));
     assert_eq!(cat.edited(&[master, copy])?, [false, true]);
     let facts = cat.edit_facts()?;
     for photo in cat.photos()? {
         let edited = photo.id == copy;
+        assert_eq!(photo.orientation, crate::lr_develop::orientation("CD"));
         assert_eq!(photo.has_lightroom_edits, edited);
         assert_eq!(photo.edited, edited);
         assert_eq!(cat.has_edit(photo.id)?, edited);
@@ -79,7 +84,20 @@ fn lightroom_develop_defaults_leave_the_photo_unedited_but_keep_its_history() ->
     let later = Start::capture(&record, &path, defaults.into())?.resolve(&metadata, &[])?;
     assert_eq!(now.origin, Origin::Defaults);
     assert_eq!(now.recipe.exposure, 0.7);
-    assert_eq!(Some(now.recipe.crop), metadata.camera_crop);
+    assert_eq!(now.recipe.rotation, 2);
+    assert_eq!(
+        now.recipe.crop,
+        crate::model::orientation::turned_crop(metadata.camera_crop.unwrap(), 2)
+    );
+    let converted = resolve(
+        &cat.edit_record(copy)?,
+        &path,
+        &metadata,
+        &[],
+        &Default::default(),
+    )?;
+    assert_eq!(converted.origin, Origin::Lightroom);
+    assert_eq!(converted.recipe.rotation, 2);
     assert_eq!(later.recipe, now.recipe);
     Ok(())
 }

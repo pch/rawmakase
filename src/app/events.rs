@@ -1178,7 +1178,7 @@ impl Editor {
             from,
             file,
             metadata: m,
-            recipe: r,
+            recipe: mut r,
             export: ex,
             status,
             ..
@@ -1291,12 +1291,11 @@ impl Editor {
             // applied below are the ones read with it. Reuse `document.file`
             // already read off the UI thread by the loader rather than reading
             // the original file again on the UI thread.
-            let start = l
-                .session
-                .catalog()
-                .edit_record(photo)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|r| match self.core.document.file.as_ref() {
+            let record = l.session.catalog().edit_record(photo);
+            self.core.document.lightroom_orientation =
+                record.as_ref().ok().and_then(|r| r.orientation);
+            let start = record.map_err(|e| anyhow::anyhow!("{e:#}")).and_then(|r| {
+                match self.core.document.file.as_ref() {
                     Some(identity) => crate::edits::Start::capture_for(
                         &r,
                         identity,
@@ -1307,7 +1306,8 @@ impl Editor {
                         self.core.document.original(&p),
                         self.core.raw_defaults().clone(),
                     ),
-                });
+                }
+            });
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
@@ -1321,8 +1321,11 @@ impl Editor {
                     // No RAWmakase edit yet: start from the Lightroom edit, as
                     // Lightroom shows it, once camera profiles are known. Without
                     // one, the raw defaults the photo opened with stay.
+                    if let Some(m) = &self.core.document.metadata {
+                        crate::edits::orient(&mut r, m, self.core.document.lightroom_orientation);
+                    }
                     self.core.document.pending_lightroom = match start {
-                        crate::edits::Start::Lightroom(text) => Some(text),
+                        crate::edits::Start::Lightroom(text, _) => Some(text),
                         _ => None,
                     };
                     if self.core.document.pending_lightroom.is_some() {

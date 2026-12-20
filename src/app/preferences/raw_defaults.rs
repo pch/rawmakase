@@ -125,25 +125,31 @@ impl Editor {
         if let Some(defaults) = &self.core.document.defaults {
             return Some(defaults.clone());
         }
+        self.resolve_photo_defaults()
+    }
+    fn resolve_photo_defaults(&self) -> Option<Resolved> {
         let m = self.core.document.metadata.as_ref()?;
-        Some(
-            self.core
-                .raw_defaults()
-                .resolve(m, &self.core.document.profiles),
-        )
+        let mut resolved = self
+            .core
+            .raw_defaults()
+            .resolve(m, &self.core.document.profiles);
+        if self.core.document.origin != EditOrigin::Saved {
+            crate::edits::orient(
+                &mut resolved.recipe,
+                m,
+                self.core.document.lightroom_orientation,
+            );
+        }
+        Some(resolved)
     }
     /// Resolves the open photo's raw defaults again (its profiles arrived, or
     /// the defaults changed). A photo without an edit follows them; an edit,
     /// saved, converted from Lightroom or begun since it opened, is kept.
     pub(in crate::app) fn refresh_photo_defaults(&mut self) {
-        let Some(m) = &self.core.document.metadata else {
+        let Some(resolved) = self.resolve_photo_defaults() else {
             self.core.document.defaults = None;
             return;
         };
-        let resolved = self
-            .core
-            .raw_defaults()
-            .resolve(m, &self.core.document.profiles);
         let before_changed =
             self.core.document.defaults.as_ref().map(|d| &d.recipe) != Some(&resolved.recipe);
         let mut changed = before_changed && self.view.compare.shows_before();
@@ -211,6 +217,7 @@ impl Editor {
         crate::app::library::PreviewDefaults {
             develop: self.core.raw_defaults().clone(),
             profiles: self.core.profile_library().into(),
+            orientation: None,
         }
     }
     /// Renders the Library's previews of photos without an edit again, e.g. as
@@ -1529,6 +1536,7 @@ mod tests {
         let defaults = Arc::new(crate::raw_defaults::brighter_defaults());
         loader.submit(crate::app::worker::LoadJob {
             id: 1,
+            preview_orientation: None,
             path: chart,
             from: Default::default(),
             fallback: Default::default(),

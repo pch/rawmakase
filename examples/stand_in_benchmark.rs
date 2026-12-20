@@ -38,7 +38,7 @@ fn main() -> Result<()> {
     if let Some(smaller) =
         rawmakase::raw::smaller_thumbnail_within(&mut raw, PLACEHOLDER / 2, PLACEHOLDER)
     {
-        let smaller = smaller?;
+        let (smaller, _) = smaller?;
         println!(
             "Smaller embedded JPEG shown first, {}x{}: {:.1} ms",
             smaller.width(),

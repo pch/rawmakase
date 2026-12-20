@@ -425,7 +425,7 @@ fn red_eye(eye: &Node, frame: &Frame) -> Result<RedEyeOp> {
         kind,
         center: frame.point(x, y),
         radius,
-        correlation: correlation.clamp(
+        correlation: frame.image.handed(correlation).clamp(
             -crate::model::red_eye::MAX_CORRELATION,
             crate::model::red_eye::MAX_CORRELATION,
         ),
@@ -605,6 +605,7 @@ fn mask_shape(mask: &Node, frame: &Frame) -> Result<(MaskShape, bool)> {
                         .clamp(1e-4, 4.),
                 ];
                 let angle = -mask.num("Angle").unwrap_or(0.) + 90. * frame.image.turns as f32;
+                let angle = frame.image.handed(angle);
                 let flipped = mask.flag("Flipped").unwrap_or(false);
                 let shape = MaskShape::Radial {
                     center: frame.point((left + right) * 0.5, (top + bottom) * 0.5),

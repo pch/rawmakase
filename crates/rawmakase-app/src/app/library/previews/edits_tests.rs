@@ -1298,6 +1298,46 @@ fn describe(result: &EditResult) -> String {
 }
 
 #[test]
+fn earlier_lightroom_preview_only_matches_the_files_orientation() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = edited_png(dir.path(), "photo.png")?;
+    let source =
+        |orientation| EditSource::Lightroom("s = { Exposure2012 = 1 }".into(), orientation);
+    let old = source(None);
+    let mut cache = PreviewCache::open(&dir.path().join("previews.sqlite3"))?;
+    cache.store_tagged(
+        &path,
+        &old.tag(),
+        &old.preview_tag(PreviewAi::Off),
+        &Stamp::read(&path)?,
+        &image::RgbImage::new(10, 8),
+    )?;
+    for (code, size) in [("AB", (10, 8)), ("BC", (8, 10))] {
+        let mut job = render_job(1, &path, false);
+        let EditJob::Render { source: edit, .. } = &mut job else {
+            unreachable!()
+        };
+        *edit = source(crate::lr_develop::orientation(code));
+        assert_ne!(edit.tag(), old.tag());
+        let shared = Arc::<Shared>::default();
+        shared.lock().jobs.push(queued_job(job));
+        let wanted = Wanted::default();
+        wanted.lock().unwrap().insert(PhotoId(1));
+        let (renders, rx) = rendering_with(&shared, Some(cache), wanted, |_, _, _, _| {
+            Ok(image::RgbImage::new(8, 10))
+        });
+        renders.look(0, true);
+        let result = rx.recv_timeout(Duration::from_secs(5))?;
+        let EditResult::Ready(_, _, image) = result else {
+            panic!("{}", describe(&result))
+        };
+        assert_eq!(image.dimensions(), size);
+        cache = renders.cache.lock().unwrap().take().unwrap();
+    }
+    Ok(())
+}
+
+#[test]
 fn cached_edited_preview_hits_without_statting_original() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = edited_png(dir.path(), "cached.png")?;

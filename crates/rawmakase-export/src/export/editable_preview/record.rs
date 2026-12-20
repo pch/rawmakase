@@ -73,8 +73,8 @@ pub(super) fn of(
         dng_matrix_profile_signature,
         source,
         hdr_source,
-        // Only a rendered file is a linear scan or stores grey, which the copy
-        // refuses below.
+        // Rendered files, including their baked-in orientation, are refused below.
+        rendered_orientation: _,
         linear_scan: _,
         grey_file: _,
         // An editable preview carries no infrared plane: the copy opens without one.

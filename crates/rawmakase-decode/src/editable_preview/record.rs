@@ -323,6 +323,7 @@ impl Record {
             crop_top,
             camera_crop: self.camera_crop,
             flip: self.flip,
+            rendered_orientation: 0,
             xtrans: self.xtrans,
             fuji_dynamic_range: self.fuji_dynamic_range,
             highlight_tone_priority: match self.highlight_tone_priority {

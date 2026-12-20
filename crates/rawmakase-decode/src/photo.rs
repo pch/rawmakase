@@ -195,6 +195,17 @@ pub fn open(path: &Path, lenses: &LensProfiles) -> Result<Raw> {
     with_file_facts(path, Raw::open_file(path)?, lenses)
 }
 
+/// The file orientation for an older thumbnail that did not record it. Only
+/// the header is needed, never a pixel decode.
+pub fn source_orientation(path: &Path) -> Option<u8> {
+    if source(path).is_raw() {
+        let raw = Raw::open_header(path).ok()?;
+        Some(rawmakase_model::model::orientation::Orientation::source(&raw.metadata).exif())
+    } else {
+        crate::raster::orientation(path)
+    }
+}
+
 /// The metadata [`open`] gives the RAW at `path`, from its header read in
 /// pieces, without its sensor data ([`Raw::open_header`]): for
 /// photo info, where reading the whole file is most of the cost and takes

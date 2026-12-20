@@ -163,17 +163,45 @@ impl Catalog {
     /// Whether each of `ids` has a saved edit, RAWmakase's or Lightroom's, as
     /// [`super::Photo::edited`] reads it; false for a photo no longer there.
     pub fn edited(&self, ids: &[PhotoId]) -> Result<Vec<bool>> {
+        Ok(self
+            .preview_states(ids)?
+            .into_iter()
+            .map(|(edited, _)| edited)
+            .collect())
+    }
+    /// Refresh the adjustment flag and the file preview's orientation together:
+    /// saving a recipe supersedes Lightroom's orientation and clearing it restores it.
+    pub fn preview_states(
+        &self,
+        ids: &[PhotoId],
+    ) -> Result<Vec<(bool, Option<crate::model::orientation::Orientation>)>> {
+        row! {
+            struct State {
+                edited: bool,
+                orientation: Option<String>,
+            }
+        }
         self.db.snapshot(|s| {
             ids.iter()
                 .map(|id| {
-                    s.read_optional::<bool>(
+                    let state = s.read_optional::<State>(
                         sql!(
-                            "SELECT recipe IS NOT NULL OR length(COALESCE(lightroom_develop,''))>0
+                            "SELECT recipe IS NOT NULL OR length(COALESCE(lightroom_develop,''))>0,
+                                    CASE WHEN recipe IS NULL THEN orientation END
                              FROM photos WHERE id=?"
                         ),
                         &[id],
-                    )
-                    .map(Option::unwrap_or_default)
+                    )?;
+                    Ok(state
+                        .map(|row| {
+                            (
+                                row.edited,
+                                row.orientation
+                                    .as_deref()
+                                    .and_then(crate::lr_develop::orientation),
+                            )
+                        })
+                        .unwrap_or_default())
                 })
                 .collect()
         })
@@ -251,18 +279,25 @@ impl Catalog {
             struct Texts {
                 recipe: Option<String>,
                 lightroom: Option<String>,
+                orientation: Option<String>,
                 local: Option<String>,
             }
         }
         let texts: Texts = self.db.read_one(
             sql!(
-                "SELECT recipe, lightroom_develop,
+                "SELECT recipe, lightroom_develop, CASE WHEN recipe IS NULL THEN orientation END,
                  (SELECT data FROM local_edits WHERE photo=photos.id) FROM photos WHERE id=?"
             ),
             &[&id],
         )?;
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        [texts.recipe, texts.lightroom, texts.local].hash(&mut hasher);
+        [
+            texts.recipe,
+            texts.lightroom,
+            texts.local,
+            texts.orientation,
+        ]
+        .hash(&mut hasher);
         Ok(hasher.finish())
     }
     /// Changes whenever anything a save of the photo's edit writes does: its
@@ -310,10 +345,11 @@ impl Catalog {
             struct Texts {
                 recipe: Option<String>,
                 lightroom: Option<String>,
+                orientation: Option<String>,
             }
         }
         let texts: Texts = self.db.read_one(
-            sql!("SELECT recipe, lightroom_develop FROM photos WHERE id=?"),
+            sql!("SELECT recipe, lightroom_develop, orientation FROM photos WHERE id=?"),
             &[&id],
         )?;
         Ok(match (texts.recipe, texts.lightroom) {
@@ -327,8 +363,14 @@ impl Catalog {
                 })()
                 .map_err(|e| format!("{e:#}")),
             ),
-            (None, Some(lightroom)) => PreviewEdit::Lightroom(lightroom),
-            (None, None) => PreviewEdit::None,
+            (None, Some(lightroom)) if !lightroom.is_empty() => PreviewEdit::Lightroom(
+                lightroom,
+                texts
+                    .orientation
+                    .as_deref()
+                    .and_then(crate::lr_develop::orientation),
+            ),
+            (None, _) => PreviewEdit::None,
         })
     }
 
@@ -353,7 +395,7 @@ pub enum PreviewEdit {
     /// A saved RAWmakase recipe, with its spots and masks, or why it can't be read.
     Saved(Result<Box<Recipe>, String>),
     /// Lightroom develop settings from an imported catalog.
-    Lightroom(String),
+    Lightroom(String, Option<crate::model::orientation::Orientation>),
     None,
 }
 
@@ -400,13 +442,14 @@ pub(super) fn edit_state(db: &impl Reads, id: PhotoId) -> Result<u64> {
             export: Option<String>,
             identity: Option<String>,
             lightroom: Option<String>,
+            orientation: Option<String>,
             local: Option<String>,
             history: Option<Vec<u8>>,
         }
     }
     let state: State = db.read_one(
         sql!(
-            "SELECT recipe, export_options, identity, lightroom_develop,
+            "SELECT recipe, export_options, identity, lightroom_develop, orientation,
              (SELECT data FROM local_edits WHERE photo=photos.id),
              (SELECT data FROM develop_history WHERE photo=photos.id)
              FROM photos WHERE id=?"
@@ -419,6 +462,7 @@ pub(super) fn edit_state(db: &impl Reads, id: PhotoId) -> Result<u64> {
         state.export,
         state.identity,
         state.lightroom,
+        state.orientation,
         state.local,
     ]
     .hash(&mut hasher);

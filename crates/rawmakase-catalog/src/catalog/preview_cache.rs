@@ -345,6 +345,7 @@ struct Row<'a> {
 /// too.
 fn row_kind<'a>(key: &'a str, family: &'a str) -> Row<'a> {
     if !family.is_empty()
+        && !family.starts_with("upright:")
         && let Some(at) = key.rfind(&format!("#{family}"))
     {
         return Row {
@@ -520,24 +521,44 @@ impl PreviewCache {
     /// A preview variant, e.g. rendered with an edit identified by `tag`,
     /// checking that the source file still matches the cached stamp.
     pub fn load_tagged(&self, path: &Path, tag: &str) -> Result<Option<image::RgbImage>> {
-        self.load_tagged_inner(path, tag, true)
+        Ok(self
+            .load_tagged_inner(path, tag, true, None)?
+            .map(|(im, _)| im))
     }
     /// Loads a cached preview variant without `stat`ting `path`, checking only
     /// preview generation and JPEG integrity.
     pub fn load_tagged_cached(&self, path: &Path, tag: &str) -> Result<Option<image::RgbImage>> {
-        self.load_tagged_inner(path, tag, false)
+        Ok(self
+            .load_tagged_inner(path, tag, false, None)?
+            .map(|(im, _)| im))
+    }
+    /// The upright thumbnail and the orientation used to make it, if known.
+    pub fn load_upright(&self, path: &Path) -> Result<Option<(image::RgbImage, Option<u8>)>> {
+        self.load_tagged_inner(path, "", false, None)
+    }
+    /// A worker already read this stamp. Never stat a network file while it holds the cache lock.
+    pub fn load_tagged_at(
+        &self,
+        path: &Path,
+        tag: &str,
+        stamp: &Stamp,
+    ) -> Result<Option<image::RgbImage>> {
+        Ok(self
+            .load_tagged_inner(path, tag, false, Some(stamp))?
+            .map(|(im, _)| im))
     }
     fn load_tagged_inner(
         &self,
         path: &Path,
         tag: &str,
         check_source: bool,
-    ) -> Result<Option<image::RgbImage>> {
+        stamp: Option<&Stamp>,
+    ) -> Result<Option<(image::RgbImage, Option<u8>)>> {
         let key = tagged(path, tag);
         let row = self
             .db
             .query_row(
-                "SELECT source_size,modified_ns,generation,jpeg FROM previews WHERE source_path=?",
+                "SELECT source_size,modified_ns,generation,jpeg,prefix_hash FROM previews WHERE source_path=?",
                 [&key],
                 |r| {
                     Ok((
@@ -545,13 +566,18 @@ impl PreviewCache {
                         r.get::<_, String>(1)?,
                         r.get::<_, i64>(2)?,
                         r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, String>(4)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((size, modified, generation, jpeg)) = row else {
+        let Some((size, modified, generation, jpeg, marker)) = row else {
             return Ok(None);
         };
+        if stamp.is_some_and(|at| at.size as i64 != size || at.modified_ns.to_string() != modified)
+        {
+            return Ok(None);
+        }
         // Maintenance is best effort, as another connection may hold the database, and
         // never changes the answer: a failed delete still misses, a failed touch hits.
         let forget = || {
@@ -579,7 +605,11 @@ impl PreviewCache {
             }
         };
         self.record_preview_touch(key);
-        Ok(Some(image))
+        let source = marker
+            .strip_prefix("upright:")
+            .and_then(|s| s.parse().ok())
+            .filter(|v| (1..=8).contains(v));
+        Ok(Some((image, source)))
     }
     fn record_preview_touch(&self, key: String) {
         let used = now();
@@ -673,6 +703,21 @@ impl PreviewCache {
             "Preview exceeds cache size limit"
         );
         self.put(path, "", "", stamp, image)
+    }
+    /// Like [`Self::store_unchecked`], recording the EXIF orientation the decoder
+    /// applied. All copies can share the pixels, even offline.
+    pub fn store_upright(
+        &mut self,
+        path: &Path,
+        stamp: &Stamp,
+        image: &image::RgbImage,
+        source: u8,
+    ) -> Result<()> {
+        ensure!(
+            image.width() <= 1024 && image.height() <= 1024,
+            "Preview exceeds cache size limit"
+        );
+        self.put(path, &format!("upright:{source}"), "", stamp, image)
     }
     /// Drops every thumbnail, edited preview and sized preview cached for
     /// `path`, leaving other files whose names begin with `path#` alone.
@@ -861,19 +906,19 @@ impl PreviewCache {
         // Flush buffered touches before `keep_edit_families` ranks edits by
         // `last_used`, and drop any older buffered touch for the row being
         // overwritten.
-        if !family.is_empty() {
+        if !tag.is_empty() {
             self.flush_touches();
         }
         let row_key = tagged(path, tag);
         self.touches.borrow_mut().previews.remove(&row_key);
         // prefix_hash held a hash of the file's first 64 KB, which no build
         // since 0.1.11 reads; it now holds an edited row's family, and is
-        // empty for the file's own thumbnail.
+        // the applied orientation for the file's own thumbnail when known.
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute("INSERT INTO previews VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(source_path) DO UPDATE SET source_size=excluded.source_size,modified_ns=excluded.modified_ns,prefix_hash=excluded.prefix_hash,generation=excluded.generation,width=excluded.width,height=excluded.height,jpeg=excluded.jpeg,last_used=excluded.last_used",params![row_key,stamp.size as i64,stamp.modified_ns.to_string(),family,generation(path),image.width(),image.height(),jpeg,now()])?;
-        if !family.is_empty() {
+        if !tag.is_empty() {
             keep_edit_families(&tx, &key(path), family)?;
         }
         tx.commit()?;
@@ -1011,6 +1056,47 @@ impl PreviewCache {
                 && (!check_source || !stale(path, size, &modified))
         }))
     }
+    /// Reuse an equivalent preview without decoding and re-encoding its JPEG.
+    /// The old key may still be in use by another catalog or virtual copy.
+    pub fn reuse_sized(
+        &mut self,
+        path: &Path,
+        old: &str,
+        identity: &str,
+        kind: PreviewKind,
+        edge: u32,
+        stamp: &Stamp,
+    ) -> Result<bool> {
+        if Stamp::read(path)? != *stamp {
+            return Ok(false);
+        }
+        let copied = self.db.execute(
+            "INSERT OR REPLACE INTO sized_previews
+             SELECT source_path, ?1, kind, source_size, modified_ns, generation,
+                    requested_edge, width, height, jpeg, ?2
+             FROM sized_previews WHERE source_path=?3 AND identity=?4 AND kind=?5
+             AND source_size=?6 AND modified_ns=?7 AND generation=?8 AND requested_edge>=?9",
+            params![
+                identity,
+                now(),
+                key(path),
+                old,
+                kind.code(),
+                stamp.size as i64,
+                stamp.modified_ns.to_string(),
+                sized_generation(path),
+                edge
+            ],
+        )? == 1;
+        if copied {
+            self.touches
+                .borrow_mut()
+                .sized
+                .remove(&(key(path), identity.to_owned(), kind));
+            self.after_sized_write()?;
+        }
+        Ok(copied)
+    }
     /// Stores a preview built from the file as it was at `stamp`, refusing it
     /// when the file has changed since.
     pub fn store_sized(
@@ -1058,6 +1144,9 @@ impl PreviewCache {
                 now()
             ],
         )?;
+        self.after_sized_write()
+    }
+    fn after_sized_write(&mut self) -> Result<()> {
         self.sized_writes += 1;
         if self.sized_writes.is_multiple_of(8) {
             for kind in PreviewKind::ALL {

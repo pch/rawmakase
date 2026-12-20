@@ -161,6 +161,8 @@ impl Editor {
         }
         self.core.loader.submit(LoadJob {
             id,
+            preview_orientation: photo
+                .and_then(|id| self.core.library.as_ref()?.photo(id)?.orientation),
             path,
             from: crate::app::worker::OpenedFrom::Original,
             fallback,

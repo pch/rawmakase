@@ -362,7 +362,11 @@ pub(super) fn copy_lightroom_info(lr: &mut LightroomWrite<'_>) -> Result<usize> 
     let count = rows.len();
     for r in rows {
         // Quarter turns, mirrored or not: the photo shows taller than stored.
-        let turned = matches!(r.orientation.as_deref(), Some("BC" | "DA" | "AD" | "CB"));
+        let turned = r
+            .orientation
+            .as_deref()
+            .and_then(crate::lr_develop::orientation)
+            .is_some_and(|o| o.turns % 2 == 1);
         let dimensions = r.width.zip(r.height).map(|(w, h)| {
             let (w, h) = (w as u32, h as u32);
             if turned { (h, w) } else { (w, h) }

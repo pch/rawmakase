@@ -522,14 +522,14 @@ pub fn render(
         // beneath it.
         (None, true) => photo.adobe_default()?,
         (None, false) => match stored_edit(o, desktop, cancel, console.err)? {
-            Some(edit) => edit,
-            None => {
+            (Some(edit), _) => edit,
+            (None, target) => {
                 let started =
                     photo.starting_recipe(&ctx.raw_defaults(&(desktop.raw_defaults)()))?;
                 if let Some(note) = &started.note {
                     writeln!(console.err, "{note}")?;
                 }
-                started.recipe
+                orient_defaults(started.recipe, photo.metadata().orientation, target)?
             }
         },
     };
@@ -781,17 +781,38 @@ fn command_line_settings() -> ExportSettings {
     }
 }
 
+/// A rotation alone does not replace the user's starting recipe.
+fn orient_defaults(
+    edit: library::Recipe,
+    source: u8,
+    target: Option<model::orientation::Orientation>,
+) -> Result<library::Recipe> {
+    let Some(target) = target.filter(|t| t.exif() != source) else {
+        return Ok(edit);
+    };
+    let mut recipe = model::saved_format::from_text(&edit.to_json())?;
+    target
+        .relative_to(model::orientation::Orientation::from_exif(source))
+        .apply(&mut recipe);
+    Ok(library::Recipe::from_json(&model::saved_format::to_text(
+        &recipe,
+    ))?)
+}
+
 /// The edit a catalog or a legacy sidecar holds for `o.input`, which the
 /// library doesn't read: with `--catalog`, the photo's saved edit, else its
 /// Lightroom edit (whose warnings go to `err`); without it, a legacy sidecar.
-/// `None` when there is none, and the photo starts from its raw defaults. It
+/// Without one, only the catalog orientation accompanies the raw defaults. It
 /// is read on the crates and handed to the library in RAWmakase's saved form.
 fn stored_edit(
     o: &Render,
     desktop: &Desktop<'_>,
     cancel: Cancel<'_>,
     err: &mut dyn Write,
-) -> Result<Option<library::Recipe>> {
+) -> Result<(
+    Option<library::Recipe>,
+    Option<model::orientation::Orientation>,
+)> {
     let input = &o.input;
     let libraries = desktop.libraries;
     let recipe = match &o.catalog {
@@ -804,13 +825,23 @@ fn stored_edit(
                 .catalog_edit
                 .ok_or_else(|| anyhow!("--catalog is not supported without catalog support"))?;
             let record = lookup(catalog, input, err)?;
-            if record.saved(input.as_path())?.is_none() && record.lightroom().is_none() {
-                return Ok(None);
+            if let Some(saved) = record.saved(input.as_path())? {
+                return Ok((
+                    Some(library::Recipe::from_json(&model::saved_format::to_text(
+                        &saved.recipe,
+                    ))?),
+                    None,
+                ));
+            }
+            if record.lightroom().is_none() {
+                return Ok((None, record.orientation));
             }
             // A Lightroom edit is resolved against the photo's profiles, with
             // its fitted camera look when it has no color data, as the app
             // opens it.
-            let metadata = photo::open(input, &libraries.lenses)?.metadata;
+            let metadata = photo::open_source(input, &libraries.lenses, cancel)?
+                .metadata()
+                .clone();
             let profiles = camera_look::with_default(
                 input,
                 &libraries.lenses,
@@ -834,9 +865,12 @@ fn stored_edit(
         }
     };
     let saved = recipe.map(|r| model::saved_format::to_text(&r));
-    Ok(saved
-        .map(|text| library::Recipe::from_json(&text))
-        .transpose()?)
+    Ok((
+        saved
+            .map(|text| library::Recipe::from_json(&text))
+            .transpose()?,
+        None,
+    ))
 }
 
 /// `render --tap`, `--hdr` and `--fast`, the developer's outputs: `edit`

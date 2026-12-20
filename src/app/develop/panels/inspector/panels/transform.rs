@@ -149,11 +149,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
         subheading(ui, "Transform");
         // Stored as Camera Raw applies them, before the photo is turned for
         // display; shown, as in Lightroom, along the displayed photo's axes.
-        let turns = metadata.map_or(0, |m| {
-            crate::model::image_frame::ImageFrame::for_metadata(m).turns
+        let (turns, flip_x, flip_y) = metadata.map_or((r.rotation, r.flip_x, r.flip_y), |m| {
+            crate::model::image_frame::ImageFrame::for_metadata(m).displayed(r)
         });
-        let axes =
-            crate::model::transform::display_axes((turns + r.rotation) % 4, r.flip_x, r.flip_y);
+        let axes = crate::model::transform::display_axes(turns, flip_x, flip_y);
         let mut shown = r.transform.displayed(axes);
         let t = &mut shown;
         setting_slider(

@@ -21,6 +21,8 @@ pub struct Photo {
     /// The keywords themselves, by id.
     pub keyword_ids: Vec<i64>,
     pub has_lightroom_edits: bool,
+    /// Lightroom's absolute orientation for file previews, unless a saved recipe takes precedence.
+    pub orientation: Option<crate::model::orientation::Orientation>,
     /// It has a saved edit, RAWmakase's or Lightroom's: what Has Adjustments
     /// and the filter bar's Edited count.
     pub edited: bool,

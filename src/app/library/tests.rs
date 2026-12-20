@@ -21,6 +21,7 @@ fn develop_workspace_drains_library_preview_results() -> Result<()> {
         library.cache.pending.insert(path.clone());
         library.cache.progress.queued();
         tx.try_send(previews::PreviewResult {
+            target: None,
             path,
             image: Some(image::RgbImage::new(16, 16)),
             display: Default::default(),
@@ -643,6 +644,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
         stack: None,
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
+        orientation: None,
         has_lightroom_edits: false,
         edited: false,
     };
@@ -2537,6 +2539,7 @@ fn a_rewritten_files_thumbnail_stays_until_the_new_one_comes() -> Result<()> {
     let (results, rx_results) = std::sync::mpsc::sync_channel(1);
     library.cache.thumb_rx = rx_results;
     results.send(super::previews::PreviewResult {
+        target: None,
         path: photo.path.clone(),
         image: Some(image::RgbImage::new(3, 3)),
         display: Default::default(),
@@ -2573,6 +2576,7 @@ fn a_thumbnail_asked_for_before_a_save_is_dropped() -> Result<()> {
     let (results, rx_results) = std::sync::mpsc::sync_channel(2);
     library.cache.thumb_rx = rx_results;
     let result = |size| super::previews::PreviewResult {
+        target: None,
         path: photo.path.clone(),
         image: Some(image::RgbImage::new(size, size)),
         display: Default::default(),
@@ -2652,6 +2656,7 @@ fn a_skipped_thumbnail_is_asked_for_again() -> Result<()> {
     library.cache.request_thumbnail_in(PreviewSlot::Grid, &path);
     assert_eq!(rx.try_iter().count(), 1);
     result_tx.try_send(previews::PreviewResult {
+        target: None,
         path: path.clone(),
         image: None,
         display: Default::default(),
@@ -4079,6 +4084,10 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     std::fs::write(folder.join("b.jpg"), b"not a jpeg")?;
     let path = directory.path().join("library.rawmakase");
     Catalog::create(&path)?.add_folder(&folder)?;
+    rusqlite::Connection::open(&path)?.execute(
+        "UPDATE photos SET orientation='BC' WHERE filename='a.jpg'",
+        [],
+    )?;
     let ctx = egui::Context::default();
     let mut library = Library::load(&path, ctx.clone())?;
     library.wait_for_availability();
@@ -4108,7 +4117,8 @@ fn loupe_shows_a_jpeg_at_the_size_of_the_view() -> Result<()> {
     // The photo fitted in the view, in pixels, as a Fit render would be.
     assert_eq!(library.ui.loupe.state, loupe::State::Ready);
     let view = library.loupe_view();
-    let (w, h) = crate::develop::quality::fit_size(3000, 2000, [view.x as u32, view.y as u32]);
+    // Lightroom turned the file to portrait without adding Develop settings.
+    let (w, h) = crate::develop::quality::fit_size(2000, 3000, [view.x as u32, view.y as u32]);
     assert_eq!(
         library.ui.loupe.texture_size(),
         Some([w as usize, h as usize])
@@ -4208,6 +4218,7 @@ fn flag_steps_up_and_down_and_stops_at_the_ends() {
         stack: None,
         keywords: Vec::new(),
         keyword_ids: Vec::new(),
+        orientation: None,
         has_lightroom_edits: false,
         edited: false,
     };
