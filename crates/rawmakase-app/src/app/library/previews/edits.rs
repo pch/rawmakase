@@ -669,7 +669,7 @@ where
         let renders = Renders {
             background: crate::raw::background_pool(2, "edited-preview").ok(),
             full: crate::raw::background_pool(full_threads, "edited-preview-full").ok(),
-            cache: Arc::new(Mutex::new(previews.open().ok())),
+            cache: Arc::new(Mutex::new(previews.open_writer().ok())),
             previews,
             wanted,
             results,
@@ -751,7 +751,7 @@ fn cache(cache: &Mutex<Option<PreviewCache>>) -> std::sync::MutexGuard<'_, Optio
 }
 /// After a panic the cache, which it may have left mid-write, is opened again.
 fn reopen(at: &Mutex<Option<PreviewCache>>, previews: &Previews) {
-    *cache(at) = previews.open().ok();
+    *cache(at) = previews.open_writer().ok();
 }
 impl Renders {
     /// Flushes buffered `last_used` timestamps before going idle so other
@@ -774,7 +774,7 @@ impl Renders {
         let purged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut cache = cache(&self.cache);
             if cache.is_none() {
-                *cache = self.previews.open().ok();
+                *cache = self.previews.open_writer().ok();
             }
             let Some(cache) = cache.as_mut() else {
                 return Err(anyhow::anyhow!(

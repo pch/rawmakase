@@ -1532,14 +1532,14 @@ impl Editor {
             crate::catalog_environment::previews().set_thumbnail_budget(budget);
             let _ = self.save_session();
             if budget < thumbnail_budget {
-                // Opening prunes to the budget, and the space freed is given
+                // Opening a writer prunes to the budget. Give the freed space
                 // back to the disk, off the UI thread: for gigabytes that takes
                 // a minute or more. Each step is its own write, so quitting
                 // meanwhile loses nothing; what is left is given back by later
                 // prunes. Nothing waits for this thread, and a failure leaves the
                 // file as large as it was.
                 std::thread::spawn(|| {
-                    if let Ok(mut cache) = crate::catalog_environment::previews().open() {
+                    if let Ok(mut cache) = crate::catalog_environment::previews().open_writer() {
                         let _ = cache.release_free_space();
                     }
                 });

@@ -180,7 +180,7 @@ pub(crate) fn spawn_with_epochs(
             }
 
             let threads = thumbnail_threads();
-            let open = || match previews.open() {
+            let open = || match previews.open_writer() {
                 Ok(cache) => (Some(cache), None),
                 Err(error) => (None, Some(error.to_string())),
             };

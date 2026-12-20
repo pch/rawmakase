@@ -95,9 +95,8 @@ const PRUNE_STEP: usize = 256;
 /// The most pages, of 4 KiB, one step of giving space back to the disk gives
 /// back in one write ([`PreviewCache::release_step`]).
 const RELEASE_STEP: u32 = 256;
-/// How long one such step may write for, well within the 250 ms another
-/// connection waits for a write. Free pages at the end of the file are given
-/// back in microseconds each, but a page in use there has to be moved first,
+/// How long one such step may write for. Free pages at the end of the file
+/// take microseconds each, but a page in use there has to be moved first,
 /// which took about 1 ms a page next to a 4 GiB free list (measured). Rows
 /// another connection writes meanwhile land in the free space, so such pages
 /// keep turning up: 256 of them made a step of 645 ms, and some writes beside
@@ -139,15 +138,28 @@ impl Previews {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    /// A connection to the cache, made and pruned to its budgets; see
-    /// [`PreviewCache`].
+    /// Opens the cache for interactive lookups without pruning or vacuuming.
+    /// Loading pixels can still update `last_used` or discard a stale row,
+    /// both best effort.
     pub fn open(&self) -> Result<PreviewCache> {
-        PreviewCache::open_with(&self.path, self.budget.clone())
+        PreviewCache::open_with(self, Duration::from_millis(250))
+    }
+    /// Opens and prunes the cache on a background worker. SQLite allows only
+    /// one writer at a time, so give stores and prunes the same time to wait
+    /// for another writer as a catalog write.
+    pub fn open_writer(&self) -> Result<PreviewCache> {
+        let mut cache = PreviewCache::open_with(self, Duration::from_secs(5))?;
+        cache.prune(cache.budget())?;
+        for kind in PreviewKind::ALL {
+            cache.prune_sized(kind, kind.budget())?;
+        }
+        cache.tidy();
+        Ok(cache)
     }
     /// Sets how many bytes of Library thumbnails the cache keeps, the least
     /// recently used going first (Preferences > Performance > Thumbnail
     /// cache). It holds for every connection opened from these previews, from
-    /// its next prune: when it is opened, and every 32 thumbnails stored.
+    /// its next prune: on [`Self::open_writer`] and every 32 thumbnails stored.
     /// Standard and 1:1 previews keep their own budgets.
     pub fn set_thumbnail_budget(&self, bytes: u64) {
         self.budget.store(bytes, Ordering::Relaxed);
@@ -454,12 +466,13 @@ impl PreviewCache {
     pub fn open(path: &Path) -> Result<Self> {
         Previews::new(path).open()
     }
-    fn open_with(path: &Path, budget: Arc<AtomicU64>) -> Result<Self> {
+    fn open_with(previews: &Previews, timeout: Duration) -> Result<Self> {
+        let path = previews.path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_millis(250))?;
+        db.busy_timeout(timeout)?;
         let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if app == 0 && version == 0 {
@@ -483,19 +496,13 @@ impl PreviewCache {
         }
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
         db.execute_batch(SIZED_SCHEMA)?;
-        let mut cache = Self {
+        Ok(Self {
             db,
-            budget,
+            budget: previews.budget.clone(),
             writes: 0,
             sized_writes: 0,
             touches: RefCell::new(TouchBuffer::new()),
-        };
-        cache.prune(cache.budget())?;
-        for kind in PreviewKind::ALL {
-            cache.prune_sized(kind, kind.budget())?;
-        }
-        cache.tidy();
-        Ok(cache)
+        })
     }
     /// The thumbnails' budget in bytes, as SQLite counts.
     fn budget(&self) -> i64 {
@@ -1291,9 +1298,11 @@ impl PreviewCache {
     /// connection may hold the database; a step not taken is taken after a
     /// later prune.
     fn tidy(&mut self) {
-        let _ = self.vacuum_step(RELEASE_STEP_TIME);
+        // Even with no pages to free, incremental_vacuum takes the write lock.
+        if self.free_pages().is_ok_and(|pages| pages > 0) {
+            let _ = self.vacuum_step(RELEASE_STEP_TIME);
+        }
     }
-    #[cfg(test)]
     fn free_pages(&self) -> Result<i64> {
         Ok(self
             .db
@@ -1585,6 +1594,24 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn a_lookup_can_open_an_over_budget_cache_while_a_writer_is_active() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let (raw, mut cache) = photo(&d)?;
+        cache.store(&raw, &Stamp::read(&raw)?, &image::RgbImage::new(8, 8))?;
+        let previews = Previews::new(d.path().join("previews.sqlite3"));
+        previews.set_thumbnail_budget(0);
+        cache.db.execute_batch("BEGIN IMMEDIATE")?;
+        let lookup = previews.open()?;
+        assert!(lookup.usage()?.thumbnails > 0);
+        let timeout: i64 = lookup
+            .db
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+        assert_eq!(timeout, 250);
+        cache.db.execute_batch("COMMIT")?;
+        assert_eq!(previews.open_writer()?.usage()?.thumbnails, 0);
+        Ok(())
+    }
+    #[test]
     fn reads_survive_failed_maintenance_writes() -> Result<()> {
         let d = tempfile::tempdir()?;
         let raw = d.path().join("photo.ARW");
@@ -1741,11 +1768,11 @@ mod tests {
         assert_eq!(before - free, 1);
         Ok(())
     }
-    /// Opening, as storing does every 32 thumbnails, gives back one step of
+    /// Opening a writer, like storing every 32 thumbnails, gives back one step of
     /// the space left in the file, not one page per prune. A step also ends
     /// on time, so a slow machine may give back fewer than [`RELEASE_STEP`].
     #[test]
-    fn opening_gives_back_a_step_of_the_space_left() -> Result<()> {
+    fn only_opening_a_writer_gives_back_a_step_of_the_space_left() -> Result<()> {
         let d = tempfile::tempdir()?;
         let path = d.path().join("previews.sqlite3");
         let cache = PreviewCache::open(&path)?;
@@ -1759,7 +1786,9 @@ mod tests {
         let before = cache.free_pages()?;
         assert!(before > i64::from(RELEASE_STEP));
         drop(cache);
-        let cache = PreviewCache::open(&path)?;
+        let previews = Previews::new(path);
+        assert_eq!(previews.open()?.free_pages()?, before);
+        let cache = previews.open_writer()?;
         let freed = before - cache.free_pages()?;
         assert!(freed > 16 && freed <= i64::from(RELEASE_STEP), "{freed}");
         Ok(())
@@ -1788,6 +1817,27 @@ mod tests {
         std::fs::write(&raw, b"original raw")?;
         let cache = PreviewCache::open(&d.path().join("previews.sqlite3"))?;
         Ok((raw, cache))
+    }
+    #[test]
+    fn storing_a_standard_preview_waits_for_another_writer() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let (raw, other) = photo(&d)?;
+        let previews = Previews::new(d.path().join("previews.sqlite3"));
+        let mut cache = previews.open_writer()?;
+        let stamp = Stamp::read(&raw)?;
+        let image = image::RgbImage::new(32, 16);
+        other.db.execute_batch("BEGIN IMMEDIATE")?;
+        // Hold the write lock past the 250 ms allowed for interactive lookups.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            other.db.execute_batch("COMMIT")
+        });
+        let kind = PreviewKind::Standard;
+        let stored = cache.store_sized(&raw, "edit", kind, &stamp, 2048, &image);
+        release.join().unwrap()?;
+        stored?;
+        assert!(cache.sized_fresh(&raw, "edit", kind, 2048)?);
+        Ok(())
     }
     #[test]
     fn sized_previews_coexist_with_thumbnails_and_each_other() -> Result<()> {
