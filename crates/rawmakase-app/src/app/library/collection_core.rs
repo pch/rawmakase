@@ -202,6 +202,39 @@ impl LibraryCore {
         );
         Ok(())
     }
+    /// Whether collection `id` is a plain collection that photos can be added
+    /// to directly (a regular collection that takes photos, or the Quick
+    /// Collection).
+    fn is_writable_collection(&self, id: CollectionId) -> bool {
+        self.quick() == Some(id)
+            || self
+                .collection(id)
+                .is_some_and(|c| c.kind == CollectionKind::Collection && c.takes_photos)
+    }
+
+    /// Adds an Edit In copy `edit` to `collection` when `collection` is still
+    /// a writable plain collection containing `original` and does not already
+    /// hold `edit`. Does not record a separate undo command, matching virtual
+    /// copies.
+    pub fn add_edit_to_collection(
+        &mut self,
+        collection: CollectionId,
+        original: PhotoId,
+        edit: PhotoId,
+    ) -> Result<bool> {
+        if !self.is_writable_collection(collection) {
+            return Ok(false);
+        }
+        let Some(members) = self.session.collection_photos().get(&collection) else {
+            return Ok(false);
+        };
+        if !members.contains(&original) || members.contains(&edit) {
+            return Ok(false);
+        }
+        self.change_collection(collection, &[edit], &[])?;
+        Ok(true)
+    }
+
     /// Drag and drop or Add to Collection: adds `photos` to collection `id`.
     pub fn add_to_collection(&mut self, id: CollectionId, photos: Vec<PhotoId>) -> Result<()> {
         let members = self.session.collection_photos().get(&id);
