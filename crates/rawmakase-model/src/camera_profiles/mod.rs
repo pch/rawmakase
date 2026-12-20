@@ -1203,6 +1203,20 @@ impl CameraProfile {
             dynamic_range: DynamicRange::Standard,
         }
     }
+    /// Re-hosts this profile's creative look (`enhanced`, plus any SDR DCP `look`
+    /// table and `ProfileToneCurve`) over a rendered file's [`Self::embedded`] base
+    /// profile, dropping camera-specific RAW matrices, baseline exposure, and HDR
+    /// overrange-encoded DCP tables/curves so the look can be baked into an sRGB 3D LUT.
+    pub fn over_embedded(&self, m: &Metadata) -> Self {
+        let mut p = Self::embedded(m);
+        p.name = self.name.clone();
+        p.enhanced = self.enhanced.clone();
+        if !self.is_hdr() {
+            p.look = self.look.clone();
+            p.tone = self.tone.clone();
+        }
+        p
+    }
     /// This profile as an HDR file's master renders it: with a linear tone curve, which
     /// renders in HDR as the identity ([`hdr_tone::HdrTone::Identity`]), so the file's
     /// light is its scene. Camera Raw 18.7 renders an HDR PQ file at its own settings

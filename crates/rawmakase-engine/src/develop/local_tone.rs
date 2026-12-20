@@ -1098,6 +1098,23 @@ impl LocalToneMap {
         };
         (ev + self.clarity_at(x, y, cbase, own)).exp2()
     }
+    /// Point-wise Shadows and Highlights gain for a uniform color of scene luminance
+    /// `lum`, where the local Laplacian base equals `level(lum)` and spatial Clarity
+    /// is omitted. Used when baking a point-wise 3D `.cube` LUT.
+    pub(crate) fn point_gain(&self, lum: f32) -> f32 {
+        let own = level(lum);
+        let mut ev = 0.;
+        if let Some(c) = &self.shadows {
+            ev += c.eval(own);
+        }
+        if let Some(c) = &self.highlights {
+            ev += c.eval(own);
+        }
+        if let Some(p) = &self.pix {
+            ev += p.eval(own);
+        }
+        ev.exp2()
+    }
     /// As [`Self::gain`], with Shadows, Highlights and Clarity at the given slider
     /// values (a mask's added to the recipe's).
     pub(crate) fn gain_with(&self, x: f32, y: f32, lum: f32, sliders: [f32; 3]) -> f32 {

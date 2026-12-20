@@ -14,6 +14,7 @@ mod color_grade_curves;
 pub mod color_mixer;
 pub mod color_noise;
 mod crop_constraint;
+pub mod cube_lut;
 pub mod draft;
 // Develop code names the curve primitives as `develop::curve`, where they began.
 use crate::color::curve;
@@ -72,6 +73,9 @@ pub mod thumbnails;
 pub use crate::color::{mul, srgb_encode};
 pub use auto::{AutoTone, Measures, auto_tone, auto_tone_basis, auto_white_balance};
 pub use black_white::{AutoMix, ColorSpread};
+pub use cube_lut::{
+    CubeLut, DEFAULT_LUT_SIZE, MAX_LUT_SIZE, MIN_LUT_SIZE, bake_cube_lut, export_cube_lut,
+};
 pub use geometry::{Geometry, rendered_crop};
 pub use image_space::ViewMapping;
 pub use negative::{
