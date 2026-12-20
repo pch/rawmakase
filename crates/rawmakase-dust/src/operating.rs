@@ -25,6 +25,11 @@ pub const EPSILON: f64 = 1e-9;
 /// Minimum confidence kept in sparse persisted candidate maps so Sensitivity
 /// 0..=100 (threshold 0.70 down to 0.30) works from one inference pass.
 pub const CANDIDATE_FLOOR: f32 = 0.25;
+/// Confidence threshold above which pixels are excluded (with a 2-pixel halo)
+/// from background and grain estimation so large dust blobs and dense dust clouds
+/// cannot self-contaminate their own contrast score.
+pub const MASK_EXCLUDE_THRESHOLD: f32 = 0.50;
+const MASK_EXCLUDE_DILATION: usize = 2;
 const BLOCK: usize = 128;
 
 /// One candidate pixel with its network confidence and local grain contrast.
@@ -82,12 +87,18 @@ pub fn extract_candidates(
         }
     }
     cancelled(cancel)?;
-    let frame = Frame {
+    let filled = fill_dust_for_background(confidence, intensity, width, height, cancel)?;
+    let bg_frame = Frame {
+        values: filled.as_deref().unwrap_or(intensity),
+        width,
+        height,
+    };
+    let sample_frame = Frame {
         values: intensity,
         width,
         height,
     };
-    let contrasts = sparse_contrast(frame, &at, cancel)?;
+    let contrasts = sparse_contrast(bg_frame, sample_frame, &at, cancel)?;
     Ok(at
         .into_iter()
         .zip(contrasts)
@@ -97,6 +108,105 @@ pub fn extract_candidates(
             contrast: c as f32,
         })
         .collect())
+}
+
+/// Replaces pixels with `confidence >= MASK_EXCLUDE_THRESHOLD` (dilated by
+/// [`MASK_EXCLUDE_DILATION`] pixels) with their nearest non-dust intensity via
+/// multi-source BFS, so large dust blobs (> 15 px) and dense dust clouds do not
+/// depress the 15 × 15 median background or inflate the σ = 8 grain deviation.
+/// Returns `None` when no pixel is excluded (or all pixels are excluded).
+fn fill_dust_for_background(
+    confidence: &[f32],
+    intensity: &[f32],
+    width: usize,
+    height: usize,
+    cancel: Cancel<'_>,
+) -> Result<Option<Vec<f32>>, InferenceError> {
+    let n = width * height;
+    let mut excl = vec![false; n];
+    let mut any_excl = false;
+    for (i, &c) in confidence.iter().enumerate() {
+        if i.is_multiple_of(1 << 22) {
+            cancelled(cancel)?;
+        }
+        if c >= MASK_EXCLUDE_THRESHOLD {
+            excl[i] = true;
+            any_excl = true;
+        }
+    }
+    if !any_excl {
+        return Ok(None);
+    }
+    // 8-connected dilation by MASK_EXCLUDE_DILATION px so soft dust halos do not inflate grain.
+    for _ in 0..MASK_EXCLUDE_DILATION {
+        cancelled(cancel)?;
+        let mut next = excl.clone();
+        for y in 0..height {
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(height - 1);
+            for x in 0..width {
+                if !excl[y * width + x] {
+                    continue;
+                }
+                let x0 = x.saturating_sub(1);
+                let x1 = (x + 1).min(width - 1);
+                for ny in y0..=y1 {
+                    let row = ny * width;
+                    for nx in x0..=x1 {
+                        next[row + nx] = true;
+                    }
+                }
+            }
+        }
+        excl = next;
+    }
+    if excl.iter().all(|&e| e) {
+        return Ok(None);
+    }
+
+    // Multi-source BFS from clean pixels bordering the excluded mask.
+    let mut filled = intensity.to_vec();
+    let mut queue = std::collections::VecDeque::new();
+    for y in 0..height {
+        let row = y * width;
+        for x in 0..width {
+            let i = row + x;
+            if excl[i] {
+                continue;
+            }
+            let touches_excl = (x > 0 && excl[i - 1])
+                || (x + 1 < width && excl[i + 1])
+                || (y > 0 && excl[i - width])
+                || (y + 1 < height && excl[i + width]);
+            if touches_excl {
+                queue.push_back(i);
+            }
+        }
+    }
+    let mut visited = 0usize;
+    while let Some(i) = queue.pop_front() {
+        visited += 1;
+        if visited.is_multiple_of(1 << 18) {
+            cancelled(cancel)?;
+        }
+        let val = filled[i];
+        let x = i % width;
+        let y = i / width;
+        let neighbors = [
+            (x > 0).then(|| i - 1),
+            (x + 1 < width).then(|| i + 1),
+            (y > 0).then(|| i - width),
+            (y + 1 < height).then(|| i + width),
+        ];
+        for nb in neighbors.into_iter().flatten() {
+            if excl[nb] {
+                excl[nb] = false;
+                filled[nb] = val;
+                queue.push_back(nb);
+            }
+        }
+    }
+    Ok(Some(filled))
 }
 
 /// Full-frame contrast map in `f64` for parity checks and tests.
@@ -118,7 +228,7 @@ pub fn contrast(
         height,
     };
     let all: Vec<usize> = (0..n).collect();
-    sparse_contrast(frame, &all, Cancel::NEVER)
+    sparse_contrast(frame, frame, &all, Cancel::NEVER)
 }
 
 fn frame_size(width: usize, height: usize) -> Result<usize, InferenceError> {
@@ -307,7 +417,8 @@ fn background(frame: Frame<'_>, y: usize, x: usize, window: &mut Vec<f64>) -> f6
 const CANCEL_EVERY: usize = 1024;
 
 fn sparse_contrast(
-    frame: Frame<'_>,
+    bg_frame: Frame<'_>,
+    sample_frame: Frame<'_>,
     at: &[usize],
     cancel: Cancel<'_>,
 ) -> Result<Vec<f64>, InferenceError> {
@@ -316,7 +427,7 @@ fn sparse_contrast(
     }
     let smooth_kernel = gaussian_kernel(GRAIN_SMOOTH);
     let window_kernel = gaussian_kernel(GRAIN_WINDOW);
-    let (w, h) = (frame.width, frame.height);
+    let (w, h) = (bg_frame.width, bg_frame.height);
     let blocks_across = w.div_ceil(BLOCK);
     let mut by_block: Vec<Vec<usize>> = vec![Vec::new(); blocks_across * h.div_ceil(BLOCK)];
     for (k, i) in at.iter().enumerate() {
@@ -338,15 +449,15 @@ fn sparse_contrast(
                 rows = rows.start.min(y)..rows.end.max(y + 1);
                 cols = cols.start.min(x)..cols.end.max(x + 1);
             }
-            let grain = grain_patch(frame, rows, cols, &smooth_kernel, &window_kernel);
+            let grain = grain_patch(bg_frame, rows, cols, &smooth_kernel, &window_kernel);
             let mut window = Vec::with_capacity(BACKGROUND * BACKGROUND);
             let mut answers = Vec::with_capacity(ks.len());
             for chunk in ks.chunks(CANCEL_EVERY) {
                 cancelled(cancel)?;
                 answers.extend(chunk.iter().map(|&k| {
                     let (y, x) = (at[k] / w, at[k] % w);
-                    let bg = background(frame, y, x, &mut window);
-                    (k, (bg - frame.at(y, x)) / grain.at(y, x))
+                    let bg = background(bg_frame, y, x, &mut window);
+                    (k, (bg - sample_frame.at(y, x)) / grain.at(y, x))
                 }));
             }
             Ok(answers)
@@ -381,13 +492,14 @@ mod tests {
     }
 
     #[test]
-    fn extract_candidates_matches_full_contrast() {
+    fn extract_candidates_matches_full_contrast_when_unmasked() {
         let (w, h) = (64, 48);
         let mut intensity = vec![0.5f32; w * h];
         intensity[24 * w + 32] = 0.1;
         let mut conf = vec![0f32; w * h];
-        conf[24 * w + 32] = 0.9;
-        conf[10 * w + 10] = 0.3;
+        // Sub-0.50 candidates leave background/grain unmodified, matching full contrast bit for bit.
+        conf[24 * w + 32] = 0.45;
+        conf[10 * w + 10] = 0.30;
         let full = contrast(&intensity, w, h).unwrap();
         let cands = extract_candidates(
             &conf,
@@ -403,6 +515,51 @@ mod tests {
         for c in cands {
             assert_eq!(c.contrast, full[c.index as usize] as f32);
         }
+    }
+
+    #[test]
+    fn large_dust_blob_does_not_self_contaminate_contrast() {
+        let (w, h) = (96, 96);
+        // Synthetic noisy film grain around 0.50 ± 0.02
+        let mut intensity: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let x = (i % w) as f32;
+                let y = (i / w) as f32;
+                0.50 + 0.02 * (x * 1.7 + y * 2.3).sin() * (x * 0.9 - y * 1.3).cos()
+            })
+            .collect();
+        let mut conf = vec![0f32; w * h];
+        // Large 25x25 opaque dust blob (wider than the 15x15 median window!)
+        for y in 36..61 {
+            for x in 36..61 {
+                intensity[y * w + x] = 0.10;
+                conf[y * w + x] = 0.99;
+            }
+        }
+        let raw_full = contrast(&intensity, w, h).unwrap();
+        let raw_center = raw_full[48 * w + 48];
+        assert!(
+            raw_center < 1.0,
+            "raw 15x15 median should collapse inside a 25x25 blob (got {raw_center})"
+        );
+        let cands = extract_candidates(
+            &conf,
+            &intensity,
+            w,
+            h,
+            CANDIDATE_FLOOR,
+            usize::MAX,
+            Cancel::NEVER,
+        )
+        .unwrap();
+        let max_c = cands
+            .iter()
+            .map(|c| c.contrast)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_c > 15.0,
+            "mask-aware contrast should cleanly keep a 25x25 dust blob (got {max_c})"
+        );
     }
 
     #[test]
@@ -470,7 +627,7 @@ mod tests {
             (129, 5),
             (131, 90),
         ] {
-            conf[y * w + x] = 0.9;
+            conf[y * w + x] = 0.45;
         }
         let full = contrast(&intensity, w, h).unwrap();
         let cands = extract_candidates(
