@@ -21,6 +21,10 @@ use std::sync::Arc;
 /// Steps of cross-shaped dilation applied around active detections before healing,
 /// matching Infrared Dust Removal and the validated `film-dust heal` path.
 const DILATION: u32 = 2;
+/// Maximum share of the photo allowed to be covered by the dilated AI dust mask
+/// before refusing to heal. Heavily dusted negatives can legitimately reach 4–6%
+/// after 2-px dilation, while broken/inverted inputs fire across much wider areas.
+const MAX_MASK: f32 = 0.10;
 
 /// How AI Film Dust Removal renders, for preview cache identity.
 pub fn rendered() -> &'static str {
@@ -398,7 +402,7 @@ fn heal(
     }
     cancel.check("Render superseded")?;
     let covered = active_mask.iter().filter(|m| **m).count();
-    if covered as f32 > mask::MAX_MASK * (w * h) as f32 {
+    if covered as f32 > MAX_MASK * (w * h) as f32 {
         let percent = 100. * covered as f32 / (w * h).max(1) as f32;
         return Ok(Cleaned {
             key,
