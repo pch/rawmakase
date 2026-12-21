@@ -1,13 +1,13 @@
 //! Headless desktop orchestration for AI Film Dust Removal:
-//! - [`model_dir`]: where the pinned `gradusnikov/film-dust` `v0.5.0` model pack
-//!   (`r17-ultra`, 3-channel RGB + monochrome) is installed; the install and the
+//! - [`model_dir`]: where the pinned `gradusnikov/film-dust` `v0.6.0` model pack
+//!   (`r22-dual`, 3-channel RGB + monochrome) is installed; the install and the
 //!   removal are [`crate::app::develop::model_installer`]'s.
 //! - [`detect_on_image`]: prepares linear transmission RGB from exact SilverFast
 //!   16-bit scanner samples when within contract, else
 //!   camera-gain RAW or linear rendered RGB, runs `rawmakase-dust` tile by tile through
-//!   `rawmakase-inference`'s shared runtime, computes SciPy-exact contrast on candidates,
-//!   and prepares the sparse [`DustMap`] for `mask_assets`, where the editor publishes
-//!   it once it accepts the result, so saved edits render without the model installed.
+//!   `rawmakase-inference`'s shared runtime, computes mask-aware local grain contrast on
+//!   candidates, and prepares the sparse [`DustMap`] for `mask_assets`, where the editor
+//!   publishes it once it accepts the result, so saved edits render without the model installed.
 use crate::app::shell::host::Wake;
 use crate::camera_data::CameraImage;
 use crate::model::film_dust::FilmDustAsset;

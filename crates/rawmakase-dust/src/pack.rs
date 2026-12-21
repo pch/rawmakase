@@ -41,7 +41,7 @@ colour film crops, and real B&W blower-pair scans using defect shapes from FILM-
 FilmDamageSimulator (D. Ivanova, J. Williamson, P. Henderson, Eurographics 2023, \
 https://doi.org/10.1111/cgf.14749).";
 
-/// The files of the v4 film dust model pack.
+/// The files of the v6 film dust model pack.
 pub fn files() -> Vec<PinnedFile> {
     vec![MANIFEST_FILE, MODEL_FILE]
 }

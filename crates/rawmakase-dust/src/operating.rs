@@ -1,10 +1,14 @@
-//! The v1 contrast filter and sparse candidate extraction, bit-identical to
-//! SciPy's `ndimage.median_filter(x, size=15)` and `ndimage.gaussian_filter(x, σ)`
-//! (`mode="reflect"`, `truncate=4.0`).
+//! The local grain contrast filter and sparse candidate extraction, whose
+//! 15 × 15 median and Gaussian kernels match SciPy's `ndimage.median_filter`
+//! and `ndimage.gaussian_filter` (`mode="reflect"`, `truncate=4.0`) bit-for-bit.
 //!
 //! For each candidate pixel (confidence ≥ [`CANDIDATE_FLOOR`]), [`extract_candidates`]
-//! computes `(background - x) / grain` in `f64` inside only the 128 × 128 blocks that
-//! contain candidates, with the 15 × 15 median evaluated only at candidate pixels.
+//! first replaces pixels with `confidence ≥ MASK_EXCLUDE_THRESHOLD` (dilated by
+//! 2 pixels) from their nearest non-dust neighbours so large dust blobs (> 15 px)
+//! and dense dust clouds cannot depress their own median background or inflate
+//! their own local grain denominator. It then computes `(background - x) / grain`
+//! in `f64` inside only the 128 × 128 blocks holding candidates. Full-frame
+//! [`contrast`] runs directly on the unmodified intensity for SciPy parity checks.
 //! Persisting these sparse `(index, confidence, contrast)` candidates lets the engine
 //! re-threshold and re-filter at any Sensitivity in milliseconds without ONNX.
 use crate::InferenceError;
@@ -40,8 +44,11 @@ pub struct Candidate {
     pub contrast: f32,
 }
 
-/// Extracts all pixels with `confidence >= floor` together with their SciPy-exact
-/// local grain contrast. Returned in strictly increasing `index` order.
+/// Extracts all pixels with `confidence >= floor` together with their mask-aware
+/// local grain contrast (excluding `confidence >= MASK_EXCLUDE_THRESHOLD` + 2 px
+/// halo from background and grain estimation; identical to raw [`contrast`] when
+/// no pixel reaches `MASK_EXCLUDE_THRESHOLD`). Returned in strictly increasing
+/// `index` order.
 ///
 /// More than `limit` such pixels is an error, raised before any contrast is
 /// computed: whoever stores the candidates passes the most it can keep, and a
@@ -87,6 +94,9 @@ pub fn extract_candidates(
         }
     }
     cancelled(cancel)?;
+    if at.is_empty() {
+        return Ok(Vec::new());
+    }
     let filled = fill_dust_for_background(confidence, intensity, width, height, cancel)?;
     let bg_frame = Frame {
         values: filled.as_deref().unwrap_or(intensity),
@@ -139,9 +149,11 @@ fn fill_dust_for_background(
     }
     // 8-connected dilation by MASK_EXCLUDE_DILATION px so soft dust halos do not inflate grain.
     for _ in 0..MASK_EXCLUDE_DILATION {
-        cancelled(cancel)?;
         let mut next = excl.clone();
         for y in 0..height {
+            if y.is_multiple_of(256) {
+                cancelled(cancel)?;
+            }
             let y0 = y.saturating_sub(1);
             let y1 = (y + 1).min(height - 1);
             for x in 0..width {
@@ -168,6 +180,9 @@ fn fill_dust_for_background(
     let mut filled = intensity.to_vec();
     let mut queue = std::collections::VecDeque::new();
     for y in 0..height {
+        if y.is_multiple_of(256) {
+            cancelled(cancel)?;
+        }
         let row = y * width;
         for x in 0..width {
             let i = row + x;

@@ -27,8 +27,12 @@ const DILATION: u32 = 2;
 const MAX_MASK: f32 = 0.10;
 
 /// How AI Film Dust Removal renders, for preview cache identity.
+///
+/// 1: initial AI film dust healing with Infrared's 2% mask refusal cap.
+/// 2: dedicated 10% AI dust mask refusal cap (`MAX_MASK`), so heavily dusted
+/// negatives in `(2%, 10%]` heal instead of being refused.
 pub fn rendered() -> &'static str {
-    "rawmakase-film-dust 1"
+    "rawmakase-film-dust 2"
 }
 
 /// Cache key identifying one AI film dust healing result on a decoded photo.
@@ -62,7 +66,7 @@ impl ApplyKey {
 pub enum Refusal {
     /// The persisted dust map was computed on a different frame size.
     SizeMismatch,
-    /// Active detections cover more than 2% of the frame, which healing would smear.
+    /// Active detections cover more than 10% of the frame, which healing would smear.
     TooMuch(f32),
 }
 
@@ -989,5 +993,42 @@ mod tests {
             found(&other, &dust, None).is_none(),
             "a cancelled cache miss must not store a refusal in the cache"
         );
+    }
+
+    /// Coverage in (2%, 10%] heals (above IR's 2% cap), while coverage above 10%
+    /// refuses with `Refusal::TooMuch`.
+    #[test]
+    fn heals_between_two_and_ten_percent_and_refuses_above_ten_percent() {
+        let (w, h) = (100u32, 100u32);
+        // 1) ~4.5% dilated coverage (well above IR's 2% cap, below AI dust's 10% cap):
+        // scattered single-pixel specks spaced 14 px apart -> 36 specks * ~13 dilated px ≈ 4.7%.
+        let mut pts_mid = Vec::new();
+        for y in (10..90).step_by(14) {
+            for x in (10..90).step_by(14) {
+                pts_mid.push([x, y]);
+            }
+        }
+        let (img_mid, dust_mid) = specks(w, h, &pts_mid);
+        let healed = cleaned(&img_mid, &img_mid, &dust_mid, None, Cancel::NEVER).unwrap();
+        assert!(!Arc::ptr_eq(&healed, &img_mid), "4–5% coverage should heal");
+        let f_mid = found(&img_mid, &dust_mid, None).unwrap();
+        assert_eq!(f_mid.refused, None);
+        assert_eq!(f_mid.healed_regions, pts_mid.len());
+
+        // 2) > 10% dilated coverage: dense grid of specks spaced 7 px apart -> > 15% dilated.
+        let mut pts_hi = Vec::new();
+        for y in (6..94).step_by(7) {
+            for x in (6..94).step_by(7) {
+                pts_hi.push([x, y]);
+            }
+        }
+        let (img_hi, dust_hi) = specks(w, h, &pts_hi);
+        let same = cleaned(&img_hi, &img_hi, &dust_hi, None, Cancel::NEVER).unwrap();
+        assert!(Arc::ptr_eq(&same, &img_hi), "> 10% coverage should refuse");
+        let f_hi = found(&img_hi, &dust_hi, None).unwrap();
+        match f_hi.refused {
+            Some(Refusal::TooMuch(pct)) => assert!(pct > 100. * MAX_MASK, "pct={pct}"),
+            other => panic!("expected Refusal::TooMuch, got {other:?}"),
+        }
     }
 }
