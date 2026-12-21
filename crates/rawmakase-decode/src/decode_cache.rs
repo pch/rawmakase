@@ -1723,8 +1723,11 @@ mod tests {
         let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, RELEASE_BUILD);
         let now = SystemTime::now();
 
-        // Current valid entry (fresh): kept.
-        cache.store("fresh", &image(4, 3, 0.2))?;
+        // Current valid entry (fresh, including embedded_dcp and coverage sections): kept.
+        let mut fresh_im = image(4, 3, 0.2);
+        fresh_im.metadata.embedded_dcp = Some(Arc::from(vec![1u8, 2, 3, 4, 5]));
+        fresh_im.metadata.coverage = Some(Arc::new(Coverage::new(4, 3, vec![255; 12]).unwrap()));
+        cache.store("fresh", &fresh_im)?;
         // Current valid entry older than 30 days: expired and removed.
         cache.store("expired", &image(4, 3, 0.3))?;
         set_age(
@@ -1770,6 +1773,9 @@ mod tests {
             }),
             4 * 3 * 12,
         )?;
+        // Legacy v1 magic (`RMKDEC\0\x01`) entry from earlier releases: pruned.
+        let legacy_v1 = dir.path().join("0000000000000004.decoded");
+        fs::write(&legacy_v1, b"RMKDEC\0\x01\x02\0\0\0{}")?;
         // Corrupt / truncated entry: pruned.
         let corrupt = dir.path().join("0000000000000003.decoded");
         fs::write(&corrupt, b"not a valid entry")?;
@@ -1784,12 +1790,13 @@ mod tests {
         fs::write(&notes, b"keep me")?;
 
         let stats = cache.collect_garbage_at(now, Cancel::NEVER);
-        assert_eq!(stats.removed, 5);
+        assert_eq!(stats.removed, 6);
         assert!(stats.freed_bytes > 0);
         assert!(cache.contains("fresh"));
         assert!(!cache.contains("expired"));
         assert!(cache.contains("future"));
         assert!(!legacy.exists());
+        assert!(!legacy_v1.exists());
         assert!(!old_version.exists());
         assert!(!corrupt.exists());
         assert!(!old_tmp.exists());

@@ -297,6 +297,16 @@ fn inspect_ai_entry(
         Ok(None) => return Inspect::Prune,
         Err(_) => return Inspect::Skip,
     };
+    let scope = classify_build(current_build, &header.build);
+    // Preserve foreign-scope entries before applying this build's FORMAT or
+    // payload-size checks so a development build testing a newer FORMAT never
+    // deletes the installed release cache (and vice versa).
+    if matches!(scope, EntryScope::ForeignRelease | EntryScope::ForeignDev) {
+        return Inspect::Keep(scope);
+    }
+    if scope == EntryScope::Prune {
+        return Inspect::Prune;
+    }
     if header.format != FORMAT
         || header
             .width
@@ -318,15 +328,10 @@ fn inspect_ai_entry(
     if expected_size != Some(file_size) {
         return Inspect::Prune;
     }
-    match classify_build(current_build, &header.build) {
-        EntryScope::Prune => Inspect::Prune,
-        EntryScope::Current
-            if key_is_current.is_some_and(|check| !check(&header.key, &header.build)) =>
-        {
-            Inspect::Prune
-        }
-        scope => Inspect::Keep(scope),
+    if key_is_current.is_some_and(|check| !check(&header.key, &header.build)) {
+        return Inspect::Prune;
     }
+    Inspect::Keep(EntryScope::Current)
 }
 
 fn read(path: &Path, key: &str) -> Result<AiEntry> {
@@ -579,8 +584,25 @@ mod tests {
             .write(true)
             .open(&old_tmp)?
             .set_modified(now - ORPHAN_TEMP_AGE - Duration::from_secs(60))?;
-        // Dev GC leaves release entries (even older models) untouched, while
-        // pruning legacy, corrupt and orphaned temp files.
+        // Release entry with a different FORMAT (e.g. dev build testing a new
+        // payload format): preserved by dev GC, pruned by release GC.
+        let other_format = cache.dir().join("0000000000000003.aidenoise");
+        let other_format_header = serde_json::to_vec(&serde_json::json!({
+            "format": FORMAT + 1,
+            "key": good_key,
+            "build": RELEASE_BUILD,
+            "width": 8,
+            "height": 8,
+            "pad": [0, 0],
+            "gain": 1.0,
+        }))?;
+        let mut other_format_bytes = Vec::new();
+        other_format_bytes.extend_from_slice(MAGIC);
+        other_format_bytes.extend_from_slice(&(other_format_header.len() as u32).to_le_bytes());
+        other_format_bytes.extend_from_slice(&other_format_header);
+        fs::write(&other_format, other_format_bytes)?;
+        // Dev GC leaves release entries (even older models or other FORMATs)
+        // untouched, while pruning legacy, corrupt and orphaned temp files.
         let is_current: fn(&str, &str) -> bool =
             |key, build| key.ends_with(&format!("-shaNEW-a2-Cpu-{build}"));
         dev.store("id-shaNEW-a2-Cpu-dev-1-1", &sample)?;
@@ -591,21 +613,24 @@ mod tests {
         );
         assert!(cache.contains(good_key));
         assert!(cache.contains(old_model_key));
+        assert!(other_format.exists());
         assert!(dev.contains("id-shaNEW-a2-Cpu-dev-1-1"));
         assert!(!legacy.exists());
         assert!(!corrupt.exists());
         assert!(!old_tmp.exists());
 
-        // Release GC prunes the outdated release model entry, keeps the aged
-        // valid release entry (no short TTL) and keeps the fresh dev entry.
+        // Release GC prunes the outdated release model and mismatched FORMAT
+        // entries, keeps the aged valid release entry (no short TTL) and keeps
+        // the fresh dev entry.
         assert_eq!(
             cache
                 .collect_garbage_at(Some(is_current), now, Cancel::NEVER)
                 .removed,
-            1
+            2
         );
         assert!(cache.contains(good_key));
         assert!(!cache.contains(old_model_key));
+        assert!(!other_format.exists());
         assert!(dev.contains("id-shaNEW-a2-Cpu-dev-1-1"));
         Ok(())
     }

@@ -1037,7 +1037,11 @@ fn startup_cache_gc_runs_in_background_and_joins_on_exit() -> anyhow::Result<()>
     std::fs::create_dir_all(libraries.fits.dir().unwrap())?;
     let stale_decoded = libraries.decoded.dir().join("stale.decoded");
     let stale_ai = libraries.ai_denoise.dir().join("stale.aidenoise");
-    let stale_fit = libraries.fits.dir().unwrap().join("stale.json");
+    let stale_fit = libraries
+        .fits
+        .dir()
+        .unwrap()
+        .join("00000000000000000000000000000001.json");
     std::fs::write(&stale_decoded, b"corrupt")?;
     std::fs::write(&stale_ai, b"corrupt")?;
     std::fs::write(&stale_fit, b"{not json")?;
@@ -1049,6 +1053,10 @@ fn startup_cache_gc_runs_in_background_and_joins_on_exit() -> anyhow::Result<()>
     // Wait briefly so the tiny temp directory finishes before exit joins it.
     let waited = editor.exit_within(std::time::Duration::from_secs(5));
     assert_eq!(waited.detached, 0);
+    assert!(
+        editor.cache_gc.thread.is_none(),
+        "exit must take and join the cache GC handle"
+    );
     // `exit_within` cancels immediately, so re-running once uncancelled verifies
     // the background pass itself cleans all three caches cleanly.
     let dir2 = tempfile::tempdir()?;
@@ -1065,7 +1073,11 @@ fn startup_cache_gc_runs_in_background_and_joins_on_exit() -> anyhow::Result<()>
     std::fs::create_dir_all(libraries2.fits.dir().unwrap())?;
     let bad_decoded = libraries2.decoded.dir().join("stale.decoded");
     let bad_ai = libraries2.ai_denoise.dir().join("stale.aidenoise");
-    let bad_fit = libraries2.fits.dir().unwrap().join("stale.json");
+    let bad_fit = libraries2
+        .fits
+        .dir()
+        .unwrap()
+        .join("00000000000000000000000000000001.json");
     std::fs::write(&bad_decoded, b"corrupt")?;
     std::fs::write(&bad_ai, b"corrupt")?;
     std::fs::write(&bad_fit, b"{not json")?;

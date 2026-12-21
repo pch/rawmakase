@@ -126,7 +126,24 @@ impl FitCache {
     }
 }
 
+/// Whether `path` has the 32-lowercase-hex-character stem written by
+/// [`FitKey::file`], so unrelated `.json` files in a cache folder are never
+/// inspected or removed.
+fn is_fit_entry_name(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            stem.len() == 32
+                && stem
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
 fn inspect_fit_entry(path: &Path, size: u64, current_build: &str) -> Inspect {
+    if !is_fit_entry_name(path) {
+        return Inspect::Skip;
+    }
     if size > MAX_ENTRY_BYTES {
         return Inspect::Prune;
     }
@@ -297,14 +314,15 @@ mod tests {
             .set_modified(now - Duration::from_secs(60))
             .unwrap();
 
-        // Legacy entry without version/build, older FIT_VERSION entry, and corrupt JSON.
-        let legacy = cache.join("legacy.json");
+        // Legacy entry without version/build, older FIT_VERSION entry, corrupt
+        // JSON with a fit-entry hash name, and an unrelated `.json` file.
+        let legacy = cache.join("00000000000000000000000000000001.json");
         std::fs::write(
             &legacy,
             r#"{"key":"ab-1-2-v9-111-222","profile":null,"refusal":"old"}"#,
         )
         .unwrap();
-        let old_ver = cache.join("oldver.json");
+        let old_ver = cache.join("00000000000000000000000000000002.json");
         std::fs::write(
             &old_ver,
             format!(
@@ -313,8 +331,10 @@ mod tests {
             ),
         )
         .unwrap();
-        let corrupt = cache.join("corrupt.json");
+        let corrupt = cache.join("00000000000000000000000000000003.json");
         std::fs::write(&corrupt, b"{not json").unwrap();
+        let unrelated = cache.join("notes.json");
+        std::fs::write(&unrelated, b"{not a cache entry").unwrap();
 
         let size_b = std::fs::metadata(key_b.file(cache)).unwrap().len();
         let stats = fits.collect_garbage_with(size_b, now, Cancel::NEVER);
@@ -323,6 +343,7 @@ mod tests {
         assert!(!legacy.exists());
         assert!(!old_ver.exists());
         assert!(!corrupt.exists());
+        assert!(unrelated.exists());
         assert!(!key_a.file(cache).exists());
         assert!(key_b.file(cache).exists());
     }
