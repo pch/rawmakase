@@ -541,6 +541,7 @@ pub fn rawmakase_core::GpuOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 pub struct rawmakase_core::Image
 impl rawmakase_core::Image
 pub fn rawmakase_core::Image::can_export(&self, &rawmakase_core::Recipe) -> bool
+pub fn rawmakase_core::Image::mask_overlay_weights(&self, &rawmakase_core::Recipe, usize, u32) -> rawmakase_core::Result<core::option::Option<(u32, u32, alloc::vec::Vec<u8>)>>
 pub fn rawmakase_core::Image::output_size(&self, &rawmakase_core::Recipe) -> rawmakase_core::Result<(u32, u32)>
 pub fn rawmakase_core::Image::preview(&self, u32, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<Self>
 pub fn rawmakase_core::Image::size_in(&self, &rawmakase_core::Recipe, rawmakase_core::View) -> rawmakase_core::Result<(u32, u32)>

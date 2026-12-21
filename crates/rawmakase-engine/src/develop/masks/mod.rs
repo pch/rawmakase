@@ -87,6 +87,59 @@ pub fn overlay_weights(
     Some(w.data.iter().map(|v| *v as f32 / 255.).collect())
 }
 
+/// Overlay alpha (`0..=255`) of mask `index` over the whole output fitted within
+/// `max_edge` (`0` for full resolution), resolving `recipe` against `image.metadata`
+/// using the same panel policy as rendering. Range components render the pre-mask
+/// developed image at the overlay dimensions so they evaluate actual photo pixels;
+/// non-range masks skip that render and allocate no pixel buffer. Returns `Ok(None)`
+/// when mask `index` does not exist or has no components (including when the Masks
+/// panel is switched off).
+pub fn overlay_weights_at(
+    image: &crate::camera_data::CameraImage,
+    recipe: &crate::model::valid::ValidRecipe<'_>,
+    index: usize,
+    max_edge: u32,
+) -> anyhow::Result<Option<(u32, u32, Vec<u8>)>> {
+    let resolved = recipe.resolved(&image.metadata);
+    let resolved = resolved.as_ref();
+    let Some(mask) = resolved
+        .masks
+        .get(index)
+        .filter(|m| !m.components.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mut g = crate::develop::Geometry::new(image, resolved, 0);
+    let (pw, ph) = crate::develop::quality::output_size(g.width, g.height, max_edge);
+    (g.width, g.height) = (pw, ph);
+    let region = [0, 0, pw, ph];
+    let range_frame = if mask.components.iter().any(|c| c.shape.is_range()) {
+        let mut plain = resolved.clone();
+        plain.masks.clear();
+        plain.filters.clear();
+        plain.sharpening = 0.;
+        crate::model::point_color::without_visualization(&mut plain.point_colors);
+        plain.hdr.enabled = false;
+        plain.hdr.sdr = Default::default();
+        let plain = plain.resolved(&image.metadata);
+        let rendered = crate::develop::pipeline::render_region_inner(
+            crate::develop::pipeline::Source::new(image),
+            plain.as_ref(),
+            &g,
+            region,
+            0.,
+            Cancel::NEVER,
+            crate::color::OutputSpace::Srgb,
+        )?;
+        Some(rendered)
+    } else {
+        None
+    };
+    let weigher = Weigher::new(image, &resolved.masks, Selection::One(index));
+    let w = weigher.weights(image, resolved, &g, region, range_frame.as_ref());
+    Ok(Some((pw, ph, std::sync::Arc::unwrap_or_clone(w.data))))
+}
+
 /// Version of [`selection_input`]'s policy; part of what a generated selection records.
 pub const SELECTION_INPUT_VERSION: u32 = 1;
 

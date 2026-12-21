@@ -629,6 +629,13 @@ change to the listing comes with a line here.
   format its file's extension names, whatever the settings' `format`.
 - **The model's Recipe from main**: `Recipe::lens_file_correction` and its
   three methods, which came with the re-exported `Recipe`.
+- **Mask overlay weights**: `Image::mask_overlay_weights` computes 8-bit overlay
+  alpha (`0..=255`) for a mask index at a given `max_edge` (`0` for full output
+  resolution), returning `Result<Option<(u32, u32, Vec<u8>)>>`. It resolves the
+  recipe with the same panel policy as rendering (switched-off Transform and
+  Lens Corrections panels do not shift the overlay; a switched-off Masks panel
+  returns `Ok(None)`) and renders the pre-mask developed pixels when the mask
+  contains color or luminance range components.
 - **Export settings of the library's own**: `ExportSettings` is the
   library's, with only what an export honours: the color space or HDR
   encoding, quality, lossy JPEG XL, a JPEG's size limit, a long edge, the
