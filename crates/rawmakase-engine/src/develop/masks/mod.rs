@@ -367,7 +367,7 @@ pub fn selection_input_region(
                 cancel,
             )?;
             let pixels =
-                super::pipeline::box_reduce(full.width, full.height, w, h, |i| full.pixels[i]);
+                super::pipeline::box_reduce_slice(&full.pixels, full.width, full.height, w, h);
             crate::rendered::Rendered {
                 width: w,
                 height: h,

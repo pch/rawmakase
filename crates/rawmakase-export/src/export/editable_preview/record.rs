@@ -64,6 +64,7 @@ pub(super) fn of(
         lens,
         lens_stand_in,
         lens_model,
+        lens_model_derived: _,
         lens_id,
         lens_info,
         adobe_names,

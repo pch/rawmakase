@@ -13,8 +13,11 @@
 //! derived pixels are stored: RAW files, sidecars and catalogs are never touched.
 //! The user can move the directory to a folder of their choice, such as another
 //! drive.
-use crate::camera_data::{CameraImage, Demosaic, Metadata, Pixels};
+use crate::camera_data::{
+    CameraImage, Coverage, Demosaic, EmbeddedProfileStatus, MatrixSource, Metadata, Pixels, Source,
+};
 use anyhow::{Context, Result, ensure};
+use rawmakase_model::optics::LensCorrection;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,7 +31,14 @@ use std::{
     time::SystemTime,
 };
 
-const MAGIC: &[u8; 8] = b"RMKDEC\0\x01";
+const MAGIC: &[u8; 8] = b"RMKDEC\0\x02";
+/// Largest JSON header accepted when reading a cache entry (bounded against
+/// damaged counts while leaving ample room for DNG gain maps).
+const MAX_HEADER: usize = 4 << 20;
+/// Largest embedded DCP camera profile stored in a cache entry.
+const MAX_EMBEDDED_DCP: u64 = 16 << 20;
+/// Largest pixel count accepted in a cache entry or its coverage mask.
+const MAX_PIXELS: u64 = 150_000_000;
 /// Pixels written at a time when an entry is stored.
 const PIECE: usize = 1 << 18;
 /// Changed pixels one task puts back at a time when an entry is loaded.
@@ -114,7 +124,148 @@ impl Dir {
         }
     }
 }
-#[derive(Serialize, Deserialize, PartialEq)]
+/// Immutable file-derived [`Metadata`] stored in a decode cache header so a
+/// cache hit does not have to re-read the whole RAW file to recover its metadata.
+///
+/// [`from_metadata`](Self::from_metadata) destructures [`Metadata`] exhaustively
+/// so adding a field there fails to compile until it is stored or explicitly
+/// marked rebuilt on open.
+#[derive(Serialize, Deserialize)]
+struct CachedMetadata {
+    metadata: Metadata,
+    exif_make: String,
+    exif_model: String,
+    sensor_crop: Option<f32>,
+    /// Bit pattern of [`Metadata::focus_distance`], preserving `f32::INFINITY`
+    /// which JSON cannot encode as a number.
+    focus_distance_bits: u32,
+    matrix_source: MatrixSource,
+    camera_look: Option<String>,
+    embedded_profile_status: EmbeddedProfileStatus,
+    #[serde(default)]
+    lens_model_derived: bool,
+    levels: Option<[u32; 3]>,
+}
+impl CachedMetadata {
+    fn from_metadata(m: &Metadata) -> Self {
+        let Metadata {
+            make: _,
+            model: _,
+            exif_make,
+            exif_model,
+            sensor_crop,
+            width: _,
+            height: _,
+            raw_width: _,
+            raw_height: _,
+            crop_width: _,
+            crop_height: _,
+            crop_left: _,
+            crop_top: _,
+            camera_crop: _,
+            flip: _,
+            rendered_orientation: _,
+            xtrans: _,
+            fuji_dynamic_range: _,
+            highlight_tone_priority: _,
+            sraw: _,
+            monochrome: _,
+            fuji_exposure_shift: _,
+            iso: _,
+            shutter: _,
+            aperture: _,
+            focal: _,
+            focal_35mm: _,
+            focus_distance,
+            wb: _,
+            daylight_wb: _,
+            wb_presets: _,
+            matrix: _,
+            cam_xyz: _,
+            matrix_source,
+            camera_look,
+            embedded_profile_status,
+            lens: _,
+            lens_stand_in: _,
+            lens_model: _,
+            lens_model_derived,
+            lens_id: _,
+            lens_info: _,
+            adobe_names: _,
+            baseline_exposure: _,
+            dng_neutral_calibration: _,
+            dng_analog_balance: _,
+            dng_matrix_profile_signature: _,
+            source: _,
+            hdr_source: _,
+            linear_scan: _,
+            grey_file: _,
+            has_infrared: _,
+            levels,
+            // Rebuilt on open from the caller's installed lens profiles.
+            lens_profiles: _,
+            // Measured fresh per decode / cache load.
+            lateral_ca: _,
+            // Stored as binary sections after `changes`.
+            embedded_dcp: _,
+            coverage: _,
+        } = m;
+        Self {
+            metadata: m.clone(),
+            exif_make: exif_make.clone(),
+            exif_model: exif_model.clone(),
+            sensor_crop: *sensor_crop,
+            focus_distance_bits: focus_distance.to_bits(),
+            matrix_source: *matrix_source,
+            camera_look: camera_look.clone(),
+            embedded_profile_status: *embedded_profile_status,
+            lens_model_derived: *lens_model_derived,
+            levels: *levels,
+        }
+    }
+    fn into_metadata(
+        self,
+        embedded_dcp: Option<Arc<[u8]>>,
+        coverage: Option<Arc<Coverage>>,
+    ) -> Result<Metadata> {
+        let mut metadata = self.metadata;
+        ensure!(
+            metadata.source == Source::Raw,
+            "Decode cache metadata must be Source::Raw"
+        );
+        ensure!(
+            metadata.hdr_source.is_none(),
+            "Decode cache metadata must not carry HDR file source"
+        );
+        ensure!(
+            metadata
+                .lens
+                .iter()
+                .chain(&metadata.lens_stand_in)
+                .all(LensCorrection::validate),
+            "Decode cache metadata carries invalid lens correction"
+        );
+        metadata.exif_make = self.exif_make;
+        metadata.exif_model = self.exif_model;
+        metadata.sensor_crop = self.sensor_crop;
+        metadata.focus_distance = f32::from_bits(self.focus_distance_bits);
+        metadata.matrix_source = self.matrix_source;
+        metadata.camera_look = self.camera_look;
+        metadata.embedded_profile_status = self.embedded_profile_status;
+        metadata.lens_model_derived = self.lens_model_derived;
+        metadata.levels = self.levels;
+        metadata.rendered_orientation = 0;
+        metadata.linear_scan = false;
+        metadata.grey_file = false;
+        metadata.has_infrared = false;
+        metadata.lens_profiles = Default::default();
+        metadata.lateral_ca = Default::default();
+        metadata.embedded_dcp = embedded_dcp;
+        metadata.coverage = coverage;
+        Ok(metadata)
+    }
+}
+#[derive(Serialize, Deserialize)]
 struct Header {
     key: String,
     width: u32,
@@ -124,6 +275,14 @@ struct Header {
     scale_clipped: u32,
     /// Pixels changed by highlight recovery, stored after the image.
     recovered: u64,
+    /// Bytes of `Metadata::embedded_dcp`, stored after `changes`.
+    #[serde(default)]
+    embedded_dcp: u64,
+    /// Dimensions of `Metadata::coverage`, whose `w * h` bytes follow `embedded_dcp`.
+    #[serde(default)]
+    coverage: Option<[u32; 2]>,
+    /// File-derived metadata stored beside the pixels.
+    metadata: CachedMetadata,
 }
 impl DecodeCache {
     /// Decoded images in their subfolder of the cache folder `cache`, up to
@@ -238,13 +397,31 @@ impl DecodeCache {
         self.0.kept && self.file(key).is_file()
     }
     /// The cached image for `key`, with its recovered image set; `metadata` comes
-    /// from opening the RAW, which is cheap. `None` on a miss or an unusable entry.
+    /// from opening the RAW. `None` on a miss or an unusable entry.
     pub fn load(&self, key: &str, metadata: &Metadata) -> Option<CameraImage> {
+        self.load_inner(key, Some(metadata), None)
+    }
+    /// The cached image for `key`, with its recovered image and stored file metadata
+    /// (refreshed against `lenses`), without opening or reading the RAW file.
+    /// `None` on a miss or an unusable entry.
+    pub fn load_cached(
+        &self,
+        key: &str,
+        lenses: &crate::photo::LensProfiles,
+    ) -> Option<CameraImage> {
+        self.load_inner(key, None, Some(lenses))
+    }
+    fn load_inner(
+        &self,
+        key: &str,
+        metadata: Option<&Metadata>,
+        lenses: Option<&crate::photo::LensProfiles>,
+    ) -> Option<CameraImage> {
         if !self.0.kept {
             return None;
         }
         let path = self.file(key);
-        let image = Self::read(&path, key, metadata).ok()?;
+        let image = Self::read(&path, key, metadata, lenses).ok()?;
         // Mark as recently used for eviction.
         let _ = fs::File::options()
             .write(true)
@@ -252,7 +429,12 @@ impl DecodeCache {
             .and_then(|f| f.set_modified(SystemTime::now()));
         Some(image)
     }
-    fn read(path: &Path, key: &str, metadata: &Metadata) -> Result<CameraImage> {
+    fn read(
+        path: &Path,
+        key: &str,
+        caller_metadata: Option<&Metadata>,
+        lenses: Option<&crate::photo::LensProfiles>,
+    ) -> Result<CameraImage> {
         let file = fs::File::open(path)?;
         let size = file.metadata()?.len();
         let mut file = std::io::BufReader::new(file);
@@ -262,35 +444,94 @@ impl DecodeCache {
         let mut len = [0; 4];
         file.read_exact(&mut len)?;
         let len = u32::from_le_bytes(len) as usize;
-        ensure!(len < 1 << 16, "Invalid decode cache header");
+        ensure!(len < MAX_HEADER, "Invalid decode cache header");
         let mut header = vec![0; len];
         file.read_exact(&mut header)?;
         let header: Header = serde_json::from_slice(&header)?;
         ensure!(header.key == key, "Decode cache key collision");
-        let n = header.width as u64 * header.height as u64;
         ensure!(
-            n > 0 && n <= 150_000_000 && header.recovered <= n,
+            header.scale_factor.is_finite(),
+            "Invalid decode cache scale factor"
+        );
+        let n = u64::from(header.width) * u64::from(header.height);
+        ensure!(
+            n > 0 && n <= MAX_PIXELS && header.recovered <= n,
             "Invalid decode cache size"
         );
-        let start = 12 + len as u64;
         ensure!(
-            size == start + n * 12 + header.recovered * 16,
+            header.embedded_dcp <= MAX_EMBEDDED_DCP,
+            "Invalid decode cache embedded profile size"
+        );
+        let coverage_bytes = match header.coverage {
+            Some([cw, ch]) => {
+                let count = u64::from(cw) * u64::from(ch);
+                ensure!(
+                    count > 0 && count <= MAX_PIXELS,
+                    "Invalid decode cache coverage size"
+                );
+                count
+            }
+            None => 0,
+        };
+        let start = 12u64 + len as u64;
+        let pixels_bytes = n.checked_mul(12).context("Decode cache size overflow")?;
+        let changes_bytes = header
+            .recovered
+            .checked_mul(16)
+            .context("Decode cache changes overflow")?;
+        let expected_size = start
+            .checked_add(pixels_bytes)
+            .and_then(|s| s.checked_add(changes_bytes))
+            .and_then(|s| s.checked_add(header.embedded_dcp))
+            .and_then(|s| s.checked_add(coverage_bytes))
+            .context("Decode cache total size overflow")?;
+        ensure!(
+            size == expected_size,
             "Decode cache entry has the wrong size"
         );
         let file = file.into_inner();
         let mut pixels = vec![[0f32; 3]; n as usize];
         read_at(&file, start, bytemuck::cast_slice_mut(&mut pixels))?;
+        let changes_offset = start + pixels_bytes;
         let mut changes = vec![Change::default(); header.recovered as usize];
         read_at(
             &file,
-            start + n * 12,
+            changes_offset,
             bytemuck::cast_slice_mut(&mut changes),
         )?;
-        // Like a decode of the file, the loaded image measures its own Auto CA
-        // rather than sharing one measured on the image `metadata` came from.
-        let metadata = Metadata {
-            lateral_ca: Default::default(),
-            ..metadata.clone()
+        let metadata = match caller_metadata {
+            // Like a decode of the file, the loaded image measures its own Auto CA
+            // rather than sharing one measured on the image `metadata` came from.
+            Some(metadata) => Metadata {
+                lateral_ca: Default::default(),
+                ..metadata.clone()
+            },
+            None => {
+                let dcp_offset = changes_offset + changes_bytes;
+                let embedded_dcp = if header.embedded_dcp > 0 {
+                    let mut bytes = vec![0u8; header.embedded_dcp as usize];
+                    read_at(&file, dcp_offset, &mut bytes)?;
+                    Some(Arc::from(bytes))
+                } else {
+                    None
+                };
+                let coverage = match header.coverage {
+                    Some([cw, ch]) => {
+                        let cov_offset = dcp_offset + header.embedded_dcp;
+                        let mut values = vec![0u8; coverage_bytes as usize];
+                        read_at(&file, cov_offset, &mut values)?;
+                        Some(Arc::new(
+                            Coverage::new(cw, ch, values).context("Invalid cached coverage")?,
+                        ))
+                    }
+                    None => None,
+                };
+                let mut metadata = header.metadata.into_metadata(embedded_dcp, coverage)?;
+                if let Some(lenses) = lenses {
+                    crate::photo::apply_lens_profiles(&mut metadata, lenses);
+                }
+                metadata
+            }
         };
         // The entry's pixels become the recovered image's, and the decode keeps the
         // values the changed ones had: the two images hold one buffer between them.
@@ -335,6 +576,23 @@ impl DecodeCache {
             !image.metadata.is_rendered(),
             "The decode cache keeps RAWs only"
         );
+        ensure!(
+            !image.metadata.has_infrared,
+            "The decode cache skips scans with an infrared plane"
+        );
+        ensure!(
+            image.scale_factor.is_finite(),
+            "Non-finite scale factor cannot be decode-cached"
+        );
+        ensure!(
+            image
+                .metadata
+                .lens
+                .iter()
+                .chain(&image.metadata.lens_stand_in)
+                .all(LensCorrection::validate),
+            "Invalid lens correction cannot be decode-cached"
+        );
         let recovered = image.recovered.get().context("Image not recovered")?;
         ensure!(
             recovered.pixels.len() == image.pixels.len(),
@@ -359,6 +617,19 @@ impl DecodeCache {
                 .map(|(i, _)| change(i))
                 .collect()
         };
+        let embedded_dcp = image.metadata.embedded_dcp.as_deref().unwrap_or(&[]);
+        ensure!(
+            embedded_dcp.len() as u64 <= MAX_EMBEDDED_DCP,
+            "Embedded camera profile exceeds decode cache limit"
+        );
+        let coverage = image.metadata.coverage.as_deref();
+        if let Some(cov) = coverage {
+            let count = u64::from(cov.width) * u64::from(cov.height);
+            ensure!(
+                count > 0 && count <= MAX_PIXELS && cov.values.len() as u64 == count,
+                "Invalid coverage mask cannot be decode-cached"
+            );
+        }
         let header = serde_json::to_vec(&Header {
             key: key.into(),
             width: image.width,
@@ -367,7 +638,18 @@ impl DecodeCache {
             scale_factor: image.scale_factor,
             scale_clipped: image.scale_clipped,
             recovered: changes.len() as u64,
+            embedded_dcp: embedded_dcp.len() as u64,
+            coverage: coverage.map(|c| [c.width, c.height]),
+            metadata: CachedMetadata::from_metadata(&image.metadata),
         })?;
+        ensure!(
+            header.len() < MAX_HEADER,
+            "Decode cache header exceeds limit"
+        );
+        // Reject entries whose metadata contained non-finite floats (which
+        // `serde_json` encodes as `null`) rather than writing an unreadable file.
+        let _: Header = serde_json::from_slice(&header)
+            .context("Decode cache header failed round-trip validation")?;
         let dir = self.location();
         dir.create()?;
         let mut file = tempfile::NamedTempFile::new_in(&dir.path)?;
@@ -384,6 +666,12 @@ impl DecodeCache {
                 out.write_all(bytemuck::cast_slice(&piece[..]))?;
             }
             out.write_all(bytemuck::cast_slice(&changes))?;
+            if !embedded_dcp.is_empty() {
+                out.write_all(embedded_dcp)?;
+            }
+            if let Some(cov) = coverage {
+                out.write_all(&cov.values)?;
+            }
             out.flush()?;
         }
         let path = file_in(&dir.path, key);
@@ -862,8 +1150,7 @@ mod tests {
     #[test]
     fn entries_round_trip_and_stay_within_the_cap() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let bytes = 40 * 30 * 12 + 200;
-        let cache = DecodeCache::new(dir.path().join("decoded"), 2 * bytes, "test");
+        let cache = DecodeCache::new(dir.path().join("decoded"), u64::MAX, "test");
         let metadata = Metadata {
             make: "Test".into(),
             ..Default::default()
@@ -872,6 +1159,8 @@ mod tests {
         let a = image(40, 30, 0.2);
         cache.store("a", &a)?;
         assert!(cache.contains("a"));
+        let entry_size = fs::metadata(cache.file("a"))?.len();
+        cache.set_limit(2 * entry_size + 64);
         let loaded = cache.load("a", &metadata).unwrap();
         assert_eq!(loaded.pixels, a.pixels);
         assert_eq!(loaded.metadata.make, "Test");
@@ -881,7 +1170,7 @@ mod tests {
             a.recovered.get().unwrap().pixels
         );
         // Another key never reads this entry, even on a file-name collision.
-        assert!(DecodeCache::read(&cache.file("a"), "b", &metadata).is_err());
+        assert!(DecodeCache::read(&cache.file("a"), "b", Some(&metadata), None).is_err());
         // A truncated entry is a miss.
         let bytes_on_disk = fs::read(cache.file("a"))?;
         fs::write(cache.file("a"), &bytes_on_disk[..bytes_on_disk.len() - 4])?;
@@ -895,6 +1184,156 @@ mod tests {
         // The least recently used entry goes first.
         cache.store("c", &image(40, 30, 0.6))?;
         assert!(cache.contains("a") && cache.contains("c") && !cache.contains("b"));
+        Ok(())
+    }
+
+    /// `load_cached` restores full file-derived metadata (including skipped fields
+    /// such as `focus_distance = INFINITY`, `embedded_dcp`, and `coverage`) without
+    /// requiring the caller to reopen the RAW file.
+    #[test]
+    fn load_cached_round_trips_full_file_metadata() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
+        let mut a = image(8, 6, 0.3);
+        a.metadata.make = "Sony".into();
+        a.metadata.model = "ILCE-7RM3A".into();
+        a.metadata.exif_make = "SONY".into();
+        a.metadata.exif_model = "ILCE-7RM3A".into();
+        a.metadata.sensor_crop = Some(1.5);
+        a.metadata.focus_distance = f32::INFINITY;
+        a.metadata.matrix_source = MatrixSource::AdobeDng;
+        a.metadata.camera_look = Some("Standard".into());
+        a.metadata.embedded_profile_status = EmbeddedProfileStatus::Usable;
+        a.metadata.levels = Some([512, 15360, 16383]);
+        a.metadata.embedded_dcp = Some(Arc::from(vec![1u8, 2, 3, 4, 5]));
+        a.metadata.coverage = Some(Arc::new(Coverage::new(8, 6, vec![255; 48]).unwrap()));
+        cache.store("meta", &a)?;
+
+        let loaded = cache
+            .load_cached("meta", &crate::photo::LensProfiles::none())
+            .unwrap();
+        let m = &loaded.metadata;
+        assert_eq!(m.make, "Sony");
+        assert_eq!(m.model, "ILCE-7RM3A");
+        assert_eq!(m.exif_make, "SONY");
+        assert_eq!(m.exif_model, "ILCE-7RM3A");
+        assert_eq!(m.sensor_crop, Some(1.5));
+        assert!(m.focus_distance.is_infinite() && m.focus_distance.is_sign_positive());
+        assert_eq!(m.matrix_source, MatrixSource::AdobeDng);
+        assert_eq!(m.camera_look.as_deref(), Some("Standard"));
+        assert_eq!(m.embedded_profile_status, EmbeddedProfileStatus::Usable);
+        assert_eq!(m.levels, Some([512, 15360, 16383]));
+        assert_eq!(m.embedded_dcp.as_deref(), Some(&[1u8, 2, 3, 4, 5][..]));
+        let cov = m.coverage.as_ref().expect("coverage restored");
+        assert_eq!((cov.width, cov.height, cov.values.len()), (8, 6, 48));
+        assert_eq!(
+            loaded.recovered.get().unwrap().metadata.exif_make,
+            "SONY",
+            "recovered twin shares restored metadata"
+        );
+        Ok(())
+    }
+
+    /// Non-finite floats in `Metadata` (other than `focus_distance`, which is
+    /// bit-encoded) and infrared scans are refused before writing so `store` never
+    /// leaves an unreadable entry on disk; a damaged cache header with an invalid
+    /// `LensCorrection` is rejected as a miss on `load_cached`.
+    #[test]
+    fn store_and_load_cached_validate_metadata_and_reject_corrupt_lens_tables() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
+
+        let mut inf_iso = image(8, 6, 0.2);
+        inf_iso.metadata.iso = f32::INFINITY;
+        assert!(cache.store("inf-iso", &inf_iso).is_err());
+        assert!(!cache.contains("inf-iso"));
+
+        let mut ir = image(8, 6, 0.2);
+        ir.metadata.has_infrared = true;
+        assert!(cache.store("ir", &ir).is_err());
+        assert!(!cache.contains("ir"));
+
+        // Write an entry whose header JSON carries a malformed Radial (empty knots),
+        // which parses as JSON but fails `LensCorrection::validate`.
+        let mut bad_lens = image(8, 6, 0.2);
+        bad_lens.metadata.lens = Some(LensCorrection {
+            source: "test".into(),
+            default_on: true,
+            vignetting: Some(rawmakase_model::optics::Radial {
+                knots: vec![],
+                values: vec![],
+            }),
+            vignetting_measured: false,
+            distortion: None,
+            chromatic: None,
+            chromatic_at_source: false,
+            gain_map: None,
+            centre: LensCorrection::image_centre(),
+        });
+        // `store` itself refuses the malformed correction.
+        assert!(cache.store("bad-lens", &bad_lens).is_err());
+
+        // Also craft a valid entry on disk, then patch its JSON header to inject
+        // a malformed `lens` table so `load_cached` must reject it as a miss.
+        let good = image(8, 6, 0.2);
+        cache.store("crafted", &good)?;
+        let raw_bytes = fs::read(cache.file("crafted"))?;
+        let header_len = u32::from_le_bytes(raw_bytes[8..12].try_into().unwrap()) as usize;
+        let mut header: Header = serde_json::from_slice(&raw_bytes[12..12 + header_len])?;
+        header.metadata.metadata.lens = bad_lens.metadata.lens;
+        let bad_header = serde_json::to_vec(&header)?;
+        let mut crafted = Vec::new();
+        crafted.extend_from_slice(MAGIC);
+        crafted.extend_from_slice(&(bad_header.len() as u32).to_le_bytes());
+        crafted.extend_from_slice(&bad_header);
+        crafted.extend_from_slice(&raw_bytes[12 + header_len..]);
+        fs::write(cache.file("crafted"), crafted)?;
+        assert!(
+            cache
+                .load_cached("crafted", &crate::photo::LensProfiles::none())
+                .is_none()
+        );
+        Ok(())
+    }
+
+    /// `lens_model_derived` distinguishes a synthesized lens name from a file's own
+    /// `EXIF:LensModel`: a file's genuine name matching `lens_info_name` is preserved,
+    /// while a derived `lens_by_id` or `lens_info` name is cleanly re-evaluated on
+    /// `load_cached` when imported lens profiles change.
+    #[test]
+    fn load_cached_re_evaluates_derived_lens_model_without_clobbering_file_name() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
+
+        // 1. Genuine file `lens_model` equal to `lens_info_name` must not be cleared.
+        let info = [18., 55., 3.5, 5.6];
+        let info_name = rawmakase_model::lens::lcp::lens_info_name(info);
+        let mut genuine = image(8, 6, 0.2);
+        genuine.metadata.lens_model = info_name.clone();
+        genuine.metadata.lens_info = Some(info);
+        genuine.metadata.lens_model_derived = false;
+        crate::photo::apply_lens_profiles(
+            &mut genuine.metadata,
+            &crate::photo::LensProfiles::none(),
+        );
+        assert_eq!(genuine.metadata.lens_model, info_name);
+        assert!(!genuine.metadata.lens_model_derived);
+
+        // 2. Synthesized `lens_by_id` name stored in cache is cleared when the LCP
+        //    profile is no longer present on reload.
+        let mut derived = image(8, 6, 0.2);
+        derived.metadata.lens_model = "Removed LCP Lens".into();
+        derived.metadata.lens_id = 154;
+        derived.metadata.lens_model_derived = true;
+        cache.store("derived", &derived)?;
+        let reloaded = cache
+            .load_cached("derived", &crate::photo::LensProfiles::none())
+            .unwrap();
+        assert!(
+            reloaded.metadata.lens_model.is_empty(),
+            "stale derived lens_by_id name must clear when LCP is absent"
+        );
+        assert!(!reloaded.metadata.lens_model_derived);
         Ok(())
     }
 }

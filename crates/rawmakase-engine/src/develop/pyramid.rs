@@ -139,22 +139,42 @@ impl Pyramid {
 /// Recomputes `rect` of `level` from the level above it.
 fn halve_into(above: &CameraImage, level: &mut CameraImage, rect: [i32; 4]) {
     let (w, h) = (level.width as i32, level.height as i32);
+    let stride = above.width as usize;
+    let x_start = rect[0].max(0) as u32;
+    let x_end = rect[2].clamp(0, w) as u32;
+    if x_start >= x_end {
+        return;
+    }
+    let src_x0 = (2 * x_start) as usize;
+    let src_x1 = ((2 * (x_end - 1) + 1).min(above.width - 1) + 1) as usize;
+    let mut s0 = Vec::new();
+    let mut s1 = Vec::new();
     for y in rect[1].max(0)..rect[3].min(h) {
         let y0 = 2 * y as u32;
         let y1 = (y0 + 1).min(above.height - 1);
-        for x in rect[0].max(0)..rect[2].min(w) {
-            let x0 = 2 * x as u32;
-            let x1 = (x0 + 1).min(above.width - 1);
+        let row0 = above.pixels.read_range(
+            y0 as usize * stride + src_x0..y0 as usize * stride + src_x1,
+            &mut s0,
+        );
+        let row1 = if y1 == y0 {
+            row0
+        } else {
+            above.pixels.read_range(
+                y1 as usize * stride + src_x0..y1 as usize * stride + src_x1,
+                &mut s1,
+            )
+        };
+        for x in x_start..x_end {
+            let x0 = (2 * x) as usize - src_x0;
+            let x1 = ((2 * x + 1).min(above.width - 1)) as usize - src_x0;
             // Clip signed below-black noise before averaging so zoomed-out pyramid
             // views keep the same shadow brightness as 100% and export without
             // introducing a magenta cast.
-            let at = |x: u32, y: u32| {
-                crate::develop::color_noise::clip_at_black(
-                    above.pixels[(y * above.width + x) as usize],
-                )
-            };
-            let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-            level.pixels[(y * w + x) as usize] =
+            let a = crate::develop::color_noise::clip_at_black(row0[x0]);
+            let b = crate::develop::color_noise::clip_at_black(row0[x1]);
+            let c = crate::develop::color_noise::clip_at_black(row1[x0]);
+            let d = crate::develop::color_noise::clip_at_black(row1[x1]);
+            level.pixels[(y * w + x as i32) as usize] =
                 std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25);
         }
     }
@@ -163,24 +183,34 @@ fn halve_into(above: &CameraImage, level: &mut CameraImage, rect: [i32; 4]) {
 fn halve(im: &CameraImage) -> CameraImage {
     let (w, h) = (im.width.div_ceil(2), im.height.div_ceil(2));
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
-    pixels
-        .par_chunks_mut(w as usize)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let y0 = 2 * y as u32;
-            let y1 = (y0 + 1).min(im.height - 1);
-            for (x, out) in row.iter_mut().enumerate() {
-                let x0 = 2 * x as u32;
-                let x1 = (x0 + 1).min(im.width - 1);
-                let at = |x: u32, y: u32| {
-                    crate::develop::color_noise::clip_at_black(
-                        im.pixels[(y * im.width + x) as usize],
-                    )
+    if w > 0 && h > 0 {
+        let stride = im.width as usize;
+        pixels.par_chunks_mut(w as usize).enumerate().for_each_init(
+            || (Vec::new(), Vec::new()),
+            |(s0, s1), (y, row)| {
+                let y0 = 2 * y as u32;
+                let y1 = (y0 + 1).min(im.height - 1);
+                let row0 = im
+                    .pixels
+                    .read_range(y0 as usize * stride..(y0 as usize + 1) * stride, s0);
+                let row1 = if y1 == y0 {
+                    row0
+                } else {
+                    im.pixels
+                        .read_range(y1 as usize * stride..(y1 as usize + 1) * stride, s1)
                 };
-                let (a, b, c, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
-                *out = std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25);
-            }
-        });
+                for (x, out) in row.iter_mut().enumerate() {
+                    let x0 = 2 * x;
+                    let x1 = (x0 + 1).min(stride - 1);
+                    let a = crate::develop::color_noise::clip_at_black(row0[x0]);
+                    let b = crate::develop::color_noise::clip_at_black(row0[x1]);
+                    let c = crate::develop::color_noise::clip_at_black(row1[x0]);
+                    let d = crate::develop::color_noise::clip_at_black(row1[x1]);
+                    *out = std::array::from_fn(|i| (a[i] + b[i] + c[i] + d[i]) * 0.25);
+                }
+            },
+        );
+    }
     CameraImage {
         recovered: Default::default(),
         width: w,
@@ -344,5 +374,16 @@ mod tests {
         );
         drop(tag);
         assert!(gp.source_gone());
+    }
+
+    /// `halve_into` safely treats an off-left negative rect (`rect[2] < 0`) as empty.
+    #[test]
+    fn halve_into_ignores_negative_rects() {
+        let above = image(16, 12);
+        let mut level = halve(&above);
+        let before = level.pixels.clone();
+        halve_into(&above, &mut level, [-10, 0, -5, 6]);
+        halve_into(&above, &mut level, [0, -10, 8, -5]);
+        assert_eq!(level.pixels, before);
     }
 }

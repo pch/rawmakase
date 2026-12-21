@@ -70,6 +70,14 @@ impl FullSize {
             .as_ref()
             .and_then(|key| self.cache.load(key, metadata))
     }
+    /// The cache's copy, with its recovered highlights and stored file metadata
+    /// refreshed against `lenses`, without opening or reading the RAW file.
+    /// `None` on a miss or an unusable entry.
+    pub fn load_cached(&self, lenses: &crate::photo::LensProfiles) -> Option<CameraImage> {
+        self.key
+            .as_ref()
+            .and_then(|key| self.cache.load_cached(key, lenses))
+    }
     /// Whether the cache has this photo, without reading it.
     pub fn is_cached(&self) -> bool {
         self.key
@@ -187,6 +195,17 @@ mod tests {
         assert!(full.is_cached());
         let again = full.cached(&open()?.metadata).unwrap();
         assert_eq!(again.pixels, shown.pixels);
+        // Self-contained cache load reads neither the RAW file nor its header.
+        let reads_before = crate::raw::whole_file_reads();
+        let self_loaded = full
+            .load_cached(&crate::photo::LensProfiles::none())
+            .expect("cached entry loads without opening RAW");
+        assert_eq!(crate::raw::whole_file_reads(), reads_before);
+        assert_eq!(self_loaded.pixels, shown.pixels);
+        assert_eq!(self_loaded.metadata.make, shown.metadata.make);
+        assert_eq!(self_loaded.metadata.model, shown.metadata.model);
+        assert_eq!(self_loaded.metadata.wb, shown.metadata.wb);
+        assert_eq!(self_loaded.metadata.cam_xyz, shown.metadata.cam_xyz);
         // Then a prefetch has nothing to do, and an export uses the cache's copy.
         assert!(
             full.get(open, DecodePolicy::Prefetch, Cancel::new(&go))?

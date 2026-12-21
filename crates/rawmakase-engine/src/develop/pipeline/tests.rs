@@ -1502,6 +1502,85 @@ fn zero_metadata_dimensions_do_not_panic_in_crop_helpers() {
     let copy = measurement_source((&im).into(), 16, true);
     assert_eq!((copy.width, copy.height), (16, 12));
 }
+/// Single-pass `measurement_source_pair` matches running `measurement_source` and
+/// `signed_measurement_source` separately bit for bit, with and without an inner
+/// sensor crop, negative noise samples, and a `Pixels::pair` patch that must not
+/// materialize its whole buffer.
+#[test]
+fn measurement_source_pair_is_bit_identical_to_separate_passes() {
+    let bits = |im: &CameraImage| -> Vec<[u32; 3]> {
+        im.pixels
+            .range(0..im.pixels.len())
+            .iter()
+            .map(|p| p.map(f32::to_bits))
+            .collect()
+    };
+    for &(w, h, cropped) in &[(401u32, 269u32, false), (401, 269, true), (200, 133, true)] {
+        let mut base = vec![[0f32; 3]; (w * h) as usize];
+        let mut changes = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                let r = ((x as f32 * 0.13 + y as f32 * 0.07).sin()) * 0.4;
+                let g = ((x as f32 * 0.11 - y as f32 * 0.09).cos()) * 0.4 + 0.05;
+                let b = ((x as f32 * 0.05 + y as f32 * 0.17).sin()) * 0.4 - 0.02;
+                base[i] = [r, g, b];
+                if i.is_multiple_of(11) {
+                    changes.push((i, [r - 0.15, g + 0.08, b - 0.05]));
+                }
+            }
+        }
+        let (patched, twin) = crate::camera_data::Pixels::pair(base, changes).unwrap();
+        let mut metadata = Metadata {
+            width: w,
+            height: h,
+            ..Default::default()
+        };
+        if cropped {
+            metadata.crop_left = 13;
+            metadata.crop_top = 9;
+            metadata.crop_width = w - 29;
+            metadata.crop_height = h - 19;
+        }
+        let im = CameraImage {
+            width: w,
+            height: h,
+            pixels: patched,
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+            recovered: Default::default(),
+        };
+        let (pair_clipped, pair_signed) = measurement_source_pair((&im).into(), 192, 48, true);
+        let sep_clipped = measurement_source((&im).into(), 192, true);
+        let sep_signed = signed_measurement_source((&im).into(), 48, true);
+        assert_eq!(
+            (pair_clipped.width, pair_clipped.height),
+            (sep_clipped.width, sep_clipped.height)
+        );
+        assert_eq!(
+            (pair_signed.width, pair_signed.height),
+            (sep_signed.width, sep_signed.height)
+        );
+        assert_eq!(
+            bits(&pair_clipped),
+            bits(&sep_clipped),
+            "clipped mismatch for {w}x{h} cropped={cropped}"
+        );
+        assert_eq!(
+            bits(&pair_signed),
+            bits(&sep_signed),
+            "signed mismatch for {w}x{h} cropped={cropped}"
+        );
+        assert!(
+            im.pixels.shares_buffer(&twin),
+            "row-wise reduction must not materialize Patch::whole"
+        );
+    }
+}
 /// Cached (`PreviewRenderer`) and uncached (`develop::render`) renders must agree on a
 /// cropped-sensor photo with Shadows/Highlights active (`MapBase::with_crop`).
 #[test]

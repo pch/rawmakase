@@ -469,6 +469,7 @@ impl Raw {
             lens: None,
             lens_stand_in: None,
             lens_model: h.lens.trim().to_string(),
+            lens_model_derived: false,
             lens_id: h.lens_id,
             lens_info: h.lens_info,
             adobe_names,

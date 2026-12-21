@@ -36,7 +36,7 @@ impl Source {
 
 /// Where a RAW's color matrix (`Metadata::cam_xyz`) comes from. A fact of the
 /// file and the build's camera table, read again on open and never saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MatrixSource {
     /// None: no camera table row, and no matrix in the file or its maker notes.
     #[default]
@@ -58,7 +58,7 @@ pub enum MatrixSource {
 
 /// What a DNG's embedded camera profile is to its photo: whether it has one, and
 /// whether RAWmakase can use it. Read again on open, never saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EmbeddedProfileStatus {
     /// No embedded profile (every RAW but a DNG, and DNGs without one).
     #[default]
@@ -221,6 +221,11 @@ pub struct Metadata {
     /// identifies it (see `rawmakase_decode::photo::open`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lens_model: String,
+    /// Whether [`lens_model`](Self::lens_model) was synthesized by
+    /// `rawmakase_decode::photo::apply_lens_profiles` from `lens_id` or `lens_info`
+    /// because the file recorded no lens name; rebuilt on open, not saved.
+    #[serde(skip)]
+    pub lens_model_derived: bool,
     /// The maker's numeric lens ID from the maker notes (Nikon's `LensIDNumber`,
     /// Pentax's two `LensType` bytes as 4 << 8 | 252, as the lens profiles'
     /// `stCamera:LensID` holds them too); 0 when the file records none. Cameras that
