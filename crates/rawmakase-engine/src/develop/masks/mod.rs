@@ -101,7 +101,6 @@ pub fn overlay_weights_at(
     max_edge: u32,
 ) -> anyhow::Result<Option<(u32, u32, Vec<u8>)>> {
     let resolved_state = crate::develop::quality::resolve(image, recipe);
-    resolved_state.prepare_image(image)?;
     let resolved = resolved_state.recipe.as_ref();
     let Some(mask) = resolved
         .masks
@@ -110,18 +109,20 @@ pub fn overlay_weights_at(
     else {
         return Ok(None);
     };
+    if let Some(profile) = &resolved.profile {
+        profile.ensure_camera(&image.metadata)?;
+    }
     rawmakase_model::storage::mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(
         std::slice::from_ref(mask),
     ))?;
-    let mut g = crate::develop::Geometry::new(image, resolved, 0);
+    let mut g = resolved_state.geometry;
     let (pw, ph) = crate::develop::quality::output_size(g.width, g.height, max_edge);
     (g.width, g.height) = (pw, ph);
     let region = [0, 0, pw, ph];
     let range_frame = if mask.components.iter().any(|c| c.shape.is_range()) {
-        // Clone the unresolved recipe so `quality::render` resolves it exactly once
-        // (calling `resolved()` twice would double additive enhanced-profile looks)
-        // and runs full source preparation, local_stage, and downscale footprint averaging.
-        let mut plain = (**recipe).clone();
+        // Clone the already-resolved recipe so enhanced-profile looks apply once
+        // and both user and profile post-crop vignette stay suppressed before range evaluation.
+        let mut plain = resolved.clone();
         plain.masks.clear();
         plain.filters.clear();
         plain.sharpening = 0.;
@@ -130,9 +131,24 @@ pub fn overlay_weights_at(
         crate::model::point_color::without_visualization(&mut plain.point_colors);
         plain.hdr.enabled = false;
         plain.hdr.sdr = Default::default();
-        let checked_plain = plain.checked()?;
-        let rendered =
-            crate::develop::quality::render(image, &checked_plain, max_edge, None, Cancel::NEVER)?;
+        let plain_resolved = crate::develop::quality::Resolved {
+            recipe: std::borrow::Cow::Owned(plain),
+            geometry: resolved_state.geometry,
+        };
+        let mut notices = Vec::new();
+        let rendered = crate::develop::quality::render_preview(
+            image,
+            &plain_resolved,
+            None,
+            max_edge,
+            None,
+            crate::color::OutputSpace::Srgb,
+            &crate::develop::filters::ResolvedFilters::default(),
+            &mut notices,
+            Cancel::NEVER,
+            None,
+        )?
+        .into_pixels()?;
         Some(rendered)
     } else {
         None
