@@ -5,8 +5,10 @@
 //! Lightroom or read from XMP sidecars; reading the Lightroom catalog itself is
 //! `catalog::lightroom`.
 use crate::model::recipe::Recipe;
+use crate::xmp::local::Node;
 use crate::xmp::look::LookAmount;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 /// A look's own `ConvertToGrayscale`, as [`crate::xmp::look::GRAYSCALE`] holds it, from
 /// the settings the catalog stores with the look (`Look = { Name = …, Parameters = { … } }`).
@@ -247,7 +249,7 @@ pub fn convert_develop(
                     None => {}
                 }
             } else if crate::xmp::local::KEYS.contains(&key.as_str()) {
-                match crate::xmp::local::Node::from_lua(value) {
+                match Node::from_lua(value) {
                     Ok(node) if !node.is_empty() => {
                         preset.local.insert(key.clone(), node);
                     }
@@ -255,18 +257,12 @@ pub fn convert_develop(
                     Err(e) => warnings.push(format!("{key}: {e:#}")),
                 }
             } else if matches!(key.as_str(), "PointColors" | "ColorVariance") {
-                // One quoted string of 19 values per swatch (as in XMP), or bare numbers.
-                let items =
-                    lua_list_items(value).with_context(|| format!("Unsupported {key} encoding"))?;
-                let items = if key == "PointColors" && items.iter().all(|i| !i.contains(',')) {
-                    items.chunks(19).map(|c| c.join(", ")).collect()
-                } else {
-                    items
-                };
-                preset.settings.insert(
-                    key.clone(),
-                    items.join(crate::model::point_color::LIST_SEPARATOR),
-                );
+                match point_color_list(key, value) {
+                    Ok(list) => {
+                        preset.settings.insert(key.clone(), list);
+                    }
+                    Err(e) => warnings.push(format!("{key}: {e:#}")),
+                }
             } else if key.starts_with("ToneCurve") && !key.contains("Name") {
                 let values = value
                     .trim_matches(['{', '}'])
@@ -645,38 +641,57 @@ fn convert_preset(
     Ok((recipe, warnings))
 }
 
-/// The items of a flat Lua list (`{ "a", 1, 2.5 }`): strings decoded, numbers as written.
-fn lua_list_items(value: &str) -> Result<Vec<String>> {
-    let body = value
-        .strip_prefix('{')
-        .and_then(|v| v.strip_suffix('}'))
-        .context("Expected a list")?;
-    let mut items = Vec::new();
-    let mut rest = body.trim();
-    while !rest.is_empty() {
-        let (item, tail) = if let Some(quoted) = rest.strip_prefix('"') {
-            let end = quoted
-                .char_indices()
-                .scan(false, |escaped, (i, c)| {
-                    let done = !*escaped && c == '"';
-                    *escaped = !*escaped && c == '\\';
-                    Some((i, done))
-                })
-                .find(|(_, done)| *done)
-                .map(|(i, _)| i + 2)
-                .context("Unterminated string")?;
-            (serde_json::from_str::<String>(&rest[..end])?, &rest[end..])
-        } else {
-            let end = rest.find(',').unwrap_or(rest.len());
-            let number = rest[..end].trim();
-            ensure!(number.parse::<f64>().is_ok(), "Expected a number");
-            (number.to_string(), &rest[end..])
-        };
-        items.push(item);
-        rest = tail.trim_start();
-        rest = rest.strip_prefix(',').unwrap_or(rest).trim_start();
+/// Keep every swatch in place until [`crate::model::point_color::parse_list`]
+/// pairs it with its `ColorVariance` and checks whether Camera Raw accepts it.
+fn point_color_list(key: &str, value: &str) -> Result<String> {
+    use crate::model::point_color::LIST_SEPARATOR;
+    let Node::List(entries) = crate::lua::table(value)? else {
+        bail!("Expected a list");
+    };
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        items.push(match entry {
+            Node::Text(text) => text,
+            Node::Record(swatch) if key == "PointColors" => point_color_swatch(&swatch)?,
+            _ => bail!("Invalid list entry"),
+        });
     }
-    Ok(items)
+    // A flat list of numbers has no swatch boundaries, unlike records and XMP strings.
+    if key == "PointColors" && items.iter().all(|i| !i.contains(',')) {
+        items = items.chunks(19).map(|c| c.join(", ")).collect();
+    }
+    Ok(items.join(LIST_SEPARATOR))
+}
+
+/// Lightroom Classic stores the same units as XMP, but names the 19 values.
+fn point_color_swatch(swatch: &BTreeMap<String, Node>) -> Result<String> {
+    fn number<'a>(record: &'a BTreeMap<String, Node>, key: &str) -> Result<&'a str> {
+        match record.get(key) {
+            Some(Node::Text(v)) if v.trim().parse::<f32>().is_ok() => Ok(v),
+            _ => bail!("Expected a number for {key}"),
+        }
+    }
+    let mut values = Vec::with_capacity(19);
+    for key in [
+        "SrcHue",
+        "SrcSat",
+        "SrcLum",
+        "HueShift",
+        "SatScale",
+        "LumScale",
+        "RangeAmount",
+    ] {
+        values.push(number(swatch, key)?);
+    }
+    for key in ["HueRange", "SatRange", "LumRange"] {
+        let Some(Node::Record(range)) = swatch.get(key) else {
+            bail!("Expected a table for {key}");
+        };
+        for point in ["LowerNone", "LowerFull", "UpperFull", "UpperNone"] {
+            values.push(number(range, point).context(key)?);
+        }
+    }
+    Ok(values.join(", "))
 }
 
 /// Process version 2003/2010 basic controls in process version 2012, as Lightroom 5's

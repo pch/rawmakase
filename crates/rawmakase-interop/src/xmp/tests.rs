@@ -318,6 +318,86 @@ fn photo_sidecar_empty_point_colors_and_preset_provenance() {
 /// value, the three shifts, Range and the hue, saturation and luminance ranges.
 const SWATCH: &str = "0.425300, 0.729800, 0.603400, 0.500000, -0.300000, 0.200000, 0.500000, 0.000000, 0.333333, 0.666667, 1.000000, 0.000000, 0.549800, 0.909800, 1.000000, 0.072700, 0.622700, 0.982700, 1.000000";
 
+// The same swatch as SWATCH, in Lightroom Classic's catalog field order.
+const LUA_SWATCH: &str = "{
+    HueRange = { LowerFull = 0.333333, LowerNone = 0, UpperFull = 0.666667, UpperNone = 1 },
+    HueShift = 0.5,
+    LumRange = { LowerFull = 0.6227, LowerNone = 0.0727, UpperFull = 0.9827, UpperNone = 1 },
+    LumScale = 0.2,
+    RangeAmount = 0.5,
+    SatRange = { LowerFull = 0.5498, LowerNone = 0, UpperFull = 0.9098, UpperNone = 1 },
+    SatScale = -0.3,
+    SrcHue = 0.4253,
+    SrcLum = 0.6034,
+    SrcSat = 0.7298,
+}";
+
+#[test]
+fn catalog_point_color_round_trips_through_xmp() -> Result<()> {
+    let m = Metadata::default();
+    let text = format!("s = {{ PointColors = {{ {LUA_SWATCH}, }} }}");
+    let (recipe, warnings) = crate::lr_develop::convert_develop(&text, &m, &[], None)?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(recipe.point_colors.len(), 1);
+    assert_eq!(recipe.point_colors[0].variance, 0.);
+
+    let photo = write::Photo {
+        settings: true,
+        ..Default::default()
+    };
+    let packet = write::packet(&recipe, &m, &photo);
+    assert!(packet.contains(&format!("<rdf:li>{SWATCH}</rdf:li>")));
+    let (again, _) = crate::lr_develop::convert_develop(&packet, &m, &[], None)?;
+    assert_eq!(again.point_colors, recipe.point_colors);
+    Ok(())
+}
+
+#[test]
+fn catalog_point_colors_keep_variances_in_swatch_order() -> Result<()> {
+    let invalid = LUA_SWATCH.replace("0.4253", "6");
+    let second = LUA_SWATCH
+        .replace("0.4253", "5.95")
+        .replace("RangeAmount = 0.5", "RangeAmount = 0.2");
+    let text = format!(
+        r#"s = {{ PointColors = {{ {LUA_SWATCH}, {invalid}, {second}, "{SWATCH}" }},
+                   ColorVariance = {{ 0.4, 0, -0.25 }} }}"#
+    );
+    let (r, warnings) = crate::lr_develop::convert_develop(&text, &Metadata::default(), &[], None)?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let swatches: Vec<_> = r
+        .point_colors
+        .iter()
+        .map(|p| (p.source[0], p.range, p.variance))
+        .collect();
+    assert_eq!(
+        swatches,
+        [(0.4253, 0.5, 0.4), (5.95, 0.2, -0.25), (0.4253, 0.5, 0.)]
+    );
+    Ok(())
+}
+
+#[test]
+fn malformed_catalog_point_colors_warn_without_losing_other_edits() -> Result<()> {
+    for item in [
+        LUA_SWATCH.replace("SrcLum = 0.6034,", ""),
+        LUA_SWATCH.replace("LumRange =", "OtherRange ="),
+        LUA_SWATCH.replace("LowerNone = 0.0727", "LowerNone = {}"),
+        LUA_SWATCH.replace("SatScale = -0.3", "SatScale = false"),
+        LUA_SWATCH.replace("0.4253", "NaN"),
+        LUA_SWATCH.replace("0.4253", "1e300"),
+        format!("{LUA_SWATCH}, 0.5"),
+    ] {
+        let text = format!("s = {{ Exposure2012 = 1.25, PointColors = {{ {item} }} }}");
+        let (r, warnings) =
+            crate::lr_develop::convert_develop(&text, &Metadata::default(), &[], None)?;
+        assert_eq!(r.exposure, 1.25);
+        assert!(r.point_colors.is_empty(), "{item}");
+        assert_eq!(warnings.len(), 1, "{item}: {warnings:?}");
+        assert!(warnings[0].contains("Point"), "{warnings:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn point_colors_import_and_write_back() {
     let second = "5.950000, 0.550000, 0.450000, -0.400000, 0.000000, 0.000000, 0.200000, 0.000000, 0.200000, 0.600000, 1.000000, 0.000000, 0.370000, 0.730000, 1.000000, 0.000000, 0.522000, 0.882000, 1.000000";
