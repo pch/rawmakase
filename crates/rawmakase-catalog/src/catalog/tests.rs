@@ -39,14 +39,18 @@ fn lightroom_develop_defaults_leave_the_photo_unedited_but_keep_its_history() ->
     db.execute_batch(
         "ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
          UPDATE Adobe_imageDevelopSettings SET hasDevelopAdjustmentsEx = CASE image WHEN 40 THEN -1.0 ELSE 1.0 END;
+         CREATE TABLE Adobe_imageProperties(image INTEGER, propertiesString TEXT);
+         INSERT INTO Adobe_imageProperties
+            SELECT image, 'properties = { defaultCropLeft = 0, defaultCropTop = 0.08, defaultCropRight = 1, defaultCropBottom = 0.92 }'
+            FROM Adobe_imageDevelopSettings;
          INSERT INTO Adobe_libraryImageDevelopHistoryStep VALUES
             (40, 1, 10, 'Crop Rectangle', 's = { CropLeft = 0.2 }'),
-            (40, 2, 20, 'Reset Settings', 's = { Exposure2012 = 0 }');
+            (40, 2, 20, 'From Metadata', 's = { CropTop = 0.08, CropBottom = 0.92 }');
          CREATE TABLE Adobe_libraryImageDevelopSnapshot(id_local INTEGER, image INTEGER, name TEXT, text BLOB);
          INSERT INTO Adobe_libraryImageDevelopSnapshot VALUES (1,40,'Before reset','s = { CropLeft = 0.2 }');",
     )?;
     // Identical settings on the master and its virtual copy. Only the copy has an edit.
-    let text = r#"s = { CameraProfile = "Adobe Standard", Look = { Name = "Adobe Color" }, Exposure2012 = 0 }"#;
+    let text = r#"s = { CameraProfile = "Adobe Standard", Look = { Name = "Adobe Color" }, Exposure2012 = 0, CropTop = 0.08, CropBottom = 0.92 }"#;
     db.execute("UPDATE Adobe_imageDevelopSettings SET text=?", [text])?;
     drop(db);
     let out = dir.path().join("import.rawmakase");
@@ -126,7 +130,8 @@ fn lightroom_develop_keeps_user_crops_but_not_the_cameras_starting_crop() -> Res
             true,
         ),
         ("s = { CropLeft = 0.2, CropTop = 0.3 }", None, true),
-        ("s = { Exposure2012 = 0 }", Some(wide), false),
+        ("s = { Exposure2012 = 0 }", Some(wide), true),
+        ("s = { Exposure2012 = 0 }", Some("properties = { }"), false),
         ("s = { Exposure2012 = }", Some(wide), true),
         (whole, None, false),
         (whole, Some("properties = { }"), false),
@@ -188,7 +193,7 @@ fn lightroom_develop_keeps_user_crops_but_not_the_cameras_starting_crop() -> Res
 }
 
 #[test]
-fn lightroom_develop_keeps_explicit_full_frame_when_properties_are_unavailable() -> Result<()> {
+fn lightroom_develop_keeps_full_frame_when_properties_are_unavailable() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("full-frame.lrcat");
     fixture(&source)?;
@@ -219,7 +224,7 @@ fn lightroom_develop_keeps_explicit_full_frame_when_properties_are_unavailable()
         let cat = Catalog::open(&out)?;
         assert_eq!(
             cat.edited(&[PhotoId(40), PhotoId(41), PhotoId(42)])?,
-            [keep, keep, false],
+            [keep; 3],
             "{name}"
         );
     }
@@ -255,7 +260,7 @@ fn lightroom_develop_preserves_uncertain_flags_and_uses_one_settings_row() -> Re
     Connection::open(&source)?.execute_batch(
         "ALTER TABLE Adobe_imageDevelopSettings DROP COLUMN hasDevelopAdjustmentsEx;
          ALTER TABLE Adobe_imageDevelopSettings ADD COLUMN hasDevelopAdjustmentsEx;
-         CREATE TABLE Adobe_imageProperties(image INTEGER);
+         CREATE TABLE Adobe_imageProperties(image INTEGER, propertiesString TEXT);
          UPDATE Adobe_imageDevelopSettings SET text='s = { CropTop = 0.2 }', hasDevelopAdjustmentsEx=-1 WHERE image=41;
          WITH RECURSIVE ids(n) AS (VALUES(42) UNION ALL SELECT n+1 FROM ids WHERE n<300)
          INSERT INTO Adobe_images(id_local,rootFile,masterImage) SELECT n,30,40 FROM ids;
@@ -272,7 +277,7 @@ fn lightroom_develop_preserves_uncertain_flags_and_uses_one_settings_row() -> Re
     import_lightroom(&Opener::for_tests(), &source, &out)?;
     let cat = Catalog::open(&out)?;
     assert!(cat.has_edit(PhotoId(40))?); // NULL flag
-    assert!(cat.has_edit(PhotoId(41))?); // No propertiesString column to explain the crop.
+    assert!(cat.has_edit(PhotoId(41))?); // The crop differs from the full frame.
     assert_eq!(cat.lightroom_develop(PhotoId(301))?, None);
     for id in 42..=300 {
         assert_eq!(

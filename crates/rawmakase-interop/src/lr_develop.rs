@@ -386,6 +386,14 @@ pub fn convert_develop(
                 .entry(key.into())
                 .or_insert_with(|| default.into());
         }
+    } else if m.camera_crop.is_some() {
+        // Lightroom Classic writes corners even for the camera's crop. When
+        // it leaves out both corners and angle, the catalog means the whole
+        // frame. XMP expresses that with HasCrop=False.
+        preset
+            .settings
+            .entry("HasCrop".into())
+            .or_insert_with(|| "false".into());
     }
     convert_preset(preset, warnings, m, profiles, image)
 }
