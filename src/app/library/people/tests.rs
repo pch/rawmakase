@@ -2750,6 +2750,9 @@ fn the_menu_leaves_the_photos_the_people_view_hides() -> Result<()> {
         Action::MergeHdr,
         Action::MergePano,
         Action::AutoStack,
+        Action::Command("reject"),
+        Action::Command("virtual_copy"),
+        Action::Command("rotate_left"),
     ] {
         assert!(!e.menu_state(action, &ctx).0, "{action:?} on");
         e.menu_action(action, &ctx);

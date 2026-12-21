@@ -613,8 +613,16 @@ impl Editor {
             library.take_face_name_keys(&ctx);
         }
         // Preferences is modal: keys go to it, not to the photo behind.
-        #[cfg(target_os = "macos")]
-        self.native_menu_actions(&ctx);
+        #[cfg(any(target_os = "macos", test))]
+        {
+            // Once a frame: a discarded pass draws again, and must not run
+            // the next item waiting.
+            if ctx.current_pass_index() == 0 {
+                let chosen = self.native_menu_choices();
+                self.menu_actions(chosen, &ctx);
+            }
+            keys.choose(std::mem::take(&mut self.menu_commands));
+        }
         let modal = self.workspace_modal();
         if !modal {
             self.keys(&ctx);
@@ -3989,3 +3997,7 @@ mod keymap_pins_editor_tests;
 #[cfg(all(test, not(target_os = "windows")))]
 #[path = "keymap_editor_tests.rs"]
 mod keymap_editor_tests;
+
+#[cfg(all(test, not(target_os = "windows")))]
+#[path = "menu_pins_editor_tests.rs"]
+mod menu_pins_editor_tests;

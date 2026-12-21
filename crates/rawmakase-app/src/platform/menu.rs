@@ -40,6 +40,8 @@ pub enum Action {
     Fullscreen,
     Shortcuts,
     ReportIssue,
+    /// A command of the key map, by its id: runs as a press of its key.
+    Command(&'static str),
 }
 
 /// A menu item's key equivalent, as AppKit takes it: the character it

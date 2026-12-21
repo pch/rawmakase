@@ -14,6 +14,7 @@ use eframe::egui;
 pub(in crate::app) fn command_of(action: Action) -> Option<&'static str> {
     Some(match action {
         _ if action.fixed_key() => return None,
+        Action::Command(id) => id,
         Action::Preferences => "preferences",
         Action::ImportPhotos => "import_photos",
         Action::Export => "export_dialog",
@@ -31,7 +32,8 @@ pub(in crate::app) fn command_of(action: Action) -> Option<&'static str> {
     })
 }
 
-/// Every menu item whose key follows the key map.
+/// Every menu item whose key follows the key map: these, and the key map's
+/// commands ([`crate::window_platform::menu::commands`]).
 pub(in crate::app) const KEYED: [Action; 13] = [
     Action::Preferences,
     Action::ImportPhotos,
@@ -91,18 +93,19 @@ fn reassigned(map: &Effective, action: Action) -> bool {
         .is_some_and(|k| Some(k) != action.native_key_equivalent())
 }
 
+/// Every menu item whose key follows the key map.
+fn keyed() -> impl Iterator<Item = Action> {
+    KEYED
+        .into_iter()
+        .chain(crate::window_platform::menu::commands())
+}
+
 impl Editor {
     /// Each keyed menu item's key equivalent in the key map in effect.
     pub(in crate::app) fn menu_keys(&self) -> Vec<(Action, Option<KeyEquivalent>)> {
         let map = self.core.keymap.effective();
-        KEYED
-            .iter()
-            .map(|a| {
-                (
-                    *a,
-                    menu_chord(&map, *a, true).and_then(Chord::key_equivalent),
-                )
-            })
+        keyed()
+            .map(|a| (a, menu_chord(&map, a, true).and_then(Chord::key_equivalent)))
             .collect()
     }
     /// The chords AppKit takes for an item before egui sees them: those of
@@ -114,10 +117,11 @@ impl Editor {
             return Vec::new();
         }
         let map = self.core.keymap.effective();
-        KEYED
-            .iter()
-            .filter(|a| self.menu_state(**a, ctx).0)
-            .filter_map(|a| menu_chord(&map, *a, cfg!(target_os = "macos")))
+        // A chord AppKit can't show (Cmd+') stays the keys'.
+        keyed()
+            .filter(|a| self.menu_state(*a, ctx).0)
+            .filter_map(|a| menu_chord(&map, a, cfg!(target_os = "macos")))
+            .filter(|c| c.key_equivalent().is_some())
             .collect()
     }
 
@@ -185,6 +189,19 @@ impl Editor {
             Action::Histogram | Action::Vectorscope => {
                 free && self.core.module == Module::Develop && !self.onboarding.visible
             }
+            // Wherever one of its bindings could take its key, and never over
+            // the People view, which hides the photos they act on.
+            Action::Command(id) => {
+                let live = self.live_keys(ctx);
+                photos
+                    && self
+                        .core
+                        .keymap
+                        .effective()
+                        .bindings_of(id)
+                        .iter()
+                        .any(|b| live.runs(b))
+            }
         };
         // An item with a key runs its command where AppKit sees the key,
         // before any guard of the command's bindings. An item whose key is
@@ -195,8 +212,11 @@ impl Editor {
         // focused control has it, or its context isn't the one in front).
         // [`Self::menu_chords`] holds the key from the bindings by the same
         // answer, so a press is run once.
-        let keyed =
-            command_of(action).filter(|_| reassigned(&self.core.keymap.effective(), action));
+        // A key map command's item is on only where its bindings are, above.
+        let keyed = command_of(action).filter(|_| {
+            !matches!(action, Action::Command(_))
+                && reassigned(&self.core.keymap.effective(), action)
+        });
         let enabled = enabled
             && keyed.is_none_or(|id| {
                 let live = self.live_keys(ctx);
@@ -217,6 +237,7 @@ impl Editor {
             Action::Vectorscope => self.view.vectorscope.shown,
             Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
+            Action::Command("auto_sync") => self.core.session.auto_sync,
             _ => false,
         };
         (enabled, checked)
@@ -323,18 +344,39 @@ impl Editor {
             Action::Fullscreen => crate::app::shell::workspace::toggle_fullscreen(ctx),
             Action::Shortcuts => self.view.shortcuts = true,
             Action::ReportIssue => self.open_report_issue(),
+            Action::Command(id) => self.menu_commands.push(id),
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub(in crate::app) fn native_menu_actions(&mut self, ctx: &egui::Context) {
-        if !self.native_menu {
+    /// Runs the menu items chosen since the last frame, in order. An item for
+    /// a key map command runs with the frame's keys, later in the frame, so
+    /// what was chosen after it waits for the next frame, as does everything
+    /// while one still waits for its frame.
+    pub(in crate::app) fn menu_actions(&mut self, chosen: Vec<Action>, ctx: &egui::Context) {
+        self.menu_later.extend(chosen);
+        if !self.menu_commands.is_empty() || self.menu_later.is_empty() {
             return;
         }
-        let actions = crate::window_platform::menu::take_actions();
-        for action in actions {
+        let mut actions = std::mem::take(&mut self.menu_later).into_iter();
+        for action in actions.by_ref() {
             self.menu_action(action, ctx);
+            if !self.menu_commands.is_empty() {
+                break;
+            }
         }
+        self.menu_later.extend(actions);
+        if !self.menu_later.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// The items chosen in the macOS menu since the last frame.
+    pub(in crate::app) fn native_menu_choices(&self) -> Vec<Action> {
+        #[cfg(target_os = "macos")]
+        if self.native_menu {
+            return crate::window_platform::menu::take_actions();
+        }
+        Vec::new()
     }
 
     #[cfg(target_os = "macos")]

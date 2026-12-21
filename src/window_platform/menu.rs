@@ -4,3 +4,283 @@
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{clear, install, set_key_equivalents, take_actions, update};
+
+use crate::platform::menu::Action;
+
+/// A menu item: what it runs and its label.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    allow(dead_code, reason = "the macOS menu's alone")
+)]
+pub(crate) type Entry = (Action, &'static str);
+
+/// A key map command's item.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    allow(dead_code, reason = "the macOS menu's alone")
+)]
+const fn command(id: &'static str, label: &'static str) -> Entry {
+    (Action::Command(id), label)
+}
+
+/// The menus' entries, or a submenu's when it has a title, as Photo's
+/// Stacking; a menu or submenu named again is the one made before. Named as Lightroom
+/// Classic names them.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    allow(dead_code, reason = "the macOS menu's alone")
+)]
+pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
+    (
+        "File",
+        None,
+        &[
+            (Action::NewCatalog, "New Catalog…"),
+            (Action::OpenCatalog, "Open Catalog…"),
+            (Action::AddFolder, "Add Folder…"),
+            (Action::ImportPhotos, "Import Photos…"),
+            (Action::FindMissingPhotos, "Find Missing Photos"),
+            (Action::Export, "Export…"),
+            (Action::Close, "Close Window"),
+        ],
+    ),
+    (
+        "Edit",
+        None,
+        &[
+            (Action::Undo, "Undo"),
+            (Action::Redo, "Redo"),
+            (Action::Cut, "Cut"),
+            (Action::Copy, "Copy"),
+            (Action::Paste, "Paste"),
+            (Action::SelectAll, "Select All"),
+        ],
+    ),
+    (
+        "Photo",
+        None,
+        &[
+            command("loupe", "Open in Loupe"),
+            (Action::EditIn, "Edit in External Editor"),
+        ],
+    ),
+    (
+        "Photo",
+        Some("Photo Merge"),
+        &[(Action::MergeHdr, "HDR…"), (Action::MergePano, "Panorama…")],
+    ),
+    (
+        "Photo",
+        Some("Stacking"),
+        &[
+            command("stack:group", "Group into Stack"),
+            command("stack:unstack", "Unstack"),
+            command("stack:toggle", "Collapse / Expand Stack"),
+            command("stack:to_top", "Move to Top of Stack"),
+            (Action::AutoStack, "Auto-Stack by Capture Time…"),
+        ],
+    ),
+    (
+        "Photo",
+        None,
+        &[
+            command("virtual_copy", "Create Virtual Copy"),
+            command("rotate_left", "Rotate Left (CCW)"),
+            command("rotate_right", "Rotate Right (CW)"),
+        ],
+    ),
+    (
+        "Photo",
+        Some("Set Flag"),
+        &[
+            command("pick", "Flagged"),
+            command("unflag", "Unflagged"),
+            command("reject", "Rejected"),
+            command("toggle_pick", "Toggle Flagged Status"),
+            command("flag:raise", "Increase Flag Status"),
+            command("flag:lower", "Decrease Flag Status"),
+        ],
+    ),
+    (
+        "Photo",
+        Some("Set Rating"),
+        &[
+            command("rating:0", "None"),
+            command("rating:1", "★"),
+            command("rating:2", "★★"),
+            command("rating:3", "★★★"),
+            command("rating:4", "★★★★"),
+            command("rating:5", "★★★★★"),
+            command("rating:lower", "Decrease Rating"),
+            command("rating:raise", "Increase Rating"),
+        ],
+    ),
+    (
+        "Photo",
+        Some("Set Color Label"),
+        &[
+            command("label:red", "Red"),
+            command("label:yellow", "Yellow"),
+            command("label:green", "Green"),
+            command("label:blue", "Blue"),
+            command("label:purple", "Purple"),
+            command("label:none", "None"),
+        ],
+    ),
+    (
+        "Photo",
+        Some("Develop Settings"),
+        &[
+            command("auto_tone", "Auto Settings"),
+            command("auto_white_balance", "Auto White Balance"),
+            command("reset", "Reset All Settings"),
+            command("copy", "Copy Settings…"),
+            command("paste", "Paste Settings"),
+            command("paste_previous", "Paste Settings from Previous"),
+            command("sync", "Sync Settings…"),
+            command("match_exposures", "Match Total Exposures"),
+            command("toggle:bw", "Convert to Black & White"),
+        ],
+    ),
+    (
+        "Photo",
+        None,
+        &[
+            command("delete", "Delete Photos…"),
+            command("remove_from_catalog", "Remove Photos from Catalog"),
+            command("delete_rejected", "Delete Rejected Photos…"),
+        ],
+    ),
+    (
+        "Develop",
+        None,
+        &[
+            command("new_snapshot", "New Snapshot…"),
+            command("new_preset", "New Preset…"),
+            command("auto_sync", "Enable Auto Sync"),
+            command("reset_crop", "Reset Crop"),
+        ],
+    ),
+    (
+        "Develop",
+        Some("Set Before"),
+        &[
+            command(
+                "before_after:copy_to_before",
+                "Copy After's Settings to Before",
+            ),
+            command(
+                "before_after:copy_to_after",
+                "Copy Before's Settings to After",
+            ),
+            command("before_after:swap", "Swap Before and After Settings"),
+        ],
+    ),
+    (
+        "Tools",
+        None,
+        &[
+            command("crop", "Crop"),
+            command("remove", "Spot Removal"),
+            command("white_balance", "White Balance Selector"),
+            command("mask", "Masking"),
+        ],
+    ),
+    (
+        "Tools",
+        Some("Create New Mask"),
+        &[
+            command("mask:new_subject", "Select Subject"),
+            command("mask:new_sky", "Select Sky"),
+            command("mask:new_background", "Select Background"),
+            command("mask:new_object", "Objects"),
+            command("mask:new_brush", "Brush"),
+            command("mask:new_linear", "Linear Gradient"),
+            command("mask:new_radial", "Radial Gradient"),
+            command("mask:new_color_range", "Color Range"),
+            command("mask:new_luminance_range", "Luminance Range"),
+        ],
+    ),
+    (
+        "Tools",
+        Some("Targeted Adjustment"),
+        &[
+            command("targeted:tone_curve", "Tone Curve"),
+            command("targeted:hue", "Hue"),
+            command("targeted:saturation", "Saturation"),
+            command("targeted:luminance", "Luminance"),
+            command("targeted:black_white", "Black & White Mix"),
+        ],
+    ),
+    (
+        "Tools",
+        None,
+        &[command("guided_upright", "Guided Upright")],
+    ),
+    (
+        "View",
+        None,
+        &[
+            (Action::Library, "Library"),
+            (Action::Develop, "Develop"),
+            (Action::Sidebar, "Show Sidebar"),
+            (Action::Inspector, "Show Inspector"),
+            (Action::Filmstrip, "Show Filmstrip"),
+            (Action::Histogram, "Show Histogram"),
+            (Action::Vectorscope, "Show Vectorscope"),
+            (Action::LightsOut, "Lights Out"),
+            (Action::Fullscreen, "Enter Full Screen"),
+        ],
+    ),
+    (
+        "Help",
+        None,
+        &[
+            (Action::Shortcuts, "Keyboard Shortcuts"),
+            (Action::ReportIssue, "Report an Issue…"),
+        ],
+    ),
+];
+
+/// Whether a separator goes before `action`'s item.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "the macOS menu's alone")
+)]
+pub(crate) fn separated(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Cut
+            | Action::Sidebar
+            | Action::Fullscreen
+            | Action::Export
+            | Action::Close
+            | Action::AutoStack
+            | Action::Command(
+                "virtual_copy"
+                    | "rotate_left"
+                    | "flag:raise"
+                    | "rating:lower"
+                    | "reset"
+                    | "copy"
+                    | "toggle:bw"
+                    | "delete"
+                    | "auto_sync"
+                    | "reset_crop"
+                    | "mask:new_brush"
+                    | "guided_upright"
+            )
+    )
+}
+
+/// The key map commands the menus run.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    allow(dead_code, reason = "the macOS menu's alone")
+)]
+pub(crate) fn commands() -> impl Iterator<Item = Action> {
+    MENUS
+        .iter()
+        .flat_map(|(_, _, entries)| entries.iter().map(|e| e.0))
+        .filter(|a| matches!(a, Action::Command(_)))
+}

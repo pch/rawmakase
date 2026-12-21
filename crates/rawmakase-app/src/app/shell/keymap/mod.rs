@@ -189,7 +189,8 @@ impl Default {
     }
     /// Whether `press` is one of these chords, `variants` being free.
     pub fn matches(&self, press: &Press, variants: Mods) -> bool {
-        (self.repeats || !press.repeat)
+        press.chosen.is_none()
+            && (self.repeats || !press.repeat)
             && self.takes_key(press.key, press.physical, press.mods, variants)
     }
 }
@@ -364,6 +365,9 @@ pub struct Press {
     /// Which of the frame's identical presses this is: input events carry no
     /// identity of their own.
     pub occurrence: usize,
+    /// The command chosen from the macOS menu, for a press no key made: its
+    /// bindings alone take it, as though their key was pressed.
+    pub chosen: Option<&'static str>,
 }
 
 impl Press {
@@ -374,11 +378,18 @@ impl Press {
             mods,
             repeat,
             occurrence: 0,
+            chosen: None,
         }
     }
     pub fn same_keys(&self, other: &Self) -> bool {
-        (self.key, self.physical, self.mods, self.repeat)
-            == (other.key, other.physical, other.mods, other.repeat)
+        (self.key, self.physical, self.mods, self.repeat, self.chosen)
+            == (
+                other.key,
+                other.physical,
+                other.mods,
+                other.repeat,
+                other.chosen,
+            )
     }
 }
 
