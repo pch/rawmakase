@@ -197,6 +197,34 @@ impl Image {
         rawmakase_engine::develop::quality::rendered_size(&self.image, &recipe.0, max_edge)
             .map_err(|e| crate::Error::of(rawmakase_model::error::Invalid::from_error(e).into()))
     }
+
+    /// Computes mask `index` overlay alpha (0..255) warped through the exact lens
+    /// correction, crop, straighten, transform, rotation, and flip matching the output image.
+    pub fn mask_overlay_weights(
+        &self,
+        recipe: &Recipe,
+        index: usize,
+        max_edge: u32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let (pw, ph) = self.size_at(recipe, max_edge.max(1)).ok()?;
+        let dummy = rawmakase_model::rendered::Rendered {
+            width: pw,
+            height: ph,
+            pixels: vec![[0.0; 3]; (pw as usize) * (ph as usize)],
+        };
+        let w = rawmakase_engine::develop::masks::overlay_weights(
+            &self.image,
+            &recipe.0,
+            index,
+            &dummy,
+            None,
+        )?;
+        let alpha = w
+            .into_iter()
+            .map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+            .collect();
+        Some((pw, ph, alpha))
+    }
 }
 
 impl std::fmt::Debug for Image {
