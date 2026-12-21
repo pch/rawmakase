@@ -1,6 +1,6 @@
 //! Headless desktop orchestration for AI Film Dust Removal:
-//! - [`model_dir`]: where the pinned `gradusnikov/film-dust` `v0.6.0` model pack
-//!   (`r22-dual`, 3-channel RGB + monochrome) is installed; the install and the
+//! - [`model_dir`]: where the pinned `gradusnikov/film-dust` `v0.7.0` model pack
+//!   (`r26-dual-v7`, 3-channel RGB + monochrome) is installed; the install and the
 //!   removal are [`crate::app::develop::model_installer`]'s.
 //! - [`detect_on_image`]: prepares linear transmission RGB from exact SilverFast
 //!   16-bit scanner samples when within contract, else
