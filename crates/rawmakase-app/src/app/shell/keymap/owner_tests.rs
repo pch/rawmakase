@@ -15,6 +15,9 @@ const READS: [&str; 4] = [
 /// times it appears there, with the reason.
 const FIXED: &[(&str, &str, usize)] = &[
     // Dialogs: Enter confirms; a text field's Enter or Escape when it lets go.
+    // Synchronize Folder / Relink reads `Event::Key` directly to require exact
+    // `Modifiers::NONE` and ignore OS key repeats.
+    ("catalog/folder_sync.rs", "Event::Key {", 1),
     ("develop/settings_transfer.rs", "consume_key(", 1),
     // Escape closes the Sync Scope popover, as it does a menu.
     ("develop/sync_scope.rs", "consume_key(", 1),

@@ -461,7 +461,6 @@ impl FileOps {
         matches!(&self.state, State::Running { cancel, .. } if cancel.load(Ordering::Relaxed))
     }
     /// Whether the confirmation is open.
-    #[cfg(test)]
     pub(in crate::app) fn confirming(&self) -> bool {
         matches!(self.state, State::Confirming { .. })
     }

@@ -66,7 +66,8 @@ impl Editor {
         ui.add_space(space::M);
     }
 
-    pub(in crate::app) fn workspace_modal(&self) -> bool {
+    /// Whether any workspace modal other than the folder-sync review is open.
+    pub(in crate::app) fn other_workspace_modal(&self) -> bool {
         self.preferences.open
             || self.export_modal()
             || self.modal.is_some()
@@ -75,7 +76,6 @@ impl Editor {
             || self.curve_save_open()
             || self.lut_import_open()
             || self.profile_manager_open()
-            || self.folder_sync.is_reviewing()
             || self.file_ops.dialog_open()
             || self.auto_stack_open()
             || self.capture_time_open()
@@ -86,6 +86,10 @@ impl Editor {
             || self.merge_pano.dialog_open()
             || self.edit_in.asking.is_some()
             || self.core.close.is_asking_to_quit()
+    }
+
+    pub(in crate::app) fn workspace_modal(&self) -> bool {
+        self.other_workspace_modal() || self.folder_sync.is_reviewing()
     }
     /// Carries out what the Library asked for this frame, in the order it asked
     /// (`library::outbox`). A request that opens a window (Remove Copy, Remove Folder,
