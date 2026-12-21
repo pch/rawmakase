@@ -30,6 +30,9 @@ pub(in crate::app) struct FolderSync {
     review: Option<Review>,
     /// The review dialog is showing.
     showing: bool,
+    /// The review dialog has already drawn unobstructed for at least one
+    /// frame, so a stray Return from before it opened cannot confirm it.
+    shown: bool,
     /// Counts scans, so a result of one stopped or superseded is ignored.
     started: u64,
     /// What is being applied is Find on Disk's, for its messages.
@@ -44,6 +47,10 @@ impl FolderSync {
     /// commands go to it, never to the photos behind it.
     pub(in crate::app) fn is_reviewing(&self) -> bool {
         self.showing || self.review.as_ref().is_some_and(|r| r.confirming)
+    }
+    fn hide_review(&mut self) {
+        self.showing = false;
+        self.shown = false;
     }
 }
 
@@ -215,7 +222,7 @@ impl Editor {
             return;
         };
         self.folder_sync.review = None;
-        self.folder_sync.showing = false;
+        self.folder_sync.hide_review();
         self.folder_sync.started += 1;
         let id = self.folder_sync.started;
         let preparing = Arc::new(AtomicBool::new(true));
@@ -332,7 +339,7 @@ impl Editor {
                 }
                 let badges = self.badges(&plan);
                 self.folder_sync.review = Some(Review::new(scan, plan, badges));
-                self.folder_sync.showing = false;
+                self.folder_sync.hide_review();
             }
         }
     }
@@ -368,7 +375,7 @@ impl Editor {
         let alone = plan.moves.len() == 1 && plan.choices.is_empty();
         let badges = self.badges(&plan);
         self.folder_sync.review = Some(Review::new(scan, plan, badges));
-        self.folder_sync.showing = false;
+        self.folder_sync.hide_review();
         if alone && picked.verified && !picked.offline {
             let ctx = self.context.clone();
             self.apply_folder_sync(&ctx);
@@ -445,7 +452,7 @@ impl Editor {
         }
         // The review checks the catalog is unchanged before applying.
         self.folder_sync.review = Some(*review);
-        self.folder_sync.showing = false;
+        self.folder_sync.hide_review();
     }
     /// The open edit needs saving but can't be saved: its file is not found.
     fn unsaved_on_missing_file(&self) -> bool {
@@ -495,12 +502,14 @@ impl Editor {
                 .review
                 .as_ref()
                 .is_some_and(|r| r.confirming)
-            && self.modal.is_none()
             && !self.core.activity.is_busy()
-            && !self.command_modal()
+            && !self.workspace_modal()
+            && !self.onboarding.visible
+            && !self.core.close.is_confirming_work()
             && self.folder_sync.review.as_ref().is_some_and(|r| !r.seen())
         {
             self.folder_sync.showing = true;
+            self.folder_sync.shown = false;
             if let Some(review) = &mut self.folder_sync.review {
                 review.mark_seen();
             }
@@ -584,6 +593,10 @@ impl Editor {
             } else {
                 format!("Review synchronization of \u{201c}{}\u{201d}", review.name)
             };
+            let can_open = !self.core.activity.is_busy()
+                && !self.workspace_modal()
+                && !self.onboarding.visible
+                && !self.core.close.is_confirming_work();
             let button = egui::Button::new(
                 egui::RichText::new(label)
                     .size(text::LABEL)
@@ -591,11 +604,12 @@ impl Editor {
             )
             .frame(false);
             if ui
-                .add(button)
+                .add_enabled(can_open, button)
                 .on_hover_text("Open the changes found")
                 .clicked()
             {
                 self.folder_sync.showing = true;
+                self.folder_sync.shown = false;
             }
         }
     }
@@ -649,8 +663,14 @@ impl Editor {
     /// what it does, with its photos below.
     pub(in crate::app) fn folder_sync_window(&mut self, ctx: &egui::Context) {
         if !self.folder_sync.showing {
+            self.folder_sync.shown = false;
             return;
         }
+        let another_modal = self.other_workspace_modal()
+            || self.file_ops.confirming()
+            || self.core.activity.batch().is_some();
+        let confirming_work = self.core.close.is_confirming_work();
+        let popup_open = egui::Popup::is_any_open(ctx);
         let open = self.core.document.catalog_photo;
         let open_master = open.and_then(|id| {
             let photo = self.core.library.as_ref()?.photo(id)?;
@@ -664,17 +684,35 @@ impl Editor {
                     .collect(),
                 _ => HashMap::new(),
             };
+        let was_shown = self.folder_sync.shown;
         let Some(review) = &mut self.folder_sync.review else {
-            self.folder_sync.showing = false;
+            self.folder_sync.hide_review();
             return;
         };
         let palette = theme::palette(ctx);
+        let obstructed = review.confirming || another_modal;
+        let removing = review.removals.iter().any(|r| *r);
+        // Plain Return confirms Synchronize and Relink, taken before the dialog
+        // draws so a focused checkbox or button does not also act on it. Space
+        // still toggles the focused control, and an open popup, confirmation or
+        // other modal keeps Return. Removing photos from the catalog cannot be
+        // undone with Undo, so Synchronize and Remove N keeps requiring a click
+        // or the focused button.
+        let entered = was_shown
+            && !obstructed
+            && !confirming_work
+            && !removing
+            && !popup_open
+            && consume_plain_enter(ctx);
         let mut answer: Option<bool> = None;
         let response = egui::Modal::new(egui::Id::new("folder-sync-review"))
             .backdrop_color(egui::Color32::from_black_alpha(140))
             .frame(crate::app::ui::widgets::modal_frame(&palette))
             .show(ctx, |ui| {
                 crate::app::ui::widgets::name_dialog(ui, &review.title());
+                if obstructed {
+                    ui.disable();
+                }
                 ui.set_width(WIDTH);
                 ui.spacing_mut().item_spacing = egui::vec2(space::M, space::M);
                 // Header: what was looked at, and what was found.
@@ -732,6 +770,9 @@ impl Editor {
                                     ui.spacing_mut().button_padding = button::DIALOG;
                                     let removing = review.removals.iter().filter(|r| **r).count();
                                     let nothing = review.accepted_nothing();
+                                    if entered && !nothing && removing == 0 {
+                                        answer = Some(true);
+                                    }
                                     let label = if review.finding() {
                                         format!(
                                             "Relink {}",
@@ -769,23 +810,31 @@ impl Editor {
                         });
                     });
             });
-        if answer.is_none() && response.should_close() && !review.confirming {
+        // Short-circuit before `should_close()` so an overlay modal keeps Escape.
+        if !obstructed && response.should_close() {
             answer = Some(false);
         }
-        match answer {
-            Some(false) => {
-                self.folder_sync.showing = false;
-                self.folder_sync.review = None;
-            }
-            Some(true) => {
-                let review = self.folder_sync.review.as_mut().expect("shown");
-                if !review.removal_losses().is_empty() && !review.confirming {
-                    review.confirming = true;
-                } else {
-                    self.apply_folder_sync(ctx);
+        if obstructed {
+            self.folder_sync.shown = false;
+        } else {
+            match answer {
+                Some(false) => {
+                    self.folder_sync.hide_review();
+                    self.folder_sync.review = None;
+                }
+                Some(true) => {
+                    let review = self.folder_sync.review.as_mut().expect("shown");
+                    if !review.removal_losses().is_empty() {
+                        review.confirming = true;
+                        self.folder_sync.shown = false;
+                    } else {
+                        self.apply_folder_sync(ctx);
+                    }
+                }
+                None => {
+                    self.folder_sync.shown = !popup_open && !confirming_work;
                 }
             }
-            None => {}
         }
         self.removal_confirm_window(ctx);
     }
@@ -825,7 +874,7 @@ impl Editor {
         let Some(review) = self.folder_sync.review.take() else {
             return;
         };
-        self.folder_sync.showing = false;
+        self.folder_sync.hide_review();
         let current = self.core.library.as_ref().is_some_and(|l| {
             *l.session.catalog().location() == review.catalog
                 && l.session.generation() == review.generation
@@ -1032,6 +1081,35 @@ impl Editor {
         self.move_preview_intents(library.session.catalog().location(), &moved);
         self.catalog_arrived(Ok(library), relink);
     }
+}
+
+/// Consumes plain Return key presses (exact `Modifiers::NONE`, including key
+/// repeats so a held Return cannot toggle a focused control) and returns
+/// whether at least one fresh (non-repeat) plain Return press was consumed.
+fn consume_plain_enter(ctx: &egui::Context) -> bool {
+    let mut fresh = false;
+    ctx.input_mut(|i| {
+        i.events.retain(|event| {
+            let egui::Event::Key {
+                key: egui::Key::Enter,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                return true;
+            };
+            if !modifiers.is_none() {
+                return true;
+            }
+            if !*repeat {
+                fresh = true;
+            }
+            false
+        });
+    });
+    fresh
 }
 
 /// Each moved photo and its copies, at their new file.
@@ -3402,5 +3480,465 @@ mod tests {
                 },
             );
         }
+    }
+
+    fn key_tap(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {
+        vec![
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            },
+            egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers,
+            },
+        ]
+    }
+
+    fn review_frame(e: &mut Editor, events: Vec<egui::Event>) {
+        let ctx = e.context.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1000., 700.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                e.folder_sync_window(ui.ctx());
+            },
+        );
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn enter_confirms_synchronize_and_ignores_focused_checkbox() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::rename(trip.join("a.dng"), trip.join("renamed.dng"))?;
+        std::fs::write(trip.join("new.dng"), bytes(3))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+
+        // First frame renders the dialog; Tab focuses a checkbox inside it.
+        review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Tab, egui::Modifiers::NONE));
+        assert!(
+            e.context.memory(|m| m.focused().is_some()),
+            "a control in the review dialog has focus"
+        );
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        applied(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        let library = e.core.library.as_ref().unwrap();
+        assert_eq!(library.photo(a).unwrap().path, trip.join("renamed.dng"));
+        assert!(
+            library
+                .session
+                .photos()
+                .iter()
+                .any(|p| p.filename == "new.dng"),
+            "the focused checkbox kept its ticked state"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn enter_confirms_find_on_disk_relink() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        let b = id(&e, "b.dng");
+        let elsewhere = trip.parent().unwrap().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere)?;
+        std::fs::rename(trip.join("a.dng"), elsewhere.join("a.dng"))?;
+        std::fs::rename(trip.join("b.dng"), elsewhere.join("b.dng"))?;
+        e.start_find_on_disk(a, elsewhere.join("a.dng"));
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+        assert!(e.folder_sync.review.as_ref().unwrap().finding());
+
+        review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        applied(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        let library = e.core.library.as_ref().unwrap();
+        assert_eq!(library.photo(a).unwrap().path, elsewhere.join("a.dng"));
+        assert_eq!(library.photo(b).unwrap().path, elsewhere.join("b.dng"));
+        Ok(())
+    }
+
+    #[test]
+    fn enter_ignored_on_opening_frame_when_disabled_with_popup_or_modifier_or_other_modal()
+    -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::write(trip.join("new.dng"), bytes(3))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+
+        // Opening frame: a stray Enter already held down when the dialog opens
+        // must not confirm on the opening frame nor via OS key repeat on the
+        // next frame.
+        review_frame(
+            &mut e,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+        review_frame(
+            &mut e,
+            vec![
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            e.folder_sync.showing && e.folder_sync.review.is_some(),
+            "repeating Enter must not confirm"
+        );
+        assert!(!e.core.activity.is_busy());
+
+        // Modifier held: Shift+Enter, Alt+Enter, and Command+Enter do not confirm.
+        for modifiers in [
+            egui::Modifiers::SHIFT,
+            egui::Modifiers::ALT,
+            egui::Modifiers::COMMAND,
+        ] {
+            review_frame(&mut e, key_tap(egui::Key::Enter, modifiers));
+            assert!(
+                e.folder_sync.showing && e.folder_sync.review.is_some(),
+                "{modifiers:?}+Enter must not confirm"
+            );
+            assert!(!e.core.activity.is_busy());
+        }
+
+        // Open popup keeps Enter.
+        let popup_id = egui::Id::new("test-popup");
+        egui::Popup::open_id(&e.context, popup_id);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+        egui::Popup::close_id(&e.context, popup_id);
+        review_frame(&mut e, vec![]);
+
+        // Another modal on top keeps Enter.
+        e.modal = Some(crate::app::Modal::ReadMetadataLeftOut(
+            vec!["a.dng".into()],
+            vec![],
+        ));
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+        e.modal = None;
+        // First frame after the other modal closes still does not auto-confirm on stray Enter.
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+
+        // Nothing ticked: primary button disabled, Enter does nothing and does
+        // not re-tick a focused checkbox.
+        e.folder_sync
+            .review
+            .as_mut()
+            .unwrap()
+            .additions
+            .iter_mut()
+            .for_each(|a| *a = false);
+        review_frame(&mut e, key_tap(egui::Key::Tab, egui::Modifiers::NONE));
+        assert!(e.context.memory(|m| m.focused().is_some()));
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(e.folder_sync.review.as_ref().unwrap().accepted_nothing());
+        assert!(!e.core.activity.is_busy());
+        Ok(())
+    }
+
+    #[test]
+    fn enter_does_not_confirm_synchronize_and_remove_or_bypass_confirmation() -> anyhow::Result<()>
+    {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::remove_file(trip.join("a.dng"))?;
+        std::fs::write(trip.join("new.dng"), bytes(3))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+
+        // Tick an unedited missing photo so the primary button becomes
+        // "Synchronize and Remove 1" with no removal losses.
+        {
+            let review = e.folder_sync.review.as_mut().unwrap();
+            review.removals.iter_mut().for_each(|r| *r = true);
+            assert!(review.removal_losses().is_empty());
+        }
+        review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+        assert!(e.core.library.as_ref().unwrap().photo(a).is_some());
+
+        // While "Remove missing photos?" confirmation is open on top, Enter
+        // must not confirm or bypass it.
+        {
+            let review = e.folder_sync.review.as_mut().unwrap();
+            review.badges.insert(a, vec!["Edited".into()]);
+            review.confirming = true;
+        }
+        review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        let review = e.folder_sync.review.as_ref().expect("review stays open");
+        assert!(review.confirming, "confirmation stays open");
+        assert!(!e.core.activity.is_busy());
+
+        // Once removals are unticked again and confirmation is closed, Enter
+        // confirms "Synchronize" (adding new.dng while keeping a.dng).
+        {
+            let review = e.folder_sync.review.as_mut().unwrap();
+            review.confirming = false;
+            review.removals.iter_mut().for_each(|r| *r = false);
+        }
+        review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        applied(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        let library = e.core.library.as_ref().unwrap();
+        assert!(library.photo(a).is_some());
+        assert!(
+            library
+                .session
+                .photos()
+                .iter()
+                .any(|p| p.filename == "new.dng")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn focused_synchronize_and_remove_button_still_activates_on_enter() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::remove_file(trip.join("a.dng"))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+        e.folder_sync
+            .review
+            .as_mut()
+            .unwrap()
+            .removals
+            .iter_mut()
+            .for_each(|r| *r = true);
+
+        e.context.enable_accesskit();
+        let draw_tree = |e: &mut Editor, events: Vec<egui::Event>| {
+            let ctx = e.context.clone();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(1000., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    e.folder_sync_window(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit enabled")
+        };
+
+        // Tab until the "Synchronize and Remove 1" button has keyboard focus.
+        let mut tree = draw_tree(&mut e, vec![]);
+        let mut button_focused = false;
+        for _ in 0..16 {
+            let focused_label = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label().map(str::to_owned));
+            if focused_label.as_deref() == Some("Synchronize and Remove 1") {
+                button_focused = true;
+                break;
+            }
+            tree = draw_tree(&mut e, key_tap(egui::Key::Tab, egui::Modifiers::NONE));
+        }
+        assert!(
+            button_focused,
+            "Tab reaches the Synchronize and Remove 1 button"
+        );
+        draw_tree(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        applied(&mut e);
+        assert!(e.folder_sync.review.is_none());
+        assert!(e.core.library.as_ref().unwrap().photo(a).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn focused_remove_button_double_enter_does_not_bypass_confirmation_and_escape_closes_only_it()
+    -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        let a = id(&e, "a.dng");
+        std::fs::remove_file(trip.join("a.dng"))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        {
+            let review = e.folder_sync.review.as_mut().unwrap();
+            review.removals.iter_mut().for_each(|r| *r = true);
+            review.badges.insert(a, vec!["Edited".into()]);
+        }
+
+        e.context.enable_accesskit();
+        let draw_tree = |e: &mut Editor, events: Vec<egui::Event>| {
+            let ctx = e.context.clone();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(1000., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    e.folder_sync_window(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit enabled")
+        };
+
+        let mut tree = draw_tree(&mut e, vec![]);
+        let mut button_focused = false;
+        for _ in 0..16 {
+            let focused_label = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label().map(str::to_owned));
+            if focused_label.as_deref() == Some("Synchronize and Remove 1") {
+                button_focused = true;
+                break;
+            }
+            tree = draw_tree(&mut e, key_tap(egui::Key::Tab, egui::Modifiers::NONE));
+        }
+        assert!(button_focused);
+
+        // First Enter opens "Remove missing photos?" confirmation.
+        draw_tree(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.review.as_ref().unwrap().confirming);
+        assert!(!e.core.activity.is_busy());
+
+        // Immediate second Enter on the very next frame must not bypass the
+        // confirmation via the underlying button.
+        draw_tree(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(
+            e.folder_sync.review.as_ref().is_some_and(|r| r.confirming),
+            "second Enter must not bypass Remove missing photos?"
+        );
+        assert!(!e.core.activity.is_busy());
+        assert!(e.core.library.as_ref().unwrap().photo(a).is_some());
+
+        // Escape must reach "Remove missing photos?" (closing only the
+        // confirmation while keeping the review dialog open).
+        draw_tree(&mut e, key_tap(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing);
+        assert!(
+            !e.folder_sync
+                .review
+                .as_ref()
+                .expect("review stays open")
+                .confirming,
+            "Escape closes Remove missing photos?"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn review_waits_for_quit_confirmation_before_opening() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::remove_file(trip.join("a.dng"))?;
+        // Simulate "Quit RAWmakase?" confirmation already open when the scan finishes.
+        e.core.close.set_confirm_quit(true);
+        e.core.close.on_close_requested();
+        assert!(e.core.close.is_asking_to_quit());
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        assert!(e.folder_sync.review.is_some());
+        assert!(
+            !e.folder_sync.showing,
+            "review must not open on top of Quit confirmation"
+        );
+        e.core.close.answer_quit(false);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+        Ok(())
+    }
+
+    #[test]
+    fn pending_work_blocks_enter_but_review_remains_dismissable() -> anyhow::Result<()> {
+        let (_dir, mut e, trip) = editor()?;
+        std::fs::write(trip.join("new.dng"), bytes(3))?;
+        e.start_folder_sync(SyncScope::All, "trip".into());
+        scanned(&mut e);
+        e.poll_folder_sync();
+        assert!(e.folder_sync.showing);
+        review_frame(&mut e, vec![]);
+
+        // "Work still pending" is a non-modal Window beneath the review modal:
+        // Enter must not confirm, yet Escape must still dismiss the review so
+        // the user can uncover "Work still pending".
+        e.core.close.finish_close_evaluation(
+            crate::app::shell::close::CloseOutcome::SaveFailed,
+            Instant::now(),
+        );
+        assert!(e.core.close.is_confirming_work());
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+
+        review_frame(&mut e, key_tap(egui::Key::Escape, egui::Modifiers::NONE));
+        assert!(!e.folder_sync.showing && e.folder_sync.review.is_none());
+        Ok(())
     }
 }
