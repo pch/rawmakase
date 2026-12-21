@@ -610,6 +610,20 @@ fn closing_stops_a_running_removal_and_close_anyway_closes() -> anyhow::Result<(
 }
 
 #[test]
+fn direct_on_exit_stops_a_running_file_operation() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    e.request_photo_removal(vec![ids[0]]);
+    settle(&mut e);
+    let _ = e.file_ops.take_confirmed_for_tests();
+    assert!(!e.file_ops.stopping());
+    // Direct exit (e.g. Unix SIGTERM) bypasses on_close_requested and must
+    // still ask any running file operation to stop between items.
+    eframe::App::on_exit(&mut e, None);
+    assert!(e.file_ops.stopping());
+    Ok(())
+}
+
+#[test]
 fn stop_asks_the_run_to_stop_between_photos() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     e.request_photo_removal(ids.clone());

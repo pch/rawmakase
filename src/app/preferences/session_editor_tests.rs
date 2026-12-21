@@ -671,12 +671,15 @@ fn remember_place_debounces_session_writes_off_the_ui_thread() -> anyhow::Result
 
 #[cfg(unix)]
 const SIGTERM_EDITOR_SESSION_ENV: &str = "RAWMAKASE_SIGTERM_EDITOR_SESSION";
+#[cfg(unix)]
+const SIGTERM_EDITOR_TARGET_PHOTO_ENV: &str = "RAWMAKASE_SIGTERM_EDITOR_TARGET_PHOTO";
 
 /// Child-process entry point for [`sigterm_exits_cleanly_and_restores_develop_on_next_launch`];
 /// inert unless `RAWMAKASE_SIGTERM_EDITOR_SESSION` is set.
 #[cfg(unix)]
 #[test]
 fn sigterm_editor_helper() -> anyhow::Result<()> {
+    use crate::app::shell::workspace::LayoutEdit;
     use std::io::Write;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -684,15 +687,19 @@ fn sigterm_editor_helper() -> anyhow::Result<()> {
     let Ok(session_path) = std::env::var(SIGTERM_EDITOR_SESSION_ENV) else {
         return Ok(());
     };
+    let target_id = PhotoId(
+        std::env::var(SIGTERM_EDITOR_TARGET_PHOTO_ENV)
+            .expect("target photo id")
+            .parse()
+            .expect("valid photo id"),
+    );
     let session_file = PathBuf::from(session_path);
     let loaded = saved(&session_file);
-    let expected_photo = loaded.selected_photo;
 
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(&ctx, None, loaded, Some(session_file.clone()));
     settle_catalog(&mut editor, &ctx);
-    assert_eq!(editor.core.module, Module::Develop);
-    assert_eq!(editor.core.document.catalog_photo, expected_photo);
+    assert_eq!(editor.core.module, Module::Library);
     assert!(
         !std::fs::read(crate::app::preferences::session::LaunchGuard::path_for(
             &session_file
@@ -700,6 +707,27 @@ fn sigterm_editor_helper() -> anyhow::Result<()> {
         .is_empty(),
         "running editor must hold active session.lock marker"
     );
+
+    // Move to photo `target_id` in Develop (leaving only a debounced session
+    // write pending) and make an unsaved Develop edit so SIGTERM must flush
+    // both `session.json` and the catalog edit in `on_exit`.
+    let target_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(target_id)
+        .expect("target photo in catalog")
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(target_id);
+    editor.core.document.opened_at(target_path);
+    editor.remember_place(LayoutEdit::Settled);
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.7;
+    editor.commit_edit(before, None);
+    assert!(editor.core.document.edit.save_state().needs_save());
 
     // SAFETY: `SIG_DFL` is a standard disposition.
     unsafe {
@@ -722,9 +750,9 @@ fn sigterm_editor_helper() -> anyhow::Result<()> {
 }
 
 /// A desktop session ended by `SIGTERM` (even with "Ask before quitting" enabled)
-/// runs `on_exit`, preserves the Develop photo in `session.json`, clears
-/// `session.lock`, and restores Develop on the next launch without a crash warning
-/// (#1706).
+/// runs `on_exit`, flushes pending `session.json` updates and dirty Develop edits,
+/// clears `session.lock`, and restores Develop on the next launch without a crash
+/// warning (#1706).
 #[cfg(unix)]
 #[test]
 fn sigterm_exits_cleanly_and_restores_develop_on_next_launch() -> anyhow::Result<()> {
@@ -734,13 +762,15 @@ fn sigterm_exits_cleanly_and_restores_develop_on_next_launch() -> anyhow::Result
     use std::time::{Duration, Instant};
 
     let dir = tempfile::tempdir()?;
-    let (catalog, [_, b], _, folder_key) = two_photo_catalog(&dir)?;
+    let (catalog, [a, b], [_, b_path], folder_key) = two_photo_catalog(&dir)?;
     let session_file = dir.path().join("session.json");
+    // Start in Library Grid on photo `a`; the child transitions to photo `b` in
+    // Develop and applies a dirty edit right before SIGTERM.
     let initial = Session {
-        last_path: Some(catalog),
+        last_path: Some(catalog.clone()),
         library_source: folder_key,
-        selected_photo: Some(b),
-        develop: true,
+        selected_photo: Some(a),
+        develop: false,
         confirm_quit: true,
         ..Default::default()
     };
@@ -752,6 +782,7 @@ fn sigterm_exits_cleanly_and_restores_develop_on_next_launch() -> anyhow::Result
         .arg("app::preferences::session_editor_tests::sigterm_editor_helper")
         .arg("--nocapture")
         .env(SIGTERM_EDITOR_SESSION_ENV, &session_file)
+        .env(SIGTERM_EDITOR_TARGET_PHOTO_ENV, b.0.to_string())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
@@ -790,8 +821,17 @@ fn sigterm_exits_cleanly_and_restores_develop_on_next_launch() -> anyhow::Result
     );
 
     let persisted = saved(&session_file);
-    assert!(persisted.develop);
-    assert_eq!(persisted.selected_photo, Some(b));
+    assert!(persisted.develop, "SIGTERM must flush new Develop module");
+    assert_eq!(
+        persisted.selected_photo,
+        Some(b),
+        "SIGTERM must flush newly selected Develop photo"
+    );
+    let reopened_catalog = crate::catalog::Catalog::open(&catalog)?;
+    let saved_edit = reopened_catalog
+        .load_edit(b, &b_path)?
+        .expect("SIGTERM must flush dirty Develop edit to catalog");
+    assert_eq!(saved_edit.recipe.exposure, 0.7);
 
     let ctx = egui::Context::default();
     let mut relaunched = Editor::with_context(&ctx, None, persisted, Some(session_file));

@@ -285,11 +285,16 @@ mod unix_signals {
     }
 
     fn write_wake_byte(fd: libc::c_int, byte: u8) {
-        if fd >= 0 {
+        if fd < 0 {
+            return;
+        }
+        loop {
             // SAFETY: `fd` is the open non-blocking write end of `SIGNAL_PIPE`.
-            unsafe {
-                let _ = libc::write(fd, (&raw const byte).cast(), 1);
+            let n = unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+            if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
             }
+            break;
         }
     }
 
@@ -433,9 +438,10 @@ mod unix_signals {
                 let handler: extern "C" fn(libc::c_int) = on_termination_signal;
                 // SAFETY: `on_termination_signal` only uses lock-free atomics,
                 // `errno` save/restore, non-blocking `write`, and `_exit`.
-                // `SA_RESTART` avoids spurious `EINTR` in unrelated threads,
-                // and an empty `sa_mask` leaves child process signal masks
-                // untouched across `exec`.
+                // `SA_RESTART` avoids spurious `EINTR` in unrelated threads;
+                // because we never block signals via `pthread_sigmask` and
+                // `exec` resets caught handlers to `SIG_DFL`, spawned child
+                // processes keep unblocked default signal dispositions.
                 let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
                 action.sa_sigaction = handler as libc::sighandler_t;
                 action.sa_flags = libc::SA_RESTART;

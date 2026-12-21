@@ -284,8 +284,9 @@ On Unix, the desktop event loop installs a `TerminationWatcher`
 (`window_platform/quit.rs`) for `SIGTERM`, `SIGHUP` (unless already ignored by
 the parent, as under `nohup`) and `SIGINT`. The async-signal-safe handler sets
 an atomic flag and writes one byte to a process-lifetime non-blocking
-`FD_CLOEXEC` self-pipe, preserving `errno` and leaving the signal mask clear so
-spawned extension processes keep their default signal dispositions. The
+`FD_CLOEXEC` self-pipe, preserving `errno`; because signals are never blocked
+with `pthread_sigmask` and `exec` resets caught handlers to `SIG_DFL`, spawned
+extension processes keep unblocked default signal dispositions. The
 `signal-watcher` thread wakes winit with a user event, and `SurfaceGate` calls
 `ActiveEventLoop::exit()`, which enters `on_exit` directly (bypassing
 interactive confirmation prompts such as Ask before quitting or pending-work

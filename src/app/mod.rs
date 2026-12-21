@@ -1307,6 +1307,9 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
         self.inner.device_event(event_loop, device_id, event);
     }
     fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
@@ -1316,6 +1319,9 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         self.inner.about_to_wait(event_loop);
     }
     fn suspended(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
         self.inner.suspended(event_loop);
     }
     fn exiting(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
