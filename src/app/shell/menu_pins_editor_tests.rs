@@ -226,6 +226,81 @@ fn enable_auto_sync_is_checked_while_it_is_on() {
 }
 
 #[test]
+fn a_view_item_is_checked_while_its_view_is_on() {
+    let views = [
+        "magnifier",
+        "reference_view",
+        "clipping",
+        "compare",
+        "camera_thumbnail",
+        "before_after:left_right",
+        "before_after:top_bottom",
+        "before_after:split",
+        "chrome",
+    ];
+    for id in views {
+        let mut f = Fixture::new(Place::Develop);
+        let ctx = f.e.context.clone();
+        let checked = |f: &Fixture| {
+            views
+                .iter()
+                .filter(|v| f.e.menu_state(Action::Command(v), &ctx).1)
+                .copied()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(checked(&f), [""; 0], "{id}");
+        f.e.menu_actions(vec![Action::Command(id)], &ctx);
+        f.frame(Vec::new());
+        assert_eq!(checked(&f), [id]);
+        f.e.menu_actions(vec![Action::Command(id)], &ctx);
+        f.frame(Vec::new());
+        assert_eq!(checked(&f), [""; 0], "{id} off");
+    }
+}
+
+#[test]
+fn the_toolbars_top_and_bottom_split_checks_no_item() {
+    use crate::app::develop::before_after::{Axis, Compare};
+    let mut f = Fixture::new(Place::Develop);
+    let ctx = f.e.context.clone();
+    let split = Action::Command("before_after:split");
+    f.e.set_compare(Compare::Split(Axis::TopBottom));
+    assert!(!f.e.menu_state(split, &ctx).1);
+    // Choosing it shows its own split, checked, which it then turns off.
+    f.e.menu_actions(vec![split], &ctx);
+    f.frame(Vec::new());
+    assert!(f.e.view.compare == Compare::Split(Axis::LeftRight));
+    assert!(f.e.menu_state(split, &ctx).1);
+}
+
+#[test]
+fn magnifier_is_unchecked_where_no_photos_show() {
+    let mut f = Fixture::new(Place::Grid);
+    let ctx = f.e.context.clone();
+    let magnifier = Action::Command("magnifier");
+    f.e.view.magnifier.on = true;
+    assert!(f.e.menu_state(magnifier, &ctx).1);
+    f.e.onboarding.visible = true;
+    assert!(!f.e.menu_state(magnifier, &ctx).1);
+    f.e.onboarding.visible = false;
+    f.e.library_host().unwrap().open_people();
+    assert!(!f.e.menu_state(magnifier, &ctx).1);
+}
+
+#[test]
+fn show_clipping_is_unchecked_in_the_library() {
+    let mut f = Fixture::new(Place::Develop);
+    let ctx = f.e.context.clone();
+    let clipping = Action::Command("clipping");
+    f.e.menu_actions(vec![clipping], &ctx);
+    f.frame(Vec::new());
+    assert!(f.e.menu_state(clipping, &ctx).1);
+    f.e.menu_actions(vec![Action::Library], &ctx);
+    f.frame(Vec::new());
+    assert!(!f.e.menu_state(clipping, &ctx).1);
+}
+
+#[test]
 fn a_frame_that_runs_an_item_leaves_the_keys_pressed_with_it() {
     // Shift+Right would take the selection on to photo 4 before Group into
     // Stack, and Shift+5 would rate and move on before Delete Photos….

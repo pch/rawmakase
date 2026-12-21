@@ -392,3 +392,34 @@ fn each_views_magnifier_mode_is_kept_across_launches() -> anyhow::Result<()> {
     assert!(next.view.magnifier.tracks_eyes(), "the grid tracks eyes");
     Ok(())
 }
+
+/// An offline JPEG with no 1:1 preview in the Loupe: the magnifier left on
+/// shows unchecked in the menu bar, as the toolbar shows it off.
+#[test]
+fn a_magnifier_that_cant_magnify_is_unchecked_in_the_menu() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::new(30, 20).save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    crate::catalog::Catalog::create(&path)?.add_folder(&folder)?;
+    std::fs::remove_file(folder.join("a.jpg"))?;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut library = library::Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    e.set_library(library);
+    e.core.module = Module::Library;
+    e.view.magnifier.on = true;
+    let magnifier = crate::platform::menu::Action::Command("magnifier");
+    assert!(e.menu_state(magnifier, &ctx).1);
+    e.library_host().unwrap().open_loupe();
+    assert!(e.magnifier_blocked().is_some());
+    assert!(!e.menu_state(magnifier, &ctx).1);
+    Ok(())
+}
