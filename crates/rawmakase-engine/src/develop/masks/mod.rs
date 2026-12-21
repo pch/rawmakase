@@ -100,8 +100,9 @@ pub fn overlay_weights_at(
     index: usize,
     max_edge: u32,
 ) -> anyhow::Result<Option<(u32, u32, Vec<u8>)>> {
-    let resolved = recipe.resolved(&image.metadata);
-    let resolved = resolved.as_ref();
+    let resolved_state = crate::develop::quality::resolve(image, recipe);
+    resolved_state.prepare_image(image)?;
+    let resolved = resolved_state.recipe.as_ref();
     let Some(mask) = resolved
         .masks
         .get(index)
@@ -109,28 +110,29 @@ pub fn overlay_weights_at(
     else {
         return Ok(None);
     };
+    rawmakase_model::storage::mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(
+        std::slice::from_ref(mask),
+    ))?;
     let mut g = crate::develop::Geometry::new(image, resolved, 0);
     let (pw, ph) = crate::develop::quality::output_size(g.width, g.height, max_edge);
     (g.width, g.height) = (pw, ph);
     let region = [0, 0, pw, ph];
     let range_frame = if mask.components.iter().any(|c| c.shape.is_range()) {
-        let mut plain = resolved.clone();
+        // Clone the unresolved recipe so `quality::render` resolves it exactly once
+        // (calling `resolved()` twice would double additive enhanced-profile looks)
+        // and runs full source preparation, local_stage, and downscale footprint averaging.
+        let mut plain = (**recipe).clone();
         plain.masks.clear();
         plain.filters.clear();
         plain.sharpening = 0.;
+        plain.effects.vignette = 0.;
+        plain.effects.grain = 0.;
         crate::model::point_color::without_visualization(&mut plain.point_colors);
         plain.hdr.enabled = false;
         plain.hdr.sdr = Default::default();
-        let plain = plain.resolved(&image.metadata);
-        let rendered = crate::develop::pipeline::render_region_inner(
-            crate::develop::pipeline::Source::new(image),
-            plain.as_ref(),
-            &g,
-            region,
-            0.,
-            Cancel::NEVER,
-            crate::color::OutputSpace::Srgb,
-        )?;
+        let checked_plain = plain.checked()?;
+        let rendered =
+            crate::develop::quality::render(image, &checked_plain, max_edge, None, Cancel::NEVER)?;
         Some(rendered)
     } else {
         None

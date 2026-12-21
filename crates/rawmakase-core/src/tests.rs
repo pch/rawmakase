@@ -2341,4 +2341,24 @@ fn mask_overlay_weights_handles_full_size_panels_range_and_errors() {
         range_alpha.iter().any(|&v| v < 255),
         "luminance range 0.4..=1.0 must exclude dark chart pixels"
     );
+
+    // Missing bitmap mask asset returns ErrorKind::Missing(Missing::Raster), never zeros.
+    let mut with_missing_bitmap = base.clone();
+    with_missing_bitmap.0.masks.push(MaskGroup {
+        name: "Missing".into(),
+        components: vec![MaskComponent::new(MaskShape::Bitmap(
+            rawmakase_model::model::masks::BitmapMask {
+                id: "00000000000000000000000000000000".into(),
+                width: 8,
+                height: 8,
+                sampling: rawmakase_model::model::masks::BITMAP_SAMPLING,
+                source: None,
+            },
+        ))],
+        ..Default::default()
+    });
+    let err = image
+        .mask_overlay_weights(&with_missing_bitmap, 0, 128)
+        .expect_err("missing bitmap raster must fail");
+    assert_eq!(err.kind(), ErrorKind::Missing(Missing::Raster), "{err:#}");
 }
