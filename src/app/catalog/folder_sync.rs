@@ -705,10 +705,12 @@ impl Editor {
             && !popup_open
             && consume_plain_enter(ctx);
         let mut answer: Option<bool> = None;
+        let mut sizing_pass = false;
         let response = egui::Modal::new(egui::Id::new("folder-sync-review"))
             .backdrop_color(egui::Color32::from_black_alpha(140))
             .frame(crate::app::ui::widgets::modal_frame(&palette))
             .show(ctx, |ui| {
+                sizing_pass = ui.is_sizing_pass();
                 crate::app::ui::widgets::name_dialog(ui, &review.title());
                 if obstructed {
                     ui.disable();
@@ -787,9 +789,10 @@ impl Editor {
                                     } else {
                                         "Synchronize".into()
                                     };
-                                    let confirm = ui.add_enabled_ui(!nothing, |ui| {
-                                        crate::app::ui::widgets::primary_button(ui, &label)
-                                    });
+                                    let confirm = ui
+                                        .add_enabled_ui(!nothing && !confirming_work, |ui| {
+                                            crate::app::ui::widgets::primary_button(ui, &label)
+                                        });
                                     if confirm.inner.clicked() {
                                         answer = Some(true);
                                     }
@@ -832,7 +835,7 @@ impl Editor {
                     }
                 }
                 None => {
-                    self.folder_sync.shown = !popup_open && !confirming_work;
+                    self.folder_sync.shown = !popup_open && !confirming_work && !sizing_pass;
                 }
             }
         }
@@ -3568,7 +3571,14 @@ mod tests {
         assert!(e.folder_sync.showing);
         assert!(e.folder_sync.review.as_ref().unwrap().finding());
 
+        // Frame 1 is the Area's invisible sizing pass, Frame 2 is the first
+        // visible frame; Enter confirms only after a visible frame.
         review_frame(&mut e, vec![]);
+        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        assert!(
+            e.folder_sync.showing && e.folder_sync.review.is_some(),
+            "Enter must not confirm before a visible frame"
+        );
         review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
         applied(&mut e);
         assert!(e.folder_sync.review.is_none());
@@ -3588,9 +3598,9 @@ mod tests {
         e.poll_folder_sync();
         assert!(e.folder_sync.showing);
 
-        // Opening frame: a stray Enter already held down when the dialog opens
-        // must not confirm on the opening frame nor via OS key repeat on the
-        // next frame.
+        // Opening frame (invisible sizing pass) and the first visible frame: a
+        // stray Enter already held down when the dialog opens must not confirm
+        // before a visible frame nor via OS key repeat afterward.
         review_frame(
             &mut e,
             vec![egui::Event::Key {
@@ -3603,6 +3613,20 @@ mod tests {
         );
         assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
         assert!(!e.core.activity.is_busy());
+        // First visible frame with Enter still held (repeating).
+        review_frame(
+            &mut e,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
+        assert!(!e.core.activity.is_busy());
+        // Now `shown` is armed; a repeating Enter still must not confirm.
         review_frame(
             &mut e,
             vec![
@@ -3702,7 +3726,11 @@ mod tests {
             review.removals.iter_mut().for_each(|r| *r = true);
             assert!(review.removal_losses().is_empty());
         }
+        // Advance past the Area's invisible sizing pass and first visible frame
+        // so `shown` is armed and Enter genuinely exercises the `!removing` guard.
         review_frame(&mut e, vec![]);
+        review_frame(&mut e, vec![]);
+        assert!(e.folder_sync.shown);
         review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
         assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
         assert!(!e.core.activity.is_busy());
@@ -3923,21 +3951,61 @@ mod tests {
         scanned(&mut e);
         e.poll_folder_sync();
         assert!(e.folder_sync.showing);
-        review_frame(&mut e, vec![]);
+
+        e.context.enable_accesskit();
+        let draw_tree = |e: &mut Editor, events: Vec<egui::Event>| {
+            let ctx = e.context.clone();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(1000., 700.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    e.folder_sync_window(ui.ctx());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("accesskit enabled")
+        };
+
+        // Render past the sizing pass and Tab until "Synchronize" has focus.
+        draw_tree(&mut e, vec![]);
+        let mut tree = draw_tree(&mut e, vec![]);
+        let mut button_focused = false;
+        for _ in 0..16 {
+            let focused_label = tree
+                .nodes
+                .iter()
+                .find(|(id, _)| *id == tree.focus)
+                .and_then(|(_, node)| node.label().map(str::to_owned));
+            if focused_label.as_deref() == Some("Synchronize") {
+                button_focused = true;
+                break;
+            }
+            tree = draw_tree(&mut e, key_tap(egui::Key::Tab, egui::Modifiers::NONE));
+        }
+        assert!(button_focused, "Tab reaches the Synchronize button");
 
         // "Work still pending" is a non-modal Window beneath the review modal:
-        // Enter must not confirm, yet Escape must still dismiss the review so
-        // the user can uncover "Work still pending".
+        // neither plain Enter nor the focused primary button may confirm, yet
+        // Escape must still dismiss the review so the user can uncover it.
         e.core.close.finish_close_evaluation(
             crate::app::shell::close::CloseOutcome::SaveFailed,
             Instant::now(),
         );
         assert!(e.core.close.is_confirming_work());
-        review_frame(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
+        draw_tree(&mut e, key_tap(egui::Key::Enter, egui::Modifiers::NONE));
         assert!(e.folder_sync.showing && e.folder_sync.review.is_some());
         assert!(!e.core.activity.is_busy());
 
-        review_frame(&mut e, key_tap(egui::Key::Escape, egui::Modifiers::NONE));
+        draw_tree(&mut e, key_tap(egui::Key::Escape, egui::Modifiers::NONE));
         assert!(!e.folder_sync.showing && e.folder_sync.review.is_none());
         Ok(())
     }
