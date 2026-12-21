@@ -1142,26 +1142,39 @@ fn run_window(
         log::set_max_level(log::LevelFilter::Error);
     }
     let mut event_loop = winit::event_loop::EventLoop::with_user_event().build()?;
-    let mut app = SurfaceGate(eframe::create_native(
-        "RAWmakase",
-        options,
-        Box::new(move |cc| {
-            // The event loop has built the app menu by now.
-            crate::window_platform::quit::through_close_guard(cc);
-            #[allow(unused_mut)]
-            let mut editor = Editor::new(cc, path, session, launch, libraries);
-            #[cfg(target_os = "macos")]
-            {
-                let ctx = cc.egui_ctx.clone();
-                editor.native_menu =
-                    crate::window_platform::menu::install(move || ctx.request_repaint());
-                editor.update_native_menu(&cc.egui_ctx);
-            }
-            Ok(Box::new(editor))
-        }),
-        &event_loop,
-    ));
-    event_loop.run_app_on_demand(&mut app)?;
+    let proxy = event_loop.create_proxy();
+    let mut signals = crate::window_platform::quit::TerminationWatcher::install(move || {
+        let _ = proxy.send_event(eframe::UserEvent::RequestRepaint {
+            viewport_id: egui::ViewportId::ROOT,
+            when: std::time::Instant::now(),
+            cumulative_pass_nr: 0,
+        });
+    });
+    let mut app = SurfaceGate {
+        inner: eframe::create_native(
+            "RAWmakase",
+            options,
+            Box::new(move |cc| {
+                // The event loop has built the app menu by now.
+                crate::window_platform::quit::through_close_guard(cc);
+                #[allow(unused_mut)]
+                let mut editor = Editor::new(cc, path, session, launch, libraries);
+                #[cfg(target_os = "macos")]
+                {
+                    let ctx = cc.egui_ctx.clone();
+                    editor.native_menu =
+                        crate::window_platform::menu::install(move || ctx.request_repaint());
+                    editor.update_native_menu(&cc.egui_ctx);
+                }
+                Ok(Box::new(editor))
+            }),
+            &event_loop,
+        ),
+        exiting: false,
+    };
+    let run_result = event_loop.run_app_on_demand(&mut app);
+    signals.stop();
+    run_result?;
     match EframeErrors::take() {
         Some(error) => Err(anyhow::anyhow!(error)),
         None => Ok(()),
@@ -1224,12 +1237,35 @@ fn reconfigures_surface(event: &winit::event::WindowEvent) -> bool {
         WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }
     )
 }
-/// Holds previews' GPU work while eframe reconfigures the window's surface;
-/// see `develop::gpu::reconfiguring_surface`.
-struct SurfaceGate<'a>(eframe::EframeWinitApplication<'a>);
+/// Holds previews' GPU work while eframe reconfigures the window's surface
+/// (see `develop::gpu::reconfiguring_surface`) and forwards Unix termination
+/// signals into an orderly event-loop exit (`on_exit`).
+struct SurfaceGate<'a> {
+    inner: eframe::EframeWinitApplication<'a>,
+    exiting: bool,
+}
+impl SurfaceGate<'_> {
+    /// Asks winit to exit the event loop once a Unix termination signal has
+    /// been received, running `eframe::App::on_exit` cleanly even when the
+    /// window is idle, minimized or occluded.
+    fn exit_if_terminated(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) -> bool {
+        if crate::window_platform::quit::termination_requested() {
+            if !self.exiting {
+                self.exiting = true;
+                event_loop.exit();
+            }
+            return true;
+        }
+        false
+    }
+}
 impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'_> {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        self.0.resumed(event_loop);
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
+        self.inner.resumed(event_loop);
+        self.exit_if_terminated(event_loop);
     }
     fn window_event(
         &mut self,
@@ -1237,8 +1273,11 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
         let _held = reconfigures_surface(&event).then(crate::develop::gpu::reconfiguring_surface);
-        self.0.window_event(event_loop, window_id, event);
+        self.inner.window_event(event_loop, window_id, event);
         #[cfg(target_os = "macos")]
         crate::window_platform::display::prepare_again();
     }
@@ -1247,14 +1286,20 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         event_loop: &winit::event_loop::ActiveEventLoop,
         cause: winit::event::StartCause,
     ) {
-        self.0.new_events(event_loop, cause);
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
+        self.inner.new_events(event_loop, cause);
     }
     fn user_event(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
         event: eframe::UserEvent,
     ) {
-        self.0.user_event(event_loop, event);
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
+        self.inner.user_event(event_loop, event);
     }
     fn device_event(
         &mut self,
@@ -1262,19 +1307,22 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         device_id: winit::event::DeviceId,
         event: winit::event::DeviceEvent,
     ) {
-        self.0.device_event(event_loop, device_id, event);
+        self.inner.device_event(event_loop, device_id, event);
     }
     fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        self.0.about_to_wait(event_loop);
+        if self.exit_if_terminated(event_loop) {
+            return;
+        }
+        self.inner.about_to_wait(event_loop);
     }
     fn suspended(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        self.0.suspended(event_loop);
+        self.inner.suspended(event_loop);
     }
     fn exiting(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        self.0.exiting(event_loop);
+        self.inner.exiting(event_loop);
     }
     fn memory_warning(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        self.0.memory_warning(event_loop);
+        self.inner.memory_warning(event_loop);
     }
 }
 /// The UI's wgpu device also renders previews (see `develop::gpu`): prefer the

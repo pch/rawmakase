@@ -126,6 +126,7 @@ pools as it ends, and nothing joins their threads.
 | Extension source report | `app/extensions/sources.rs` (`Editor::add_reported`; the work is `Catalog::import_files`) | Adding up to 200 files a photo source reported, possibly on a network share: opening the catalog, each file's metadata and sidecar, then one SQLite write transaction, as Add Folder's | Its write gate, closed when the report's scope ends, its program cancels it or its session ends (disabled, uninstalled, crashed, quitting's step 2.1). Looked at before the catalog is opened, and taken once the files are read, right before the transaction: a closed gate writes nothing; once the write has begun it completes or fails as a whole and stands | No: a one-shot job, detached, as Add Folder is. It holds the catalog's folder-change activity until it reports back, on every path, a panic included; the Library then reads the catalog again in place and the program is answered |
 | Extension program | `app/extensions/mod.rs` (the process is `crates/rawmakase-extensions/src/process.rs`) | A program of the user's: anything, for as long as it likes. The app never waits for it except through the stopper below; its requests have deadlines (30 s, 5 s for `hello`), checked on the UI thread each frame, after which they are cancelled and failed 2 s later | `quitting`, then its channel's sending side closed | Through its stopper |
 | Wayland tablet | `window_platform/tablet/reader.rs` | Polls the compositor socket and a control socket. Reads ready Wayland messages into libwayland's queues. Once the tablet queue has events, it waits on the control socket while the editor dispatches them | Shutting down the control socket interrupts either wait. The reader cancels a prepared socket read if stopping from poll | Yes, before winit tears down the borrowed `wl_display`. The reader needs no UI acknowledgement after stop. `Drop` also joins if unwinding bypasses `on_exit` |
+| Unix termination signal watcher | `window_platform/quit.rs` (`TerminationWatcher`, thread `signal-watcher`) | `poll` on the non-blocking self-pipe written by the async-signal-safe `SIGTERM`/`SIGHUP`/`SIGINT` handler | `TerminationWatcher::stop` after `run_app_on_demand` returns: restores previous signal handlers, sets the watcher's stop flag and writes a wake byte to the pipe; `Drop` does the same without joining | Yes, in `TerminationWatcher::stop` after the event loop returns; wakes and exits immediately |
 | Extension reader | `rawmakase-extensions` `session.rs` | A blocking read of the program's channel; **a send on the owner's queue, bounded at 64**, which it never blocks on: an operation that doesn't fit is refused `channel_full`, anything else dropped and counted | The program's end of the channel closing, when it exits or is ended | No: it ends on EOF once its process unit is gone. Nothing joins it in `Drop` |
 | Extension writer | `rawmakase-extensions` `session.rs` | Its queue (64 of the app's lines and 1024 of the reader's answers, sends refused rather than blocking when full); a write to the channel | Its queue's sender dropped (`Session::stop`, or the session dropped) | No: it ends with its queue or on the broken pipe |
 | Extension waiter | `rawmakase-extensions` `process.rs` | `waitid` (Unix, without reaping first, so the group id can't be reused) or `WaitForSingleObject` on the primary process; then ending the whole process group or job | None: it ends with the process | No |
@@ -227,10 +228,11 @@ macOS run their panel on the main thread, so they are never joined from it.
       its own waited for 0.5 s: they are on the folder an export may have stalled on.
    7. Clear the active marker in `session.lock` and release its advisory lock
       (`SessionState::mark_clean_exit`), so the next launch knows this one exited
-      cleanly. A crash (or a forced termination that bypasses `on_exit`, such as
-      `SIGTERM` on Unix or Windows session shutdown) leaves the marker in place
-      while the OS releases the lock, telling the next launch to open in Library
-      Grid without restoring the last photo or view.
+      cleanly. A crash (a panic, `SIGKILL`, a driver reset, a second termination
+      signal during shutdown, or a forced termination that bypasses `on_exit`
+      such as Windows session shutdown) leaves the marker in place while the OS
+      releases the lock, telling the next launch to open in Library Grid without
+      restoring the last photo or view.
 3. eframe drops the editor, then the painter. The detached workers end with the
    process.
 4. The process exits. Where HEIC photos decode through the system's libheif (Linux
@@ -275,6 +277,23 @@ before. Keep editing in the pending work's window gives up a close answered Quit
 so the next one asks again. With it on, a quit from the Dock or a logout counts as
 pending work above, so it closes the window and asks too; a logout stops until it
 is answered. Restart to Update closes without asking: choosing it is the answer.
+
+## Unix termination signals
+
+On Unix, the desktop event loop installs a `TerminationWatcher`
+(`window_platform/quit.rs`) for `SIGTERM`, `SIGHUP` (unless already ignored by
+the parent, as under `nohup`) and `SIGINT`. The async-signal-safe handler sets
+an atomic flag and writes one byte to a process-lifetime non-blocking
+`FD_CLOEXEC` self-pipe, preserving `errno` and leaving the signal mask clear so
+spawned extension processes keep their default signal dispositions. The
+`signal-watcher` thread wakes winit with a user event, and `SurfaceGate` calls
+`ActiveEventLoop::exit()`, which enters `on_exit` directly (bypassing
+interactive confirmation prompts such as Ask before quitting or pending-work
+modals so non-interactive termination and session logout cannot hang until
+`SIGKILL`). `on_exit` cancels background work, flushes pending Library drafts,
+`session.json` and dirty Develop edits within the shared deadline, and clears
+`session.lock`. A second termination signal ends the process immediately via
+`_exit(128 + sig)`, leaving `session.lock` dirty.
 
 ## File operations
 
