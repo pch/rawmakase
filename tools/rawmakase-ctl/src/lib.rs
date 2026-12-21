@@ -168,11 +168,23 @@ enum Command {
     },
     /// Set a slider: EV for exposure, kelvin for temperature, degrees for
     /// straighten, else -100..100
-    Set { slider: String, value: f64 },
+    Set {
+        slider: String,
+        #[arg(allow_negative_numbers = true)]
+        value: f64,
+    },
     /// Turn a slider by ticks (clockwise is positive), as a dial would
-    Turn { slider: String, ticks: i32 },
+    Turn {
+        slider: String,
+        #[arg(allow_negative_numbers = true)]
+        ticks: i32,
+    },
     /// Turn a Loupedeck dial by name (Exposure, "Fader P3", control_dial) or CC number
-    Dial { control: String, ticks: i32 },
+    Dial {
+        control: String,
+        #[arg(allow_negative_numbers = true)]
+        ticks: i32,
+    },
     /// Press a Loupedeck button by name (P7, Undo, shift) or note number
     Press {
         button: String,
@@ -930,6 +942,84 @@ mod tests {
             requests(&cli.command).unwrap(),
             [json!({"cmd": "set", "param": "exposure", "value": 0.5})]
         );
+    }
+
+    #[test]
+    fn negative_values_parse_without_double_dash() {
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "-0.5"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "set", "param": "exposure", "value": -0.5})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "set", "straighten", "-1.5"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "set", "param": "straighten", "value": -1.5})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "-s", "set", "contrast", "-25"]).unwrap();
+        assert!(cli.state);
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "set", "param": "contrast", "value": -25.0})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "set", "contrast", "-25", "-s"]).unwrap();
+        assert!(cli.state);
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "set", "param": "contrast", "value": -25.0})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "turn", "exposure", "-3"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "turn", "param": "exposure", "ticks": -3})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "dial", "Exposure", "-2"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "cc", "cc": 33, "value": 126})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "dial", "exposure", "-70"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [
+                json!({"cmd": "cc", "cc": 33, "value": 65}),
+                json!({"cmd": "cc", "cc": 33, "value": 121}),
+            ]
+        );
+        // Existing `--` form keeps working, and non-numeric flags are still parsed as flags.
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "--", "-0.5"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "set", "param": "exposure", "value": -0.5})]
+        );
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "turn", "exposure", "--", "-3"]).unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({"cmd": "turn", "param": "exposure", "ticks": -3})]
+        );
+        assert_eq!(
+            Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "--help"])
+                .err()
+                .map(|e| e.kind()),
+            Some(clap::error::ErrorKind::DisplayHelp)
+        );
+        assert_eq!(
+            Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "-s"])
+                .err()
+                .map(|e| e.kind()),
+            Some(clap::error::ErrorKind::MissingRequiredArgument)
+        );
+        for args in [
+            ["rawmakase-ctl", "set", "exposure", "-x"],
+            ["rawmakase-ctl", "turn", "exposure", "-x"],
+            ["rawmakase-ctl", "dial", "exposure", "-x"],
+        ] {
+            assert_eq!(
+                Cli::try_parse_from(args).err().map(|e| e.kind()),
+                Some(clap::error::ErrorKind::UnknownArgument),
+                "{args:?}"
+            );
+        }
     }
 
     /// `export --color-space` is forwarded to the socket by its names; without it
