@@ -176,6 +176,41 @@ pub(crate) fn measurement_copies(
     cancel: Cancel<'_>,
 ) -> Result<MeasurementCopies> {
     let file = !r.file_lens_correction_left_out(&full.image.metadata);
+    let same_image = Arc::ptr_eq(&full.image, &full.recovered);
+    if same_image && !full.recovered.metadata.is_rendered() {
+        let key = crate::develop::stage_cache::MeasuredKey {
+            image: crate::develop::stage_cache::ImageKey::cpu(&full.recovered),
+            file_correction: file,
+        };
+        let cached_measured = cache.as_deref_mut().and_then(|c| c.measured.get(&key));
+        let cached_signed = cache
+            .as_deref_mut()
+            .and_then(|c| c.signed_measured.get(&key));
+        if cached_measured.is_none() && cached_signed.is_none() {
+            check_cancel(cancel)?;
+            let (measured, signed) = develop::pipeline::measurement_source_pair(
+                full.recovered.as_ref().into(),
+                develop::local_tone::MAP_EDGE,
+                develop::scene_tone::MAX_EDGE,
+                file,
+            );
+            let measured = Arc::new(measured);
+            let signed = Arc::new(signed);
+            if let Some(cache) = cache {
+                cache
+                    .measured
+                    .insert(key.clone(), measured.clone(), measured.pixels.len() * 12);
+                cache
+                    .signed_measured
+                    .insert(key, signed.clone(), signed.pixels.len() * 12);
+            }
+            return Ok(MeasurementCopies {
+                unretouched: measured.clone(),
+                measured,
+                signed_measured: Some(signed),
+            });
+        }
+    }
     let measured = measurement_copy(&full.image, file, cache.as_deref_mut(), cancel)?;
     let unretouched = if Arc::ptr_eq(&full.image, &full.unretouched) {
         measured.clone()

@@ -66,6 +66,7 @@ impl StageCache {
                 break;
             }
         }
+        super::thumbnails::forget_gone_shared_copies();
     }
 }
 /// A cache key that names the image its entry was made from.

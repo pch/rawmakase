@@ -24,7 +24,7 @@ use crate::model::recipe::Recipe;
 use crate::rendered::Rendered;
 use anyhow::Result;
 use rawmakase_cancel::Cancel;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// The long edge of the reduced copy tiles render from. Never below
 /// [`super::local_tone::MAP_EDGE`], so the copy measured for Shadows, Highlights
@@ -123,26 +123,83 @@ impl ThumbnailRenderer {
             // Let go of the last photo's copy and caches before making the next.
             self.source = None;
             self.renderer = PreviewRenderer::default();
+            let base = source_recovered(photo, recipe, cancel)?;
             self.source = Some(Source {
                 photo: Arc::downgrade(photo),
                 dust,
                 film_dust,
-                copy: Arc::new(reduced(photo, recipe, cancel)?),
+                copy: shared_reduced(&base),
             });
         }
         Ok(self.source.as_ref().expect("kept or made").copy.clone())
     }
 }
 
-/// `photo` with its highlights recovered and its dust healed as `recipe` asks,
-/// reduced to [`SOURCE_EDGE`] and marked `fast`; its own recovered image is itself.
-fn reduced(photo: &CameraImage, recipe: &Recipe, cancel: Cancel<'_>) -> Result<CameraImage> {
-    let mut small = preview(&*source_recovered(photo, recipe, cancel)?, SOURCE_EDGE);
+/// Reduced copies kept weakly by their `source_recovered` allocation, so the
+/// Looks and Presets workers (or a panel reopened on the same photo) share one
+/// full-resolution reduction instead of box-reducing the photo again.
+const SHARED_COPIES_CAP: usize = 2;
+
+type SharedCopy = (Weak<CameraImage>, Arc<CameraImage>);
+
+fn shared_copies() -> &'static Mutex<Vec<SharedCopy>> {
+    static COPIES: OnceLock<Mutex<Vec<SharedCopy>>> = OnceLock::new();
+    COPIES.get_or_init(Mutex::default)
+}
+
+/// Drops any shared reduced copy whose source photo has already been released.
+pub(crate) fn forget_gone_shared_copies() {
+    let mut entries = shared_copies()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    entries.retain(|(src, _)| src.strong_count() > 0);
+}
+
+/// `base` (already highlight-recovered and dust-healed) reduced to [`SOURCE_EDGE`]
+/// and marked `fast`, reusing a shared copy if another worker already built it
+/// for the same allocation.
+fn shared_reduced(base: &Arc<CameraImage>) -> Arc<CameraImage> {
+    {
+        let mut entries = shared_copies()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.retain(|(src, _)| src.strong_count() > 0);
+        if let Some(i) = entries
+            .iter()
+            .position(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, base)))
+        {
+            let entry = entries.remove(i);
+            let copy = entry.1.clone();
+            entries.push(entry);
+            return copy;
+        }
+    }
+    let copy = Arc::new(reduced_from(base));
+    let mut entries = shared_copies()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    entries.retain(|(src, _)| src.strong_count() > 0);
+    if let Some((_, existing)) = entries
+        .iter()
+        .find(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, base)))
+    {
+        return existing.clone();
+    }
+    if entries.len() >= SHARED_COPIES_CAP {
+        entries.remove(0);
+    }
+    entries.push((Arc::downgrade(base), copy.clone()));
+    copy
+}
+
+/// `base` reduced to [`SOURCE_EDGE`] and marked `fast`; its own recovered image is itself.
+fn reduced_from(base: &CameraImage) -> CameraImage {
+    let mut small = preview(base, SOURCE_EDGE);
     small.fast = true;
     // One buffer for the copy and its recovered image.
     small.pixels.share();
     let _ = small.recovered.set(Arc::new(small.clone()));
-    Ok(small)
+    small
 }
 
 #[cfg(test)]
@@ -240,6 +297,32 @@ mod tests {
             Arc::as_ptr(&b)
         ));
         assert_eq!(first.pixels, again.pixels);
+    }
+
+    /// Two separate thumbnail renderers (Looks and Presets) rendering the same
+    /// photo share one reduced copy instead of reducing the full image twice.
+    #[test]
+    fn separate_thumbnail_renderers_share_one_reduced_copy() {
+        let im = Arc::new(photo(1600, 1200));
+        let mut looks = ThumbnailRenderer::default();
+        let mut presets = ThumbnailRenderer::default();
+        looks
+            .render(&im, &Recipe::default(), 96, Cancel::NEVER)
+            .unwrap();
+        presets
+            .render(&im, &Recipe::default(), 96, Cancel::NEVER)
+            .unwrap();
+        let a = &looks.source.as_ref().unwrap().copy;
+        let b = &presets.source.as_ref().unwrap().copy;
+        assert!(Arc::ptr_eq(a, b));
+        // Once the photo and both renderers release their strong holds, pruning
+        // drops the shared copy too.
+        let weak = Arc::downgrade(a);
+        drop(looks);
+        drop(presets);
+        drop(im);
+        forget_gone_shared_copies();
+        assert!(weak.upgrade().is_none());
     }
 
     /// A tile with Remove Chromatic Aberration rendered first measures it on the

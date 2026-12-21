@@ -74,10 +74,27 @@ impl Patch {
     /// one's value in `values`.
     fn differing(&self, range: Range<usize>) -> impl Iterator<Item = (usize, usize)> + '_ {
         let first = self.differing_before(range.start);
-        let words = range.start / 64..range.end.div_ceil(64);
+        let start_word = range.start / 64;
+        let end_word = range.end.div_ceil(64);
+        let words = if range.is_empty() {
+            0..0
+        } else {
+            start_word..end_word
+        };
+        let start_mask = !0u64 << (range.start % 64);
+        let end_mask = match range.end % 64 {
+            0 => !0u64,
+            bits => (1u64 << bits) - 1,
+        };
         words
             .flat_map(move |word| {
                 let mut bits = self.differs[word];
+                if word == start_word {
+                    bits &= start_mask;
+                }
+                if word + 1 == end_word {
+                    bits &= end_mask;
+                }
                 std::iter::from_fn(move || {
                     (bits != 0).then(|| {
                         let i = word * 64 + bits.trailing_zeros() as usize;
@@ -86,15 +103,19 @@ impl Patch {
                     })
                 })
             })
-            .filter(move |i| range.contains(i))
             .enumerate()
             .map(move |(k, i)| (i, first + k))
     }
-    fn copy(&self, range: Range<usize>) -> Vec<[f32; 3]> {
-        let mut out = self.base[range.clone()].to_vec();
+    fn copy_into(&self, range: Range<usize>, out: &mut Vec<[f32; 3]>) {
+        out.clear();
+        out.extend_from_slice(&self.base[range.clone()]);
         for (i, value) in self.differing(range.clone()) {
             out[i - range.start] = self.values[value];
         }
+    }
+    fn copy(&self, range: Range<usize>) -> Vec<[f32; 3]> {
+        let mut out = Vec::with_capacity(range.len());
+        self.copy_into(range, &mut out);
         out
     }
     fn whole(&self) -> &[[f32; 3]] {
@@ -147,6 +168,31 @@ impl Pixels {
                     Cow::Borrowed(&patch.base[range])
                 }
                 None => Cow::Owned(patch.copy(range)),
+            },
+        }
+    }
+    /// Pixels `range` as a contiguous slice, without copying the whole image out:
+    /// borrowed directly when contiguous (or for a patch with no differing pixel
+    /// in `range`), else materialized into `scratch`, reusing its allocation.
+    pub fn read_range<'a>(
+        &'a self,
+        range: Range<usize>,
+        scratch: &'a mut Vec<[f32; 3]>,
+    ) -> &'a [[f32; 3]] {
+        match &self.0 {
+            Repr::Own(pixels) => &pixels[range],
+            Repr::Shared(pixels) => &pixels[range],
+            Repr::Patch(patch) => match patch.whole.get() {
+                Some(whole) => &whole[range],
+                None if patch.differing_before(range.start)
+                    == patch.differing_before(range.end) =>
+                {
+                    &patch.base[range]
+                }
+                None => {
+                    patch.copy_into(range, scratch);
+                    scratch.as_slice()
+                }
             },
         }
     }
@@ -423,11 +469,18 @@ mod tests {
                     assert_eq!(a[i], first[i], "{n} {changed:?} pixel {i}");
                     assert_eq!(b[i], second[i]);
                 }
+                let mut scratch = Vec::new();
                 for start in [0, 1, 63, 64, 65, n / 2, n] {
                     for end in [start, start + 1, start + 64, n] {
                         if start <= end && end <= n {
                             assert_eq!(*a.range(start..end), first[start..end], "{start}..{end}");
                             assert_eq!(*b.range(start..end), second[start..end]);
+                            assert_eq!(
+                                a.read_range(start..end, &mut scratch),
+                                &first[start..end],
+                                "read_range {start}..{end}"
+                            );
+                            assert_eq!(b.read_range(start..end, &mut scratch), &second[start..end]);
                         }
                     }
                 }
@@ -464,6 +517,18 @@ mod tests {
         assert!(matches!(a.range(151..200), Cow::Borrowed(_)));
         assert!(matches!(a.range(100..160), Cow::Owned(_)));
         assert_eq!(a.range(0..150).as_ptr(), b.as_ptr());
+        let mut scratch = Vec::new();
+        assert_eq!(a.read_range(0..150, &mut scratch).as_ptr(), b.as_ptr());
+        assert_eq!(
+            scratch.capacity(),
+            0,
+            "untouched range leaves scratch empty"
+        );
+        assert_eq!(a.read_range(100..160, &mut scratch), &first[100..160]);
+        let ptr = scratch.as_ptr();
+        assert_eq!(a.read_range(120..160, &mut scratch), &first[120..160]);
+        assert_eq!(scratch.as_ptr(), ptr, "scratch allocation is reused");
+        assert!(a.shares_buffer(&b), "read_range never materializes whole");
     }
 
     /// Changes out of order, repeated or outside the buffer make no pair.

@@ -125,7 +125,7 @@ pub fn preview(im: &CameraImage, max: u32) -> CameraImage {
     }
     let (w, h) = (copy.width, copy.height);
     let reduced = light.reduced(w, h, |p| {
-        box_reduce(light.width(), light.height(), w, h, |i| p[i])
+        box_reduce_slice(p, light.width(), light.height(), w, h)
     });
     match reduced.and_then(|light| copy.clone().with_hdr(std::sync::Arc::new(light))) {
         Some(paired) => paired,
@@ -156,6 +156,53 @@ pub(crate) fn signed_measurement_source(
     file_correction: bool,
 ) -> CameraImage {
     finish_measurement_source(crop_clamped_preview_mode(im, max, false), file_correction)
+}
+/// Builds both [`measurement_source`] (clipped to `clipped_max`) and
+/// [`signed_measurement_source`] (signed to `signed_max`) in a single scan over
+/// `im`'s rows while each source row is hot in cache, producing bit-identical
+/// pixels to calling the two functions separately.
+pub(crate) fn measurement_source_pair(
+    im: Source,
+    clipped_max: u32,
+    signed_max: u32,
+    file_correction: bool,
+) -> (CameraImage, CameraImage) {
+    let crop = crate::develop::local_tone::inner_crop_rect(im.image)
+        .map(|[x0, y0, x1, y1]| (x0 as u32, y0 as u32, x1 as u32, y1 as u32));
+    let (wa, ha) = measurement_size(im.width, im.height, clipped_max);
+    let (wb, hb) = measurement_size(im.width, im.height, signed_max);
+    if (wa, ha) == (im.width, im.height)
+        || (wb, hb) == (im.width, im.height)
+        || wa == 0
+        || ha == 0
+        || wb == 0
+        || hb == 0
+        || ha > im.height
+        || hb > im.height
+    {
+        return (
+            measurement_source(im, clipped_max, file_correction),
+            signed_measurement_source(im, signed_max, file_correction),
+        );
+    }
+    let (pixels_a, pixels_b) =
+        box_reduce_pixels_pair(&im.image.pixels, im.width, im.height, wa, ha, wb, hb, crop);
+    let make = |width, height, pixels: Vec<[f32; 3]>| CameraImage {
+        recovered: Default::default(),
+        width,
+        height,
+        pixels: pixels.into(),
+        metadata: im.metadata.clone(),
+        fast: im.fast,
+        scale_factor: im.scale_factor,
+        scale_clipped: im.scale_clipped,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    (
+        finish_measurement_source(make(wa, ha, pixels_a), file_correction),
+        finish_measurement_source(make(wb, hb, pixels_b), file_correction),
+    )
 }
 /// Dimensions of [`crop_clamped_preview`] for a `width` × `height` image reduced to `max`.
 pub(crate) fn measurement_size(width: u32, height: u32, max: u32) -> (u32, u32) {
@@ -255,30 +302,15 @@ fn crop_clamped_preview(im: Source, max: u32) -> CameraImage {
 fn crop_clamped_preview_mode(im: Source, max: u32, clip_black: bool) -> CameraImage {
     let crop = crate::develop::local_tone::inner_crop_rect(im.image)
         .map(|[x0, y0, x1, y1]| (x0 as u32, y0 as u32, x1 as u32, y1 as u32));
+    let (w, h) = measurement_size(im.width, im.height, max);
     // When `clip_black` is true, clip negative demosaiced noise samples with
     // `clip_at_black` before box reduction so `PhotoMeasures::dark`, `default_black`,
     // and the local-tone measurement copy stay calibrated to non-negative shadow levels
     // without introducing color bias.
-    let read = |i: usize| {
-        let p = match crop {
-            Some((x0, y0, x1, y1)) => {
-                let x = (i as u32 % im.width).clamp(x0, x1 - 1);
-                let y = (i as u32 / im.width).clamp(y0, y1 - 1);
-                im.px((y * im.width + x) as usize)
-            }
-            None => im.px(i),
-        };
-        if clip_black {
-            crate::develop::color_noise::clip_at_black(p)
-        } else {
-            p
-        }
-    };
-    let (w, h) = measurement_size(im.width, im.height, max);
-    let pixels = if (w, h) == (im.width, im.height) {
-        (0..(w * h) as usize).into_par_iter().map(read).collect()
+    let pixels = if clip_black {
+        reduce_or_copy_pixels::<true>(&im.image.pixels, im.width, im.height, w, h, crop)
     } else {
-        box_reduce(im.width, im.height, w, h, read)
+        reduce_or_copy_pixels::<false>(&im.image.pixels, im.width, im.height, w, h, crop)
     };
     CameraImage {
         recovered: Default::default(),
@@ -299,17 +331,19 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
     // consistently at every size without magenta bias.
     let (w, h) = measurement_size(im.width, im.height, max);
     if (w, h) == (im.width, im.height) {
-        let len = (im.width * im.height) as usize;
-        if !(0..len).into_par_iter().any(|i| {
-            let p = im.px(i);
-            p[0] < 0. || p[1] < 0. || p[2] < 0.
-        }) {
+        let width = im.width as usize;
+        let has_negative = (0..im.height as usize)
+            .into_par_iter()
+            .map_init(Vec::new, |scratch, y| {
+                let start = y * width;
+                let row = im.image.pixels.read_range(start..start + width, scratch);
+                row.iter().any(|p| p[0] < 0. || p[1] < 0. || p[2] < 0.)
+            })
+            .any(|neg| neg);
+        if !has_negative {
             return im.image.clone();
         }
-        let pixels: Vec<[f32; 3]> = (0..len)
-            .into_par_iter()
-            .map(|i| crate::develop::color_noise::clip_at_black(im.px(i)))
-            .collect();
+        let pixels = copy_clamped_rows::<true>(&im.image.pixels, im.width, im.height, None);
         return CameraImage {
             recovered: Default::default(),
             width: im.width,
@@ -323,9 +357,7 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
             infrared: Default::default(),
         };
     }
-    let pixels = box_reduce(im.width, im.height, w, h, |i| {
-        crate::develop::color_noise::clip_at_black(im.px(i))
-    });
+    let pixels = box_reduce_pixels::<true>(&im.image.pixels, im.width, im.height, w, h, None);
     CameraImage {
         recovered: Default::default(),
         width: w,
@@ -339,14 +371,101 @@ pub(crate) fn preview_source(im: Source, max: u32) -> CameraImage {
         infrared: Default::default(),
     }
 }
-/// A `width` × `height` image whose pixel `i` is `px(i)` reduced to `w` × `h` by box
-/// integration, which keeps fine detail from aliasing.
-pub(crate) fn box_reduce(
+#[inline]
+fn maybe_clip<const CLIP_BLACK: bool>(p: [f32; 3]) -> [f32; 3] {
+    if CLIP_BLACK {
+        crate::develop::color_noise::clip_at_black(p)
+    } else {
+        p
+    }
+}
+fn reduce_or_copy_pixels<const CLIP_BLACK: bool>(
+    pixels: &crate::camera_data::Pixels,
     width: u32,
     height: u32,
     w: u32,
     h: u32,
-    px: impl Fn(usize) -> [f32; 3] + Sync,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> Vec<[f32; 3]> {
+    if (w, h) == (width, height) {
+        copy_clamped_rows::<CLIP_BLACK>(pixels, width, height, crop)
+    } else {
+        box_reduce_pixels::<CLIP_BLACK>(pixels, width, height, w, h, crop)
+    }
+}
+fn copy_clamped_rows<const CLIP_BLACK: bool>(
+    pixels: &crate::camera_data::Pixels,
+    width: u32,
+    height: u32,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> Vec<[f32; 3]> {
+    let (cx0, cy0, cx1, cy1) = crop.unwrap_or((0, 0, width, height));
+    let mut out = vec![[0.; 3]; width as usize * height as usize];
+    if width == 0 || height == 0 {
+        return out;
+    }
+    let stride = width as usize;
+    out.par_chunks_exact_mut(stride)
+        .enumerate()
+        .for_each_init(Vec::new, |scratch, (y, dst)| {
+            let src_y = (y as u32).clamp(cy0, cy1 - 1) as usize;
+            let row_start = src_y * stride + cx0 as usize;
+            let row_end = src_y * stride + cx1 as usize;
+            let src = pixels.read_range(row_start..row_end, scratch);
+            if cx0 == 0 && cx1 == width {
+                for (d, &p) in dst.iter_mut().zip(src) {
+                    *d = maybe_clip::<CLIP_BLACK>(p);
+                }
+            } else {
+                let left = maybe_clip::<CLIP_BLACK>(src[0]);
+                for d in &mut dst[..cx0 as usize] {
+                    *d = left;
+                }
+                for (d, &p) in dst[cx0 as usize..cx1 as usize].iter_mut().zip(src) {
+                    *d = maybe_clip::<CLIP_BLACK>(p);
+                }
+                let right = maybe_clip::<CLIP_BLACK>(*src.last().unwrap());
+                for d in &mut dst[cx1 as usize..] {
+                    *d = right;
+                }
+            }
+        });
+    out
+}
+#[inline]
+fn accumulate_row<const CLIP_BLACK: bool>(
+    out_row: &mut [[f32; 3]],
+    x_bounds: &[(u32, u32)],
+    src: &[[f32; 3]],
+    cx0: u32,
+    cx1: u32,
+) {
+    for (out, &(x0, x1)) in out_row.iter_mut().zip(x_bounds) {
+        if x0 >= cx0 && x1 <= cx1 {
+            let slice = &src[(x0 - cx0) as usize..(x1 - cx0) as usize];
+            for &p in slice {
+                let p = maybe_clip::<CLIP_BLACK>(p);
+                out[0] += p[0];
+                out[1] += p[1];
+                out[2] += p[2];
+            }
+        } else {
+            for xx in x0..x1 {
+                let p = maybe_clip::<CLIP_BLACK>(src[(xx.clamp(cx0, cx1 - 1) - cx0) as usize]);
+                out[0] += p[0];
+                out[1] += p[1];
+                out[2] += p[2];
+            }
+        }
+    }
+}
+/// A `width` × `height` contiguous slice reduced to `w` × `h` by box integration.
+pub(crate) fn box_reduce_slice(
+    src: &[[f32; 3]],
+    width: u32,
+    height: u32,
+    w: u32,
+    h: u32,
 ) -> Vec<[f32; 3]> {
     let x_bounds: Vec<(u32, u32)> = (0..w)
         .map(|x| {
@@ -356,9 +475,10 @@ pub(crate) fn box_reduce(
         })
         .collect();
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
-    // Process output rows in parallel, scanning each source row linearly once so
-    // the full-resolution input stays sequential in cache while preserving the exact
-    // row-major accumulation order per output pixel.
+    if w == 0 || h == 0 {
+        return pixels;
+    }
+    let stride = width as usize;
     pixels
         .par_chunks_exact_mut(w as usize)
         .enumerate()
@@ -368,15 +488,9 @@ pub(crate) fn box_reduce(
             let y1 = ((y + 1) * height / h).max(y0 + 1);
             let rows = y1 - y0;
             for yy in y0..y1 {
-                let base = (yy * width) as usize;
-                for (out, &(x0, x1)) in row.iter_mut().zip(&x_bounds) {
-                    for xx in x0..x1 {
-                        let p = px(base + xx as usize);
-                        out[0] += p[0];
-                        out[1] += p[1];
-                        out[2] += p[2];
-                    }
-                }
+                let base = yy as usize * stride;
+                let src_row = &src[base..base + stride];
+                accumulate_row::<false>(row, &x_bounds, src_row, 0, width);
             }
             for (out, &(x0, x1)) in row.iter_mut().zip(&x_bounds) {
                 let n = ((x1 - x0) * rows) as f32;
@@ -386,6 +500,187 @@ pub(crate) fn box_reduce(
             }
         });
     pixels
+}
+/// A `width` × `height` [`Pixels`](crate::camera_data::Pixels) reduced to `w` × `h`
+/// by box integration, reading each source row once through
+/// [`Pixels::read_range`](crate::camera_data::Pixels::read_range) and applying any
+/// inner-crop clamp per row.
+fn box_reduce_pixels<const CLIP_BLACK: bool>(
+    src: &crate::camera_data::Pixels,
+    width: u32,
+    height: u32,
+    w: u32,
+    h: u32,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> Vec<[f32; 3]> {
+    let x_bounds: Vec<(u32, u32)> = (0..w)
+        .map(|x| {
+            let x0 = x * width / w;
+            let x1 = ((x + 1) * width / w).max(x0 + 1);
+            (x0, x1)
+        })
+        .collect();
+    let mut pixels = vec![[0.; 3]; w as usize * h as usize];
+    if w == 0 || h == 0 {
+        return pixels;
+    }
+    let (cx0, cy0, cx1, cy1) = crop.unwrap_or((0, 0, width, height));
+    let stride = width as usize;
+    // Process output rows in parallel, scanning each source row linearly once so
+    // the full-resolution input stays sequential in cache while preserving the exact
+    // row-major accumulation order per output pixel.
+    pixels
+        .par_chunks_exact_mut(w as usize)
+        .enumerate()
+        .for_each_init(Vec::new, |scratch, (y, row)| {
+            let y = y as u32;
+            let y0 = y * height / h;
+            let y1 = ((y + 1) * height / h).max(y0 + 1);
+            let rows = y1 - y0;
+            for yy in y0..y1 {
+                let src_y = yy.clamp(cy0, cy1 - 1) as usize;
+                let start = src_y * stride + cx0 as usize;
+                let end = src_y * stride + cx1 as usize;
+                let src_row = src.read_range(start..end, scratch);
+                accumulate_row::<CLIP_BLACK>(row, &x_bounds, src_row, cx0, cx1);
+            }
+            for (out, &(x0, x1)) in row.iter_mut().zip(&x_bounds) {
+                let n = ((x1 - x0) * rows) as f32;
+                out[0] /= n;
+                out[1] /= n;
+                out[2] /= n;
+            }
+        });
+    pixels
+}
+/// Reduces `src` (`width` × `height`) simultaneously to `wa` × `ha` (clipped with
+/// `clip_at_black`) and `wb` × `hb` (unclipped signed) in one scan over each
+/// source row, preserving the exact per-pixel row-major accumulation order of
+/// two separate [`box_reduce_pixels`] calls.
+#[allow(clippy::too_many_arguments)]
+fn box_reduce_pixels_pair(
+    src: &crate::camera_data::Pixels,
+    width: u32,
+    height: u32,
+    wa: u32,
+    ha: u32,
+    wb: u32,
+    hb: u32,
+    crop: Option<(u32, u32, u32, u32)>,
+) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let bounds = |out_dim: u32, src_dim: u32| -> Vec<(u32, u32)> {
+        (0..out_dim)
+            .map(|i| {
+                let b0 = i * src_dim / out_dim;
+                let b1 = ((i + 1) * src_dim / out_dim).max(b0 + 1);
+                (b0, b1)
+            })
+            .collect()
+    };
+    let x_bounds_a = bounds(wa, width);
+    let x_bounds_b = bounds(wb, width);
+    let y_bounds_a = |y: u32| {
+        let y0 = y * height / ha;
+        let y1 = ((y + 1) * height / ha).max(y0 + 1);
+        (y0, y1)
+    };
+    let y_bounds_b = |y: u32| {
+        let y0 = y * height / hb;
+        let y1 = ((y + 1) * height / hb).max(y0 + 1);
+        (y0, y1)
+    };
+    let (cx0, cy0, cx1, cy1) = crop.unwrap_or((0, 0, width, height));
+    let stride = width as usize;
+    let mut pixels_a = vec![[0.; 3]; wa as usize * ha as usize];
+    let mut pixels_b = vec![[0.; 3]; wb as usize * hb as usize];
+    let chunks = rayon::current_num_threads().clamp(1, hb as usize);
+    let mut rem_a = pixels_a.as_mut_slice();
+    let mut rem_b = pixels_b.as_mut_slice();
+    let mut next_ya = 0u32;
+    let mut tasks = Vec::with_capacity(chunks);
+    let mut straddling = Vec::new();
+    for c in 0..chunks {
+        let yb0 = (c * hb as usize / chunks) as u32;
+        let yb1 = ((c + 1) * hb as usize / chunks) as u32;
+        let (chunk_b, rest_b) = rem_b.split_at_mut((yb1 - yb0) as usize * wb as usize);
+        rem_b = rest_b;
+        let sy0 = y_bounds_b(yb0).0;
+        let sy1 = y_bounds_b(yb1 - 1).1;
+        while next_ya < ha && y_bounds_a(next_ya).0 < sy0 {
+            let (row_a, rest_a) = rem_a.split_at_mut(wa as usize);
+            rem_a = rest_a;
+            straddling.push((next_ya, row_a));
+            next_ya += 1;
+        }
+        let ya_start = next_ya;
+        while next_ya < ha && y_bounds_a(next_ya).1 <= sy1 {
+            next_ya += 1;
+        }
+        let ya_end = next_ya;
+        let (chunk_a, rest_a) = rem_a.split_at_mut((ya_end - ya_start) as usize * wa as usize);
+        rem_a = rest_a;
+        tasks.push((yb0, yb1, chunk_b, ya_start, ya_end, chunk_a));
+    }
+    while next_ya < ha {
+        let (row_a, rest_a) = rem_a.split_at_mut(wa as usize);
+        rem_a = rest_a;
+        straddling.push((next_ya, row_a));
+        next_ya += 1;
+    }
+    debug_assert!(rem_a.is_empty() && rem_b.is_empty());
+    let normalize = |row: &mut [[f32; 3]], x_bounds: &[(u32, u32)], rows: u32| {
+        for (out, &(x0, x1)) in row.iter_mut().zip(x_bounds) {
+            let n = ((x1 - x0) * rows) as f32;
+            out[0] /= n;
+            out[1] /= n;
+            out[2] /= n;
+        }
+    };
+    tasks.into_par_iter().for_each_init(
+        Vec::new,
+        |scratch, (yb0, yb1, chunk_b, ya_start, ya_end, chunk_a)| {
+            let mut cur_ya = ya_start;
+            for yb in yb0..yb1 {
+                let b_idx = (yb - yb0) as usize * wb as usize;
+                let out_b = &mut chunk_b[b_idx..b_idx + wb as usize];
+                let (by0, by1) = y_bounds_b(yb);
+                for yy in by0..by1 {
+                    let src_y = yy.clamp(cy0, cy1 - 1) as usize;
+                    let start = src_y * stride + cx0 as usize;
+                    let end = src_y * stride + cx1 as usize;
+                    let src_row = src.read_range(start..end, scratch);
+                    accumulate_row::<false>(out_b, &x_bounds_b, src_row, cx0, cx1);
+                    if cur_ya < ya_end {
+                        let (ay0, ay1) = y_bounds_a(cur_ya);
+                        if yy >= ay0 && yy < ay1 {
+                            let a_idx = (cur_ya - ya_start) as usize * wa as usize;
+                            let out_a = &mut chunk_a[a_idx..a_idx + wa as usize];
+                            accumulate_row::<true>(out_a, &x_bounds_a, src_row, cx0, cx1);
+                            if yy + 1 == ay1 {
+                                normalize(out_a, &x_bounds_a, ay1 - ay0);
+                                cur_ya += 1;
+                            }
+                        }
+                    }
+                }
+                normalize(out_b, &x_bounds_b, by1 - by0);
+            }
+        },
+    );
+    straddling
+        .into_par_iter()
+        .for_each_init(Vec::new, |scratch, (ya, out_a)| {
+            let (ay0, ay1) = y_bounds_a(ya);
+            for yy in ay0..ay1 {
+                let src_y = yy.clamp(cy0, cy1 - 1) as usize;
+                let start = src_y * stride + cx0 as usize;
+                let end = src_y * stride + cx1 as usize;
+                let src_row = src.read_range(start..end, scratch);
+                accumulate_row::<true>(out_a, &x_bounds_a, src_row, cx0, cx1);
+            }
+            normalize(out_a, &x_bounds_a, ay1 - ay0);
+        });
+    (pixels_a, pixels_b)
 }
 
 /// A detail sample averaged over an output pixel's footprint: four taps at ±`spread`
