@@ -428,6 +428,22 @@ fn opener(
             }
             let prefetched = ahead.take(&path, file.as_ref());
             let was_ahead = prefetched.is_some();
+            if job.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
+            let full_size = FullSize::of_version(file.as_ref(), job.demosaic, cache.clone());
+            // Check the decode cache before reading the RAW file: on a cache hit
+            // the entry carries the file's immutable metadata beside the pixels,
+            // avoiding the whole-file RAW read and its allocation.
+            let cache_started = Instant::now();
+            let cached_image = if prefetched.is_none() {
+                full_size.load_cached(&libraries.lenses)
+            } else {
+                None
+            };
+            if job.cancel.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             // On a network volume the camera's preview is read alone and shown
             // first, rather than once the whole file has arrived.
             let embedded = |(image, source)| Event::Embedded {
@@ -441,6 +457,7 @@ fn opener(
             };
             let (mut smaller_sent, mut embedded_sent) = (false, false);
             if prefetched.is_none()
+                && cached_image.is_none()
                 && crate::storage::is_raw(&path)
                 && crate::environment::preview_reads::previews_only(&path)
                 && let Ok(mut previews) = crate::raw::PlaceholderPreviews::open(&path)
@@ -465,14 +482,24 @@ fn opener(
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let opened = match prefetched {
-                Some(image) => Opened::Rendered(image),
-                None => {
-                    crate::photo::open_source(&path, &libraries.lenses, Cancel::new(&job.cancel))?
-                }
+            enum Source {
+                Cached(CameraImage),
+                Opened(Opened),
+            }
+            let source = match (prefetched, cached_image) {
+                (Some(image), _) => Source::Opened(Opened::Rendered(image)),
+                (None, Some(image)) => Source::Cached(image),
+                (None, None) => Source::Opened(crate::photo::open_source(
+                    &path,
+                    &libraries.lenses,
+                    Cancel::new(&job.cancel),
+                )?),
             };
             unchanged(&path, file.as_ref())?;
-            let metadata = opened.metadata().clone();
+            let metadata = match &source {
+                Source::Cached(image) => image.metadata.clone(),
+                Source::Opened(opened) => opened.metadata().clone(),
+            };
             let crate::camera_profiles::Listed {
                 profiles,
                 errors,
@@ -518,11 +545,30 @@ fn opener(
                     imported: false,
                 },
             );
-            let mut raw = match opened {
-                Opened::Raw(raw) => raw,
+            let mut raw = match source {
+                Source::Cached(image) => {
+                    if job.cancel.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    send(
+                        &tx,
+                        &wake,
+                        Event::Ready {
+                            id: job.id,
+                            full: Arc::new(image),
+                            file,
+                            status: format!(
+                                "Opened from cache in {:.2}s",
+                                cache_started.elapsed().as_secs_f32()
+                            ),
+                        },
+                    );
+                    return Ok(());
+                }
+                Source::Opened(Opened::Raw(raw)) => raw,
                 // A JPEG, PNG or TIFF opens at full size at once: no embedded
                 // preview, half-size stage or decode cache to go through.
-                Opened::Rendered(image) => {
+                Source::Opened(Opened::Rendered(image)) => {
                     if job.cancel.load(Ordering::Relaxed) {
                         return Ok(());
                     }
@@ -563,7 +609,6 @@ fn opener(
                 return Ok(());
             }
             let t = Instant::now();
-            let full_size = FullSize::of_version(file.as_ref(), job.demosaic, cache.clone());
             if let Some(image) = full_size.cached(&raw.metadata) {
                 // Closed before the photo is ready: Windows refuses to rename or
                 // replace a file that is still open.
@@ -1398,6 +1443,61 @@ mod tests {
                 refusal: Refusal::Copy(Unusable::OutOfDate)
             }]
         ));
+        Ok(())
+    }
+
+    /// A cached RAW opens directly from its decode cache entry (including metadata)
+    /// without reading the RAW whole or falling through to a half-size draft, and a
+    /// damaged cache entry falls back cleanly to opening and decoding the RAW.
+    #[test]
+    fn a_cached_raw_opens_directly_from_cache_and_corrupt_entry_falls_back() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("photo.dng");
+        std::fs::copy(chart(), &path)?;
+        let cache = dir.path().join("decoded");
+
+        // First open: cold miss, decodes and populates the cache.
+        let cold = load(&path, &cache);
+        let Event::Header(cold_header) = &cold[0] else {
+            panic!("{:?}", cold.iter().map(name).collect::<Vec<_>>());
+        };
+        let (cold_full, _) = ready(&cold);
+        assert!(!cold_full.fast);
+
+        // Second open: cache hit — emits Header, Profiles, Ready straight from cache
+        // with matching metadata and pixels (no Embedded or half-size draft).
+        let warm = load(&path, &cache);
+        assert_eq!(
+            warm.iter().map(name).collect::<Vec<_>>(),
+            ["Header", "Profiles", "Ready"]
+        );
+        let Event::Header(warm_header) = &warm[0] else {
+            unreachable!()
+        };
+        assert_eq!(warm_header.metadata.make, cold_header.metadata.make);
+        assert_eq!(warm_header.metadata.model, cold_header.metadata.model);
+        assert_eq!(warm_header.metadata.wb, cold_header.metadata.wb);
+        assert_eq!(warm_header.metadata.cam_xyz, cold_header.metadata.cam_xyz);
+        assert_eq!(warm_header.metadata.levels, cold_header.metadata.levels);
+        let (warm_full, warm_status) = ready(&warm);
+        assert!(
+            warm_status.starts_with("Opened from cache in "),
+            "unexpected status: {warm_status}"
+        );
+        assert_eq!(warm_full.pixels, cold_full.pixels);
+
+        // Corrupt the cache entry: the loader falls back cleanly to decoding the RAW.
+        let mut entries: Vec<_> = std::fs::read_dir(&cache)?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        std::fs::write(entries.pop().unwrap(), b"corrupt")?;
+        let recovered = load(&path, &cache);
+        let (rec_full, rec_status) = ready(&recovered);
+        assert!(!rec_full.fast);
+        assert!(!rec_status.starts_with("Opened from cache"));
+        assert_eq!(rec_full.pixels, cold_full.pixels);
         Ok(())
     }
 }

@@ -36,7 +36,7 @@ impl Source {
 
 /// Where a RAW's color matrix (`Metadata::cam_xyz`) comes from. A fact of the
 /// file and the build's camera table, read again on open and never saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MatrixSource {
     /// None: no camera table row, and no matrix in the file or its maker notes.
     #[default]
@@ -58,7 +58,7 @@ pub enum MatrixSource {
 
 /// What a DNG's embedded camera profile is to its photo: whether it has one, and
 /// whether RAWmakase can use it. Read again on open, never saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EmbeddedProfileStatus {
     /// No embedded profile (every RAW but a DNG, and DNGs without one).
     #[default]
