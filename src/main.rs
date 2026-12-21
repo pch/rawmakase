@@ -1552,4 +1552,19 @@ mod tests {
             Some(Command::RenderBatch(RenderBatch { gpu: true, .. }))
         ));
     }
+
+    /// `rawmakase control` accepts negative numbers on `set`, `turn`, and `dial`
+    /// without `--`.
+    #[test]
+    fn desktop_control_accepts_negative_values() {
+        for args in [
+            vec!["rawmakase", "control", "set", "exposure", "-0.5"],
+            vec!["rawmakase", "control", "set", "exposure", "-0.5", "-s"],
+            vec!["rawmakase", "control", "turn", "exposure", "-3"],
+            vec!["rawmakase", "control", "dial", "Exposure", "-2"],
+        ] {
+            let cli = Args::try_parse_from(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            assert!(matches!(cli.command, Some(Command::Control(_))), "{args:?}");
+        }
+    }
 }
