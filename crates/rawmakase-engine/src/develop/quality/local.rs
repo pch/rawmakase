@@ -176,7 +176,8 @@ pub(crate) fn measurement_copies(
     cancel: Cancel<'_>,
 ) -> Result<MeasurementCopies> {
     let file = !r.file_lens_correction_left_out(&full.image.metadata);
-    let same_image = Arc::ptr_eq(&full.image, &full.recovered);
+    let same_image =
+        Arc::ptr_eq(&full.image, &full.recovered) && Arc::ptr_eq(&full.image, &full.unretouched);
     if same_image && !full.recovered.metadata.is_rendered() {
         let key = crate::develop::stage_cache::MeasuredKey {
             image: crate::develop::stage_cache::ImageKey::cpu(&full.recovered),

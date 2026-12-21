@@ -378,6 +378,7 @@ impl Record {
                 .map(Lens::correction)
                 .transpose()?,
             lens_model: self.lens_model.clone(),
+            lens_model_derived: d.lens_model_derived,
             lens_id: self.lens_id,
             lens_info: self.lens_info,
             adobe_names: self.adobe_names.clone(),

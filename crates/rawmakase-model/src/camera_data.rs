@@ -221,6 +221,11 @@ pub struct Metadata {
     /// identifies it (see `rawmakase_decode::photo::open`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lens_model: String,
+    /// Whether [`lens_model`](Self::lens_model) was synthesized by
+    /// `rawmakase_decode::photo::apply_lens_profiles` from `lens_id` or `lens_info`
+    /// because the file recorded no lens name; rebuilt on open, not saved.
+    #[serde(skip)]
+    pub lens_model_derived: bool,
     /// The maker's numeric lens ID from the maker notes (Nikon's `LensIDNumber`,
     /// Pentax's two `LensType` bytes as 4 << 8 | 252, as the lens profiles'
     /// `stCamera:LensID` holds them too); 0 when the file records none. Cameras that

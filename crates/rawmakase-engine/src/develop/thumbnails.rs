@@ -135,42 +135,31 @@ impl ThumbnailRenderer {
     }
 }
 
-/// Reduced copies kept weakly by their `source_recovered` allocation, so the
-/// Looks and Presets workers (or a panel reopened on the same photo) share one
-/// full-resolution reduction instead of box-reducing the photo again.
-const SHARED_COPIES_CAP: usize = 2;
-
-type SharedCopy = (Weak<CameraImage>, Arc<CameraImage>);
+/// Reduced copies tracked weakly by both their `source_recovered` allocation
+/// and the reduced copy itself, so concurrent workers (Looks and Presets) share
+/// one full-resolution reduction while releasing the copy immediately once no
+/// renderer holds it (including on `Work::Release` or photo close).
+type SharedCopy = (Weak<CameraImage>, Weak<CameraImage>);
 
 fn shared_copies() -> &'static Mutex<Vec<SharedCopy>> {
     static COPIES: OnceLock<Mutex<Vec<SharedCopy>>> = OnceLock::new();
     COPIES.get_or_init(Mutex::default)
 }
 
-/// Drops any shared reduced copy whose source photo has already been released.
-pub(crate) fn forget_gone_shared_copies() {
-    let mut entries = shared_copies()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    entries.retain(|(src, _)| src.strong_count() > 0);
-}
-
 /// `base` (already highlight-recovered and dust-healed) reduced to [`SOURCE_EDGE`]
-/// and marked `fast`, reusing a shared copy if another worker already built it
-/// for the same allocation.
+/// and marked `fast`, reusing a live shared copy if another renderer already
+/// holds one for the same allocation.
 fn shared_reduced(base: &Arc<CameraImage>) -> Arc<CameraImage> {
     {
         let mut entries = shared_copies()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        entries.retain(|(src, _)| src.strong_count() > 0);
-        if let Some(i) = entries
-            .iter()
-            .position(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, base)))
-        {
-            let entry = entries.remove(i);
-            let copy = entry.1.clone();
-            entries.push(entry);
+        entries.retain(|(src, copy)| src.strong_count() > 0 && copy.strong_count() > 0);
+        if let Some(copy) = entries.iter().find_map(|(src, copy)| {
+            src.upgrade()
+                .filter(|s| Arc::ptr_eq(s, base))
+                .and_then(|_| copy.upgrade())
+        }) {
             return copy;
         }
     }
@@ -178,17 +167,15 @@ fn shared_reduced(base: &Arc<CameraImage>) -> Arc<CameraImage> {
     let mut entries = shared_copies()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    entries.retain(|(src, _)| src.strong_count() > 0);
-    if let Some((_, existing)) = entries
-        .iter()
-        .find(|(src, _)| src.upgrade().is_some_and(|s| Arc::ptr_eq(&s, base)))
-    {
-        return existing.clone();
+    entries.retain(|(src, copy)| src.strong_count() > 0 && copy.strong_count() > 0);
+    if let Some(existing) = entries.iter().find_map(|(src, copy)| {
+        src.upgrade()
+            .filter(|s| Arc::ptr_eq(s, base))
+            .and_then(|_| copy.upgrade())
+    }) {
+        return existing;
     }
-    if entries.len() >= SHARED_COPIES_CAP {
-        entries.remove(0);
-    }
-    entries.push((Arc::downgrade(base), copy.clone()));
+    entries.push((Arc::downgrade(base), Arc::downgrade(&copy)));
     copy
 }
 
@@ -315,14 +302,13 @@ mod tests {
         let a = &looks.source.as_ref().unwrap().copy;
         let b = &presets.source.as_ref().unwrap().copy;
         assert!(Arc::ptr_eq(a, b));
-        // Once the photo and both renderers release their strong holds, pruning
-        // drops the shared copy too.
+        // Dropping both renderers releases the reduced copy immediately even while
+        // the photo itself is still alive (matching `Work::Release`).
         let weak = Arc::downgrade(a);
         drop(looks);
         drop(presets);
-        drop(im);
-        forget_gone_shared_copies();
         assert!(weak.upgrade().is_none());
+        drop(im);
     }
 
     /// A tile with Remove Chromatic Aberration rendered first measures it on the

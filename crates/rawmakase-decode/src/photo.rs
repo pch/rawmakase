@@ -174,6 +174,18 @@ pub fn source(path: &Path) -> Source {
     }
 }
 
+/// Whether [`open_source`] may open `path` as a RAW (and therefore consult the
+/// decode cache before reading the file): a file with a RAW extension (unless its
+/// bytes are JPEG/PNG), or an unlisted TIFF (`.ori`, `.sti`). Files listed by
+/// [`RasterFormat`](rawmakase_model::storage::RasterFormat) (`.tif`, `.jpg`, etc.)
+/// always open rendered on the desktop and return `false`.
+pub fn opens_as_raw(path: &Path) -> bool {
+    match source(path) {
+        Source::Raw => true,
+        Source::Rendered => unlisted_tiff(path),
+    }
+}
+
 /// The camera's EXIF of the photo at `path`, which exports carry and the
 /// catalog's defaults give way to: `exif::read`'s, else, for a CR3, MRW or
 /// X3F, what RAWmakase's RAW decoders find in the container
@@ -246,14 +258,11 @@ pub fn lens_profiles(
 /// Matches imported lens profiles against `metadata` and fills in the lens name
 /// when the file recorded only a numeric lens ID or focal/aperture range.
 pub fn apply_lens_profiles(metadata: &mut Metadata, lenses: &LensProfiles) {
-    // If `lens_model` came from `lens_info` on an earlier open (no LCP matched
-    // then), clear it first so a newly imported profile matching `lens_id` wins;
-    // when none matches, the `lens_info` fallback restores the same name below.
-    if metadata
-        .lens_info
-        .is_some_and(|info| metadata.lens_model == rawmakase_model::lens::lcp::lens_info_name(info))
-    {
+    // Only clear `lens_model` when it was synthesized on an earlier open, never
+    // a lens name recorded by the file itself.
+    if metadata.lens_model_derived {
         metadata.lens_model.clear();
+        metadata.lens_model_derived = false;
     }
     metadata.lens_profiles = lens_profiles(metadata, lenses);
     // Pentax bodies record no lens name, only the lens ID: name the lens as the
@@ -261,6 +270,7 @@ pub fn apply_lens_profiles(metadata: &mut Metadata, lenses: &LensProfiles) {
     // file without a lens name.
     if let Some(lens) = metadata.lens_profiles.lens_by_id(metadata) {
         metadata.lens_model = lens.to_string();
+        metadata.lens_model_derived = true;
     }
     // Older Nikon bodies record no lens name either, only the lens's focal range and
     // apertures: name it from those, as Camera Raw does, so Lensfun can match it.
@@ -268,6 +278,7 @@ pub fn apply_lens_profiles(metadata: &mut Metadata, lenses: &LensProfiles) {
         && let Some(info) = metadata.lens_info
     {
         metadata.lens_model = rawmakase_model::lens::lcp::lens_info_name(info);
+        metadata.lens_model_derived = true;
     }
 }
 

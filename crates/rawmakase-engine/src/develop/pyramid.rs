@@ -141,7 +141,7 @@ fn halve_into(above: &CameraImage, level: &mut CameraImage, rect: [i32; 4]) {
     let (w, h) = (level.width as i32, level.height as i32);
     let stride = above.width as usize;
     let x_start = rect[0].max(0) as u32;
-    let x_end = rect[2].min(w) as u32;
+    let x_end = rect[2].clamp(0, w) as u32;
     if x_start >= x_end {
         return;
     }
@@ -374,5 +374,16 @@ mod tests {
         );
         drop(tag);
         assert!(gp.source_gone());
+    }
+
+    /// `halve_into` safely treats an off-left negative rect (`rect[2] < 0`) as empty.
+    #[test]
+    fn halve_into_ignores_negative_rects() {
+        let above = image(16, 12);
+        let mut level = halve(&above);
+        let before = level.pixels.clone();
+        halve_into(&above, &mut level, [-10, 0, -5, 6]);
+        halve_into(&above, &mut level, [0, -10, 8, -5]);
+        assert_eq!(level.pixels, before);
     }
 }

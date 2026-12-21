@@ -436,7 +436,7 @@ fn opener(
             // the entry carries the file's immutable metadata beside the pixels,
             // avoiding the whole-file RAW read and its allocation.
             let cache_started = Instant::now();
-            let cached_image = if prefetched.is_none() {
+            let cached_image = if prefetched.is_none() && crate::photo::opens_as_raw(&path) {
                 full_size.load_cached(&libraries.lenses)
             } else {
                 None
@@ -1498,6 +1498,45 @@ mod tests {
         assert!(!rec_full.fast);
         assert!(!rec_status.starts_with("Opened from cache"));
         assert_eq!(rec_full.pixels, cold_full.pixels);
+        Ok(())
+    }
+
+    /// A `.tif` copy of a cached `.dng` with the exact same file identity follows
+    /// desktop `photo::open_source` (rendered path), never hitting the RAW decode
+    /// cache entry.
+    #[test]
+    fn a_tif_copy_with_a_cached_dngs_identity_never_hits_the_raw_cache() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dng = dir.path().join("photo.dng");
+        let tif = dir.path().join("photo.tif");
+        std::fs::copy(chart(), &dng)?;
+        // Hardlink so `dng` and `tif` share identical size, mtime, and prefix hash.
+        std::fs::hard_link(&dng, &tif)?;
+        assert_eq!(
+            crate::storage::Identity::read(&dng)?,
+            crate::storage::Identity::read(&tif)?
+        );
+        assert!(crate::photo::opens_as_raw(&dng));
+        assert!(!crate::photo::opens_as_raw(&tif));
+        let cache = dir.path().join("decoded");
+
+        // Record what a cold open of `.tif` does before `.dng` warms the cache.
+        let cold_tif: Vec<_> = load(&tif, &cache).iter().map(name).collect();
+
+        // Warm the decode cache via the `.dng`.
+        let _ = load(&dng, &cache);
+
+        // Opening `.tif` after `.dng` is cached must match cold `.tif` behavior and
+        // never emit a cached RAW `Ready` event.
+        let warm_tif = load(&tif, &cache);
+        let warm_names: Vec<_> = warm_tif.iter().map(name).collect();
+        assert_eq!(warm_names, cold_tif);
+        assert!(
+            !warm_tif
+                .iter()
+                .any(|e| matches!(e, Event::Header(h) if !h.metadata.is_rendered())),
+            "desktop .tif must never open as a cached RAW: {warm_names:?}"
+        );
         Ok(())
     }
 }
