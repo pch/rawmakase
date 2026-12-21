@@ -459,11 +459,18 @@ the prefetch opens it into memory instead, and the next load takes it if it is t
 file, unchanged in size and modification time, and drops it otherwise.
 
 Entries are keyed by the RAW file's identity (size, modification time and a hash of
-its first 64 KB), the demosaic setting and the running executable's size and time,
-so a rebuilt or updated app never uses another build's pixels. The cache lives in
+its first 64 KB), the decode output version (`raw::developed()` and
+`decode_cache::DECODE_VERSION`), the demosaic setting and the build scope
+(`"release"` in release builds so entries survive unrelated updates, reinstalls and
+repackages and are shared between `rawmakase` and `rawmakase-cli`; `"dev-<size>-<mtime>"`
+in debug builds so local rebuilds never read stale output). The cache lives in
 `decoded/` under the per-user cache directory (`~/Library/Caches/RAWmakase` on macOS,
 `%LOCALAPPDATA%\RAWmakase\Cache` on Windows, `$XDG_CACHE_HOME/rawmakase` or
 `~/.cache/rawmakase` on Linux, `RAWMAKASE_CACHE_DIR` to override), defaults to a 4 GiB cap and drops the least recently used entries first.
+Once at desktop startup, a low-priority background pass removes stale-version, legacy,
+corrupt and expired (30 days untouched for `decoded/`) entries, cleans up orphaned
+`.tmp*` staging files older than an hour, and enforces the size caps across `decoded/`,
+`ai-denoise/` and `camera-look/` (256 MiB cap).
 Preferences > Catalog > Decoded images sets the cap from 1 GiB to 1 PiB (1,048,576 GiB), saved
 between launches. Changes reach Develop, neighbour prefetch and Reference View
 without restarting; a reduced cap is enforced on the next cache write.

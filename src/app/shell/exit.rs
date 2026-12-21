@@ -34,6 +34,7 @@ impl Editor {
         self.cancel_jobs();
         self.close_channels();
         let mut stopping = self.stop_workers(until);
+        stopping.push(self.cache_gc.stop());
         // Commit any pending Library draft before capturing the final place: a
         // Copy Name edit can filter out the active photo and change selection.
         let drafts = if self.core.activity.holds_catalog_writes() {
@@ -97,6 +98,7 @@ impl Editor {
         self.merge_pano.close_dialog();
         self.merge_pano.cancel();
         self.file_ops.stop();
+        self.cache_gc.cancel();
     }
     /// Drops the channel ends workers wait on, so none waits for the interface.
     fn close_channels(&mut self) {

@@ -1126,6 +1126,27 @@ fn a_result_key_keeps_its_form() {
             RAWNIND.model.sha256, RAWNIND.version, "test"
         )
     );
+    let cache = AiCache::new(PathBuf::new(), 0, "release");
+    for provider in [Provider::Cpu, Provider::Cuda, Provider::CoreML] {
+        let k = key(&cache, &id, provider);
+        assert!(is_current_cache_key(&k, "release"), "{k}");
+        assert!(!is_current_cache_key(&k, "dev-1-2"), "{k}");
+    }
+    assert!(!is_current_cache_key(
+        &format!("ab-12-34-oldsha-a{}-Cpu-release", RAWNIND.version),
+        "release"
+    ));
+    assert!(!is_current_cache_key(
+        &format!("ab-12-34-{}-a0-Cpu-release", RAWNIND.model.sha256),
+        "release"
+    ));
+    assert!(!is_current_cache_key(
+        &format!(
+            "ab-12-34-{}-a{}-NeuralEngine-oldtag-release",
+            RAWNIND.model.sha256, RAWNIND.version
+        ),
+        "release"
+    ));
 }
 
 /// The Neural Engine's tests: the stand-in loader runs whatever it is asked to.

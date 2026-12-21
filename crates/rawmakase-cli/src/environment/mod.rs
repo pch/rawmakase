@@ -41,7 +41,7 @@ pub fn asset_dirs() -> Vec<std::path::PathBuf> {
 /// What the app and the command line open photos with: the libraries in the
 /// data folder and the older Linux one, and the caches in the platform's
 /// cache folder, with the desktop's default limits (Preferences change them
-/// once the session is read), keyed by this executable's build. Made once,
+/// once the session is read), scoped by [`cache_build_id`]. Made once,
 /// at startup: its clones share what it read.
 pub fn libraries() -> rawmakase_decode::libraries::Libraries {
     let cache = cache_dir();
@@ -50,7 +50,7 @@ pub fn libraries() -> rawmakase_decode::libraries::Libraries {
         Some((
             &cache,
             rawmakase_decode::libraries::CacheLimits::default(),
-            &build_id(),
+            &cache_build_id(),
         )),
     )
 }
@@ -370,10 +370,9 @@ pub fn cache_dir() -> std::path::PathBuf {
         .unwrap_or_else(|| home.join(".cache/rawmakase"))
 }
 
-/// What the caches' entries made by this build are keyed by: the running
-/// executable's size and modification time, as the decode cache has always
-/// keyed them, so entries made before survive and another build never reads
-/// them. When the executable can't be read, its version.
+/// The running executable's identity: its byte size and modification time,
+/// falling back to its version when the executable cannot be read. Used for
+/// server-mode job digests and debug cache scopes.
 pub fn build_id() -> String {
     let identity = std::env::current_exe()
         .and_then(std::fs::metadata)
@@ -389,6 +388,26 @@ pub fn build_id() -> String {
     match identity {
         id if id.is_empty() => format!("rawmakase {}", rawmakase_export::build_info::VERSION),
         id => id,
+    }
+}
+
+/// What the desktop's and command line's disk caches are scoped by: `"release"`
+/// in release builds (each cache carries its own output version, so entries
+/// survive unrelated updates, reinstalls and repackages and are shared between
+/// `rawmakase` and `rawmakase-cli`), and `"dev-<build_id>"` in debug builds so
+/// local rebuilds never read stale output without bumping a version constant.
+pub fn cache_build_id() -> String {
+    cache_build_id_for(cfg!(debug_assertions), &build_id())
+}
+
+fn cache_build_id_for(debug: bool, exe_build: &str) -> String {
+    if debug {
+        format!(
+            "{}{exe_build}",
+            rawmakase_decode::decode_cache::DEV_BUILD_PREFIX
+        )
+    } else {
+        rawmakase_decode::decode_cache::RELEASE_BUILD.to_string()
     }
 }
 
@@ -525,13 +544,20 @@ mod tests {
         // In the folders the desktop has always kept them in.
         assert_eq!(libraries.decoded.dir(), cache.join("decoded"));
         assert_eq!(libraries.ai_denoise.dir(), cache.join("ai-denoise"));
-        // The desktop keys its caches as it always has, by this executable's
-        // size and time, so the entries it made before are still read.
-        let build = super::build_id();
-        let exe = std::fs::metadata(std::env::current_exe().unwrap()).unwrap();
-        assert!(build.starts_with(&format!("{}-", exe.len())), "{build}");
+        // The desktop keys its caches by cache_build_id: "release" in release
+        // builds and "dev-<exe size>-<mtime>" in debug builds.
+        let build = super::cache_build_id();
         assert_eq!(libraries.decoded.build(), build);
         assert_eq!(libraries.ai_denoise.build(), build);
+        assert_eq!(libraries.fits.build(), build);
+        if cfg!(debug_assertions) {
+            let exe = std::fs::metadata(std::env::current_exe().unwrap()).unwrap();
+            assert!(build.starts_with(&format!("dev-{}-", exe.len())), "{build}");
+        } else {
+            assert_eq!(build, "release");
+        }
+        assert_eq!(super::cache_build_id_for(false, "123-456"), "release");
+        assert_eq!(super::cache_build_id_for(true, "123-456"), "dev-123-456");
         // Lens profiles are found in both data folders, as before.
         let dirs: Vec<_> = crate::environment::asset_dirs()
             .into_iter()

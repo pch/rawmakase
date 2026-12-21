@@ -1,35 +1,47 @@
 //! The fit cache: what fitting a photo's default look gave (the profile, or why
-//! none), so a photo without color data is fitted once per file and build rather
-//! than on every open, preview and export. Beside the decode cache, in
+//! none), so a photo without color data is fitted once per file and fit version
+//! rather than on every open, preview and export. Beside the decode cache, in
 //! `camera-look/`; an entry is small (a carried profile, about 100 KB) and only
 //! such photos have one.
 use super::FIT_VERSION;
+use crate::decode_cache::{EntryScope, GcStats, Inspect, classify_build, collect_dir};
+use rawmakase_cancel::Cancel;
 use rawmakase_model::{
     camera_data::Metadata,
     camera_profiles::{CameraProfile, fitted},
 };
 use serde::{Deserialize, Serialize};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// Default size cap enforced by startup garbage collection for `camera-look/`.
+pub const DEFAULT_LIMIT: u64 = 256 << 20;
+/// Maximum JSON size read during startup garbage collection before treating an
+/// entry as corrupt.
+const MAX_ENTRY_BYTES: u64 = 16 << 20;
 
 /// What a fit's result is filed under, captured once before the fit: the file's
 /// identity (size, modification time, a hash of its first 64 KB), the fit's
-/// version and the build. A changed or replaced file, a new fit or another build
-/// finds nothing.
+/// version and the build scope. A changed or replaced file, a new fit version
+/// or another build scope finds nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FitKey(String);
+pub struct FitKey {
+    key: String,
+    build: String,
+}
 impl FitKey {
     /// The key of the file at `path` as the build `build` fits it.
     fn of(path: &Path, build: &str) -> anyhow::Result<Self> {
         let id = crate::storage::Identity::read(path)?;
-        Ok(Self(crate::decode_cache::source_key(
-            &id,
-            format_args!("v{FIT_VERSION}"),
-            build,
-        )))
+        Ok(Self {
+            key: crate::decode_cache::source_key(&id, format_args!("v{FIT_VERSION}"), build),
+            build: build.into(),
+        })
     }
     fn file(&self, dir: &Path) -> PathBuf {
         use sha2::Digest;
-        let name: String = sha2::Sha256::digest(self.0.as_bytes())
+        let name: String = sha2::Sha256::digest(self.key.as_bytes())
             .iter()
             .take(16)
             .map(|b| format!("{b:02x}"))
@@ -41,6 +53,10 @@ impl FitKey {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     key: String,
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    build: String,
     /// The carried profile (`fitted::carried`), or why there is none.
     profile: Option<String>,
     refusal: Option<String>,
@@ -73,9 +89,73 @@ impl FitCache {
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
+    /// The build scope whose fits this cache reads and writes.
+    pub fn build(&self) -> &str {
+        &self.build
+    }
     /// The key of the file at `path` as this cache files its fit.
     pub fn key(&self, path: &Path) -> anyhow::Result<FitKey> {
         FitKey::of(path, &self.build)
+    }
+    /// Removes stale, corrupt, and over-cap fit entries (and orphaned
+    /// temporary files) from `camera-look/`. Intended to run once at startup
+    /// in the background.
+    pub fn collect_garbage(&self, cancel: Cancel<'_>) -> GcStats {
+        self.collect_garbage_with(DEFAULT_LIMIT, SystemTime::now(), cancel)
+    }
+    pub(crate) fn collect_garbage_with(
+        &self,
+        limit: u64,
+        now: SystemTime,
+        cancel: Cancel<'_>,
+    ) -> GcStats {
+        let Some(dir) = self.dir.as_deref() else {
+            return GcStats::default();
+        };
+        let current_build = self.build.as_str();
+        collect_dir(
+            dir,
+            || true,
+            "json",
+            || limit,
+            None,
+            now,
+            cancel,
+            |path, size| inspect_fit_entry(path, size, current_build),
+        )
+    }
+}
+
+fn inspect_fit_entry(path: &Path, size: u64, current_build: &str) -> Inspect {
+    if size > MAX_ENTRY_BYTES {
+        return Inspect::Prune;
+    }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(_) => return Inspect::Skip,
+    };
+    let mut bytes = Vec::with_capacity(size.min(65_536) as usize);
+    if file
+        .by_ref()
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Inspect::Skip;
+    }
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Inspect::Prune;
+    }
+    let Ok(entry) = serde_json::from_slice::<Entry>(&bytes) else {
+        return Inspect::Prune;
+    };
+    if entry.profile.is_none() && entry.refusal.is_none() {
+        return Inspect::Prune;
+    }
+    match classify_build(current_build, &entry.build) {
+        EntryScope::Prune => Inspect::Prune,
+        EntryScope::Current if entry.version != FIT_VERSION => Inspect::Prune,
+        scope => Inspect::Keep(scope),
     }
 }
 impl Default for FitCache {
@@ -92,16 +172,23 @@ pub(super) fn load(
     key: &FitKey,
     m: &Metadata,
 ) -> Option<Result<CameraProfile, String>> {
-    let bytes = std::fs::read(key.file(dir)).ok()?;
+    let path = key.file(dir);
+    let bytes = std::fs::read(&path).ok()?;
     let entry: Entry = serde_json::from_slice(&bytes).ok()?;
-    if entry.key != key.0 {
+    if entry.key != key.key {
         return None;
     }
-    match (entry.profile, entry.refusal) {
+    let result = match (entry.profile, entry.refusal) {
         (Some(text), _) => fitted::from_carried(&text, m).ok().map(Ok),
         (None, Some(why)) => Some(Err(why)),
         (None, None) => None,
-    }
+    }?;
+    // Mark as recently used for LRU trimming during startup GC.
+    let _ = std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|f| f.set_modified(SystemTime::now()));
+    Some(result)
 }
 
 /// Stores `result` under `key` in `dir`, whole or not at all (written aside,
@@ -114,7 +201,9 @@ pub(super) fn store(
     use std::io::Write;
     std::fs::create_dir_all(dir)?;
     let entry = Entry {
-        key: key.0.clone(),
+        key: key.key.clone(),
+        version: FIT_VERSION,
+        build: key.build.clone(),
         profile: result.as_ref().ok().map(fitted::carried),
         refusal: result.as_ref().err().cloned(),
     };
@@ -137,7 +226,7 @@ mod tests {
         std::fs::write(&photo, b"one").unwrap();
         let id = crate::storage::Identity::read(&photo).unwrap();
         assert_eq!(
-            FitKey::of(&photo, "1234-5678").unwrap().0,
+            FitKey::of(&photo, "1234-5678").unwrap().key,
             format!(
                 "{}-{}-{}-v{FIT_VERSION}-{}",
                 id.prefix_hash, id.size, id.modified_ns, "1234-5678"
@@ -182,5 +271,59 @@ mod tests {
         let blocked = dir.path().join("file");
         std::fs::write(&blocked, b"").unwrap();
         assert!(store(&blocked, &key, &Err("x".into())).is_err());
+    }
+
+    #[test]
+    fn gc_prunes_old_version_legacy_corrupt_and_trims_to_cap() {
+        use crate::decode_cache::RELEASE_BUILD;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fits = FitCache::under(dir.path(), RELEASE_BUILD);
+        let cache = fits.dir().unwrap();
+        let photo_a = dir.path().join("a.raw");
+        let photo_b = dir.path().join("b.raw");
+        std::fs::write(&photo_a, b"photo a").unwrap();
+        std::fs::write(&photo_b, b"photo b").unwrap();
+        let key_a = fits.key(&photo_a).unwrap();
+        let key_b = fits.key(&photo_b).unwrap();
+        store(cache, &key_a, &Err("No preview A".into())).unwrap();
+        store(cache, &key_b, &Err("No preview B".into())).unwrap();
+        let now = SystemTime::now();
+        std::fs::File::options()
+            .write(true)
+            .open(key_a.file(cache))
+            .unwrap()
+            .set_modified(now - Duration::from_secs(60))
+            .unwrap();
+
+        // Legacy entry without version/build, older FIT_VERSION entry, and corrupt JSON.
+        let legacy = cache.join("legacy.json");
+        std::fs::write(
+            &legacy,
+            r#"{"key":"ab-1-2-v9-111-222","profile":null,"refusal":"old"}"#,
+        )
+        .unwrap();
+        let old_ver = cache.join("oldver.json");
+        std::fs::write(
+            &old_ver,
+            format!(
+                r#"{{"key":"ab-1-2-v1-release","version":{},"build":"release","profile":null,"refusal":"old"}}"#,
+                FIT_VERSION - 1
+            ),
+        )
+        .unwrap();
+        let corrupt = cache.join("corrupt.json");
+        std::fs::write(&corrupt, b"{not json").unwrap();
+
+        let size_b = std::fs::metadata(key_b.file(cache)).unwrap().len();
+        let stats = fits.collect_garbage_with(size_b, now, Cancel::NEVER);
+        // Removed: legacy, old_ver, corrupt, and older key_a to fit within size_b cap.
+        assert_eq!(stats.removed, 4);
+        assert!(!legacy.exists());
+        assert!(!old_ver.exists());
+        assert!(!corrupt.exists());
+        assert!(!key_a.file(cache).exists());
+        assert!(key_b.file(cache).exists());
     }
 }

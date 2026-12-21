@@ -137,11 +137,54 @@ pub(crate) struct Editor {
     /// Reference View load was deferred because the reference photo had a
     /// background autosave in flight; re-triggered once that save finishes.
     pub(in crate::app) deferred_reference: bool,
+    /// One-shot background startup garbage collection for the decode, AI
+    /// Denoise and Camera Look disk caches.
+    pub(in crate::app) cache_gc: CacheGc,
     /// A test editor's own empty models folder, kept for the editor's life and
     /// handed to `core.ai_denoise_model`, so a test neither sees nor changes this
     /// computer's installed model.
     #[cfg(test)]
     test_models: Option<tempfile::TempDir>,
+}
+/// One-shot background startup cache garbage collector, cancelled and joined
+/// under the shared exit deadline.
+#[derive(Default)]
+pub(in crate::app) struct CacheGc {
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl CacheGc {
+    pub(in crate::app) fn start(
+        libraries: crate::libraries::Libraries,
+        ai_key_is_current: fn(&str, &str) -> bool,
+    ) -> Self {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = std::sync::Arc::clone(&cancel);
+        let thread = std::thread::Builder::new()
+            .name("cache-gc".into())
+            .spawn(move || {
+                crate::raw::lower_thread_priority();
+                libraries.collect_cache_garbage(
+                    Some(ai_key_is_current),
+                    rawmakase_cancel::Cancel::new(&flag),
+                );
+            })
+            .ok();
+        Self { cancel, thread }
+    }
+    pub(in crate::app) fn cancel(&self) {
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(in crate::app) fn stop(&mut self) -> task::Stopping {
+        self.cancel();
+        task::Stopping::new(self.thread.take())
+    }
+}
+impl Drop for CacheGc {
+    fn drop(&mut self) {
+        self.cancel();
+    }
 }
 /// Where to return if a photo being opened into Develop is refused off the UI
 /// thread before it finishes loading.
@@ -392,6 +435,12 @@ impl Editor {
         editor.start_extensions(&cc.egui_ctx);
         // 1:1 previews left unused past the chosen time go, as in Lightroom.
         editor.expire_previews();
+        // Clean up stale, corrupt, expired and orphaned disk-cache entries once
+        // at launch in the background.
+        editor.cache_gc = CacheGc::start(
+            editor.core.libraries.clone(),
+            crate::ai_denoise::is_current_cache_key,
+        );
         editor
             .core
             .updates
@@ -757,6 +806,7 @@ impl Editor {
             read_hook: None,
             #[cfg(test)]
             report_hook: None,
+            cache_gc: CacheGc::default(),
             #[cfg(test)]
             test_models: None,
         };

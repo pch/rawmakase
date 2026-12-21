@@ -107,6 +107,23 @@ impl Libraries {
             cache_dir,
         }
     }
+
+    /// Runs one startup garbage collection pass across the decoded image, AI
+    /// Denoise and Camera Look caches, stopping promptly when `cancel` is set.
+    pub fn collect_cache_garbage(
+        &self,
+        ai_key_is_current: Option<fn(&str, &str) -> bool>,
+        cancel: rawmakase_cancel::Cancel<'_>,
+    ) -> decode_cache::GcStats {
+        let mut stats = self.decoded.collect_garbage(cancel);
+        if !cancel.is_cancelled() {
+            stats += self.ai_denoise.collect_garbage(ai_key_is_current, cancel);
+        }
+        if !cancel.is_cancelled() {
+            stats += self.fits.collect_garbage(cancel);
+        }
+        stats
+    }
 }
 
 impl Default for Libraries {

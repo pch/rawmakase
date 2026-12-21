@@ -1020,3 +1020,64 @@ fn quitting_with_a_pending_copy_name_draft_saves_the_post_filter_selection() -> 
     assert_eq!(saved.selected_photo, Some(copy_b));
     Ok(())
 }
+
+#[test]
+fn startup_cache_gc_runs_in_background_and_joins_on_exit() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let libraries = crate::libraries::Libraries::new(
+        &[],
+        Some((
+            dir.path(),
+            crate::libraries::CacheLimits::default(),
+            crate::decode_cache::RELEASE_BUILD,
+        )),
+    );
+    std::fs::create_dir_all(libraries.decoded.dir())?;
+    std::fs::create_dir_all(libraries.ai_denoise.dir())?;
+    std::fs::create_dir_all(libraries.fits.dir().unwrap())?;
+    let stale_decoded = libraries.decoded.dir().join("stale.decoded");
+    let stale_ai = libraries.ai_denoise.dir().join("stale.aidenoise");
+    let stale_fit = libraries.fits.dir().unwrap().join("stale.json");
+    std::fs::write(&stale_decoded, b"corrupt")?;
+    std::fs::write(&stale_ai, b"corrupt")?;
+    std::fs::write(&stale_fit, b"{not json")?;
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    editor.cache_gc =
+        crate::app::CacheGc::start(libraries, crate::ai_denoise::is_current_cache_key);
+    // Wait briefly so the tiny temp directory finishes before exit joins it.
+    let waited = editor.exit_within(std::time::Duration::from_secs(5));
+    assert_eq!(waited.detached, 0);
+    // `exit_within` cancels immediately, so re-running once uncancelled verifies
+    // the background pass itself cleans all three caches cleanly.
+    let dir2 = tempfile::tempdir()?;
+    let libraries2 = crate::libraries::Libraries::new(
+        &[],
+        Some((
+            dir2.path(),
+            crate::libraries::CacheLimits::default(),
+            crate::decode_cache::RELEASE_BUILD,
+        )),
+    );
+    std::fs::create_dir_all(libraries2.decoded.dir())?;
+    std::fs::create_dir_all(libraries2.ai_denoise.dir())?;
+    std::fs::create_dir_all(libraries2.fits.dir().unwrap())?;
+    let bad_decoded = libraries2.decoded.dir().join("stale.decoded");
+    let bad_ai = libraries2.ai_denoise.dir().join("stale.aidenoise");
+    let bad_fit = libraries2.fits.dir().unwrap().join("stale.json");
+    std::fs::write(&bad_decoded, b"corrupt")?;
+    std::fs::write(&bad_ai, b"corrupt")?;
+    std::fs::write(&bad_fit, b"{not json")?;
+    let mut gc = crate::app::CacheGc::start(libraries2, crate::ai_denoise::is_current_cache_key);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (bad_decoded.exists() || bad_ai.exists() || bad_fit.exists())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(!bad_decoded.exists() && !bad_ai.exists() && !bad_fit.exists());
+    let waited = crate::app::task::wait_for(vec![gc.stop()], std::time::Duration::from_secs(5));
+    assert_eq!(waited.detached, 0);
+    Ok(())
+}
