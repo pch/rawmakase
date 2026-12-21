@@ -96,6 +96,7 @@ impl Editor {
         self.merge_hdr.cancel();
         self.merge_pano.close_dialog();
         self.merge_pano.cancel();
+        self.file_ops.stop();
     }
     /// Drops the channel ends workers wait on, so none waits for the interface.
     fn close_channels(&mut self) {

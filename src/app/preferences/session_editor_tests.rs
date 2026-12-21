@@ -669,6 +669,186 @@ fn remember_place_debounces_session_writes_off_the_ui_thread() -> anyhow::Result
     Ok(())
 }
 
+#[cfg(unix)]
+const SIGTERM_EDITOR_SESSION_ENV: &str = "RAWMAKASE_SIGTERM_EDITOR_SESSION";
+#[cfg(unix)]
+const SIGTERM_EDITOR_TARGET_PHOTO_ENV: &str = "RAWMAKASE_SIGTERM_EDITOR_TARGET_PHOTO";
+
+/// Child-process entry point for [`sigterm_exits_cleanly_and_restores_develop_on_next_launch`];
+/// inert unless `RAWMAKASE_SIGTERM_EDITOR_SESSION` is set.
+#[cfg(unix)]
+#[test]
+fn sigterm_editor_helper() -> anyhow::Result<()> {
+    use crate::app::shell::workspace::LayoutEdit;
+    use std::io::Write;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let Ok(session_path) = std::env::var(SIGTERM_EDITOR_SESSION_ENV) else {
+        return Ok(());
+    };
+    let target_id = PhotoId(
+        std::env::var(SIGTERM_EDITOR_TARGET_PHOTO_ENV)
+            .expect("target photo id")
+            .parse()
+            .expect("valid photo id"),
+    );
+    let session_file = PathBuf::from(session_path);
+    let loaded = saved(&session_file);
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, loaded, Some(session_file.clone()));
+    settle_catalog(&mut editor, &ctx);
+    assert_eq!(editor.core.module, Module::Library);
+    assert!(
+        !std::fs::read(crate::app::preferences::session::LaunchGuard::path_for(
+            &session_file
+        ))?
+        .is_empty(),
+        "running editor must hold active session.lock marker"
+    );
+
+    // Move to photo `target_id` in Develop (leaving only a debounced session
+    // write pending) and make an unsaved Develop edit so SIGTERM must flush
+    // both `session.json` and the catalog edit in `on_exit`.
+    let target_path = editor
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(target_id)
+        .expect("target photo in catalog")
+        .path
+        .clone();
+    editor.core.module = Module::Develop;
+    editor.core.document.catalog_photo = Some(target_id);
+    editor.core.document.opened_at(target_path);
+    editor.remember_place(LayoutEdit::Settled);
+    let before = editor.core.document.edit.recipe().clone();
+    editor.core.document.edit.setup_mut().exposure = 0.7;
+    editor.commit_edit(before, None);
+    assert!(editor.core.document.edit.save_state().needs_save());
+
+    // SAFETY: `SIG_DFL` is a standard disposition.
+    unsafe {
+        libc::signal(libc::SIGTERM, libc::SIG_DFL);
+    }
+    let (tx, rx) = mpsc::channel();
+    let mut watcher = crate::window_platform::quit::TerminationWatcher::install(move || {
+        let _ = tx.send(());
+    });
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "EDITOR_SIGTERM_HELPER:ready")?;
+    out.flush()?;
+
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("watcher must wake on SIGTERM");
+    assert!(crate::window_platform::quit::termination_requested());
+    eframe::App::on_exit(&mut editor, None);
+    assert_eq!(watcher.stop(), Some(libc::SIGTERM));
+    Ok(())
+}
+
+/// A desktop session ended by `SIGTERM` (even with "Ask before quitting" enabled)
+/// runs `on_exit`, flushes pending `session.json` updates and dirty Develop edits,
+/// clears `session.lock`, and restores Develop on the next launch without a crash
+/// warning (#1706).
+#[cfg(unix)]
+#[test]
+fn sigterm_exits_cleanly_and_restores_develop_on_next_launch() -> anyhow::Result<()> {
+    use crate::app::preferences::session::{LaunchGuard, Session};
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir()?;
+    let (catalog, [a, b], [_, b_path], folder_key) = two_photo_catalog(&dir)?;
+    let session_file = dir.path().join("session.json");
+    // Start in Library Grid on photo `a`; the child transitions to photo `b` in
+    // Develop and applies a dirty edit right before SIGTERM.
+    let initial = Session {
+        last_path: Some(catalog.clone()),
+        library_source: folder_key,
+        selected_photo: Some(a),
+        develop: false,
+        confirm_quit: true,
+        ..Default::default()
+    };
+    crate::storage::atomic_json(&session_file, &initial)?;
+
+    let exe = std::env::current_exe()?;
+    let mut child = Command::new(exe)
+        .arg("--exact")
+        .arg("app::preferences::session_editor_tests::sigterm_editor_helper")
+        .arg("--nocapture")
+        .env(SIGTERM_EDITOR_SESSION_ENV, &session_file)
+        .env(SIGTERM_EDITOR_TARGET_PHOTO_ENV, b.0.to_string())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line)?;
+        assert!(n > 0, "editor helper exited before ready");
+        if line.trim() == "EDITOR_SIGTERM_HELPER:ready" {
+            break;
+        }
+    }
+
+    // SAFETY: `child.id()` is the live child process we just spawned.
+    assert_eq!(
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("editor helper did not exit after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success(), "editor helper failed: {status:?}");
+    assert!(
+        std::fs::read(LaunchGuard::path_for(&session_file))?.is_empty(),
+        "SIGTERM exit must clear session.lock"
+    );
+
+    let persisted = saved(&session_file);
+    assert!(persisted.develop, "SIGTERM must flush new Develop module");
+    assert_eq!(
+        persisted.selected_photo,
+        Some(b),
+        "SIGTERM must flush newly selected Develop photo"
+    );
+    let reopened_catalog = crate::catalog::Catalog::open(&catalog)?;
+    let saved_edit = reopened_catalog
+        .load_edit(b, &b_path)?
+        .expect("SIGTERM must flush dirty Develop edit to catalog");
+    assert_eq!(saved_edit.recipe.exposure, 0.7);
+
+    let ctx = egui::Context::default();
+    let mut relaunched = Editor::with_context(&ctx, None, persisted, Some(session_file));
+    settle_catalog(&mut relaunched, &ctx);
+    assert!(
+        !relaunched
+            .core
+            .messages
+            .has_entry_with("did not close cleanly"),
+        "relaunch after SIGTERM must not report an unclean exit"
+    );
+    assert_eq!(relaunched.core.module, Module::Develop);
+    assert_eq!(relaunched.core.document.catalog_photo, Some(b));
+    relaunched.exit_within(Duration::from_secs(5));
+    Ok(())
+}
+
 #[cfg(test)]
 mod compatibility_tests {
     use crate::app::Editor;
