@@ -316,7 +316,7 @@ pub fn context(
     let builder = with_desktops_cache(
         Context::builder().data_dirs(crate::environment::asset_dirs()),
         crate::environment::cache_dir(),
-        &crate::environment::build_id(),
+        &crate::environment::cache_build_id(),
         folder,
         limits,
     );

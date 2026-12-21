@@ -209,6 +209,34 @@ pub fn model_tag() -> String {
     format!("{}-a{}", &RAWNIND.model.sha256[..16], RAWNIND.version)
 }
 
+/// Whether `key` belongs to the currently installed AI Denoise model pack,
+/// assembly version and (on Apple platforms) Neural Engine conversion tag for
+/// cache scope `build`. Used by startup garbage collection to prune entries
+/// from older models, assembly versions or Neural Engine conversions.
+pub fn is_current_cache_key(key: &str, build: &str) -> bool {
+    let providers: &[Provider] = if cfg!(target_vendor = "apple") {
+        &[
+            Provider::Cpu,
+            Provider::Cuda,
+            Provider::CoreML,
+            Provider::NeuralEngine,
+        ]
+    } else {
+        &[Provider::Cpu, Provider::Cuda, Provider::CoreML]
+    };
+    providers.iter().any(|&provider| {
+        let converted = converted_model(provider)
+            .map(|m| format!("-{m}"))
+            .unwrap_or_default();
+        key.ends_with(&format!(
+            "-{}-a{}-{}{converted}-{build}",
+            RAWNIND.model.sha256,
+            RAWNIND.version,
+            provider.name(),
+        ))
+    })
+}
+
 /// The key of a finished result of the installed model for the file `file` names, run
 /// on any provider, when `cache` has one: what a Library preview of the photo shows.
 pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<String> {

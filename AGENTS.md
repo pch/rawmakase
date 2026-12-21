@@ -24,7 +24,13 @@ browser automation.
   architecture checks to make a change pass. Prefer concrete types and simple
   boundaries over speculative abstractions.
 - Capture job inputs once; use the same inputs for execution and cache identity.
-  Reject stale results after document changes, deletion or replacement.
+  Reject stale results after document changes, deletion or replacement. Bump
+  `raw::developed()` when RAW decoding or demosaicing output changes,
+  `decode_cache::DECODE_VERSION` when highlight recovery or the decode cache
+  payload changes, `RAWNIND.version` or `ai::cache::FORMAT` when AI Denoise
+  packing/input or cache format changes, `camera_look::FIT_VERSION` when Camera
+  Look fit inputs change, and `lcp_index::FORMAT` when LCP identity parsing
+  changes.
 - Keep mechanical refactors separate from behavior changes. Preserve XMP and
   settings compatibility (Lightroom settings mean what they mean in Lightroom;
   saved slider values survive), migrations and unknown fields; old edits render

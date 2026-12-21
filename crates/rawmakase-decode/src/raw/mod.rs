@@ -98,8 +98,12 @@ pub fn background_pool(
         .build()
 }
 /// Runs the calling thread at background priority from now on.
-fn background_thread() {
+pub fn lower_thread_priority() {
     priority::lower();
+}
+/// Runs the calling thread at background priority from now on.
+fn background_thread() {
+    lower_thread_priority();
 }
 /// A camera's make and model as its file writes them.
 pub use rawmakase_raw::FileNames;

@@ -7,28 +7,31 @@
 //! not as a buffer each.
 //!
 //! Entries are keyed by the RAW file's identity (size, modification time and a hash of
-//! its first 64 KB), the demosaic setting and the running executable's size and
-//! modification time, so a rebuilt or updated app never reads another build's output.
-//! The directory is capped; the least recently used entries are removed first. Only
-//! derived pixels are stored: RAW files, sidecars and catalogs are never touched.
-//! The user can move the directory to a folder of their choice, such as another
-//! drive.
+//! its first 64 KB), the decode output version ([`crate::raw::developed`] and
+//! [`DECODE_VERSION`]), the demosaic setting and the cache's build scope (`"release"` in
+//! release builds so entries survive unrelated updates and repackages, `"dev-<exe>"` in
+//! debug builds). The directory is capped; the least recently used entries are removed
+//! first, and startup garbage collection removes stale, corrupt, expired and orphaned
+//! temporary files. Only derived pixels are stored: RAW files, sidecars and catalogs are
+//! never touched. The user can move the directory to a folder of their choice, such as
+//! another drive.
 use crate::camera_data::{
     CameraImage, Coverage, Demosaic, EmbeddedProfileStatus, MatrixSource, Metadata, Pixels, Source,
 };
 use anyhow::{Context, Result, ensure};
+use rawmakase_cancel::Cancel;
 use rawmakase_model::optics::LensCorrection;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, RwLock,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 const MAGIC: &[u8; 8] = b"RMKDEC\0\x02";
@@ -39,6 +42,24 @@ const MAX_HEADER: usize = 4 << 20;
 const MAX_EMBEDDED_DCP: u64 = 16 << 20;
 /// Largest pixel count accepted in a cache entry or its coverage mask.
 const MAX_PIXELS: u64 = 150_000_000;
+/// Bumped when highlight recovery or the decode cache payload changes its
+/// output. Changes to RAW decoding or demosaicing bump [`crate::raw::developed`],
+/// which is also included in [`decode_version`].
+pub const DECODE_VERSION: u32 = 1;
+/// Cache scope shared by release builds of the desktop app and CLI.
+pub const RELEASE_BUILD: &str = "release";
+/// Prefix of cache scopes used by debug/development builds, so dev and release
+/// caches coexist without wiping each other during garbage collection.
+pub const DEV_BUILD_PREFIX: &str = "dev-";
+/// Decoded images untouched for longer than this are removed by startup
+/// garbage collection.
+pub const DEFAULT_MAX_AGE: Duration = Duration::from_secs(30 * 86_400);
+/// Development-build entries untouched for longer than this are removed by a
+/// release build's startup garbage collection.
+pub const DEV_ENTRY_MAX_AGE: Duration = Duration::from_secs(7 * 86_400);
+/// Minimum age before an orphaned `.tmp*` staging file left by a crashed write
+/// is removed by startup garbage collection.
+pub const ORPHAN_TEMP_AGE: Duration = Duration::from_secs(3_600);
 /// Pixels written at a time when an entry is stored.
 const PIECE: usize = 1 << 18;
 /// Changed pixels one task puts back at a time when an entry is loaded.
@@ -47,6 +68,25 @@ const TAKE: usize = 1 << 14;
 pub const DEFAULT_LIMIT: u64 = 4 << 30;
 /// The subfolder of a chosen folder that holds the entries.
 pub const CHOSEN_SUBFOLDER: &str = "RAWmakase Cache";
+
+/// The decode output version embedded in every decode cache key and header:
+/// [`crate::raw::developed`] combined with [`DECODE_VERSION`].
+pub fn decode_version() -> String {
+    format!("{}-v{DECODE_VERSION}", crate::raw::developed())
+}
+
+/// Summary of files removed by one garbage collection pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcStats {
+    pub removed: usize,
+    pub freed_bytes: u64,
+}
+impl std::ops::AddAssign for GcStats {
+    fn add_assign(&mut self, rhs: Self) {
+        self.removed += rhs.removed;
+        self.freed_bytes += rhs.freed_bytes;
+    }
+}
 
 /// The key of a result build `build` made from file version `id`: the file's
 /// identity ([`Identity::key`](crate::storage::Identity::key)), then `own`, what
@@ -268,6 +308,10 @@ impl CachedMetadata {
 #[derive(Serialize, Deserialize)]
 struct Header {
     key: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    build: String,
     width: u32,
     height: u32,
     fast: bool,
@@ -388,7 +432,11 @@ impl DecodeCache {
     }
     /// The key of the file version `id`, as [`key`](Self::key) names it.
     pub fn key_of(&self, id: &crate::storage::Identity, demosaic: Demosaic) -> String {
-        source_key(id, format_args!("{demosaic:?}"), &self.0.build)
+        source_key(
+            id,
+            format_args!("{}-{demosaic:?}", decode_version()),
+            &self.0.build,
+        )
     }
     fn file(&self, key: &str) -> PathBuf {
         file_in(&self.dir(), key)
@@ -632,6 +680,8 @@ impl DecodeCache {
         }
         let header = serde_json::to_vec(&Header {
             key: key.into(),
+            version: decode_version(),
+            build: self.0.build.clone(),
             width: image.width,
             height: image.height,
             fast: image.fast,
@@ -688,6 +738,312 @@ impl DecodeCache {
     fn trim(&self, dir: &Path) -> Result<()> {
         trim(dir, DECODED.extension, self.limit())
     }
+    /// Removes stale, corrupt, expired and over-cap entries (and orphaned
+    /// temporary files) from the current cache directory. Intended to run once
+    /// at startup in the background.
+    pub fn collect_garbage(&self, cancel: Cancel<'_>) -> GcStats {
+        self.collect_garbage_at(SystemTime::now(), cancel)
+    }
+    pub(crate) fn collect_garbage_at(&self, now: SystemTime, cancel: Cancel<'_>) -> GcStats {
+        if !self.0.kept {
+            return GcStats::default();
+        }
+        let dir = self.dir();
+        let expected_version = decode_version();
+        let current_build = self.0.build.as_str();
+        collect_dir(
+            &dir,
+            || self.dir() == dir,
+            DECODED.extension,
+            || self.limit(),
+            Some(DEFAULT_MAX_AGE),
+            now,
+            cancel,
+            |path, _| inspect_decoded_entry(path, &expected_version, current_build),
+        )
+    }
+}
+/// How a cache entry's build scope compares to the running cache's scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryScope {
+    /// Belongs to this cache's build scope.
+    Current,
+    /// Belongs to a development build while a release build is running: kept
+    /// until [`DEV_ENTRY_MAX_AGE`], evicted before [`Self::Current`] if over cap.
+    ForeignDev,
+    /// Belongs to a release (or non-dev) build while a development build is
+    /// running: left untouched so local dev runs do not wipe installed caches.
+    ForeignRelease,
+    /// Legacy, superseded, or another build's entry that can be deleted now.
+    Prune,
+}
+/// What inspecting one cache entry's header concluded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inspect {
+    Keep(EntryScope),
+    Prune,
+    Skip,
+}
+/// Classifies an entry's `build` tag against the running cache's `current`
+/// build scope.
+pub(crate) fn classify_build(current: &str, entry: &str) -> EntryScope {
+    if entry.is_empty() {
+        return EntryScope::Prune;
+    }
+    if entry == current {
+        return EntryScope::Current;
+    }
+    if current == RELEASE_BUILD {
+        if entry.starts_with(DEV_BUILD_PREFIX) {
+            EntryScope::ForeignDev
+        } else {
+            EntryScope::Prune
+        }
+    } else if current.starts_with(DEV_BUILD_PREFIX) {
+        if entry.starts_with(DEV_BUILD_PREFIX) {
+            EntryScope::Prune
+        } else {
+            EntryScope::ForeignRelease
+        }
+    } else {
+        EntryScope::Prune
+    }
+}
+/// Reads a magic-prefixed, length-delimited JSON header from `path` without
+/// touching the payload. Returns `Err` on transient I/O errors (caller skips),
+/// `Ok(None)` on corrupt or truncated framing/JSON (caller prunes), and
+/// `Ok(Some((header, header_len, file_size)))` on a valid header, with
+/// `file_size` read from the opened file handle to avoid a stat-vs-open race.
+pub(crate) fn read_framed_header<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    expected_magic: &[u8; 8],
+    max_header: usize,
+) -> std::io::Result<Option<(T, u64, u64)>> {
+    let file = fs::File::open(path)?;
+    let file_size = file.metadata()?.len();
+    let mut reader = std::io::BufReader::new(file);
+    let mut magic = [0u8; 8];
+    if let Err(e) = reader.read_exact(&mut magic) {
+        return if e.kind() == ErrorKind::UnexpectedEof {
+            Ok(None)
+        } else {
+            Err(e)
+        };
+    }
+    if &magic != expected_magic {
+        return Ok(None);
+    }
+    let mut len = [0u8; 4];
+    if let Err(e) = reader.read_exact(&mut len) {
+        return if e.kind() == ErrorKind::UnexpectedEof {
+            Ok(None)
+        } else {
+            Err(e)
+        };
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len >= max_header {
+        return Ok(None);
+    }
+    let mut buf = vec![0u8; len];
+    if let Err(e) = reader.read_exact(&mut buf) {
+        return if e.kind() == ErrorKind::UnexpectedEof {
+            Ok(None)
+        } else {
+            Err(e)
+        };
+    }
+    match serde_json::from_slice(&buf) {
+        Ok(header) => Ok(Some((header, len as u64, file_size))),
+        Err(_) => Ok(None),
+    }
+}
+/// Subset of [`Header`] fields inspected during startup garbage collection,
+/// avoiding full deserialization of [`CachedMetadata`] (and staying compatible
+/// with foreign builds whose metadata schema may differ).
+#[derive(Deserialize)]
+struct GcHeader {
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    build: String,
+    width: u32,
+    height: u32,
+    scale_factor: f32,
+    recovered: u64,
+    #[serde(default)]
+    embedded_dcp: u64,
+    #[serde(default)]
+    coverage: Option<[u32; 2]>,
+}
+fn inspect_decoded_entry(path: &Path, expected_version: &str, current_build: &str) -> Inspect {
+    let (header, len, file_size) = match read_framed_header::<GcHeader>(path, MAGIC, MAX_HEADER) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return Inspect::Prune,
+        Err(_) => return Inspect::Skip,
+    };
+    let scope = classify_build(current_build, &header.build);
+    if matches!(scope, EntryScope::ForeignRelease | EntryScope::ForeignDev) {
+        return Inspect::Keep(scope);
+    }
+    if scope == EntryScope::Prune {
+        return Inspect::Prune;
+    }
+    let n = u64::from(header.width).saturating_mul(u64::from(header.height));
+    let coverage_bytes = match header.coverage {
+        Some([cw, ch]) => {
+            let count = u64::from(cw).saturating_mul(u64::from(ch));
+            if count == 0 || count > MAX_PIXELS {
+                return Inspect::Prune;
+            }
+            count
+        }
+        None => 0,
+    };
+    let expected_size = 12u64
+        .checked_add(len)
+        .and_then(|s| s.checked_add(n.checked_mul(12)?))
+        .and_then(|s| s.checked_add(header.recovered.checked_mul(16)?))
+        .and_then(|s| s.checked_add(header.embedded_dcp))
+        .and_then(|s| s.checked_add(coverage_bytes));
+    if !header.scale_factor.is_finite()
+        || n == 0
+        || n > MAX_PIXELS
+        || header.recovered > n
+        || header.embedded_dcp > MAX_EMBEDDED_DCP
+        || expected_size != Some(file_size)
+        || header.version != expected_version
+    {
+        return Inspect::Prune;
+    }
+    Inspect::Keep(EntryScope::Current)
+}
+fn is_orphan_temp(path: &Path) -> bool {
+    path.extension().is_none()
+        && path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(".tmp") && n.len() > 4)
+}
+/// Runs one startup garbage collection pass over `dir`: removes stale or
+/// corrupt `extension` entries, expired entries, orphaned `.tmp*` staging
+/// files, and trims remaining entries to `limit`. Skips symlinks and
+/// directories without following them, and stops promptly on `cancel` or
+/// directory relocation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn collect_dir(
+    dir: &Path,
+    dir_still_current: impl Fn() -> bool,
+    extension: &str,
+    limit: impl Fn() -> u64,
+    max_age: Option<Duration>,
+    now: SystemTime,
+    cancel: Cancel<'_>,
+    inspect: impl Fn(&Path, u64) -> Inspect,
+) -> GcStats {
+    let mut stats = GcStats::default();
+    if cancel.is_cancelled() || !dir_still_current() {
+        return stats;
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return stats;
+    };
+    // `(priority, modified, size, path)` where priority 0 (ForeignDev) is
+    // evicted before priority 1 (Current) when trimming to `limit`.
+    let mut kept: Vec<(u8, SystemTime, u64, PathBuf)> = Vec::new();
+    for entry in read_dir {
+        if cancel.is_cancelled() || !dir_still_current() {
+            return stats;
+        }
+        let Ok(entry) = entry else { continue };
+        let Ok(ft) = entry.file_type() else { continue };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let size = meta.len();
+        let modified = meta.modified().ok();
+        if is_orphan_temp(&path) {
+            if modified
+                .is_some_and(|m| now.duration_since(m).is_ok_and(|age| age > ORPHAN_TEMP_AGE))
+                && fs::remove_file(&path).is_ok()
+            {
+                stats.removed += 1;
+                stats.freed_bytes += size;
+            }
+            continue;
+        }
+        if path.extension().and_then(|e| e.to_str()) != Some(extension) {
+            continue;
+        }
+        match inspect(&path, size) {
+            Inspect::Skip => continue,
+            Inspect::Prune => {
+                if fs::remove_file(&path).is_ok() {
+                    stats.removed += 1;
+                    stats.freed_bytes += size;
+                }
+            }
+            Inspect::Keep(EntryScope::ForeignRelease) => {}
+            Inspect::Keep(EntryScope::ForeignDev) => {
+                if modified.is_some_and(|m| {
+                    now.duration_since(m)
+                        .is_ok_and(|age| age > DEV_ENTRY_MAX_AGE)
+                }) {
+                    if fs::remove_file(&path).is_ok() {
+                        stats.removed += 1;
+                        stats.freed_bytes += size;
+                    }
+                } else {
+                    kept.push((0, modified.unwrap_or(now), size, path));
+                }
+            }
+            Inspect::Keep(EntryScope::Current) => {
+                if let Some(ttl) = max_age
+                    && modified.is_some_and(|m| now.duration_since(m).is_ok_and(|age| age > ttl))
+                {
+                    if fs::remove_file(&path).is_ok() {
+                        stats.removed += 1;
+                        stats.freed_bytes += size;
+                    }
+                } else {
+                    kept.push((1, modified.unwrap_or(now), size, path));
+                }
+            }
+            Inspect::Keep(EntryScope::Prune) => {
+                if fs::remove_file(&path).is_ok() {
+                    stats.removed += 1;
+                    stats.freed_bytes += size;
+                }
+            }
+        }
+    }
+    if cancel.is_cancelled() || !dir_still_current() {
+        return stats;
+    }
+    let cap = limit();
+    let mut total: u64 = kept.iter().map(|e| e.2).sum();
+    if total <= cap {
+        return stats;
+    }
+    kept.sort();
+    for (_, _, size, path) in kept {
+        if total <= cap || cancel.is_cancelled() || !dir_still_current() {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total -= size;
+            stats.removed += 1;
+            stats.freed_bytes += size;
+        }
+    }
+    stats
 }
 /// Removes the least recently used `extension` entries of `dir` until they fit `limit`.
 pub(crate) fn trim(dir: &Path, extension: &str, limit: u64) -> Result<()> {
@@ -836,8 +1192,8 @@ unsafe impl bytemuck::Pod for Change {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// A decode is filed under the file's identity, the demosaic and the build, in
-    /// the form the entries already on disk have.
+    /// A decode is filed under the file's identity, the decode output version,
+    /// the demosaic and the build scope.
     #[test]
     fn a_decode_key_keeps_its_form() {
         let id = crate::storage::Identity {
@@ -845,10 +1201,10 @@ mod tests {
             modified_ns: 34,
             prefix_hash: "ab".into(),
         };
-        let cache = DecodeCache::new("/cache".into(), 1, "1234-5678");
+        let cache = DecodeCache::new("/cache".into(), 1, "release");
         assert_eq!(
             cache.key_of(&id, Demosaic::Rawmakase),
-            "ab-12-34-Rawmakase-1234-5678"
+            format!("ab-12-34-{}-Rawmakase-release", decode_version())
         );
     }
     /// Two caches in one folder with two builds don't read each other's
@@ -1334,6 +1690,200 @@ mod tests {
             "stale derived lens_by_id name must clear when LCP is absent"
         );
         assert!(!reloaded.metadata.lens_model_derived);
+        Ok(())
+    }
+
+    fn write_raw_header_entry(
+        path: &Path,
+        header: &serde_json::Value,
+        payload_bytes: usize,
+    ) -> Result<()> {
+        let header_bytes = serde_json::to_vec(header)?;
+        let mut buf = Vec::with_capacity(12 + header_bytes.len() + payload_bytes);
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&(header_bytes.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&header_bytes);
+        buf.resize(buf.len() + payload_bytes, 0);
+        fs::write(path, buf)?;
+        Ok(())
+    }
+
+    fn set_age(path: &Path, now: SystemTime, age: Duration) -> Result<()> {
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(now - age)?;
+        Ok(())
+    }
+
+    #[test]
+    fn gc_prunes_legacy_stale_corrupt_expired_and_orphaned_temps_while_keeping_valid() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, RELEASE_BUILD);
+        let now = SystemTime::now();
+
+        // Current valid entry (fresh, including embedded_dcp and coverage sections): kept.
+        let mut fresh_im = image(4, 3, 0.2);
+        fresh_im.metadata.embedded_dcp = Some(Arc::from(vec![1u8, 2, 3, 4, 5]));
+        fresh_im.metadata.coverage = Some(Arc::new(Coverage::new(4, 3, vec![255; 12]).unwrap()));
+        cache.store("fresh", &fresh_im)?;
+        // Current valid entry older than 30 days: expired and removed.
+        cache.store("expired", &image(4, 3, 0.3))?;
+        set_age(
+            &cache.file("expired"),
+            now,
+            DEFAULT_MAX_AGE + Duration::from_secs(60),
+        )?;
+        // Entry with future mtime (clock skew): kept.
+        cache.store("future", &image(4, 3, 0.4))?;
+        fs::File::options()
+            .write(true)
+            .open(cache.file("future"))?
+            .set_modified(now + Duration::from_secs(3600))?;
+        // Legacy pre-versioned entry (no `version` or `build` fields): pruned.
+        let legacy = dir.path().join("0000000000000001.decoded");
+        write_raw_header_entry(
+            &legacy,
+            &serde_json::json!({
+                "key": "ab-12-34-Rawmakase-141674713-1797756345",
+                "width": 4,
+                "height": 3,
+                "fast": false,
+                "scale_factor": 1.0,
+                "scale_clipped": 0,
+                "recovered": 0,
+            }),
+            4 * 3 * 12,
+        )?;
+        // Older decode version entry: pruned.
+        let old_version = dir.path().join("0000000000000002.decoded");
+        write_raw_header_entry(
+            &old_version,
+            &serde_json::json!({
+                "key": "ab-12-34-rawmakase-raw 6-v1-Rawmakase-release",
+                "version": "rawmakase-raw 6-v1",
+                "build": RELEASE_BUILD,
+                "width": 4,
+                "height": 3,
+                "fast": false,
+                "scale_factor": 1.0,
+                "scale_clipped": 0,
+                "recovered": 0,
+            }),
+            4 * 3 * 12,
+        )?;
+        // Legacy v1 magic (`RMKDEC\0\x01`) entry from earlier releases: pruned.
+        let legacy_v1 = dir.path().join("0000000000000004.decoded");
+        fs::write(&legacy_v1, b"RMKDEC\0\x01\x02\0\0\0{}")?;
+        // Corrupt / truncated entry: pruned.
+        let corrupt = dir.path().join("0000000000000003.decoded");
+        fs::write(&corrupt, b"not a valid entry")?;
+        // Orphaned temp file (> 1h old): pruned; fresh temp file: kept.
+        let old_tmp = dir.path().join(".tmpOldCrash");
+        fs::write(&old_tmp, b"partial")?;
+        set_age(&old_tmp, now, ORPHAN_TEMP_AGE + Duration::from_secs(60))?;
+        let fresh_tmp = dir.path().join(".tmpActive");
+        fs::write(&fresh_tmp, b"writing")?;
+        // Unrelated user file: kept.
+        let notes = dir.path().join("notes.txt");
+        fs::write(&notes, b"keep me")?;
+
+        let stats = cache.collect_garbage_at(now, Cancel::NEVER);
+        assert_eq!(stats.removed, 6);
+        assert!(stats.freed_bytes > 0);
+        assert!(cache.contains("fresh"));
+        assert!(!cache.contains("expired"));
+        assert!(cache.contains("future"));
+        assert!(!legacy.exists());
+        assert!(!legacy_v1.exists());
+        assert!(!old_version.exists());
+        assert!(!corrupt.exists());
+        assert!(!old_tmp.exists());
+        assert!(fresh_tmp.exists());
+        assert!(notes.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn gc_keeps_release_and_dev_caches_isolated_and_evicts_dev_before_release() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let now = SystemTime::now();
+        let release = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, RELEASE_BUILD);
+        let dev1 = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "dev-100-1");
+        let dev2 = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "dev-200-2");
+
+        release.store("rel", &image(4, 3, 0.2))?;
+        dev1.store("d1", &image(4, 3, 0.3))?;
+        dev2.store("d2", &image(4, 3, 0.4))?;
+
+        // Running dev2 prunes older dev1, keeps dev2, and leaves release untouched.
+        let stats = dev2.collect_garbage_at(now, Cancel::NEVER);
+        assert_eq!(stats.removed, 1);
+        assert!(release.contains("rel"));
+        assert!(!dev1.contains("d1"));
+        assert!(dev2.contains("d2"));
+
+        // Running release keeps fresh dev2, but prunes an aged (>7d) dev entry.
+        dev1.store("d1_old", &image(4, 3, 0.5))?;
+        set_age(
+            &dev1.file("d1_old"),
+            now,
+            DEV_ENTRY_MAX_AGE + Duration::from_secs(60),
+        )?;
+        let stats = release.collect_garbage_at(now, Cancel::NEVER);
+        assert_eq!(stats.removed, 1);
+        assert!(release.contains("rel"));
+        assert!(dev2.contains("d2"));
+        assert!(!dev1.contains("d1_old"));
+
+        // When release is over its size cap, dev entries are evicted before release
+        // entries even if the dev entry has a newer mtime.
+        set_age(&release.file("rel"), now, Duration::from_secs(120))?;
+        let rel_size = fs::metadata(release.file("rel"))?.len();
+        release.set_limit(rel_size);
+        let stats = release.collect_garbage_at(now, Cancel::NEVER);
+        assert_eq!(stats.removed, 1);
+        assert!(release.contains("rel"));
+        assert!(!dev2.contains("d2"));
+        Ok(())
+    }
+
+    #[test]
+    fn gc_honors_cancellation_and_never_creates_missing_dir() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let missing = DecodeCache::new(dir.path().join("default"), u64::MAX, RELEASE_BUILD);
+        let unplugged = dir.path().join("Volumes/Unplugged");
+        missing.set_folder(Some(&unplugged));
+        assert_eq!(missing.collect_garbage(Cancel::NEVER), GcStats::default());
+        assert!(!dir.path().join("Volumes").exists());
+
+        let populated = DecodeCache::new(dir.path().join("pop"), u64::MAX, RELEASE_BUILD);
+        fs::create_dir_all(populated.dir())?;
+        let corrupt = populated.dir().join("bad.decoded");
+        fs::write(&corrupt, b"corrupt")?;
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        assert_eq!(
+            populated.collect_garbage(Cancel::new(&cancelled)),
+            GcStats::default()
+        );
+        assert!(corrupt.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gc_skips_symlinks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cache = DecodeCache::new(dir.path().join("decoded"), u64::MAX, RELEASE_BUILD);
+        fs::create_dir_all(cache.dir())?;
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, b"do not touch")?;
+        let link = cache.dir().join("evil.decoded");
+        std::os::unix::fs::symlink(&outside, &link)?;
+        assert_eq!(cache.collect_garbage(Cancel::NEVER), GcStats::default());
+        assert!(link.symlink_metadata().is_ok());
+        assert!(outside.exists());
         Ok(())
     }
 }

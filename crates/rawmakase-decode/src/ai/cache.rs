@@ -11,9 +11,13 @@
 //! scale is arbitrary (medians reach 10⁵, beyond half precision's 65,504). Every value is
 //! checked finite when stored and when loaded. Saved edits never need the cache.
 use crate::ai::denoise::Layout;
-use crate::decode_cache::{Dir, Namespace, entry_in, purge, read_at, trim};
+use crate::decode_cache::{
+    Dir, EntryScope, GcStats, Inspect, Namespace, classify_build, collect_dir, entry_in, purge,
+    read_at, read_framed_header, trim,
+};
 use anyhow::{Result, ensure};
 use half::f16;
+use rawmakase_cancel::Cancel;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -56,6 +60,8 @@ pub struct AiEntry {
 struct Header {
     format: u32,
     key: String,
+    #[serde(default)]
+    build: String,
     width: usize,
     height: usize,
     pad: [usize; 2],
@@ -215,6 +221,7 @@ impl AiCache {
         let header = serde_json::to_vec(&Header {
             format: FORMAT,
             key: key.into(),
+            build: self.0.build.clone(),
             width: layout.width,
             height: layout.height,
             pad: layout.pad,
@@ -243,6 +250,88 @@ impl AiCache {
         }
         trim(&dir.path, AI.extension, self.limit())
     }
+    /// Removes stale, corrupt, and over-cap entries (and orphaned temporary
+    /// files) from the current AI Denoise cache directory. When `key_is_current`
+    /// is supplied, current-scope entries for which `key_is_current(key, build)`
+    /// returns `false` (older models, assembly versions or converted Neural
+    /// Engine tags) are also removed. Intended to run once at startup in the
+    /// background.
+    pub fn collect_garbage(
+        &self,
+        key_is_current: Option<fn(&str, &str) -> bool>,
+        cancel: Cancel<'_>,
+    ) -> GcStats {
+        self.collect_garbage_at(key_is_current, SystemTime::now(), cancel)
+    }
+    pub(crate) fn collect_garbage_at(
+        &self,
+        key_is_current: Option<fn(&str, &str) -> bool>,
+        now: SystemTime,
+        cancel: Cancel<'_>,
+    ) -> GcStats {
+        if !self.0.kept {
+            return GcStats::default();
+        }
+        let dir = self.dir();
+        let current_build = self.0.build.as_str();
+        collect_dir(
+            &dir,
+            || self.dir() == dir,
+            AI.extension,
+            || self.limit(),
+            None,
+            now,
+            cancel,
+            |path, _| inspect_ai_entry(path, key_is_current, current_build),
+        )
+    }
+}
+
+fn inspect_ai_entry(
+    path: &Path,
+    key_is_current: Option<fn(&str, &str) -> bool>,
+    current_build: &str,
+) -> Inspect {
+    let (header, len, file_size) = match read_framed_header::<Header>(path, MAGIC, 1 << 16) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => return Inspect::Prune,
+        Err(_) => return Inspect::Skip,
+    };
+    let scope = classify_build(current_build, &header.build);
+    // Preserve foreign-scope entries before applying this build's FORMAT or
+    // payload-size checks so a development build testing a newer FORMAT never
+    // deletes the installed release cache (and vice versa).
+    if matches!(scope, EntryScope::ForeignRelease | EntryScope::ForeignDev) {
+        return Inspect::Keep(scope);
+    }
+    if scope == EntryScope::Prune {
+        return Inspect::Prune;
+    }
+    if header.format != FORMAT
+        || header
+            .width
+            .checked_mul(header.height)
+            .is_none_or(|n| n == 0 || n > 400_000_000)
+        || !header.pad.iter().all(|p| *p <= 1)
+        || !header.gain.is_finite()
+        || header.gain <= 0.
+    {
+        return Inspect::Prune;
+    }
+    let layout = Layout::new(header.width, header.height, header.pad);
+    let pixels = layout.output_pixels() as u64;
+    let packed = (layout.packed_width as u64).saturating_mul(layout.packed_height as u64);
+    let expected_size = 12u64
+        .checked_add(len)
+        .and_then(|s| s.checked_add(pixels.checked_mul(6)?))
+        .and_then(|s| s.checked_add(packed));
+    if expected_size != Some(file_size) {
+        return Inspect::Prune;
+    }
+    if key_is_current.is_some_and(|check| !check(&header.key, &header.build)) {
+        return Inspect::Prune;
+    }
+    Inspect::Keep(EntryScope::Current)
 }
 
 fn read(path: &Path, key: &str) -> Result<AiEntry> {
@@ -264,9 +353,10 @@ fn read(path: &Path, key: &str) -> Result<AiEntry> {
         "AI Denoise cache entry of another format or key"
     );
     ensure!(
-        header.width > 0
-            && header.height > 0
-            && header.width * header.height <= 400_000_000
+        header
+            .width
+            .checked_mul(header.height)
+            .is_some_and(|n| n > 0 && n <= 400_000_000)
             && header.pad.iter().all(|p| *p <= 1)
             && header.gain.is_finite()
             && header.gain > 0.,
@@ -443,6 +533,105 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!cache.contains("a") && cache.contains("b") && cache.contains("c"));
+        Ok(())
+    }
+
+    #[test]
+    fn gc_prunes_stale_model_legacy_and_corrupt_entries_without_ttl_expiry() -> Result<()> {
+        use crate::decode_cache::{ORPHAN_TEMP_AGE, RELEASE_BUILD};
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir()?;
+        let now = SystemTime::now();
+        let cache = AiCache::new(dir.path().join("ai"), DEFAULT_LIMIT, RELEASE_BUILD);
+        let dev = AiCache::new(dir.path().join("ai"), DEFAULT_LIMIT, "dev-1-1");
+        let sample = entry(8, 8, [0, 0], 1.);
+
+        let good_key = "id-shaNEW-a2-Cpu-release";
+        let old_model_key = "id-shaOLD-a1-Cpu-release";
+        cache.store(good_key, &sample)?;
+        cache.store(old_model_key, &sample)?;
+        // Aged 60 days: AI Denoise has no short TTL so valid entries survive.
+        fs::File::options()
+            .write(true)
+            .open(cache.file(good_key))?
+            .set_modified(now - Duration::from_secs(60 * 86_400))?;
+        // Legacy entry without `build` field: pruned.
+        let legacy = cache.dir().join("0000000000000001.aidenoise");
+        let legacy_header = serde_json::to_vec(&serde_json::json!({
+            "format": FORMAT,
+            "key": "id-shaNEW-a2-Cpu-111-222",
+            "width": 8,
+            "height": 8,
+            "pad": [0, 0],
+            "gain": 1.0,
+        }))?;
+        let mut legacy_bytes = Vec::new();
+        legacy_bytes.extend_from_slice(MAGIC);
+        legacy_bytes.extend_from_slice(&(legacy_header.len() as u32).to_le_bytes());
+        legacy_bytes.extend_from_slice(&legacy_header);
+        legacy_bytes.resize(
+            legacy_bytes.len() + 3 * sample.layout.output_pixels() * 2 + sample.clipped.len(),
+            0,
+        );
+        fs::write(&legacy, legacy_bytes)?;
+        // Corrupt file + stale temp file.
+        let corrupt = cache.dir().join("0000000000000002.aidenoise");
+        fs::write(&corrupt, b"broken")?;
+        let old_tmp = cache.dir().join(".tmpCrash");
+        fs::write(&old_tmp, b"partial")?;
+        fs::File::options()
+            .write(true)
+            .open(&old_tmp)?
+            .set_modified(now - ORPHAN_TEMP_AGE - Duration::from_secs(60))?;
+        // Release entry with a different FORMAT (e.g. dev build testing a new
+        // payload format): preserved by dev GC, pruned by release GC.
+        let other_format = cache.dir().join("0000000000000003.aidenoise");
+        let other_format_header = serde_json::to_vec(&serde_json::json!({
+            "format": FORMAT + 1,
+            "key": good_key,
+            "build": RELEASE_BUILD,
+            "width": 8,
+            "height": 8,
+            "pad": [0, 0],
+            "gain": 1.0,
+        }))?;
+        let mut other_format_bytes = Vec::new();
+        other_format_bytes.extend_from_slice(MAGIC);
+        other_format_bytes.extend_from_slice(&(other_format_header.len() as u32).to_le_bytes());
+        other_format_bytes.extend_from_slice(&other_format_header);
+        fs::write(&other_format, other_format_bytes)?;
+        // Dev GC leaves release entries (even older models or other FORMATs)
+        // untouched, while pruning legacy, corrupt and orphaned temp files.
+        let is_current: fn(&str, &str) -> bool =
+            |key, build| key.ends_with(&format!("-shaNEW-a2-Cpu-{build}"));
+        dev.store("id-shaNEW-a2-Cpu-dev-1-1", &sample)?;
+        assert_eq!(
+            dev.collect_garbage_at(Some(is_current), now, Cancel::NEVER)
+                .removed,
+            3
+        );
+        assert!(cache.contains(good_key));
+        assert!(cache.contains(old_model_key));
+        assert!(other_format.exists());
+        assert!(dev.contains("id-shaNEW-a2-Cpu-dev-1-1"));
+        assert!(!legacy.exists());
+        assert!(!corrupt.exists());
+        assert!(!old_tmp.exists());
+
+        // Release GC prunes the outdated release model and mismatched FORMAT
+        // entries, keeps the aged valid release entry (no short TTL) and keeps
+        // the fresh dev entry.
+        assert_eq!(
+            cache
+                .collect_garbage_at(Some(is_current), now, Cancel::NEVER)
+                .removed,
+            2
+        );
+        assert!(cache.contains(good_key));
+        assert!(!cache.contains(old_model_key));
+        assert!(!other_format.exists());
+        assert!(dev.contains("id-shaNEW-a2-Cpu-dev-1-1"));
         Ok(())
     }
 }
