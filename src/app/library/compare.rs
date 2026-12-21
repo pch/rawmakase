@@ -1049,7 +1049,7 @@ impl<
             // preview stored; reuse the Loupe's `loupe_stored` lookup if asked.
             Err(Some(format!("Offline: {verb} needs the original")))
         } else if !self.develops(&photo) {
-            Ok(Source::File)
+            Ok(Source::stored_or_file(None, photo.orientation))
         } else {
             let stamp = self.edit_stamp(ui.ctx(), photo.id);
             let compare = &mut self.ui.compare;
@@ -1161,8 +1161,11 @@ impl<
         // the zoomed view reads the 1:1 pixels, as the two read one source.
         let over_file = matches!(shown, Some((_, _, Drawn::File)))
             && (!zoomed || source.is_err())
-            && !matches!(source, Ok(Source::File));
+            && !matches!(source, Ok(Source::File | Source::Oriented(_)));
         let read = match read {
+            Some(_) if over_file && photo.orientation.is_some() => {
+                Some((Source::stored_or_file(None, photo.orientation), None))
+            }
             Some(_) if over_file && !crate::storage::is_raw(&photo.path) => None,
             Some(_) if over_file => {
                 let s = StandIn {

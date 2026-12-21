@@ -566,10 +566,15 @@ fn render(
 ) -> anyhow::Result<image::RgbImage> {
     let edited = matches!(
         edit,
-        Some(EditSource::Recipe(_) | EditSource::Unreadable(_) | EditSource::Lightroom(_))
+        Some(EditSource::Recipe(_) | EditSource::Unreadable(_) | EditSource::Lightroom(..))
     );
     if !edited && !crate::storage::is_raw(path) {
-        let image = crate::raster::decode_reaching(path, view[0].max(view[1]))?;
+        let edge = view[0].max(view[1]);
+        let image = if let Some(EditSource::Defaults(_, Some(target))) = edit {
+            thumbnails::oriented(path, *target, edge)?
+        } else {
+            crate::raster::decode_reaching(path, edge)?
+        };
         return Ok(fitted(image, view));
     }
     develop_quickly(path, libraries, edit, Within::View(view), cancel)
@@ -618,6 +623,27 @@ mod tests {
             Cancel::new(&cancel),
         )?;
         assert!(unedited.pixels().all(|p| p.0[1].abs_diff(60) <= 2));
+        Ok(())
+    }
+
+    #[test]
+    fn screen_uses_catalog_orientation_with_and_without_lightroom_settings() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("photo.png");
+        image::RgbImage::from_fn(64, 48, |x, _| {
+            image::Rgb([if x < 32 { 20 } else { 210 }; 3])
+        })
+        .save(&path)?;
+        let libraries = crate::libraries::Libraries::default();
+        let target = crate::lr_develop::orientation("DA");
+        for source in [
+            EditSource::Defaults(Default::default(), target),
+            EditSource::Lightroom("s = { Exposure2012 = 0.1 }".into(), target),
+        ] {
+            let image = render(&path, &libraries, [64, 64], Some(&source), Cancel::NEVER)?;
+            assert_eq!(image.dimensions(), (48, 64));
+            assert!(image.get_pixel(24, 8)[0] > image.get_pixel(24, 56)[0]);
+        }
         Ok(())
     }
 

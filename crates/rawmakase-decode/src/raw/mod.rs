@@ -439,6 +439,7 @@ impl Raw {
             crop_top,
             camera_crop,
             flip: h.flip,
+            rendered_orientation: 0,
             xtrans: h.xtrans,
             fuji_dynamic_range: h.fuji_dynamic_range,
             highlight_tone_priority: HighlightTonePriority::from_libraw(h.highlight_tone_priority),
@@ -894,7 +895,7 @@ pub fn thumbnail_within_upright(raw: &mut Raw, edge: u32) -> anyhow::Result<(ima
     let bytes = raw.thumbnail()?;
     upright_within(bytes, raw.metadata.flip, Some(edge))
 }
-/// A smaller preview than [`thumbnail_within`]'s, for Develop's placeholder to
+/// A smaller preview with the EXIF orientation applied, for Develop's placeholder to
 /// show first: the smallest that reaches `reaching` pixels on its long side,
 /// within `edge` and upright as [`thumbnail_within`]'s. `None` when the
 /// largest is the only one that reaches `reaching`, or the file has none.
@@ -904,9 +905,9 @@ pub fn smaller_thumbnail_within(
     raw: &mut Raw,
     reaching: u32,
     edge: u32,
-) -> Option<anyhow::Result<image::RgbImage>> {
+) -> Option<anyhow::Result<(image::RgbImage, u8)>> {
     let bytes = raw.smaller_thumbnail_reaching(reaching)?;
-    Some(upright_within(bytes, raw.metadata.flip, Some(edge)).map(|(im, _)| im))
+    Some(upright_within(bytes, raw.metadata.flip, Some(edge)))
 }
 /// A camera JPEG's color space as its maker notes, or the writer of its file,
 /// give it ([`rawmakase_raw::PreviewSpace`]).
@@ -1017,18 +1018,18 @@ impl PlaceholderPreviews {
         &mut self,
         reaching: u32,
         edge: u32,
-    ) -> Option<anyhow::Result<image::RgbImage>> {
+    ) -> Option<anyhow::Result<(image::RgbImage, u8)>> {
         let bytes = self.0.smaller(reaching)?;
-        Some(upright_within(bytes, self.0.info.flip, Some(edge)).map(|(im, _)| im))
+        Some(upright_within(bytes, self.0.info.flip, Some(edge)))
     }
     /// [`thumbnail_within`]'s preview, the largest; an error when it can't be
     /// read this way. Last: the file and its buffer, the file's size, are let
     /// go before the preview is decoded.
-    pub fn largest_within(self, edge: u32) -> anyhow::Result<image::RgbImage> {
+    pub fn largest_within(self, edge: u32) -> anyhow::Result<(image::RgbImage, u8)> {
         let largest = self.0.largest().ok_or_else(|| {
             anyhow::anyhow!("No embedded preview found without reading the whole file")
         })?;
-        Ok(upright_within(largest.preview, largest.info.flip, Some(edge))?.0)
+        upright_within(largest.preview, largest.info.flip, Some(edge))
     }
 }
 /// The most pixels a JPEG XL preview may claim: a 100-megapixel camera's.
@@ -1053,12 +1054,8 @@ fn upright_within(
     edge: Option<u32>,
 ) -> anyhow::Result<(image::RgbImage, u8)> {
     use image::{ImageDecoder, metadata::Orientation};
-    let by_raw = match flip {
-        3 => Orientation::Rotate180,
-        5 => Orientation::Rotate270,
-        6 => Orientation::Rotate90,
-        _ => Orientation::NoTransforms,
-    };
+    let source = rawmakase_model::model::orientation::Orientation::from_flip(flip);
+    let by_raw = Orientation::from_exif(source.exif()).unwrap();
     let (im, orientation, applied) = if rawmakase_raw::is_jpeg_xl(&bytes, 0) {
         // jxl-oxide renders the codestream's own orientation; the RAW's only
         // applies to one without.

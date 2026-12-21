@@ -1,5 +1,6 @@
 //! What an edited preview is rendered from, and the tag it is kept under.
 use crate::edits::Start;
+use crate::model::orientation::Orientation;
 use crate::model::recipe::Recipe;
 use rawmakase_cancel::Cancel;
 use std::{path::Path, sync::Arc};
@@ -13,9 +14,9 @@ pub enum EditSource {
     /// developing it would.
     Unreadable(String),
     /// Lightroom develop settings from an imported catalog.
-    Lightroom(String),
+    Lightroom(String, Option<Orientation>),
     /// No edit: the raw defaults, as Develop would open the photo.
-    Defaults(PreviewDefaults),
+    Defaults(PreviewDefaults, Option<Orientation>),
 }
 /// What a photo without an edit is previewed with: the raw defaults, and the
 /// profile library they are resolved against
@@ -105,7 +106,7 @@ impl EditSource {
         match edit {
             PreviewEdit::Saved(Ok(recipe)) => Some(Self::saved_with_filters(*recipe, filters)),
             PreviewEdit::Saved(Err(why)) => Some(Self::Unreadable(why)),
-            PreviewEdit::Lightroom(text) => Some(Self::Lightroom(text)),
+            PreviewEdit::Lightroom(text, target) => Some(Self::Lightroom(text, target)),
             PreviewEdit::None => None,
         }
     }
@@ -122,8 +123,10 @@ impl EditSource {
         let start = match edit {
             Some(Self::Recipe(saved)) => return Ok((*saved.recipe).clone()),
             Some(Self::Unreadable(why)) => anyhow::bail!("{why}"),
-            Some(Self::Lightroom(text)) => Start::Lightroom(text.clone()),
-            Some(Self::Defaults(defaults)) => Start::Defaults(defaults.develop.clone()),
+            Some(Self::Lightroom(text, target)) => Start::Lightroom(text.clone(), *target),
+            Some(Self::Defaults(defaults, target)) => {
+                Start::Defaults(defaults.develop.clone(), *target)
+            }
             None => Start::AdobeDefault,
         };
         let (profiles, _) = libraries.profiles.installed(m);
@@ -161,10 +164,13 @@ impl EditSource {
                 }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
-            Self::Lightroom(text) => ("lightroom", text).hash(&mut h),
-            Self::Defaults(PreviewDefaults { develop, profiles }) => {
+            Self::Lightroom(text, _) => ("lightroom", text).hash(&mut h),
+            Self::Defaults(PreviewDefaults { develop, profiles }, _) => {
                 ("defaults", format!("{develop:?}"), profiles).hash(&mut h)
             }
+        }
+        if let Self::Lightroom(_, Some(target)) | Self::Defaults(_, Some(target)) = self {
+            target.hash(&mut h);
         }
         crate::raw::developed().hash(&mut h);
         format!("edit-{:016x}", h.finish())
@@ -192,8 +198,8 @@ impl EditSource {
     /// app last read it. A saved or Lightroom edit names its profile itself.
     pub fn profile_library(&self) -> Option<&str> {
         match self {
-            Self::Defaults(defaults) => Some(&defaults.profiles),
-            Self::Recipe(_) | Self::Unreadable(_) | Self::Lightroom(_) => None,
+            Self::Defaults(defaults, _) => Some(&defaults.profiles),
+            Self::Recipe(_) | Self::Unreadable(_) | Self::Lightroom(..) => None,
         }
     }
     /// Whether this edit renders AI Denoise, as far as the Library tells without

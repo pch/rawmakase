@@ -78,7 +78,8 @@ fn given_a_catalog_a_photo_starts_from_its_catalog_edit() {
     let data = data_with_brighter_defaults(dir.path());
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos).unwrap();
-    let (edited, unedited) = (photos.join("edited.dng"), photos.join("unedited.dng"));
+    // The TIFF extension doesn't change how the library opens this RAW.
+    let (edited, unedited) = (photos.join("edited.dng"), photos.join("unedited.tif"));
     for photo in [&edited, &unedited] {
         std::fs::copy(CHART, photo).unwrap();
     }
@@ -127,16 +128,32 @@ fn given_a_catalog_a_photo_starts_from_its_catalog_edit() {
         )
         .unwrap();
     drop(catalog);
+    rusqlite::Connection::open(&catalog_path)
+        .unwrap()
+        .execute("UPDATE photos SET orientation='BC'", [])
+        .unwrap();
     let with_catalog = [std::ffi::OsStr::new("--catalog"), catalog_path.as_os_str()];
 
     // The catalog's edit, not the raw defaults.
     let (run, recipe) = render(&data, &edited, &with_catalog);
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(exposure(&recipe), 0.4);
+    let r = rawmakase::presets::load_preset(&recipe).unwrap().recipe;
+    assert_eq!((r.exposure, r.rotation), (0.4, 0));
     // A photo with no edit there starts from the raw defaults.
     let (run, recipe) = render(&data, &unedited, &with_catalog);
     assert!(run.status.success(), "{run:?}");
-    assert_eq!(exposure(&recipe), 0.7);
+    let r = rawmakase::presets::load_preset(&recipe).unwrap().recipe;
+    assert_eq!((r.exposure, r.rotation), (0.7, 1));
+    rusqlite::Connection::open(&catalog_path).unwrap()
+        .execute("UPDATE photos SET lightroom_develop='s = { Exposure2012 = 0.3, WhiteBalance = \"Custom\", Temperature = 4034, Tint = 20 }', orientation='CB' WHERE recipe IS NULL", []).unwrap();
+    let (run, recipe) = render(&data, &unedited, &with_catalog);
+    assert!(run.status.success(), "{run:?}");
+    let recipe = rawmakase::presets::load_preset(&recipe).unwrap().recipe;
+    assert_eq!(recipe.temperature, 4034.);
+    assert_eq!(
+        (recipe.exposure, recipe.rotation, recipe.flip_x),
+        (0.3, 1, true)
+    );
     // A photo the catalog doesn't have is an error, not the defaults.
     let stray = dir.path().join("stray.dng");
     std::fs::copy(CHART, &stray).unwrap();

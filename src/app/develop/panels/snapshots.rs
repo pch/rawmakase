@@ -235,7 +235,12 @@ impl Editor {
                         .as_ref()
                         .map(|m| m as &dyn crate::xmp::PhotoMeasures),
                 ) {
-                    Ok((recipe, skipped)) => {
+                    Ok((mut recipe, skipped)) => {
+                        crate::edits::orient(
+                            &mut recipe,
+                            m,
+                            self.core.document.lightroom_orientation,
+                        );
                         if !skipped.is_empty() {
                             self.core
                                 .messages

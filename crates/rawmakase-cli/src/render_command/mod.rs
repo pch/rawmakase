@@ -521,17 +521,7 @@ pub fn render(
         // files), so Preferences raw defaults and legacy sidecars do not apply
         // beneath it.
         (None, true) => photo.adobe_default()?,
-        (None, false) => match stored_edit(o, desktop, cancel, console.err)? {
-            Some(edit) => edit,
-            None => {
-                let started =
-                    photo.starting_recipe(&ctx.raw_defaults(&(desktop.raw_defaults)()))?;
-                if let Some(note) = &started.note {
-                    writeln!(console.err, "{note}")?;
-                }
-                started.recipe
-            }
-        },
+        (None, false) => starting_edit(o, desktop, ctx, &photo, cancel, console.err)?,
     };
     let decode = if o.fast { Decode::Half } else { Decode::Full };
     // Decoded once it is needed: by a sidecar, XMP or Auto, which measure it,
@@ -781,17 +771,28 @@ fn command_line_settings() -> ExportSettings {
     }
 }
 
-/// The edit a catalog or a legacy sidecar holds for `o.input`, which the
-/// library doesn't read: with `--catalog`, the photo's saved edit, else its
-/// Lightroom edit (whose warnings go to `err`); without it, a legacy sidecar.
-/// `None` when there is none, and the photo starts from its raw defaults. It
-/// is read on the crates and handed to the library in RAWmakase's saved form.
-fn stored_edit(
+/// A saved, Lightroom or legacy sidecar edit wins over the raw defaults.
+/// An orientation alone turns the defaults without replacing them.
+fn starting_edit(
     o: &Render,
     desktop: &Desktop<'_>,
+    ctx: &Context,
+    photo: &library::Photo,
     cancel: Cancel<'_>,
     err: &mut dyn Write,
-) -> Result<Option<library::Recipe>> {
+) -> Result<library::Recipe> {
+    let library_recipe = |r: &model::recipe::Recipe| -> Result<library::Recipe> {
+        Ok(library::Recipe::from_json(&model::saved_format::to_text(
+            r,
+        ))?)
+    };
+    let defaults = |err: &mut dyn Write| -> Result<library::Recipe> {
+        let started = photo.starting_recipe(&ctx.raw_defaults(&(desktop.raw_defaults)()))?;
+        if let Some(note) = &started.note {
+            writeln!(err, "{note}")?;
+        }
+        Ok(started.recipe)
+    };
     let input = &o.input;
     let libraries = desktop.libraries;
     let recipe = match &o.catalog {
@@ -804,13 +805,28 @@ fn stored_edit(
                 .catalog_edit
                 .ok_or_else(|| anyhow!("--catalog is not supported without catalog support"))?;
             let record = lookup(catalog, input, err)?;
-            if record.saved(input.as_path())?.is_none() && record.lightroom().is_none() {
-                return Ok(None);
+            if let Some(saved) = record.saved(input.as_path())? {
+                return library_recipe(&saved.recipe);
             }
-            // A Lightroom edit is resolved against the photo's profiles, with
-            // its fitted camera look when it has no color data, as the app
-            // opens it.
-            let metadata = photo::open(input, &libraries.lenses)?.metadata;
+            if record.lightroom().is_none() && record.orientation.is_none() {
+                return defaults(err);
+            }
+            // Follow the library's content-based decision, even for a RAW named .tif or .jpg.
+            // Read only the raster header, not its pixels a second time.
+            let metadata = if photo.metadata().rendered {
+                rawmakase_decode::raster::edit_metadata(input)?
+            } else {
+                photo::open(input, &libraries.lenses)?.metadata
+            };
+            if record.lightroom().is_none() {
+                let edit = defaults(err)?;
+                if record.orientation == Some(model::orientation::Orientation::source(&metadata)) {
+                    return Ok(edit);
+                }
+                let mut recipe = model::saved_format::from_text(&edit.to_json())?;
+                edits::orient(&mut recipe, &metadata, record.orientation);
+                return library_recipe(&recipe);
+            }
             let profiles = camera_look::with_default(
                 input,
                 &libraries.lenses,
@@ -833,10 +849,10 @@ fn stored_edit(
             Some(resolved.recipe)
         }
     };
-    let saved = recipe.map(|r| model::saved_format::to_text(&r));
-    Ok(saved
-        .map(|text| library::Recipe::from_json(&text))
-        .transpose()?)
+    match recipe {
+        Some(r) => library_recipe(&r),
+        None => defaults(err),
+    }
 }
 
 /// `render --tap`, `--hdr` and `--fast`, the developer's outputs: `edit`

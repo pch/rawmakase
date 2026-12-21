@@ -1126,9 +1126,10 @@ impl Preset {
             // shown. Rotate and Flip stay out of XMP (docs/transform.md). Presets from
             // RAWmakase before #483 (marked 1) hold the crop as shown, and keep meaning it.
             let marker = v.get("RAWmakasePreset").map(String::as_str);
-            let mut frame = crate::model::image_frame::ImageFrame::for_metadata(m);
+            let mut frame = crate::model::image_frame::ImageFrame::for_lightroom(m);
             if marker == Some("1") {
                 frame.turns = 0;
+                frame.mirrored = false;
             }
             // Presets from RAWmakase before #1059 (marked 1 or 2) hold its own crop of the
             // straightened photo and its own Straighten, and keep meaning them. Everything
@@ -1140,7 +1141,7 @@ impl Preset {
             let start = if own {
                 (unrotated, r.straighten)
             } else {
-                super::crop::to_lightroom(unrotated, r.straighten, size)
+                super::crop::to_lightroom(unrotated, frame.handed(r.straighten), size)
             };
             let (mut corners, mut angle) = start;
             for (edge, out) in crs::CROP.into_iter().zip(&mut corners) {
@@ -1170,7 +1171,11 @@ impl Preset {
                 if !own {
                     r.crop = super::crop::at_least_minimum(r.crop);
                 }
-                r.straighten = straighten;
+                r.straighten = if own {
+                    straighten
+                } else {
+                    frame.handed(straighten)
+                };
             }
         }
         // Lightroom's Constrain Crop, not to be confused with `CropConstrainToUnitSquare`.
@@ -1279,7 +1284,7 @@ impl Preset {
         }
         let edits = super::local::convert(
             &self.local,
-            crate::model::image_frame::ImageFrame::for_metadata(m),
+            crate::model::image_frame::ImageFrame::for_lightroom(m),
         );
         if let Some(retouch) = edits.retouch {
             r.retouch = retouch;

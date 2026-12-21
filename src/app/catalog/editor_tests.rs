@@ -943,6 +943,8 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     let catalog_path = dir.path().join("Photos.rawmakase");
     let mut c = crate::catalog::Catalog::create(&catalog_path)?;
     c.add_folder(&photos)?;
+    c.db_for_tests()
+        .execute("UPDATE photos SET orientation='CB'", [])?;
     let photo = c.photos()?.into_iter().next().unwrap();
     drop(c);
 
@@ -1026,6 +1028,8 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     assert_eq!(editor.core.document.edit.recipe().exposure, 0.75);
     assert_eq!(editor.core.document.edit.recipe().temperature, 4034.0);
     assert_eq!(editor.core.document.edit.recipe().tint, 20.0);
+    let r = editor.core.document.edit.recipe();
+    assert_eq!((r.rotation, r.flip_x, r.flip_y), (1, true, false));
 
     // Undo restores the pre-reread state in Develop; Redo puts the sidecar edit back.
     // Headless `step_undo_core` must defer descriptive commands that also touch
@@ -1045,7 +1049,10 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
 
     // An unsaved Develop edit made before Read Metadata from Files starts is
     // saved first, so the read steps over it and Undo restores it.
-    editor.core.document.edit.setup_mut().exposure = -0.5;
+    let r = editor.core.document.edit.setup_mut();
+    r.exposure = -0.5;
+    r.rotation = 3;
+    r.flip_y = true;
     editor.core.document.edit.save_state_mut().mark_changed();
     std::fs::write(
         photos.join("DSC_0001.xmp"),
@@ -1107,7 +1114,9 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     wait_open(&mut editor, &ctx);
-    assert_eq!(editor.core.document.edit.recipe().exposure, 1.25);
+    let r = editor.core.document.edit.recipe();
+    assert_eq!(r.exposure, 1.25);
+    assert_eq!((r.rotation, r.flip_x, r.flip_y), (3, true, true));
 
     editor.sync_undo();
     assert!(editor.command_history(false));

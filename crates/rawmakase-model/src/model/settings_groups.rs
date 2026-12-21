@@ -709,8 +709,9 @@ fn frame_shape(r: &Recipe, m: &Metadata) -> Option<f32> {
 
 /// How a photo is turned and flipped for display (see [`crate::model::transform::display_axes`]).
 fn display_axes(r: &Recipe, m: &Metadata) -> [[f32; 2]; 2] {
-    let turns = crate::model::image_frame::ImageFrame::for_metadata(m).turns;
-    crate::model::transform::display_axes((turns + r.rotation) % 4, r.flip_x, r.flip_y)
+    let (turns, flip_x, flip_y) =
+        crate::model::image_frame::ImageFrame::for_metadata(m).displayed(r);
+    crate::model::transform::display_axes(turns, flip_x, flip_y)
 }
 
 /// Automatic model features (`FEATURE_SUBJECT`, `FEATURE_SKY`) that transferring

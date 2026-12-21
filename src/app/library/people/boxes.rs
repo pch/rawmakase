@@ -125,9 +125,12 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     /// Whether the Loupe's own view (not Develop's pipeline) may place faces over
     /// `photo`: only when it is unedited, as an edited photo there is its stored
     /// preview, which its crop may have cut to a frame of the same shape as the one
-    /// the faces were found in, and [`fits`] can't tell.
+    /// the faces were found in, and [`fits`] can't tell. A catalog turn or
+    /// reflection can also keep the same aspect ratio.
     pub(in crate::app) fn loupe_places_faces(&self, photo: PhotoId) -> bool {
-        !self.session.catalog().has_edit(photo).unwrap_or(true)
+        self.photo(photo)
+            .is_some_and(|p| self.cache.thumbnail_turn(p) == Some(Default::default()))
+            && !self.session.catalog().has_edit(photo).unwrap_or(true)
     }
 
     /// Draws the faces of photo `photo` over it, `to_screen` placing a point of the

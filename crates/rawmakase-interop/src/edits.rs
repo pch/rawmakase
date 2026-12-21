@@ -14,8 +14,12 @@
 //! warning does. Upright's analysis needs the developed photo, so it is a step of
 //! its own: `rawmakase_engine::develop::upright::complete`.
 use crate::{
-    camera_data::Metadata, camera_profiles::CameraProfile, export_settings::ExportOptions,
-    model::recipe::Recipe, raw_defaults::DevelopDefaults, storage::Identity,
+    camera_data::Metadata,
+    camera_profiles::CameraProfile,
+    export_settings::ExportOptions,
+    model::{orientation::Orientation, recipe::Recipe},
+    raw_defaults::DevelopDefaults,
+    storage::Identity,
 };
 use anyhow::{Context, Result};
 use std::{path::Path, sync::Arc};
@@ -39,6 +43,8 @@ pub struct EditRecord {
     pub local: Option<String>,
     /// Lightroom's develop settings, from an imported catalog.
     pub lightroom: Option<String>,
+    /// The catalog's absolute orientation, independent of Develop adjustments.
+    pub orientation: Option<Orientation>,
     /// Where the recipe's stored profile and calibration are read from: the
     /// catalog the record was read from, still readable on another thread or after
     /// that catalog is closed.
@@ -208,6 +214,14 @@ pub fn lightroom_edit(
     crate::lr_develop::convert_develop(text, m, profiles, None)
 }
 
+/// Turns a starting recipe from the file's orientation to Lightroom's. Never
+/// applied to a saved recipe, which already owns its orientation and crop.
+pub fn orient(recipe: &mut Recipe, m: &Metadata, target: Option<Orientation>) {
+    if let Some(target) = target {
+        target.relative_to(Orientation::source(m)).apply(recipe);
+    }
+}
+
 /// The edit photo `record` at `path` is developed with: its saved edit, else its
 /// Lightroom edit, else `defaults`. An edit that is there but can't be read is an
 /// error, never the defaults.
@@ -222,9 +236,10 @@ pub fn resolve(
         return Ok(of_saved(saved));
     }
     if let Some(text) = record.lightroom() {
-        return of_lightroom(text, m, profiles).context("Its Lightroom edit can't be read");
+        return of_lightroom(text, record.orientation, m, profiles)
+            .context("Its Lightroom edit can't be read");
     }
-    Ok(of_defaults(defaults, m, profiles))
+    Ok(of_defaults(defaults, record.orientation, m, profiles))
 }
 
 /// Where a photo's starting edit comes from, chosen once and resolved when the
@@ -238,9 +253,9 @@ pub enum Start {
     /// ([`EditRecord::saved`]).
     Saved(Box<SavedEdit>),
     /// Lightroom's develop settings, as the catalog stores them.
-    Lightroom(String),
+    Lightroom(String, Option<Orientation>),
     /// No edit: these raw defaults.
-    Defaults(Arc<DevelopDefaults>),
+    Defaults(Arc<DevelopDefaults>, Option<Orientation>),
     /// A recipe as it is: what a Library preview's cache entry is tagged with.
     /// Unlike [`Start::Saved`] it is not checked against its file.
     Recipe(Arc<Recipe>),
@@ -260,10 +275,7 @@ impl Start {
         if let Some(saved) = record.saved(original)? {
             return Ok(Self::Saved(Box::new(saved)));
         }
-        Ok(match record.lightroom() {
-            Some(text) => Self::Lightroom(text.to_owned()),
-            None => Self::Defaults(defaults),
-        })
+        Ok(Self::unsaved(record, defaults))
     }
     /// Like [`Self::capture`], checking a saved edit against `file` (already
     /// read off the UI thread when the photo opened) instead of reading the
@@ -276,10 +288,13 @@ impl Start {
         if let Some(saved) = record.saved_for(file)? {
             return Ok(Self::Saved(Box::new(saved)));
         }
-        Ok(match record.lightroom() {
-            Some(text) => Self::Lightroom(text.to_owned()),
-            None => Self::Defaults(defaults),
-        })
+        Ok(Self::unsaved(record, defaults))
+    }
+    fn unsaved(record: &EditRecord, defaults: Arc<DevelopDefaults>) -> Self {
+        match record.lightroom() {
+            Some(text) => Self::Lightroom(text.to_owned(), record.orientation),
+            None => Self::Defaults(defaults, record.orientation),
+        }
     }
     /// The edit this source gives a photo with metadata `m` and camera profiles
     /// `profiles`, with what it could not bring along. An error only for a
@@ -287,8 +302,8 @@ impl Start {
     pub fn resolve(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Result<Resolved> {
         Ok(match self {
             Self::Saved(saved) => of_saved((**saved).clone()),
-            Self::Lightroom(text) => of_lightroom(text, m, profiles)?,
-            Self::Defaults(defaults) => of_defaults(defaults, m, profiles),
+            Self::Lightroom(text, target) => of_lightroom(text, *target, m, profiles)?,
+            Self::Defaults(defaults, target) => of_defaults(defaults, *target, m, profiles),
             Self::Recipe(recipe) => Resolved {
                 recipe: (**recipe).clone(),
                 export: ExportOptions::default(),
@@ -313,8 +328,14 @@ fn of_saved(saved: SavedEdit) -> Resolved {
         warnings: Vec::new(),
     }
 }
-fn of_lightroom(text: &str, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Result<Resolved> {
-    let (recipe, warnings) = lightroom_edit(text, m, profiles)?;
+fn of_lightroom(
+    text: &str,
+    target: Option<Orientation>,
+    m: &Metadata,
+    profiles: &[Arc<CameraProfile>],
+) -> Result<Resolved> {
+    let (mut recipe, warnings) = lightroom_edit(text, m, profiles)?;
+    orient(&mut recipe, m, target);
     Ok(Resolved {
         recipe,
         export: ExportOptions::default(),
@@ -324,10 +345,12 @@ fn of_lightroom(text: &str, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Re
 }
 fn of_defaults(
     defaults: &DevelopDefaults,
+    target: Option<Orientation>,
     m: &Metadata,
     profiles: &[Arc<CameraProfile>],
 ) -> Resolved {
-    let resolved = defaults.resolve(m, profiles);
+    let mut resolved = defaults.resolve(m, profiles);
+    orient(&mut resolved.recipe, m, target);
     Resolved {
         recipe: resolved.recipe,
         export: ExportOptions::default(),

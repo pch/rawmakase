@@ -137,7 +137,7 @@ impl<
         );
         let edit = || {
             super::core::edit_source_with_filters(catalog, photo.id, Some(extension_filters))
-                .or_else(|| Some(EditSource::Defaults(defaults.clone())))
+                .or_else(|| Some(EditSource::Defaults(defaults.clone(), photo.orientation)))
         };
         match core.screen.get_in(screen_slot, photo, view, stamp, edit) {
             Shown::Ready(key, buffer) => {

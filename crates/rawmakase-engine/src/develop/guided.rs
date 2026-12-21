@@ -71,9 +71,9 @@ impl GuideFrame {
         let frame = ImageFrame::for_metadata(m);
         let [w, h] = frame.size();
         let (w, h) = if r.rotation % 2 == 1 { (h, w) } else { (w, h) };
-        let turns = (frame.turns + r.rotation) % 4;
+        let (turns, flip_x, flip_y) = frame.displayed(r);
         Self {
-            shown: Displayed::new(w, h, turns, r.flip_x, r.flip_y),
+            shown: Displayed::new(w, h, turns, flip_x, flip_y),
             focal: upright::focal(m),
         }
     }

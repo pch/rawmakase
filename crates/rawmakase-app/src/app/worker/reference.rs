@@ -125,14 +125,15 @@ fn resolve_edit(job: &ReferenceJob) -> EditSource {
             Ok(Some(saved)) => return EditSource::saved(saved.recipe),
             Ok(None) => {
                 if let Some(text) = record.lightroom() {
-                    return EditSource::Lightroom(text.to_owned());
+                    return EditSource::Lightroom(text.to_owned(), record.orientation);
                 }
+                return EditSource::Defaults(job.source.defaults.clone(), record.orientation);
             }
             // A protected or unreadable edit: Develop shows the defaults too.
             Err(_) => {}
         }
     }
-    EditSource::Defaults(job.source.defaults.clone())
+    EditSource::Defaults(job.source.defaults.clone(), None)
 }
 
 /// Checks and develops the job's photo off the UI thread, handing each outcome

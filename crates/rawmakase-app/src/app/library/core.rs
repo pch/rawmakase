@@ -1287,10 +1287,15 @@ impl LibraryCore {
             rec.identity.hash(&mut h);
             rec.local.hash(&mut h);
             rec.lightroom.hash(&mut h);
+            if rec.recipe.is_none() {
+                rec.orientation.hash(&mut h);
+            }
         } else {
             false.hash(&mut h);
         }
-        EditSource::Defaults(defaults.clone()).tag().hash(&mut h);
+        EditSource::Defaults(defaults.clone(), None)
+            .tag()
+            .hash(&mut h);
         Some(DevelopSource {
             path: photo.path.clone(),
             record,
@@ -2428,7 +2433,7 @@ impl LibraryCore {
             slot,
             photo,
             || edit_source_with_filters(catalog, photo.id, Some(filters)),
-            || EditSource::Defaults(defaults.clone()),
+            || EditSource::Defaults(defaults.clone(), photo.orientation),
         );
     }
     /// Replaces the edited-preview worker's queue with one nothing takes from:

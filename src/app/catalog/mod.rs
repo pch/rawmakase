@@ -1034,8 +1034,11 @@ impl Editor {
         let Some(m) = &self.core.document.metadata else {
             return;
         };
-        let result = crate::edits::Start::Lightroom(text.to_owned())
-            .resolve(m, &self.core.document.profiles);
+        let result = crate::edits::Start::Lightroom(
+            text.to_owned(),
+            self.core.document.lightroom_orientation,
+        )
+        .resolve(m, &self.core.document.profiles);
         match result {
             Ok(crate::edits::Resolved {
                 recipe: r,
@@ -1056,13 +1059,10 @@ impl Editor {
             }
             Err(e) => {
                 // Lightroom's edit starts from Adobe Default, not the raw defaults.
-                self.core
-                    .document
-                    .edit
-                    .settle_start(crate::model::recipe::Recipe::with_profiles(
-                        m,
-                        &self.core.document.profiles,
-                    ));
+                let mut recipe =
+                    crate::model::recipe::Recipe::with_profiles(m, &self.core.document.profiles);
+                crate::edits::orient(&mut recipe, m, self.core.document.lightroom_orientation);
+                self.core.document.edit.settle_start(recipe);
                 self.core.document.lightroom_notice =
                     format!("Lightroom settings not applied: {e:#}")
             }

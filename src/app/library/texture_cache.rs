@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct LibraryTextureCache {
-    thumbs: HashMap<PathBuf, (u64, egui::TextureHandle)>,
+    thumbs: HashMap<u64, (PathBuf, egui::TextureHandle)>,
     edited: HashMap<PhotoId, (u64, egui::TextureHandle)>,
     previews_revision: u64,
     screen: HashMap<ScreenKey, (u64, egui::TextureHandle)>,
@@ -42,7 +42,7 @@ impl LibraryTextureCache {
             return;
         }
         self.thumbs
-            .retain(|path, (generation, _)| previews.has_thumb_gen(path, *generation));
+            .retain(|generation, (path, _)| previews.has_thumb_gen(path, *generation));
         self.edited
             .retain(|id, (generation, _)| previews.has_edited_gen(*id, *generation));
     }
@@ -58,15 +58,12 @@ impl LibraryTextureCache {
             return;
         }
         self.thumbs
-            .retain(|path, (generation, _)| previews.has_thumb_gen(path, *generation));
+            .retain(|generation, (path, _)| previews.has_thumb_gen(path, *generation));
         self.edited
             .retain(|id, (generation, _)| previews.has_edited_gen(*id, *generation));
         for (path, buf) in previews.iter_thumbs_mut() {
             let generation = buf.generation();
-            if self
-                .thumbs
-                .get(path)
-                .is_none_or(|(cached, _)| *cached != generation)
+            if !self.thumbs.contains_key(&generation)
                 && let Some(pixels) = buf.take_pixels()
             {
                 let handle = upload_rgb(
@@ -76,7 +73,7 @@ impl LibraryTextureCache {
                     &pixels,
                     egui::TextureOptions::LINEAR,
                 );
-                self.thumbs.insert(path.clone(), (generation, handle));
+                self.thumbs.insert(generation, (path.clone(), handle));
             }
         }
         for (id, buf) in previews.iter_edited_mut() {
@@ -113,11 +110,7 @@ impl LibraryTextureCache {
                 .get(&id)
                 .filter(|(g, _)| *g == buf.generation())
                 .map(|(_, t)| t),
-            PreviewBuffer::Thumb(path, buf) => self
-                .thumbs
-                .get(path)
-                .filter(|(g, _)| *g == buf.generation())
-                .map(|(_, t)| t),
+            PreviewBuffer::Thumb(_, buf) => self.thumbs.get(&buf.generation()).map(|(_, t)| t),
         }
     }
 
@@ -335,15 +328,15 @@ mod tests {
 
         previews.insert_thumb(p1.path.clone(), &im);
         previews.insert_edited(p1.id, &im);
-        assert!(previews.thumbs()[&p1.path].has_pixels());
+        assert!(previews.thumbs()[&p1.path][0].1.has_pixels());
         assert!(previews.edited()[&p1.id].has_pixels());
         gpu.sync_previews(&ctx, &mut previews);
         assert_eq!(gpu.preview_counts(), (1, 1));
         // CPU pixels are consumed immediately upon GPU upload while dimensions
         // and generations stay intact.
-        assert!(!previews.thumbs()[&p1.path].has_pixels());
+        assert!(!previews.thumbs()[&p1.path][0].1.has_pixels());
         assert!(!previews.edited()[&p1.id].has_pixels());
-        assert_eq!(previews.thumbs()[&p1.path].size(), [4, 4]);
+        assert_eq!(previews.thumbs()[&p1.path][0].1.size(), [4, 4]);
         let first_id = gpu.preview_texture(&p1, &previews).unwrap().id();
 
         // Unchanged revision reuses the exact TextureHandle without CPU pixels.

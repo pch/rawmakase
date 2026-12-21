@@ -305,6 +305,7 @@ pub fn find_pupil(
             correlation,
         )
     };
+    let correlation = frame.handed(correlation);
     if radius
         .iter()
         .any(|r| *r > crate::model::red_eye::MAX_RADIUS)

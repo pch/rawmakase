@@ -951,8 +951,14 @@ fn lightroom_crop_angle_turns_its_crop() -> Result<()> {
     );
 
     // Presets RAWmakase wrote before (marked 2) hold its own crop and Straighten.
-    let legacy = apply(&m, &format!(r#"c:RAWmakasePreset="2" {turned}"#))?;
+    let attrs = format!(r#"c:RAWmakasePreset="2" {turned}"#);
+    let legacy = apply(&m, &attrs)?;
     assert_eq!((legacy.straighten, legacy.crop), (5., [0.1, 0.1, 0.9, 0.9]));
+    let mirrored = Metadata {
+        flip: 1,
+        ..m.clone()
+    };
+    assert_eq!(apply(&mirrored, &attrs)?.straighten, 5.);
     // Presets written now carry Lightroom's, and read back as drawn.
     let drawn = Recipe {
         straighten: 4.,

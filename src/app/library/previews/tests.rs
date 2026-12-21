@@ -311,10 +311,13 @@ fn render_of_the_defaults(
         render_edited_with_ai,
         library,
     );
-    let source = EditSource::Defaults(PreviewDefaults {
-        develop: Default::default(),
-        profiles: profiles.into(),
-    });
+    let source = EditSource::Defaults(
+        PreviewDefaults {
+            develop: Default::default(),
+            profiles: profiles.into(),
+        },
+        None,
+    );
     tx.send(EditJob::Render {
         id: PhotoId(1),
         ticket: 1,

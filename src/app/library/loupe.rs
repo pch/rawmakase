@@ -14,6 +14,7 @@ use crate::app::view::magnifier::StandInAt;
 use crate::app::view::navigator::Zoom;
 use crate::app::worker::Latest;
 use crate::catalog::{Photo, PhotoId};
+use crate::model::orientation::Orientation;
 use eframe::egui::{self, Color32, Vec2};
 use std::path::PathBuf;
 use std::sync::{
@@ -27,10 +28,22 @@ const PREFETCHED_BYTES: usize = 64 << 20;
 
 /// A preview as asked for: photo, file (photo ids can be reused), the view's
 /// size in pixels and the monitor profile it is converted to.
-type Key = (PhotoId, PathBuf, [u32; 2], DisplayProfile);
+type Key = (
+    PhotoId,
+    PathBuf,
+    [u32; 2],
+    DisplayProfile,
+    Option<Orientation>,
+);
 /// What a request reads, whatever the view's size: the photo, its file, the
 /// display profile and, for an offline RAW, its stored preview's identity.
-type Source = (PhotoId, PathBuf, DisplayProfile, Option<String>);
+type Source = (
+    PhotoId,
+    PathBuf,
+    DisplayProfile,
+    Option<String>,
+    Option<Orientation>,
+);
 
 struct Job {
     ticket: u64,
@@ -44,6 +57,7 @@ struct Job {
     /// For an offline RAW: the identity of its stored Standard preview, read
     /// from the preview cache instead of the file.
     stored: Option<String>,
+    orientation: Option<Orientation>,
     display: DisplayProfile,
     cancel: Arc<AtomicBool>,
 }
@@ -137,7 +151,10 @@ impl Loupe {
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let image = match &job.stored {
                         Some(identity) => stored(&job.path, identity),
-                        None => crate::raster::decode(&job.path),
+                        None => match job.orientation {
+                            Some(target) => thumbnails::oriented(&job.path, target, u32::MAX),
+                            None => crate::raster::decode(&job.path),
+                        },
                     };
                     image.map(|image| {
                         let (width, height) = image.dimensions();
@@ -216,7 +233,13 @@ impl Loupe {
             self.show(ctx, prepared);
             return;
         }
-        let source = (photo.id, photo.path.clone(), self.display.clone(), stored);
+        let source = (
+            photo.id,
+            photo.path.clone(),
+            self.display.clone(),
+            stored,
+            photo.orientation,
+        );
         if asked || self.failed.as_ref() == Some(&source) {
             return;
         }
@@ -237,6 +260,7 @@ impl Loupe {
             path: photo.path.clone(),
             view,
             stored: source.3.clone(),
+            orientation: photo.orientation,
             display: self.display.clone(),
             cancel: self.cancel.clone(),
         });
@@ -270,6 +294,7 @@ impl Loupe {
             path: photo.path.clone(),
             view,
             stored: None,
+            orientation: photo.orientation,
             display: self.display.clone(),
             cancel: self.ahead_cancel.clone(),
         });
@@ -499,7 +524,13 @@ pub(super) fn awaits_size(loading: bool, available: bool, failed: bool) -> bool 
     loading || !available && !failed
 }
 fn key(photo: &Photo, view: [u32; 2], display: &DisplayProfile) -> Key {
-    (photo.id, photo.path.clone(), view, display.clone())
+    (
+        photo.id,
+        photo.path.clone(),
+        view,
+        display.clone(),
+        photo.orientation,
+    )
 }
 
 impl<
@@ -719,7 +750,7 @@ impl<
                 let shows = if self.loupe_places_faces(photo.id) {
                     super::people::Shows::AsFound
                 } else {
-                    super::people::Shows::Unplaced("Offline: eyes need the original")
+                    super::people::Shows::Unplaced("Eyes need the original frame")
                 };
                 self.library_magnifier_eyes(m.tracks_eyes(), photo.id, fit, shows)
             }
@@ -785,8 +816,10 @@ impl<
             // The image pixels that fill the view at this level.
             let size =
                 [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
-            let source =
-                super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
+            let source = super::zoom::Source::stored_or_file(
+                stored.as_deref().filter(|_| !available),
+                photo.orientation,
+            );
             regions.request(photo.id, &photo.path, &source, zoom.pan, size, zoom.level);
         }
         if magnifier.is_none() {
@@ -829,8 +862,10 @@ impl<
             .as_deref_mut()
             .filter(|m| zoomable && !strip_other && !(m.follows() && response.dragged()))
         {
-            let source =
-                super::zoom::Source::stored_or_file(stored.as_deref().filter(|_| !available));
+            let source = super::zoom::Source::stored_or_file(
+                stored.as_deref().filter(|_| !available),
+                photo.orientation,
+            );
             let size = regions
                 .full
                 .filter(|_| regions.reads(photo.id, &photo.path, &source))

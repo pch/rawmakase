@@ -422,8 +422,24 @@ pub fn available_paths(photos: &[Photo]) -> HashSet<PathBuf> {
 
 /// The Library's thumbnail of `path`, within 640 pixels, from the file's
 /// embedded preview or its rendered image ([`crate::thumbnail::within`]).
+#[cfg(any(test, feature = "test-support"))]
 pub fn thumbnail(path: &std::path::Path) -> Result<image::RgbImage> {
     thumbnail_of(path, 640)
+}
+/// An unedited file in Lightroom's orientation. Use the orientation the
+/// decoder actually applied, not an independent read of the EXIF.
+pub fn oriented(
+    path: &Path,
+    target: crate::model::orientation::Orientation,
+    edge: u32,
+) -> Result<image::RgbImage> {
+    let (image, source) = if crate::photo::source(path).is_raw() {
+        let (image, source) = crate::thumbnail::within_upright(path, edge)?;
+        (image, source.unwrap_or(1))
+    } else {
+        crate::raster::decode_reaching_upright(path, edge)?
+    };
+    Ok(super::zoom::Turn::between(source, target).apply(image))
 }
 pub use crate::thumbnail::downscale;
 // Import Photos' thumbnails of a card's photos, which no catalog has yet, are
@@ -546,6 +562,7 @@ mod tests {
             master: None,
             copy_name: String::new(),
             stack: None,
+            orientation: None,
             has_lightroom_edits: false,
             edited: false,
         }

@@ -591,6 +591,7 @@ impl CatalogSession {
                 p.label = f.label.clone();
                 p.captured = f.captured.clone();
                 p.has_lightroom_edits = f.has_lightroom_edits;
+                p.orientation = f.orientation;
             }
         }
         self.refresh_keywords(ids)
@@ -607,17 +608,18 @@ impl CatalogSession {
             return Ok(false);
         }
         let ids: Vec<PhotoId> = self.edits_unread.iter().copied().collect();
-        let now: HashMap<PhotoId, bool> = ids
+        let now: HashMap<_, _> = ids
             .iter()
             .copied()
-            .zip(self.catalog.edited(&ids)?)
+            .zip(self.catalog.preview_states(&ids)?)
             .collect();
         self.edits_unread.clear();
         let mut changed = false;
         for p in &mut self.photos {
-            if let Some(&edited) = now.get(&p.id) {
-                changed |= p.edited != edited;
+            if let Some(&(edited, orientation)) = now.get(&p.id) {
+                changed |= p.edited != edited || p.orientation != orientation;
                 p.edited = edited;
+                p.orientation = orientation;
             }
         }
         Ok(changed)

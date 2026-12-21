@@ -187,7 +187,7 @@ impl Geometry {
         r: &Recipe,
         max_edge: u32,
     ) -> Self {
-        let turns = (frame.turns + r.rotation) % 4;
+        let (turns, flip_x, flip_y) = frame.displayed(r);
         let [w, h] = frame.size();
         let (ow, oh) = if r.rotation % 2 == 1 { (h, w) } else { (w, h) };
         let angle = r.straighten.to_radians();
@@ -213,8 +213,8 @@ impl Geometry {
             angle,
             zoom,
             turns,
-            flip_x: r.flip_x,
-            flip_y: r.flip_y,
+            flip_x,
+            flip_y,
             source_width: width,
             source_height: height,
             inset: frame.inset,

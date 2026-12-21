@@ -22,6 +22,8 @@ X, O and Shift+O work only while the Crop tool is open and no text field has foc
 
 ### Lightroom's crop and angle
 
+Lightroom Classic's catalog records the final orientation, not a turn to add to the camera's. Its codes in EXIF order 1–8 are `AB`, `BA`, `CD`, `DC`, `CB`, `BC`, `AD`, `DA`. See the [Lightroom SDK discussion of crop coordinates](https://community.adobe.com/questions-675/sdk-computing-the-corners-of-a-crop-rectangle-962108). RAWmakase reads the crop and local adjustments in the recorded frame, then applies only the difference from the file's orientation, as a Crop tool rotation and flip. The crop follows the photo, a reflection reverses Straighten, and the local adjustments stay on the same pixels.
+
 Lightroom keeps the crop differently, and `xmp/crop.rs` converts it whenever XMP, a preset or a Lightroom catalog is read or written. `CropLeft`, `CropTop` and `CropRight`, `CropBottom` are opposite corners of the crop rectangle on the unrotated frame, and `CropAngle` turns that rectangle: a positive angle turns the photo counter-clockwise, so it is RAWmakase's Straighten negated. The crop's width and height are the corner-to-corner vector (dx, dy) measured along the turned axes: w = dx·cos a + dy·sin a, h = dy·cos a − dx·sin a. Camera Raw (Photoshop 2026) renders a synthetic 970 × 742 chart:
 
 | Settings | Result |

@@ -7,7 +7,7 @@ use crate::{
     decode_cache::DecodeCache,
     export_settings::ExportOptions,
     photo::Opened,
-    raw::{smaller_thumbnail_within, thumbnail_within},
+    raw::{smaller_thumbnail_within, thumbnail_within_upright},
 };
 use rawmakase_cancel::Cancel;
 use std::{
@@ -430,6 +430,15 @@ fn opener(
             let was_ahead = prefetched.is_some();
             // On a network volume the camera's preview is read alone and shown
             // first, rather than once the whole file has arrived.
+            let embedded = |(image, source)| Event::Embedded {
+                id: job.id,
+                image: match job.preview_orientation {
+                    Some(target) => {
+                        crate::app::library::zoom::Turn::between(source, target).apply(image)
+                    }
+                    None => image,
+                },
+            };
             let (mut smaller_sent, mut embedded_sent) = (false, false);
             if prefetched.is_none()
                 && crate::storage::is_raw(&path)
@@ -442,28 +451,14 @@ fn opener(
                     // As every image sent: of this file, not one replaced meanwhile.
                     && unchanged(&path, file.as_ref()).is_ok()
                 {
-                    send(
-                        &tx,
-                        &wake,
-                        Event::Embedded {
-                            id: job.id,
-                            image: im,
-                        },
-                    );
+                    send(&tx, &wake, embedded(im));
                     smaller_sent = true;
                 }
                 if !job.cancel.load(Ordering::Relaxed)
                     && let Ok(im) = previews.largest_within(PLACEHOLDER_EDGE)
                     && unchanged(&path, file.as_ref()).is_ok()
                 {
-                    send(
-                        &tx,
-                        &wake,
-                        Event::Embedded {
-                            id: job.id,
-                            image: im,
-                        },
-                    );
+                    send(&tx, &wake, embedded(im));
                     embedded_sent = true;
                 }
             }
@@ -495,7 +490,7 @@ fn opener(
             );
             // The raw defaults; the catalog's edit replaces them once the header
             // is installed.
-            let recipe = crate::edits::Start::Defaults(job.defaults.clone())
+            let recipe = crate::edits::Start::Defaults(job.defaults.clone(), None)
                 .resolve(&metadata, &profiles)?
                 .recipe;
             send(
@@ -556,27 +551,13 @@ fn opener(
                 && let Some(Ok(im)) =
                     smaller_thumbnail_within(&mut raw, FIRST_PLACEHOLDER_EDGE, PLACEHOLDER_EDGE)
             {
-                send(
-                    &tx,
-                    &wake,
-                    Event::Embedded {
-                        id: job.id,
-                        image: im,
-                    },
-                );
+                send(&tx, &wake, embedded(im));
             }
             if !embedded_sent
                 && !job.cancel.load(Ordering::Relaxed)
-                && let Ok(im) = thumbnail_within(&mut raw, PLACEHOLDER_EDGE)
+                && let Ok(im) = thumbnail_within_upright(&mut raw, PLACEHOLDER_EDGE)
             {
-                send(
-                    &tx,
-                    &wake,
-                    Event::Embedded {
-                        id: job.id,
-                        image: im,
-                    },
-                );
+                send(&tx, &wake, embedded(im));
             }
             if job.cancel.load(Ordering::Relaxed) {
                 return Ok(());
@@ -681,7 +662,7 @@ fn open_editable_preview(
         groups,
     } = installed.listed(&metadata);
     profiles.extend(opened.default_look.map(Arc::new));
-    let recipe = crate::edits::Start::Defaults(job.defaults.clone())
+    let recipe = crate::edits::Start::Defaults(job.defaults.clone(), None)
         .resolve(&metadata, &profiles)?
         .recipe;
     send(
@@ -784,6 +765,7 @@ mod tests {
         );
         loader.submit(LoadJob {
             id: 7,
+            preview_orientation: None,
             path: path.into(),
             from: Default::default(),
             fallback: Default::default(),
@@ -970,8 +952,9 @@ mod tests {
         let whole = crate::raw::smaller_thumbnail_within(&mut raw, 1280, 2560)
             .expect("a smaller preview")?;
         assert_eq!(smaller, whole);
-        assert_eq!(largest, crate::raw::thumbnail_within(&mut raw, 2560)?);
-        assert_eq!(smaller.dimensions(), (900, 1350));
+        assert_eq!(largest, thumbnail_within_upright(&mut raw, 2560)?);
+        assert_eq!(smaller.0.dimensions(), (900, 1350));
+        assert_eq!(smaller.1, 6);
         // None where the largest is the only one that reaches the edge.
         assert!(
             crate::raw::PlaceholderPreviews::open(&path)?
@@ -1340,6 +1323,7 @@ mod tests {
             );
             loader.submit(LoadJob {
                 id: 9,
+                preview_orientation: None,
                 path,
                 from: Default::default(),
                 fallback: LoadFallback(fallback),

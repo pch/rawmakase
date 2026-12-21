@@ -165,7 +165,7 @@ impl Photo {
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) when they don't make a
     /// valid recipe.
     pub fn starting_recipe(&self, defaults: &crate::Defaults) -> Result<Started> {
-        let resolved = edits::Start::Defaults(defaults.0.clone())
+        let resolved = edits::Start::Defaults(defaults.0.clone(), None)
             .resolve(&self.metadata, &self.profiles)
             .map_err(Error::of)?;
         let recipe = Recipe(resolved.recipe);

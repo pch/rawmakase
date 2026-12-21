@@ -288,6 +288,10 @@ fn navigating_queues_saves_and_reopening_restores_in_flight_edit() -> anyhow::Re
     assert_eq!(editor.core.document.catalog_photo, Some(c));
 
     // Reopen photo A while A's save is still held at the gate.
+    let catalog = editor.core.library.as_ref().unwrap().session.catalog();
+    catalog
+        .db_for_tests()
+        .execute("UPDATE photos SET orientation='BC' WHERE id=?", [a.0])?;
     editor.develop_catalog_photo(a);
     assert_eq!(editor.core.document.catalog_photo, Some(a));
     let load_id = editor.core.document.load_id();
@@ -319,6 +323,10 @@ fn navigating_queues_saves_and_reopening_restores_in_flight_edit() -> anyhow::Re
         *lock.lock().unwrap() = true;
         cvar.notify_all();
     }
+    assert_eq!(
+        editor.core.document.lightroom_orientation,
+        crate::lr_develop::orientation("BC")
+    );
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while editor.core.autosave.busy() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(5));

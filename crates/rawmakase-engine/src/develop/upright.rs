@@ -644,8 +644,8 @@ pub fn analyse(im: &CameraImage, r: &Recipe) -> Vec<[f32; 9]> {
     let (image, w, h) = analysis_image(im, r);
     let f = focal(&im.metadata);
     let found = vanishing_points(&segments(&image, w, h), f);
-    let turns = (crate::model::image_frame::ImageFrame::new(im).turns + r.rotation) % 4;
-    let shown = Displayed::new(w as f32, h as f32, turns, r.flip_x, r.flip_y);
+    let (turns, flip_x, flip_y) = crate::model::image_frame::ImageFrame::new(im).displayed(r);
+    let shown = Displayed::new(w as f32, h as f32, turns, flip_x, flip_y);
     let rotations = rotations(&found);
     let mut out = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 5];
     for (code, rotation) in rotations.iter().enumerate().skip(1) {

@@ -120,7 +120,11 @@ impl Editor {
                     .measures()
                     .as_ref()
                     .map(|m| m as &dyn crate::xmp::PhotoMeasures),
-            ) {
+            )
+            .map(|(mut recipe, skipped)| {
+                crate::edits::orient(&mut recipe, m, self.core.document.lightroom_orientation);
+                (recipe, skipped)
+            }) {
                 Ok((recipe, skipped)) if use_step == LightroomStep::ToBefore => {
                     if !skipped.is_empty() {
                         self.core

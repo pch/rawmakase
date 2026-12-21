@@ -127,10 +127,11 @@ pub(super) fn edit_record(
             export: Option<String>,
             identity: Option<String>,
             lightroom: Option<String>,
+            orientation: Option<String>,
         }
     }
     let columns: Columns = db.read_one(
-        sql!("SELECT recipe,export_options,identity,lightroom_develop FROM photos WHERE id=?"),
+        sql!("SELECT recipe,export_options,identity,lightroom_develop,orientation FROM photos WHERE id=?"),
         &[&id],
     )?;
     Ok(EditRecord {
@@ -139,6 +140,10 @@ pub(super) fn edit_record(
         identity: columns.identity,
         local: super::edits::local_text(db, id)?,
         lightroom: columns.lightroom,
+        orientation: columns
+            .orientation
+            .as_deref()
+            .and_then(crate::lr_develop::orientation),
         assets: assets.clone(),
     })
 }
@@ -202,6 +207,56 @@ mod tests {
         assert!(!c.has_edit(id)?);
         set_lightroom(&c, id, "s = { Exposure2012 = 0.5 }")?;
         assert!(c.has_edit(id)?);
+        Ok(())
+    }
+
+    #[test]
+    fn lightroom_orientation_survives_with_and_without_develop_settings() -> Result<()> {
+        let (_d, mut c, photos) = catalog()?;
+        let (edited, plain, matching) = (&photos[0], &photos[1], &photos[2]);
+        set_lightroom(&c, edited.0, "s = { Exposure2012 = 0.25 }")?;
+        c.db_for_tests().execute(
+            "UPDATE photos SET orientation=CASE WHEN id=? THEN 'AB' ELSE 'CD' END",
+            [matching.0.0],
+        )?;
+        let m = chart_metadata();
+        let defaults = std::sync::Arc::new(crate::raw_defaults::brighter_defaults());
+        let ids = [edited.0, plain.0, matching.0];
+        assert_eq!(c.edited(&ids)?, [true, false, false]);
+        let target = crate::lr_develop::orientation("CD");
+        assert_eq!(c.preview_states(&ids)?[0], (true, target));
+        assert_eq!(c.preview_states(&ids)?[1], (false, target));
+        assert!(!c.has_edit(plain.0)?);
+        assert!(c.lightroom_develop(plain.0)?.is_none());
+        for (i, record) in c.photo_records(&ids)?.iter().enumerate() {
+            let (id, path) = &photos[i];
+            let edit = resolve(&record.edit, path, &m, &[], &defaults)?;
+            let start = crate::edits::Start::capture(&c.edit_record(*id)?, path, defaults.clone())?;
+            assert_eq!(start.resolve(&m, &[])?.recipe, edit.recipe);
+            assert_eq!(edit.recipe.rotation, [2, 2, 0][i]);
+            assert!(!edit.recipe.flip_x && !edit.recipe.flip_y);
+            assert_eq!(edit.recipe.exposure, [0.25, 0.7, 0.7][i]);
+            if i == 2 {
+                assert_eq!(edit.recipe, defaults.resolve(&m, &[]).recipe);
+            }
+        }
+        let saved = Recipe {
+            rotation: 1,
+            flip_x: true,
+            ..Recipe::for_metadata(&m)
+        };
+        c.save_edit(
+            edited.0,
+            &edited.1,
+            &crate::storage::Identity::read(&edited.1)?,
+            &saved,
+            &ExportOptions::default(),
+            super::super::HistoryUpdate::Keep,
+        )?;
+        assert_eq!(c.preview_states(&ids)?[0], (true, None));
+        let edit = resolve(&c.edit_record(edited.0)?, &edited.1, &m, &[], &defaults)?;
+        assert_eq!(edit.origin, Origin::Saved);
+        assert_eq!(edit.recipe, saved);
         Ok(())
     }
 

@@ -351,6 +351,8 @@ pub enum Event {
 }
 pub struct LoadJob {
     pub id: u64,
+    /// Absolute catalog orientation for camera previews shown before the first render.
+    pub preview_orientation: Option<crate::model::orientation::Orientation>,
     /// The photo's original, which an editable preview stands in for.
     pub path: PathBuf,
     /// What to open: the original, or its editable preview while the original

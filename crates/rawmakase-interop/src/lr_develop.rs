@@ -181,6 +181,23 @@ pub fn develop_fields(text: &str) -> Result<std::collections::BTreeMap<String, S
     insert(&body[start..])?;
     Ok(fields)
 }
+/// Lightroom names the two recorded corners along the displayed bottom edge.
+/// Reversing the letters mirrors the displayed photo (BC is 90° clockwise).
+pub fn orientation(code: &str) -> Option<crate::model::orientation::Orientation> {
+    let exif = match code {
+        "AB" => 1,
+        "BA" => 2,
+        "CD" => 3,
+        "DC" => 4,
+        "CB" => 5,
+        "BC" => 6,
+        "AD" => 7,
+        "DA" => 8,
+        _ => return None,
+    };
+    Some(crate::model::orientation::Orientation::from_exif(exif))
+}
+
 pub fn convert_develop(
     text: &str,
     m: &crate::camera_data::Metadata,
@@ -631,7 +648,7 @@ fn convert_preset(
     warnings.extend(preset.ignored_white_balance(m));
     let local = crate::xmp::local::convert(
         &local_settings,
-        crate::model::image_frame::ImageFrame::for_metadata(m),
+        crate::model::image_frame::ImageFrame::for_lightroom(m),
     );
     if let Some(retouch) = local.retouch {
         recipe.retouch = retouch;

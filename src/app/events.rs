@@ -1178,7 +1178,7 @@ impl Editor {
             from,
             file,
             metadata: m,
-            recipe: r,
+            recipe: mut r,
             export: ex,
             status,
             ..
@@ -1232,23 +1232,30 @@ impl Editor {
                 ));
             }
         }
+        // A pending save replaces the stored edit, not Lightroom's history or
+        // orientation. Read those for both openings from the same catalog.
+        let stored = self
+            .core
+            .library
+            .as_ref()
+            .zip(self.core.document.catalog_photo)
+            .map(|(l, photo)| {
+                let catalog = l.session.catalog();
+                let record = catalog.edit_record(photo);
+                self.core.document.lightroom_orientation =
+                    record.as_ref().ok().and_then(|r| r.orientation);
+                self.core.document.lightroom_history =
+                    catalog.lightroom_history(photo).unwrap_or_default();
+                self.core.document.snapshots.list = catalog.snapshots(photo).unwrap_or_default();
+                (catalog, photo, record)
+            });
         if let Some((photo, pending_job, failed_error)) = pending_reopen {
-            let stored_history = if let Some(l) = &self.core.library {
-                self.core.document.lightroom_history = l
-                    .session
-                    .catalog()
-                    .lightroom_history(photo)
-                    .unwrap_or_default();
-                self.core.document.snapshots.list =
-                    l.session.catalog().snapshots(photo).unwrap_or_default();
-                if matches!(
+            let stored_history = if let Some((catalog, ..)) = stored
+                && matches!(
                     pending_job.edit.history_update(),
                     crate::catalog::HistoryUpdate::Keep
                 ) {
-                    l.session.catalog().load_history(photo)
-                } else {
-                    crate::edit_session::StoredHistory::None
-                }
+                catalog.load_history(photo)
             } else {
                 crate::edit_session::StoredHistory::None
             };
@@ -1277,52 +1284,36 @@ impl Editor {
             return;
         }
         use crate::edit_session::{Opening, Stored};
-        let opening = if let (Some(l), Some(photo)) =
-            (&self.core.library, self.core.document.catalog_photo)
-        {
-            self.core.document.lightroom_history = l
-                .session
-                .catalog()
-                .lightroom_history(photo)
-                .unwrap_or_default();
-            self.core.document.snapshots.list =
-                l.session.catalog().snapshots(photo).unwrap_or_default();
-            // The edit as the catalog stores it, read once: the Lightroom settings
-            // applied below are the ones read with it. Reuse `document.file`
-            // already read off the UI thread by the loader rather than reading
-            // the original file again on the UI thread.
-            let start = l
-                .session
-                .catalog()
-                .edit_record(photo)
-                .map_err(|e| anyhow::anyhow!("{e:#}"))
-                .and_then(|r| match self.core.document.file.as_ref() {
-                    Some(identity) => crate::edits::Start::capture_for(
-                        &r,
-                        identity,
-                        self.core.raw_defaults().clone(),
-                    ),
-                    None => crate::edits::Start::capture(
-                        &r,
-                        self.core.document.original(&p),
-                        self.core.raw_defaults().clone(),
-                    ),
-                });
+        let opening = if let Some((catalog, photo, record)) = stored {
+            // Reuse the identity the loader read off the UI thread.
+            let start = record.and_then(|r| match self.core.document.file.as_ref() {
+                Some(identity) => {
+                    crate::edits::Start::capture_for(&r, identity, self.core.raw_defaults().clone())
+                }
+                None => crate::edits::Start::capture(
+                    &r,
+                    self.core.document.original(&p),
+                    self.core.raw_defaults().clone(),
+                ),
+            });
             match start {
                 Ok(crate::edits::Start::Saved(saved)) => {
                     self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
                     self.core.document.export = saved.export;
                     Opening {
                         recipe: saved.recipe,
-                        stored: Stored::Edit(l.session.catalog().load_history(photo)),
+                        stored: Stored::Edit(catalog.load_history(photo)),
                     }
                 }
                 Ok(start) => {
                     // No RAWmakase edit yet: start from the Lightroom edit, as
                     // Lightroom shows it, once camera profiles are known. Without
                     // one, the raw defaults the photo opened with stay.
+                    if let Some(m) = &self.core.document.metadata {
+                        crate::edits::orient(&mut r, m, self.core.document.lightroom_orientation);
+                    }
                     self.core.document.pending_lightroom = match start {
-                        crate::edits::Start::Lightroom(text) => Some(text),
+                        crate::edits::Start::Lightroom(text, _) => Some(text),
                         _ => None,
                     };
                     if self.core.document.pending_lightroom.is_some() {
@@ -1340,7 +1331,7 @@ impl Editor {
                     self.core.document.origin = crate::app::develop::state::EditOrigin::Saved;
                     Opening {
                         recipe: r,
-                        stored: Stored::Unreadable(e.to_string()),
+                        stored: Stored::Unreadable(format!("{e:#}")),
                     }
                 }
             }

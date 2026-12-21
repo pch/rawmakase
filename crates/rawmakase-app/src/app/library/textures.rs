@@ -9,10 +9,12 @@ use super::previews::{
     source::{EditSource, PreviewAi},
     thumbnails::{PreviewResult, ShownFiles, ThumbEpochs, ThumbJob, spawn_with_default_thumbnail},
 };
+use super::zoom::Turn;
 use crate::app::image_buffer::RgbBuffer;
 use crate::app::preferences::display_profile::DisplayProfile;
 use crate::app::shell::host::Wake;
 use crate::catalog::{Photo, PhotoId};
+use crate::model::orientation::Orientation;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -89,15 +91,17 @@ const AHEAD_SCAN: usize = 256;
 const AHEAD_LOOKUPS: usize = 16;
 const AHEAD_WINDOW: usize = 500;
 
+type Variant = (Option<Orientation>, RgbBuffer, Turn);
+
 pub struct PreviewTextures {
-    /// Embedded previews by file. Virtual copies share a file, and so this.
-    thumbs: HashMap<PathBuf, RgbBuffer>,
+    /// Copies share the file's thumbnail unless Lightroom turned them differently.
+    thumbs: HashMap<PathBuf, Vec<Variant>>,
     pub thumb_order: VecDeque<PathBuf>,
     pub pending: HashSet<PathBuf>,
     /// Visible thumbnail paths whose `try_send` hit a full `thumb_tx` channel
     /// and will be retried on the next frame; keeps edited previews yielding
     /// even if `pending` drains before the next draw pass queues them.
-    deferred_thumbs: HashSet<PathBuf>,
+    deferred_thumbs: HashMap<PathBuf, Option<Orientation>>,
     pub failed: HashSet<PathBuf>,
     /// Files saved again since their thumbnail was made: it stays shown and
     /// is made again the next time it is shown.
@@ -221,7 +225,7 @@ impl PreviewTextures {
             thumbs: HashMap::new(),
             thumb_order: VecDeque::new(),
             pending: HashSet::new(),
-            deferred_thumbs: HashSet::new(),
+            deferred_thumbs: HashMap::new(),
             failed: HashSet::new(),
             renew: HashMap::new(),
             thumb_tx,
@@ -290,7 +294,9 @@ impl PreviewTextures {
     /// and consume CPU pixel payloads without allowing structural map edits
     /// that would bypass `revision`.
     pub fn iter_thumbs_mut(&mut self) -> impl Iterator<Item = (&PathBuf, &mut RgbBuffer)> {
-        self.thumbs.iter_mut()
+        self.thumbs
+            .iter_mut()
+            .flat_map(|(path, variants)| variants.iter_mut().map(move |(_, buf, _)| (path, buf)))
     }
     /// Iterates edited preview entries for the UI texture adapter to upload
     /// and consume CPU pixel payloads without allowing structural map edits
@@ -299,7 +305,7 @@ impl PreviewTextures {
         self.edited.iter_mut().map(|(&id, buf)| (id, buf))
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn thumbs(&self) -> &HashMap<PathBuf, RgbBuffer> {
+    pub fn thumbs(&self) -> &HashMap<PathBuf, Vec<Variant>> {
         &self.thumbs
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -307,9 +313,11 @@ impl PreviewTextures {
         &self.edited
     }
     pub fn has_thumb_gen(&self, path: &Path, generation: u64) -> bool {
-        self.thumbs
-            .get(path)
-            .is_some_and(|b| b.generation() == generation)
+        self.thumbs.get(path).is_some_and(|variants| {
+            variants
+                .iter()
+                .any(|(_, b, _)| b.generation() == generation)
+        })
     }
     pub fn has_edited_gen(&self, id: PhotoId, generation: u64) -> bool {
         self.edited
@@ -359,6 +367,8 @@ impl PreviewTextures {
             };
             self.progress.finish(&result);
             let PreviewResult {
+                target,
+                turn,
                 path,
                 image: im,
                 display,
@@ -373,13 +383,28 @@ impl PreviewTextures {
                 }
                 if !skipped {
                     self.renew.remove(&path);
+                    if im.is_some()
+                        && display == self.display
+                        && self.thumbs.remove(&path).is_some()
+                    {
+                        self.thumb_order.retain(|p| p != &path);
+                        self.revision += 1;
+                    }
                 }
             }
             // Converted for a monitor profile no longer used: asked for
             // again once shown, as one skipped is.
             let stale = display != self.display;
             match im.filter(|_| !stale) {
-                Some(im) => self.insert_thumb(path, &im),
+                Some(im) => {
+                    // An unmarked offline thumbnail is still the file's, not the requested
+                    // orientation. Try the oriented variant again when the drive returns.
+                    if target.is_some() && turn.is_none() {
+                        self.failed.insert(path.clone());
+                    }
+                    let verified = target.filter(|_| turn.is_some());
+                    self.insert_variant(path, verified, &im, turn.unwrap_or_default());
+                }
                 // Asked for again once it is shown again.
                 None if skipped || stale => {}
                 None => {
@@ -542,7 +567,7 @@ impl PreviewTextures {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.shown_files.clone());
         *self.edit_wanted.lock().unwrap() = self.shown_photos.clone();
         self.deferred_thumbs
-            .retain(|path| self.shown_files.contains(path));
+            .retain(|path, _| self.shown_files.contains(path));
         self.sync_thumbnails_pending();
         if self.thumbs_pending {
             self.edit_tx.cancel_offscreen_ahead();
@@ -563,7 +588,17 @@ impl PreviewTextures {
     fn kept(&self) -> usize {
         KEPT.max(self.shown_at_once).max(self.shown_photos.len())
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn insert_thumb(&mut self, path: PathBuf, im: &image::RgbImage) {
+        self.insert_variant(path, None, im, Turn::default());
+    }
+    fn insert_variant(
+        &mut self,
+        path: PathBuf,
+        target: Option<Orientation>,
+        im: &image::RgbImage,
+        turn: Turn,
+    ) {
         self.deferred_thumbs.remove(&path);
         if !self.thumbs.contains_key(&path) {
             while self.thumbs.len() >= self.kept() {
@@ -585,7 +620,9 @@ impl PreviewTextures {
             self.thumb_order.push_back(path.clone());
         }
         let buffer = RgbBuffer::from_rgb_image(im);
-        self.thumbs.insert(path, buffer);
+        let variants = self.thumbs.entry(path).or_default();
+        variants.retain(|(o, ..)| *o != target);
+        variants.push((target, buffer, turn));
         self.revision += 1;
     }
     pub fn insert_edited(&mut self, id: PhotoId, im: &image::RgbImage) {
@@ -738,14 +775,27 @@ impl PreviewTextures {
         self.kept.remove(&id);
         self.ahead_scan.1 = 0;
     }
+    fn thumb(&self, path: &Path, target: Option<Orientation>) -> Option<&Variant> {
+        self.thumbs.get(path)?.iter().find(|(o, ..)| *o == target)
+    }
+    /// How the file thumbnail was turned from camera upright. Unknown until it arrives.
+    pub fn thumbnail_turn(&self, photo: &Photo) -> Option<Turn> {
+        match photo.orientation {
+            None => Some(Turn::default()),
+            target => self.thumb(&photo.path, target).map(|v| v.2),
+        }
+    }
     /// The photo's preview buffer: its edit once rendered, else the embedded one.
     pub fn preview<'a>(&'a self, photo: &'a Photo) -> Option<PreviewBuffer<'a>> {
         if let Some(buf) = self.edited.get(&photo.id) {
             Some(PreviewBuffer::Edited(photo.id, buf))
         } else {
-            self.thumbs
-                .get(&photo.path)
-                .map(|buf| PreviewBuffer::Thumb(&photo.path, buf))
+            self.thumb(&photo.path, photo.orientation)
+                .or_else(|| {
+                    self.thumb(&photo.path, None)
+                        .filter(|_| self.failed.contains(&photo.path))
+                })
+                .map(|(_, buf, _)| PreviewBuffer::Thumb(&photo.path, buf))
         }
     }
     /// Photos whose thumbnail shows an edit.
@@ -777,13 +827,14 @@ impl PreviewTextures {
             // Shown, if not from its embedded thumbnail: not unavailable.
             self.progress.shown(&photo.path);
         } else {
-            self.request_thumbnail_in(slot, &photo.path);
+            self.request_variant(slot, &photo.path, photo.orientation);
         }
         self.request_edited_in(slot, photo, edit);
         // Found without an edit, now or before its thumbnail failed. Only a
         // RAW: a raster file's thumbnail was decoded from the whole file.
         if crate::storage::is_raw(&photo.path)
             && self.failed.contains(&photo.path)
+            && self.preview(photo).is_none()
             && self.unedited.remove(&photo.id)
         {
             self.request_stand_in(photo, defaults());
@@ -841,7 +892,11 @@ impl PreviewTextures {
         self.failed.clear();
         self.ask_stand_ins_again();
     }
+    #[cfg(any(test, feature = "test-support"))]
     pub fn request_thumbnail_in(&mut self, slot: PreviewSlot, path: &Path) {
+        self.request_variant(slot, path, None);
+    }
+    fn request_variant(&mut self, slot: PreviewSlot, path: &Path, target: Option<Orientation>) {
         let idx = slot.index();
         if let Some(staging) = &mut self.staging[idx] {
             staging.files.insert(path.to_path_buf());
@@ -860,7 +915,7 @@ impl PreviewTextures {
         {
             shown.insert(path.to_path_buf());
         }
-        if (self.thumbs.contains_key(path) && !self.renew.contains_key(path))
+        if (self.thumb(path, target).is_some() && !self.renew.contains_key(path))
             || self.failed.contains(path)
         {
             self.deferred_thumbs.remove(path);
@@ -868,6 +923,7 @@ impl PreviewTextures {
             return;
         }
         let job = ThumbJob {
+            target,
             path: path.to_path_buf(),
             display: self.display.clone(),
             renew: self.renew.contains_key(path),
@@ -882,7 +938,7 @@ impl PreviewTextures {
                     (self.wake)();
                 }
                 Err(mpsc::TrySendError::Full(_)) => {
-                    self.deferred_thumbs.insert(path.to_path_buf());
+                    self.deferred_thumbs.insert(path.to_path_buf(), target);
                     self.sync_thumbnails_pending();
                 }
                 Err(mpsc::TrySendError::Disconnected(_)) => {
@@ -904,17 +960,19 @@ impl PreviewTextures {
         if self.deferred_thumbs.is_empty() {
             return;
         }
-        let deferred: Vec<PathBuf> = self.deferred_thumbs.iter().cloned().collect();
+        let deferred = self.deferred_thumbs.clone();
         let mut sent_any = false;
-        for path in deferred {
+        for (path, target) in deferred {
             let still_shown = !self.published || self.shown_files.contains(&path);
-            let already_done = (self.thumbs.contains_key(&path) && !self.renew.contains_key(&path))
+            let already_done = (self.thumb(&path, target).is_some()
+                && !self.renew.contains_key(&path))
                 || self.failed.contains(&path);
             if !still_shown || already_done || self.pending.contains(&path) {
                 self.deferred_thumbs.remove(&path);
                 continue;
             }
             let job = ThumbJob {
+                target,
                 path: path.clone(),
                 display: self.display.clone(),
                 renew: self.renew.contains_key(&path),
@@ -955,7 +1013,7 @@ impl PreviewTextures {
         {
             shown.insert(path.clone());
         }
-        self.deferred_thumbs.insert(path);
+        self.deferred_thumbs.insert(path, None);
         self.sync_thumbnails_pending();
     }
     /// Whether any embedded thumbnail for currently demanded photos is in
@@ -1283,6 +1341,23 @@ mod demand_slot_tests {
     }
 
     #[test]
+    fn an_offline_unmarked_thumbnail_does_not_satisfy_the_next_oriented_request() {
+        let (_dir, mut cache) = test_textures();
+        let mut p = photo(1, "photo.RAF");
+        p.orientation = crate::lr_develop::orientation("BC");
+        let (tx, rx) = mpsc::channel();
+        cache.thumb_rx = rx;
+        let mut result = PreviewResult::new(p.path.clone(), Some(image::RgbImage::new(4, 2)));
+        result.target = p.orientation;
+        tx.send(result).unwrap();
+        cache.poll();
+        assert!(cache.preview(&p).is_some());
+        assert!(cache.thumbnail_turn(&p).is_none());
+        cache.retry_failed();
+        assert!(cache.preview(&p).is_none());
+    }
+
+    #[test]
     fn independent_consumer_slots_union_and_clear_without_clobbering_peers() {
         let (_dir, mut cache) = test_textures();
         let p_grid = photo(1, "grid.RAF");
@@ -1294,7 +1369,7 @@ mod demand_slot_tests {
             PreviewSlot::Grid,
             &p_grid,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Grid, 0);
 
@@ -1303,7 +1378,7 @@ mod demand_slot_tests {
             PreviewSlot::Filmstrip,
             &p_strip,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Filmstrip, 0);
 
@@ -1312,7 +1387,7 @@ mod demand_slot_tests {
             PreviewSlot::Compare,
             &p_cmp,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Compare, 0);
 
@@ -1392,7 +1467,7 @@ mod demand_slot_tests {
             PreviewSlot::Grid,
             &fresh,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         // Workers immediately see BOTH the committed Filmstrip peer and the
         // newly requested Grid photo before `commit_slot` runs.
@@ -1461,7 +1536,7 @@ mod demand_slot_tests {
             PreviewSlot::Grid,
             &p,
             || Some(EditSource::saved(Default::default())),
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Grid, 0);
         assert!(cache.thumbs_pending);
@@ -1484,13 +1559,10 @@ mod demand_slot_tests {
 
         // Once the pending embedded thumbnail arrives, the edited preview starts.
         thumb_res_tx
-            .send(PreviewResult {
-                path: file.clone(),
-                image: Some(image::RgbImage::new(4, 4)),
-                display: DisplayProfile::default(),
-                cache_error: None,
-                skipped: false,
-            })
+            .send(PreviewResult::new(
+                file.clone(),
+                Some(image::RgbImage::new(4, 4)),
+            ))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         while !cache.has_edited(p.id) {
@@ -1533,13 +1605,10 @@ mod demand_slot_tests {
         // Local thumbnail finishes; the off-screen stalled SMB path stays in
         // `pending` for deduplication, but render pressure must drop to false.
         thumb_res_tx
-            .send(PreviewResult {
-                path: local.path.clone(),
-                image: Some(image::RgbImage::new(4, 4)),
-                display: DisplayProfile::default(),
-                cache_error: None,
-                skipped: false,
-            })
+            .send(PreviewResult::new(
+                local.path.clone(),
+                Some(image::RgbImage::new(4, 4)),
+            ))
             .unwrap();
         cache.poll();
         assert!(cache.pending.contains(&stalled_smb.path));
@@ -1674,20 +1743,17 @@ mod demand_slot_tests {
         cache.request_thumbnail_in(PreviewSlot::Grid, &p2.path);
         cache.commit_slot(PreviewSlot::Grid, 0);
         assert!(cache.pending.contains(&p1.path));
-        assert!(cache.deferred_thumbs.contains(&p2.path));
+        assert!(cache.deferred_thumbs.contains_key(&p2.path));
         assert!(cache.thumbs_pending);
 
         // Draining p1's thumbnail before the next draw pass must NOT flip
         // `thumbs_pending` to false while p2 is still visible and deferred.
         let _ = thumb_rx.try_recv().unwrap();
         thumb_res_tx
-            .send(PreviewResult {
-                path: p1.path.clone(),
-                image: Some(image::RgbImage::new(4, 4)),
-                display: DisplayProfile::default(),
-                cache_error: None,
-                skipped: false,
-            })
+            .send(PreviewResult::new(
+                p1.path.clone(),
+                Some(image::RgbImage::new(4, 4)),
+            ))
             .unwrap();
         cache.poll();
         assert!(cache.pending.is_empty());
@@ -1721,7 +1787,7 @@ mod demand_slot_tests {
         cache.request_thumbnail_in(PreviewSlot::Grid, &p2.path);
         cache.commit_slot(PreviewSlot::Grid, 0);
         assert!(cache.pending.contains(&p1.path));
-        assert!(cache.deferred_thumbs.contains(&p2.path));
+        assert!(cache.deferred_thumbs.contains_key(&p2.path));
         assert!(cache.thumbs_pending);
 
         // Simulate all thumbnail workers exiting and disconnecting `thumb_rx`.
@@ -1766,7 +1832,7 @@ mod demand_slot_tests {
             PreviewSlot::Grid,
             &p,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         assert!(
             seen_during_thumb_wake.load(Ordering::SeqCst),
@@ -1789,23 +1855,20 @@ mod demand_slot_tests {
             PreviewSlot::Grid,
             &stalled,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Grid, 0);
         assert!(cache.has_pending_thumbnails());
 
         // Switching the grid to another photo leaves `stalled` in `pending`,
         // but it is no longer shown so `has_pending_thumbnails` must clear.
-        cache.thumbs.insert(
-            local.path.clone(),
-            RgbBuffer::from_rgb_image(&image::RgbImage::new(1, 1)),
-        );
+        cache.insert_thumb(local.path.clone(), &image::RgbImage::new(1, 1));
         cache.begin_slot(PreviewSlot::Grid);
         cache.request_in(
             PreviewSlot::Grid,
             &local,
             || None,
-            || EditSource::Defaults(Default::default()),
+            || EditSource::Defaults(Default::default(), None),
         );
         cache.commit_slot(PreviewSlot::Grid, 0);
         assert!(cache.pending.contains(&stalled.path));

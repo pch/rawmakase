@@ -644,6 +644,7 @@ mod tests {
             master: None,
             copy_name: String::new(),
             stack: None,
+            orientation: None,
             has_lightroom_edits: false,
             edited: false,
         }
