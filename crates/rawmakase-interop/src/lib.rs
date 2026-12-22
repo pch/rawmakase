@@ -20,6 +20,7 @@ pub mod keyword_sets;
 pub mod lr_develop;
 pub mod lua;
 pub mod presets;
+pub mod raf;
 pub mod raw_defaults;
 pub mod riff;
 pub mod xmp;

@@ -1219,3 +1219,341 @@ fn read_metadata_writes_converted_edits_with_the_read() -> Result<()> {
     assert!(report.unreadable.is_empty());
     Ok(())
 }
+
+/// Wraps an embedded `jpeg` in a minimal Fujifilm RAF header (pointers at
+/// bytes 84..92, matching cameras' 148-byte header).
+fn raf_from_jpeg(jpeg: &[u8]) -> Vec<u8> {
+    let mut out = b"FUJIFILMCCD-RAW 0201FF000000X-T5".to_vec();
+    out.resize(148, 0);
+    out[84..88].copy_from_slice(&148u32.to_be_bytes());
+    out[88..92].copy_from_slice(&(jpeg.len() as u32).to_be_bytes());
+    out.extend_from_slice(jpeg);
+    out
+}
+
+/// Builds a JPEG segment (`0xFF`, `marker`, big-endian length including the two
+/// length bytes, then `payload`).
+fn jpeg_segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + payload.len());
+    out.extend([0xff, marker]);
+    out.extend(((payload.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Builds a big-endian EXIF TIFF (as Fujifilm RAF previews write it) whose
+/// ExifIFD holds a little-endian `"FUJIFILM"` MakerNote with optional tag
+/// `0x1431` (`Rating`).
+fn fuji_exif_tiff(makernote_rating: Option<u32>) -> Vec<u8> {
+    let mut mn = b"FUJIFILM".to_vec();
+    mn.extend(12u32.to_le_bytes());
+    if let Some(rating) = makernote_rating {
+        mn.extend(1u16.to_le_bytes());
+        mn.extend(0x1431u16.to_le_bytes());
+        mn.extend(4u16.to_le_bytes()); // LONG
+        mn.extend(1u32.to_le_bytes());
+        mn.extend(rating.to_le_bytes());
+    } else {
+        mn.extend(1u16.to_le_bytes());
+        mn.extend(0x1401u16.to_le_bytes()); // FilmMode, no Rating tag
+        mn.extend(3u16.to_le_bytes()); // SHORT
+        mn.extend(1u32.to_le_bytes());
+        mn.extend([0, 0, 0, 0]);
+    }
+    mn.extend(0u32.to_le_bytes());
+
+    // Big-endian TIFF: header (8) + IFD0 (2+12+4 = 18) + ExifIFD (2+12+4 = 18)
+    // + MakerNote bytes at offset 44.
+    let mut tiff = b"MM\0*".to_vec();
+    tiff.extend(8u32.to_be_bytes());
+    // IFD0: 1 entry (0x8769 ExifIFD -> offset 26)
+    tiff.extend(1u16.to_be_bytes());
+    tiff.extend(0x8769u16.to_be_bytes());
+    tiff.extend(4u16.to_be_bytes());
+    tiff.extend(1u32.to_be_bytes());
+    tiff.extend(26u32.to_be_bytes());
+    tiff.extend(0u32.to_be_bytes());
+    // ExifIFD at offset 26: 1 entry (0x927C MakerNote -> offset 44)
+    tiff.extend(1u16.to_be_bytes());
+    tiff.extend(0x927cu16.to_be_bytes());
+    tiff.extend(7u16.to_be_bytes()); // UNDEFINED
+    tiff.extend((mn.len() as u32).to_be_bytes());
+    tiff.extend(44u32.to_be_bytes());
+    tiff.extend(0u32.to_be_bytes());
+    assert_eq!(tiff.len(), 44);
+    tiff.extend_from_slice(&mn);
+    tiff
+}
+
+/// A synthetic Fujifilm RAF carrying an optional APP1 Exif (with optional
+/// MakerNote `0x1431` rating) and optional APP1 XMP (with optional trailing
+/// NULs as X-T5 / X-T4 / X100V write, or 0 trailing NULs as GFX100RF / X100VI
+/// write).
+fn raf_fixture(
+    makernote_rating: Option<u32>,
+    xmp_packet: Option<&[u8]>,
+    trailing_nuls: usize,
+    dummy_app1: bool,
+) -> Vec<u8> {
+    let mut jpeg = vec![0xff, 0xd8];
+    let mut exif_payload = b"Exif\0\0".to_vec();
+    exif_payload.extend(fuji_exif_tiff(makernote_rating));
+    jpeg.extend(jpeg_segment(0xe1, &exif_payload));
+    if dummy_app1 {
+        jpeg.extend(jpeg_segment(0xe1, &[0u8; 10]));
+    }
+    if let Some(packet) = xmp_packet {
+        let mut xmp_payload = b"http://ns.adobe.com/xap/1.0/\0".to_vec();
+        xmp_payload.extend_from_slice(packet);
+        xmp_payload.extend(std::iter::repeat_n(0u8, trailing_nuls));
+        jpeg.extend(jpeg_segment(0xe1, &xmp_payload));
+    }
+    jpeg.extend([0xff, 0xda, 0x00, 0x02, 0xff, 0xd9]);
+    raf_from_jpeg(&jpeg)
+}
+
+fn fuji_xmp_element_rating(rating: i32) -> Vec<u8> {
+    format!(
+        "<?xpacket begin='\u{feff}' id='W5M0MpCehiHzreSzNTczkc9d'?>\r\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\
+         <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\">\
+         <xmp:Rating>{rating}</xmp:Rating>\
+         </rdf:Description></rdf:RDF></x:xmpmeta>\r\n\
+         <?xpacket end='w'?>"
+    )
+    .into_bytes()
+}
+
+/// Universal Fujifilm RAF in-camera ratings (#1718): newer bodies' embedded
+/// APP1 XMP (both with and without trailing NULs) and older bodies' MakerNote
+/// tag 0x1431 are imported, merge below sidecars field by field, and apply on
+/// Read Metadata from Files as Lightroom Classic 16.0.1 does.
+#[test]
+fn fujifilm_raf_embedded_xmp_and_makernote_ratings_import_and_reread() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("fuji");
+    std::fs::create_dir(&folder)?;
+    let w = |name: &str, bytes: &[u8]| std::fs::write(folder.join(name), bytes);
+
+    // Newer RAFs: Variant 1 (2 trailing NULs, e.g. X-T5) and Variant 2 (0 trailing NULs, e.g. GFX100RF).
+    w(
+        "xt5_v1.RAF",
+        &raf_fixture(None, Some(&fuji_xmp_element_rating(3)), 2, false),
+    )?;
+    w(
+        "gfx100rf_v2.RAF",
+        &raf_fixture(None, Some(&fuji_xmp_element_rating(4)), 0, false),
+    )?;
+    w(
+        "xt5_unrated.RAF",
+        &raf_fixture(None, Some(&fuji_xmp_element_rating(0)), 2, false),
+    )?;
+    // Older RAFs: MakerNote 0x1431 (with X-Pro2/X-T2's dummy 10-NUL APP1 segment).
+    w("xt3_mn.RAF", &raf_fixture(Some(3), None, 0, true))?;
+    w("x100f_mn_zero.RAF", &raf_fixture(Some(0), None, 0, false))?;
+    // Very old FinePix RAF: neither APP1 XMP nor MakerNote 0x1431.
+    w("finepix_old.RAF", &raf_fixture(None, None, 0, false))?;
+    // Sidecar precedence on both XMP RAF and MakerNote RAF.
+    w(
+        "sidecar_override.RAF",
+        &raf_fixture(None, Some(&fuji_xmp_element_rating(3)), 2, false),
+    )?;
+    w(
+        "sidecar_override.xmp",
+        xmp(r#"xmp:Rating="1""#, "").as_bytes(),
+    )?;
+    w("sidecar_zero.RAF", &raf_fixture(Some(4), None, 0, false))?;
+    w("sidecar_zero.xmp", xmp(r#"xmp:Rating="0""#, "").as_bytes())?;
+    w(
+        "sidecar_title_only_xmp.RAF",
+        &raf_fixture(None, Some(&fuji_xmp_element_rating(3)), 0, false),
+    )?;
+    w(
+        "sidecar_title_only_xmp.xmp",
+        xmp(r#"dc:title="Sidecar Title""#, "").as_bytes(),
+    )?;
+    w(
+        "sidecar_title_only_mn.RAF",
+        &raf_fixture(Some(4), None, 0, false),
+    )?;
+    w(
+        "sidecar_title_only_mn.xmp",
+        xmp(r#"dc:title="Older Title""#, "").as_bytes(),
+    )?;
+    // RAF with corrupt non-UTF-8 XMP packet: reported unreadable.
+    w(
+        "bad_xmp.RAF",
+        &raf_fixture(None, Some(&[0xff, 0xfe, 0xfd]), 0, false),
+    )?;
+
+    let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
+    let (added, report) = cat.add_folder_with(&folder, &Default::default())?;
+    assert_eq!(added, 11);
+    assert_eq!(
+        report.unreadable.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        [&folder.join("bad_xmp.RAF").canonicalize()?]
+    );
+
+    let rating = |cat: &Catalog, name: &str| -> Result<i32> {
+        let id = id_of(cat, name)?;
+        Ok(cat
+            .photos()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .rating)
+    };
+    assert_eq!(rating(&cat, "xt5_v1.RAF")?, 3);
+    assert_eq!(rating(&cat, "gfx100rf_v2.RAF")?, 4);
+    assert_eq!(rating(&cat, "xt5_unrated.RAF")?, 0);
+    assert_eq!(rating(&cat, "xt3_mn.RAF")?, 3);
+    assert_eq!(rating(&cat, "x100f_mn_zero.RAF")?, 0);
+    assert_eq!(rating(&cat, "finepix_old.RAF")?, 0);
+    assert_eq!(rating(&cat, "sidecar_override.RAF")?, 1);
+    assert_eq!(rating(&cat, "sidecar_zero.RAF")?, 0);
+    assert_eq!(rating(&cat, "sidecar_title_only_xmp.RAF")?, 3);
+    assert_eq!(
+        title(&cat, id_of(&cat, "sidecar_title_only_xmp.RAF")?)?,
+        set("Sidecar Title")
+    );
+    assert_eq!(rating(&cat, "sidecar_title_only_mn.RAF")?, 4);
+    assert_eq!(
+        title(&cat, id_of(&cat, "sidecar_title_only_mn.RAF")?)?,
+        set("Older Title")
+    );
+
+    // Rate everything 5 stars in the catalog and run Read Metadata from Files:
+    // files carrying Rating 0..5 overwrite to their file/sidecar rating; a file
+    // with neither XMP nor 0x1431 keeps its catalog rating.
+    let reread_names = [
+        "xt5_v1.RAF",
+        "gfx100rf_v2.RAF",
+        "xt5_unrated.RAF",
+        "xt3_mn.RAF",
+        "x100f_mn_zero.RAF",
+        "finepix_old.RAF",
+        "sidecar_override.RAF",
+        "sidecar_zero.RAF",
+        "sidecar_title_only_xmp.RAF",
+        "sidecar_title_only_mn.RAF",
+    ];
+    let ids: Vec<PhotoId> = reread_names
+        .iter()
+        .map(|name| id_of(&cat, name))
+        .collect::<Result<_>>()?;
+    for &id in &ids {
+        cat.set_metadata(id, 5, 0, "")?;
+    }
+    let report = cat.read_metadata_from_files(&ids)?;
+    assert_eq!(report, SidecarReport::default());
+    assert_eq!(rating(&cat, "xt5_v1.RAF")?, 3);
+    assert_eq!(rating(&cat, "gfx100rf_v2.RAF")?, 4);
+    assert_eq!(rating(&cat, "xt5_unrated.RAF")?, 0);
+    assert_eq!(rating(&cat, "xt3_mn.RAF")?, 3);
+    assert_eq!(rating(&cat, "x100f_mn_zero.RAF")?, 0);
+    assert_eq!(rating(&cat, "finepix_old.RAF")?, 5);
+    assert_eq!(rating(&cat, "sidecar_override.RAF")?, 1);
+    assert_eq!(rating(&cat, "sidecar_zero.RAF")?, 0);
+    assert_eq!(rating(&cat, "sidecar_title_only_xmp.RAF")?, 3);
+    assert_eq!(rating(&cat, "sidecar_title_only_mn.RAF")?, 4);
+
+    // Offline RAF: Read Metadata from Files leaves existing rating untouched
+    // and reports no error.
+    let xt5_id = id_of(&cat, "xt5_v1.RAF")?;
+    cat.set_metadata(xt5_id, 5, 0, "")?;
+    std::fs::remove_file(folder.join("xt5_v1.RAF"))?;
+    let report = cat.read_metadata_from_files(&[xt5_id])?;
+    assert_eq!(report, SidecarReport::default());
+    assert_eq!(rating(&cat, "xt5_v1.RAF")?, 5);
+
+    // Non-NotFound I/O error on a .RAF (e.g. a directory at that path, yielding
+    // EISDIR/PermissionDenied rather than NotFound) is reported in `unreadable`
+    // and `reread_file` returns `None` instead of treating it as empty XMP.
+    let unreadable_raf = folder.join("unreadable.RAF");
+    std::fs::create_dir(&unreadable_raf)?;
+    let (reread, report) = reread_file(&unreadable_raf, |_| None);
+    assert_eq!(reread, None);
+    assert_eq!(
+        report.unreadable.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+        [&unreadable_raf]
+    );
+    Ok(())
+}
+
+/// When a RAF carries both an APP1 XMP packet and MakerNote 0x1431: an XMP
+/// rating wins over MakerNote, while an XMP packet without a rating falls back
+/// to MakerNote; embedded XMP Creator keeps Preferences defaults out, while a
+/// rating-only RAF still receives Preferences defaults.
+#[test]
+fn fujifilm_raf_xmp_and_makernote_interaction_and_defaults() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("fuji");
+    std::fs::create_dir(&folder)?;
+    let w = |name: &str, bytes: &[u8]| std::fs::write(folder.join(name), bytes);
+
+    w(
+        "both_xmp_wins.RAF",
+        &raf_fixture(Some(4), Some(&fuji_xmp_element_rating(2)), 0, false),
+    )?;
+    let title_only = xmp(r#"dc:title="In-RAF Title""#, "").into_bytes();
+    w(
+        "both_mn_fallback.RAF",
+        &raf_fixture(Some(4), Some(&title_only), 0, false),
+    )?;
+    let with_creator = xmp(
+        r#"xmp:Rating="3""#,
+        "<dc:creator><rdf:Seq><rdf:li>Camera Owner</rdf:li></rdf:Seq></dc:creator>",
+    )
+    .into_bytes();
+    w(
+        "with_creator.RAF",
+        &raf_fixture(None, Some(&with_creator), 0, false),
+    )?;
+    w("mn_only.RAF", &raf_fixture(Some(2), None, 0, false))?;
+
+    let mut cat = Catalog::create_reading(
+        &dir.path().join("Photos.rawmakase"),
+        crate::catalog::FileReaders {
+            camera_exif: |_| None,
+            raw_xmp: |_| None,
+        },
+    )?;
+    let defaults = crate::catalog::NewPhotoDefaults::new(crate::catalog::MetadataDefaults {
+        creator: "Default Creator".into(),
+        copyright: "© Default".into(),
+    });
+    let (_, report) = cat.add_folder_with(&folder, &defaults)?;
+    assert_eq!(report, SidecarReport::default());
+
+    let rating = |name: &str| -> Result<i32> {
+        let id = id_of(&cat, name)?;
+        Ok(cat
+            .photos()?
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .rating)
+    };
+    assert_eq!(rating("both_xmp_wins.RAF")?, 2);
+    assert_eq!(rating("both_mn_fallback.RAF")?, 4);
+    assert_eq!(
+        title(&cat, id_of(&cat, "both_mn_fallback.RAF")?)?,
+        set("In-RAF Title")
+    );
+    assert_eq!(rating("with_creator.RAF")?, 3);
+    assert_eq!(
+        cat.descriptive(id_of(&cat, "with_creator.RAF")?)?.creator,
+        Some(Value::Set(vec!["Camera Owner".into()]))
+    );
+    assert_eq!(
+        cat.descriptive(id_of(&cat, "with_creator.RAF")?)?.copyright,
+        set("© Default")
+    );
+    assert_eq!(rating("mn_only.RAF")?, 2);
+    assert_eq!(
+        cat.descriptive(id_of(&cat, "mn_only.RAF")?)?.creator,
+        Some(Value::Set(vec!["Default Creator".into()]))
+    );
+    Ok(())
+}
