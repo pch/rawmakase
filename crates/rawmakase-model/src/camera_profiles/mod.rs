@@ -1383,6 +1383,7 @@ fn matmul(a: Matrix, b: Matrix) -> Matrix {
 
 pub mod asset;
 pub mod catalogue;
+pub mod community;
 mod cube;
 mod cube_look;
 mod dcp;
@@ -1410,12 +1411,12 @@ pub use enhanced::RgbLook;
 pub fn table_bytes(text: &str) -> Result<Vec<u8>> {
     enhanced::expand(text)
 }
-#[cfg(any(test, feature = "test-support"))]
-pub use library::listed_from;
 pub use library::{
     CubeImport, Groups, Imported, ImportedProfile, Listed, MenuEntry, ProfileLibrary,
     ProfileSnapshot, builtin, compose_look, found_hald, import_into_dir, import_readable, read_lut,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use library::{listed_from, listed_from_with};
 pub use look_settings::{LookSettings, Toning};
 pub use rgb_table::{Dimensions, Gamma, Gamut, Primaries};
 #[cfg(test)]

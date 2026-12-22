@@ -32,6 +32,7 @@ pub fn layout<'a>(
             group,
             section,
             title,
+            short,
         } = groups.entry(profile);
         let uuid = profile.enhanced.as_ref().map(|look| look.uuid.as_str());
         if choices.favorite(&profile.name, uuid) {
@@ -55,6 +56,7 @@ pub fn layout<'a>(
             }
         };
         let sections = &mut grouped[at].1;
+        let title = short.unwrap_or(title);
         match sections.iter_mut().find(|(name, _)| *name == section) {
             Some((_, items)) => items.push((title, profile)),
             None => sections.push((section, vec![(title, profile)])),

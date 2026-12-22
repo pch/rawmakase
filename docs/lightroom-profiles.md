@@ -26,11 +26,13 @@ profile is never offered or substituted. Rendered files (JPEG, TIFF and the othe
 rendered formats) and bodies the catalogue doesn't cover show nothing.
 
 - **Download & Apply** downloads that exact file, checks it, adds it to your
-  profile library and uses it for this photo: one History step, **Profile**, as
+  profile library and uses its **Standard** (below) for this photo, or the file
+  itself when it has a tone curve of its own: one History step, **Profile**, as
   choosing a profile in the menu is, at 100% Amount, with Temp and Tint and
   Treatment following the profile. Your other settings stay as they are.
 - **Apply** appears instead when the exact file is already in your profile
-  library, installed before or imported by hand; it uses it with no download.
+  library, installed before or imported by hand; it uses it the same way, with no
+  download.
 - **Dismiss** hides the card for this camera, also after a restart (the session
   keeps the dismissed cameras). Other cameras keep theirs.
   **Profile › Show community profiles for this camera** brings it back for the
@@ -74,6 +76,48 @@ sources for the same body (the EOS RP and EOS-1D X Mark III) have different
 profile names, so an edit's XMP, which names its profile, tells them apart; a
 second source's profile with the same name and camera as a listed one is
 excluded.
+
+#### Flat, Standard and Color
+
+RawTherapee's and ART's profiles measure a camera's colour and leave contrast to a
+later step of those programs: their tone curve is a straight line, so on their own
+they render flat and dark. For each installed file that holds a catalogue profile's
+exact bytes and has such a curve, the Profile menu lists three in a submenu of its
+own, named after the profile and its source ("NIKON Z F (RawTherapee)"), beside
+RAWmakase's other groups rather than under one group for all community profiles:
+
+- **Flat**: the file as it is.
+- **Standard**: the same camera profile with the DNG default tone curve, the one
+  RAWmakase Standard has, and nothing else changed. The curve
+  replaces the file's in the profile itself, where the file's own curve applies,
+  rather than as a look's curve, which applies later, channel by channel; and it
+  is not a look, whose table would clip colours above white before Vibrance.
+- **Color**: an all-rounder look over that Standard: a gentle contrast curve,
+  slightly calmer colour throughout, foliage quieter and warmer, skies a little
+  deeper and away from violet, skin at the hue the profile measured, a saturation
+  roll-off near white, and Profile Amount (0–200%).
+
+Elsewhere (the closed menu, Favorites, Raw Defaults) they read in full, "NIKON Z F
+Standard (RawTherapee)", and the Looks tab shows each submenu as a section of its own.
+Color is designed on its own. On 22 Nikon Z f and Fujifilm X-T2 photos it renders skin
+and reds at about 95% of Standard's chroma and greens at about 87%. A
+file with a tone curve of its own is listed at the top level as it is, alone, as
+"NIKON Z F (RawTherapee)".
+
+Standard and Color are named after the file, "NIKON Z F Standard" and "NIKON Z F
+Color". XMP sidecars, presets and a camera's raw default (Preferences › Raw Defaults,
+*Override global setting for specific camera*) name Standard as they name RAWmakase
+Standard, and Color as a look over the file with a UUID made from the catalogue's
+pinned SHA-256 of the file: the same file always gives the same UUID, and no other
+file can. Both are built only from a file that holds the pinned bytes, so a name
+always means the same rendering; a file that differs from them, even under the same
+name, gets neither. The names are reserved: a LUT import or a rename in Manage Profiles
+can't take one, a DCP named as one is refused at import and, if it is in the library
+already, left out of the menu with the reason in its errors (a file under Standard's
+name would otherwise change what presets and raw defaults that name it render), and
+the catalogue refuses a profile named as another's Standard or Color. Lightroom has
+no community Color look, so an edit made with it opens there on the file itself, flat,
+as one made with RAWmakase Color does on Lightroom's fallback.
 
 ### Import files
 

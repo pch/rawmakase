@@ -235,6 +235,13 @@ impl Catalogue {
                     e.profile.id,
                     p.id
                 );
+                ensure!(
+                    !super::community::variation_names(&e.profile.name).any(|n| n == p.name)
+                        && !super::community::variation_names(&p.name).any(|n| n == e.profile.name),
+                    "{} and {}: one is named as the other's Standard or Color",
+                    e.profile.id,
+                    p.id
+                );
             }
             entries.push(Entry { profile: p, source });
         }
@@ -268,6 +275,34 @@ impl Catalogue {
 
     pub fn get(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.profile.id == id)
+    }
+
+    /// A catalogue of `files` (original synthetic DCPs, as `(source id, file name,
+    /// bytes)`) from the shipped sources, kept for the rest of the run: what a
+    /// reviewed profile is, without shipping one in the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_test(files: &[(&str, &str, &[u8])]) -> &'static Self {
+        let found = files
+            .iter()
+            .map(|(source, file, bytes)| Found {
+                source: (*source).into(),
+                file: (*file).into(),
+                bytes: bytes.to_vec(),
+            })
+            .collect();
+        let generated = generate(&parse_sources(SOURCES).expect("shipped"), found)
+            .expect("a catalogue of the files");
+        Box::leak(Box::new(
+            Self::parse(SOURCES, &generated.catalogue_toml()).expect("a catalogue of the files"),
+        ))
+    }
+
+    /// The profile whose pinned file `bytes` are, byte for byte.
+    pub fn exact(&self, bytes: &[u8]) -> Option<&Entry> {
+        let digest = checksum(bytes);
+        self.entries
+            .iter()
+            .find(|e| e.profile.size == bytes.len() as u64 && e.profile.sha256 == digest)
     }
 }
 

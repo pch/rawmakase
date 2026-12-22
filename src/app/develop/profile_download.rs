@@ -7,10 +7,10 @@ use super::profile_download_state::{Listed, measure_key};
 use crate::app::{Editor, task, worker::Event};
 #[cfg(test)]
 use crate::camera_data::Metadata;
-use crate::camera_profiles::CameraProfile;
 #[cfg(test)]
 use crate::camera_profiles::catalogue::catalogue;
 use crate::camera_profiles::catalogue::{Entry, MAX_BYTES, Status};
+use crate::camera_profiles::{CameraProfile, community};
 use crate::develop::black_white::TreatmentChoice;
 use crate::storage::Identity;
 use anyhow::{Context, Result, ensure};
@@ -81,10 +81,7 @@ impl Editor {
             .map(|listed| Offered {
                 entry: listed.entry,
                 status: listed.status.clone(),
-                in_use: current
-                    .as_ref()
-                    .zip(listed.installed.as_ref())
-                    .is_some_and(|(used, installed)| used == installed),
+                in_use: current.as_deref().is_some_and(|used| listed.uses(used)),
                 failure: failure
                     .as_ref()
                     .filter(|(id, _)| *id == listed.entry.profile.id)
@@ -169,12 +166,13 @@ impl Editor {
                         .warn(format!("{} is no longer installed", entry.profile.name));
                     return;
                 };
-                let profile = self.listed_profile(profile);
+                let profile = self.listed_profile(community::preferred(profile, entry));
+                let name = profile.name.clone();
                 let mut draft = self.core.document.edit.recipe().clone();
                 let old = draft.choose_profile(Some(profile), Some(&m));
                 self.apply_profile_treatment(&mut draft, old.as_deref());
                 self.change_edit(None, |r| *r = draft);
-                self.applied(entry);
+                self.applied(entry, &name);
             }
         }
     }
@@ -359,7 +357,7 @@ impl Editor {
             return;
         };
         let profile = match entry.read_installed(path, &m) {
-            Ok(profile) => self.listed_profile(profile),
+            Ok(profile) => self.listed_profile(community::preferred(profile, entry)),
             Err(_) => {
                 self.core.messages.warn(format!(
                     "{} was installed, but its file changed before it could be used: it was not applied",
@@ -368,11 +366,12 @@ impl Editor {
                 return;
             }
         };
+        let name = profile.name.clone();
         self.change_edit(None, |r| {
             let old = r.choose_profile(Some(profile), Some(&m));
             r.follow_profile_treatment(old.as_deref(), None);
         });
-        self.applied(entry);
+        self.applied(entry, &name);
     }
 
     /// The listed profile `profile` is, so the menu shows it chosen.
@@ -386,11 +385,11 @@ impl Editor {
             .unwrap_or_else(|| Arc::new(profile))
     }
 
-    fn applied(&mut self, entry: &Entry) {
-        self.core.messages.done(format!(
-            "{} applied, from {}",
-            entry.profile.name, entry.source.name
-        ));
+    /// Says that `name`, the profile `entry` or one built over it, was applied.
+    fn applied(&mut self, entry: &Entry, name: &str) {
+        self.core
+            .messages
+            .done(format!("{name} applied, from {}", entry.source.name));
     }
 }
 

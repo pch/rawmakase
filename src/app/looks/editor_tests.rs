@@ -1022,3 +1022,197 @@ fn section_cache_reuses_sections_and_invalidates_on_changes() {
     let third_ptr = Arc::as_ptr(&editor.core.looks.cache.as_ref().unwrap().sections);
     assert_ne!(first_ptr, third_ptr);
 }
+
+/// An original synthetic DCP named `name` for `camera`, with a straight-line tone
+/// curve as RawTherapee's and ART's have, and a public-domain notice.
+fn flat_dcp(camera: &str, name: &str, gain: i32) -> Vec<u8> {
+    let text = |s: &str| format!("{s}\0").into_bytes();
+    let curve: Vec<u8> = [0f32, 0., 1., 1.]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let matrix: Vec<u8> = (0..9)
+        .flat_map(|i| [if i % 4 == 0 { gain } else { 0 }, 1])
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    let entries: [(u16, u16, u32, Vec<u8>); 5] = [
+        (50708, 2, camera.len() as u32 + 1, text(camera)),
+        (50936, 2, name.len() as u32 + 1, text(name)),
+        (50940, 11, 4, curve),
+        (50942, 2, 14, text("public domain")),
+        (50964, 10, 9, matrix),
+    ];
+    let mut at = 8 + 2 + entries.len() * 12 + 4;
+    let mut bytes = b"IIRC".to_vec();
+    bytes.extend(8u32.to_le_bytes());
+    bytes.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, data) in &entries {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend((at as u32).to_le_bytes());
+        at += data.len();
+    }
+    bytes.extend(0u32.to_le_bytes());
+    for (.., data) in entries {
+        bytes.extend(data);
+    }
+    bytes
+}
+
+/// The scene from "Test Camera", with two community profiles for it installed,
+/// RawTherapee's and ART's, and the photo on RawTherapee's Color.
+fn with_community_scene(e: &mut Editor) {
+    let files = [
+        (
+            "rawtherapee",
+            "TEST CAMERA.dcp",
+            flat_dcp("Test Camera", "TEST CAMERA", 1),
+        ),
+        // A file name of its own: the two names differ only in case.
+        (
+            "art",
+            "Test Camera ART.dcp",
+            flat_dcp("Test Camera", "Test Camera", 2),
+        ),
+    ];
+    with_community_files(e, ("Test", "Camera"), &files, "TEST CAMERA Color");
+}
+
+/// The scene as a photo from the camera `make` `model`, with `files` installed as
+/// the community profiles (source, file name, bytes) of a catalogue of their own,
+/// and the photo on the look named `on`.
+fn with_community_files(
+    e: &mut Editor,
+    (make, model): (&str, &str),
+    files: &[(&str, &str, Vec<u8>)],
+    on: &str,
+) {
+    use crate::camera_profiles::catalogue::Catalogue;
+    with_scene(e, true);
+    let mut image = (*e.core.document.full().cloned().unwrap()).clone();
+    image.metadata.make = make.into();
+    image.metadata.model = model.into();
+    let m = image.metadata.clone();
+    e.core.document.set_image(Arc::new(image));
+    let catalogue = Catalogue::for_test(
+        &files
+            .iter()
+            .map(|(source, file, bytes)| (*source, *file, bytes.as_slice()))
+            .collect::<Vec<_>>(),
+    );
+    // Kept for the run: the listing reads the files once, here.
+    let dir = Box::leak(Box::new(tempfile::tempdir().unwrap()));
+    for (_, file, bytes) in files {
+        std::fs::write(dir.path().join(file), bytes).unwrap();
+    }
+    let listed =
+        crate::camera_profiles::listed_from_with(&[dir.path().to_path_buf()], &m, catalogue);
+    e.core.document.metadata = Some(m);
+    e.core.document.profiles = listed.profiles;
+    e.core.document.profile_groups = listed.groups;
+    e.core.document.edit.setup_mut().profile = Some(look_named(e, on));
+}
+
+/// A Nikon Z f photo with RawTherapee's profile for it installed, as the catalogue
+/// names it, on its Standard: the menu as someone with that camera meets it.
+fn with_nikon_z_f_scene(e: &mut Editor) {
+    let files = [(
+        "rawtherapee",
+        "NIKON Z F.dcp",
+        flat_dcp("NIKON Z F", "NIKON Z F", 1),
+    )];
+    with_community_files(e, ("NIKON", "Z f"), &files, "NIKON Z F Standard");
+}
+
+/// A community profile's submenu, the closed menu on a community Standard and the
+/// Looks tab's community sections, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_community_profiles() {
+    use crate::app::ui::shots::shot;
+    let basic = |e: &mut Editor, ctx: &egui::Context| {
+        crate::app::ui::shots::panel(ctx, 324., |ui| {
+            e.ensure_aspect_read();
+            e.controls(ui);
+            e.reconcile_view();
+        });
+    };
+    shot(
+        "basic-profile-community-standard",
+        egui::vec2(340., 260.),
+        |e, _| with_nikon_z_f_scene(e),
+        basic,
+    );
+    crate::app::ui::shots::shot_after(
+        "profile-menu-community",
+        egui::vec2(760., 620.),
+        |e, _| with_nikon_z_f_scene(e),
+        basic,
+        |harness| {
+            use egui_kittest::kittest::Queryable;
+            harness.get_by_label("Profile").click();
+            harness.run_steps(4);
+            // Onto the profile's group, which opens its submenu.
+            harness.get_by_label("NIKON Z F (RawTherapee) ⏵").hover();
+            harness.run_steps(4);
+        },
+    );
+    shot(
+        "looks-grid-community",
+        egui::vec2(261., 1100.),
+        |e, ctx| {
+            with_nikon_z_f_scene(e);
+            rendered(e, ctx, 245., &[], &[]);
+        },
+        |e, ctx| tab(e, ctx, 245., 1080.),
+    );
+}
+
+/// A community Color starred as a favourite has one tile key, in Favorites and
+/// in its own section alike: chosen, its tile shows chosen in both places.
+#[test]
+fn a_favourite_community_look_is_one_tile_in_both_its_places() {
+    let (_, mut e) = editor();
+    with_community_scene(&mut e);
+    let color = look_named(&e, "TEST CAMERA Color");
+    e.core
+        .profile_menu
+        .favorites
+        .insert(super::favorite_key(&color));
+    let cache = super::SectionCache::build(
+        &e.core.document.profiles,
+        &e.core.document.profile_groups,
+        &e.core.profile_menu,
+        true,
+        Some(&color),
+        "",
+    );
+    let keys: Vec<_> = cache
+        .sections
+        .iter()
+        .flat_map(|s| &s.tiles)
+        .filter(|t| t.profile.as_ref().is_some_and(|p| Arc::ptr_eq(p, &color)))
+        .map(|t| t.key.clone())
+        .collect();
+    assert_eq!(keys.len(), 2, "in Favorites and its section");
+    assert!(keys.iter().all(|k| Some(k) == cache.selected_key.as_ref()));
+}
+
+/// Searching the Looks tab for a community profile's source finds all three of
+/// its versions, though their tiles are titled Flat, Standard and Color.
+#[test]
+fn searching_for_a_community_source_finds_its_versions() {
+    let (_, mut e) = editor();
+    with_community_scene(&mut e);
+    let found = super::sections(
+        &e.core.document.profiles,
+        &e.core.document.profile_groups,
+        &e.core.profile_menu,
+        true,
+        None,
+        "rawtherapee",
+    );
+    let names: Vec<_> = found.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["TEST CAMERA (RawTherapee)"], "{names:?}");
+    assert!(found.iter().all(|s| s.tiles.len() == 3));
+}

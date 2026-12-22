@@ -32,10 +32,25 @@ fn entry() -> &'static Entry {
 /// the shipped profile's notice: no third-party bytes. `gain` sets its matrix, so
 /// two profiles can share a name and camera and still differ.
 fn dcp(name: &str, gain: i32) -> Vec<u8> {
+    dcp_toned(name, gain, false)
+}
+
+/// [`dcp`], with a straight-line tone curve when `flat`, as RawTherapee's and
+/// ART's profiles have.
+fn dcp_toned(name: &str, gain: i32, flat: bool) -> Vec<u8> {
     let text = |s: &str| format!("{s}\0").into_bytes();
-    let entries = [
+    let mut entries = vec![
         (50708u16, 2u16, text(&entry().profile.camera)),
         (50936, 2, text(name)),
+    ];
+    if flat {
+        let curve = [0f32, 0., 1., 1.]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        entries.push((50940, 11, curve));
+    }
+    entries.extend([
         (50942, 2, text(&entry().profile.notice)),
         (
             50964,
@@ -45,15 +60,20 @@ fn dcp(name: &str, gain: i32) -> Vec<u8> {
                 .flat_map(i32::to_le_bytes)
                 .collect(),
         ),
-    ];
+    ]);
     let mut at = 8 + 2 + entries.len() * 12 + 4;
     let mut bytes = b"IIRC".to_vec();
     bytes.extend(8u32.to_le_bytes());
     bytes.extend((entries.len() as u16).to_le_bytes());
     for (tag, kind, data) in &entries {
+        let count = match kind {
+            10 => 9,
+            11 => data.len() as u32 / 4,
+            _ => data.len() as u32,
+        };
         bytes.extend(tag.to_le_bytes());
         bytes.extend(kind.to_le_bytes());
-        bytes.extend((if *kind == 10 { 9 } else { data.len() as u32 }).to_le_bytes());
+        bytes.extend(count.to_le_bytes());
         bytes.extend((at as u32).to_le_bytes());
         at += data.len();
     }
@@ -313,6 +333,49 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     );
     // Not a failed download: no Retry.
     assert!(e.core.profile_download.failure.is_none());
+}
+
+/// A profile with a straight-line curve, as RawTherapee's and ART's are, applies
+/// as its Standard, from a download and from the offer's Apply alike, and the photo
+/// then uses it: the offer stays quiet.
+#[test]
+fn a_flat_community_profile_applies_as_its_standard() {
+    use crate::app::testing::{click, community_editor, controls_frame, labelled};
+    let bytes = dcp_toned("Flat X-T20", 1, true);
+    let flat = synthetic("rawtherapee", "Flat X-T20", &bytes);
+    // Downloaded.
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor();
+    open(&mut e, x_t20(), dir.path());
+    let job = ask(&mut e, flat);
+    let path = write(dir.path(), "Flat X-T20.dcp", &bytes);
+    e.profile_downloaded(job, Ok(path.clone()));
+    let used = e.core.document.edit.recipe().profile.clone().unwrap();
+    assert_eq!(used.name, "Flat X-T20 Standard");
+    assert!(used.enhanced.is_none());
+    e.assume_catalogue_profiles(vec![(flat, Status::Installed(path.clone()))]);
+    assert!(e.profile_offer().is_none(), "Standard counts as in use");
+    // Applied from the offer, installed already.
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    e.assume_catalogue_profiles(vec![(flat, Status::Installed(path))]);
+    let tree = controls_frame(&ctx, &mut e, vec![]);
+    let apply = labelled(&tree, "Apply").expect("Apply").clone();
+    click(&ctx, &mut e, &apply);
+    controls_frame(&ctx, &mut e, vec![]);
+    let r = e.core.document.edit.recipe();
+    assert_eq!(*r.profile.as_ref().unwrap(), used);
+    let names: Vec<_> = e
+        .core
+        .document
+        .edit
+        .history()
+        .steps()
+        .0
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(names, ["Profile"]);
 }
 
 /// Apply in the offer, clicked in Develop's own edit frame: one History step, as

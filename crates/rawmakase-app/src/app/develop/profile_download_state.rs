@@ -29,7 +29,9 @@
 //!
 //! What applies is `Entry::read_installed`: the installed file read once, bounded,
 //! and verified as the download was, so a file substituted after installation is
-//! never applied or credited. An installed profile's Apply is clicked during
+//! never applied or credited. The profile applied is the file's Standard
+//! (`camera_profiles::community::preferred`), or the file itself when it has a tone
+//! curve of its own. An installed profile's Apply is clicked during
 //! Develop's edit frame and changes the profile in place, as the menu does, so the
 //! frame records its one step. Measuring keeps each installed profile's verified
 //! content, which says whether the photo uses it: sources may share a profile name
@@ -85,6 +87,17 @@ pub struct Listed {
     /// tells whether the photo uses this one, not its name, which another source's
     /// profile for the camera may share.
     pub installed: Option<Arc<CameraProfile>>,
+    /// The Standard and Color built over the installed file
+    /// (`camera_profiles::community`), which the photo may use instead.
+    pub variations: Vec<CameraProfile>,
+}
+
+impl Listed {
+    /// Whether `used` is the installed file or one built over it.
+    pub fn uses(&self, used: &CameraProfile) -> bool {
+        self.installed.as_deref().is_some_and(|p| p == used)
+            || self.variations.iter().any(|p| p == used)
+    }
 }
 
 impl Listed {
@@ -93,10 +106,15 @@ impl Listed {
             Status::Installed(path) => entry.read_installed(path, m).ok().map(Arc::new),
             _ => None,
         };
+        let variations = installed
+            .as_deref()
+            .map(|p| crate::camera_profiles::community::variations(p, entry))
+            .unwrap_or_default();
         Self {
             entry,
             status,
             installed,
+            variations,
         }
     }
 }

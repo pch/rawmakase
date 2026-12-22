@@ -1,5 +1,6 @@
 use super::{
     CameraProfile,
+    catalogue::{Catalogue, Entry},
     cube_look::{self, Fidelity, LutSpace, Names, Placement},
     enhanced::{LookBase, LookFile},
     from_bytes,
@@ -114,6 +115,8 @@ pub struct ProfileSnapshot {
 
 struct ProfileSnapshotIn {
     dirs: Vec<PathBuf>,
+    /// The catalogue whose community profiles are recognised.
+    catalogue: &'static Catalogue,
     dcps: Vec<SnapshottedDcp>,
     looks: Vec<SnapshottedLook>,
     errors: Vec<String>,
@@ -123,6 +126,8 @@ struct ProfileSnapshotIn {
 struct SnapshottedDcp {
     path: PathBuf,
     profile: Arc<CameraProfile>,
+    /// The catalogue profile whose exact bytes the file holds.
+    community: Option<&'static Entry>,
 }
 
 struct SnapshottedLook {
@@ -156,6 +161,11 @@ impl ProfileSnapshot {
     /// Reads and parses all DCP and XMP look files under `dirs` once into
     /// memory, hashing their exact file bytes into [`Self::content_digest`].
     pub fn from_dirs(dirs: &[PathBuf]) -> Self {
+        Self::from_dirs_in(dirs, super::catalogue::catalogue())
+    }
+
+    /// [`Self::from_dirs`], recognising the community profiles of `catalogue`.
+    fn from_dirs_in(dirs: &[PathBuf], catalogue: &'static Catalogue) -> Self {
         use sha2::{Digest, Sha256};
         let mut files = Vec::new();
         for dir in dirs {
@@ -210,6 +220,7 @@ impl ProfileSnapshot {
                     Ok(p) => dcps.push(SnapshottedDcp {
                         path: path.clone(),
                         profile: Arc::new(p),
+                        community: catalogue.exact(&bytes),
                     }),
                     Err(e) => errors.push(format!("{}: {e:#}", path.display())),
                 }
@@ -236,6 +247,7 @@ impl ProfileSnapshot {
         Self {
             inner: Arc::new(ProfileSnapshotIn {
                 dirs: dirs.to_vec(),
+                catalogue,
                 dcps,
                 looks,
                 errors,
@@ -269,13 +281,20 @@ impl ProfileSnapshot {
             .dcps
             .iter()
             .filter(|dcp| dcp.profile.ensure_camera(m).is_ok())
-            .map(|dcp| (Arc::clone(&dcp.profile), dcp.path.as_path()));
+            .map(|dcp| (Arc::clone(&dcp.profile), dcp.path.as_path(), dcp.community));
         let looks = self
             .inner
             .looks
             .iter()
             .map(|entry| Ok((Arc::clone(&entry.look), entry.path.as_path())));
-        compose_listed(m, dcps, looks, self.inner.errors.clone(), &self.inner.dirs)
+        compose_listed(
+            m,
+            dcps,
+            looks,
+            self.inner.errors.clone(),
+            &self.inner.dirs,
+            self.inner.catalogue,
+        )
     }
 
     /// Loads an explicit camera profile (`.dcp` or `.xmp` look) from in-memory
@@ -328,11 +347,23 @@ fn load_with(
     Ok(Arc::new(p))
 }
 fn read_dcp(path: &Path) -> Result<CameraProfile> {
+    read_dcp_in(path, super::catalogue::catalogue()).map(|dcp| dcp.profile)
+}
+/// A library DCP and the catalogue profile whose exact bytes it holds, if any.
+struct LoadedDcp {
+    profile: CameraProfile,
+    community: Option<&'static Entry>,
+}
+fn read_dcp_in(path: &Path, catalogue: &'static Catalogue) -> Result<LoadedDcp> {
     ensure!(
         std::fs::metadata(path)?.len() <= 16_000_000,
         "Profile too large"
     );
-    from_bytes(&std::fs::read(path)?)
+    let bytes = std::fs::read(path)?;
+    Ok(LoadedDcp {
+        profile: from_bytes(&bytes)?,
+        community: catalogue.exact(&bytes),
+    })
 }
 /// What tells that a profile file may have changed: its size, its modification time
 /// and, on Unix, its status change time, which any write or permission change moves
@@ -420,7 +451,10 @@ impl<T> BoundedCache<T> {
 /// reported every time.
 struct Cameras {
     known: Mutex<HashMap<PathBuf, (Stamp, String)>>,
-    dcps: BoundedCache<CameraProfile>,
+    /// Each parsed DCP, with the catalogue profile whose exact bytes it holds.
+    dcps: BoundedCache<(Arc<CameraProfile>, Option<&'static Entry>)>,
+    /// The catalogue whose community profiles are recognised.
+    catalogue: &'static Catalogue,
     looks: BoundedCache<LookFile>,
     /// Files read, for the tests.
     #[cfg(test)]
@@ -431,6 +465,7 @@ impl Default for Cameras {
         Self {
             known: Mutex::default(),
             dcps: BoundedCache::new(MAX_CACHED_DCPS),
+            catalogue: super::catalogue::catalogue(),
             looks: BoundedCache::new(MAX_CACHED_LOOKS),
             #[cfg(test)]
             reads: std::sync::atomic::AtomicUsize::new(0),
@@ -444,7 +479,11 @@ impl Cameras {
             .filter(|(s, _)| *s == stamp)
             .map(|(_, camera)| camera.clone())
     }
-    fn get_dcp(&self, path: &Path, stamp: Stamp) -> Option<Arc<CameraProfile>> {
+    fn get_dcp(
+        &self,
+        path: &Path,
+        stamp: Stamp,
+    ) -> Option<Arc<(Arc<CameraProfile>, Option<&'static Entry>)>> {
         self.dcps.get(path, stamp)
     }
     fn set(&self, path: &Path, stamp: Stamp, camera: &str) {
@@ -454,8 +493,14 @@ impl Cameras {
         let mut map = self.known.lock().unwrap_or_else(|e| e.into_inner());
         map.insert(path.to_path_buf(), (stamp, camera.to_string()));
     }
-    fn set_dcp(&self, path: &Path, stamp: Stamp, profile: Arc<CameraProfile>) {
-        self.dcps.set(path, stamp, profile);
+    fn set_dcp(
+        &self,
+        path: &Path,
+        stamp: Stamp,
+        profile: Arc<CameraProfile>,
+        community: Option<&'static Entry>,
+    ) {
+        self.dcps.set(path, stamp, Arc::new((profile, community)));
     }
     fn get_look(&self, path: &Path, stamp: Stamp) -> Option<Arc<LookFile>> {
         self.looks.get(path, stamp)
@@ -527,6 +572,9 @@ pub struct Groups {
     /// Each DCP whose name and camera another listed DCP has too, titled after
     /// its file so the menu can tell them apart.
     titles: Arc<Vec<(Arc<CameraProfile>, String)>>,
+    /// The community profiles' files and the Standard and Color built over them
+    /// (`community::listed`), where the menu lists each.
+    community: Arc<Vec<(Arc<CameraProfile>, MenuEntry)>>,
 }
 /// Where the profile menu lists a profile: at the top level or in a group's
 /// submenu, under a section heading inside it if any, as `title`.
@@ -537,6 +585,9 @@ pub struct MenuEntry {
     /// looks whose variants belong together, such as a film stock's.
     pub section: Option<String>,
     pub title: String,
+    /// The title inside its group's submenu, where the group's name says the rest
+    /// ("Color" under "NIKON Z F (RawTherapee)"); `title` everywhere else.
+    pub short: Option<String>,
 }
 impl Groups {
     fn insert(&mut self, name: &str, uuid: &str, group: &str) {
@@ -551,6 +602,13 @@ impl Groups {
     /// Lightroom lists with the camera's profiles. A DCP that shares its name and
     /// camera with another is titled with its file's name too.
     pub fn entry(&self, profile: &CameraProfile) -> MenuEntry {
+        if let Some((_, at)) = self.community.iter().find(|(p, _)| {
+            p.name == profile.name
+                && p.camera == profile.camera
+                && (std::ptr::eq(&**p, profile) || **p == *profile)
+        }) {
+            return at.clone();
+        }
         let group = profile
             .enhanced
             .as_ref()
@@ -576,6 +634,7 @@ impl Groups {
             group,
             section: None,
             title,
+            short: None,
         }
     }
 }
@@ -584,6 +643,19 @@ impl Groups {
 #[cfg(any(test, feature = "test-support"))]
 pub fn listed_from(dirs: &[PathBuf], m: &Metadata) -> Listed {
     listed_in(dirs, m, &Cameras::default())
+}
+/// [`listed_from`], recognising the community profiles of `catalogue` (such as
+/// [`Catalogue::for_test`]'s) rather than the shipped catalogue's.
+#[cfg(any(test, feature = "test-support"))]
+pub fn listed_from_with(dirs: &[PathBuf], m: &Metadata, catalogue: &'static Catalogue) -> Listed {
+    listed_in(
+        dirs,
+        m,
+        &Cameras {
+            catalogue,
+            ..Cameras::default()
+        },
+    )
 }
 /// Explicitly import files into the profile library folder `destination` (a
 /// data folder's `camera-profiles`, [`ProfileLibrary::destination`]): DCPs
@@ -600,10 +672,11 @@ pub fn import_into_dir(
 }
 fn compose_listed<'a>(
     m: &Metadata,
-    dcps: impl IntoIterator<Item = (Arc<CameraProfile>, &'a Path)>,
+    dcps: impl IntoIterator<Item = (Arc<CameraProfile>, &'a Path, Option<&'static Entry>)>,
     looks: impl IntoIterator<Item = Result<(Arc<LookFile>, &'a Path), String>>,
     mut errors: Vec<String>,
     dirs: &[PathBuf],
+    catalogue: &Catalogue,
 ) -> Listed {
     if m.is_rendered() {
         return Listed {
@@ -634,7 +707,19 @@ fn compose_listed<'a>(
     let own = profiles.len();
     // Each library DCP listed, with the file it came from.
     let mut sources: Vec<(Arc<CameraProfile>, &Path)> = Vec::new();
-    for (p, path) in dcps {
+    let mut community = Vec::new();
+    for (p, path, entry) in dcps {
+        // A community profile's Standard is named, not identified by a UUID: a file
+        // under that name would take its place in presets, sidecars and raw
+        // defaults, so none is listed, whether or not the community file is there.
+        if super::community::reserved_in(catalogue, &p.name) {
+            errors.push(format!(
+                "{}: {}",
+                path.display(),
+                super::community::RESERVED
+            ));
+            continue;
+        }
         // A DCP that shares its name and camera with another file is
         // listed too unless it is the same profile, so either can be chosen;
         // lookups by name still find the first file, as before.
@@ -643,9 +728,26 @@ fn compose_listed<'a>(
             && !sources.iter().any(|(old, _)| same(old) && **old == *p)
         {
             sources.push((Arc::clone(&p), path));
+            if let Some(entry) = entry {
+                // The file first, then its Standard and Color, which a profile
+                // listed before them by name and camera keeps out.
+                for (q, at) in super::community::listed(&p, entry) {
+                    if q == *p {
+                        community.push((Arc::clone(&p), at));
+                    } else if !profiles
+                        .iter()
+                        .any(|old| old.name == q.name && old.camera == q.camera)
+                    {
+                        let q = Arc::new(q);
+                        community.push((Arc::clone(&q), at));
+                        profiles.push(q);
+                    }
+                }
+            }
             profiles.push(p);
         }
     }
+    groups.community = Arc::new(community);
     groups.titles = Arc::new(file_titles(&sources, dirs));
     let bases = profiles.clone();
     for look_entry in looks {
@@ -700,7 +802,7 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         collect(dir, 0, &mut files);
     }
     let mut look_paths = Vec::new();
-    let mut dcps: Vec<(Arc<CameraProfile>, &Path)> = Vec::new();
+    let mut dcps: Vec<(Arc<CameraProfile>, &Path, Option<&'static Entry>)> = Vec::new();
     for path in &files {
         if path
             .extension()
@@ -723,21 +825,28 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
             continue;
         }
         let loaded = match stamp.and_then(|s| cameras.get_dcp(path, s)) {
-            Some(p) => p.ensure_camera(m).map(|()| p),
-            None => read_dcp(path).and_then(|p| {
+            Some(cached) => {
+                let (p, community) = &*cached;
+                p.ensure_camera(m).map(|()| (p.clone(), *community))
+            }
+            None => read_dcp_in(path, cameras.catalogue).and_then(|dcp| {
+                let LoadedDcp {
+                    profile: p,
+                    community,
+                } = dcp;
                 if let Some(stamp) = stamp {
                     cameras.set(path, stamp, &p.camera);
                 }
                 p.ensure_camera(m)?;
                 let p = Arc::new(p);
                 if let Some(stamp) = stamp {
-                    cameras.set_dcp(path, stamp, p.clone());
+                    cameras.set_dcp(path, stamp, p.clone(), community);
                 }
-                Ok(p)
+                Ok((p, community))
             }),
         };
         match loaded {
-            Ok(p) => dcps.push((p, path.as_path())),
+            Ok((p, community)) => dcps.push((p, path.as_path(), community)),
             Err(e) => {
                 // Other camera models are expected in a shared user library.
                 if e.downcast_ref::<super::OtherCamera>().is_none() {
@@ -762,7 +871,7 @@ fn listed_in(dirs: &[PathBuf], m: &Metadata, cameras: &Cameras) -> Listed {
         look.map(|look| (look, path.as_path()))
             .map_err(|e| format!("{}: {e:#}", path.display()))
     });
-    compose_listed(m, dcps, looks, errors, dirs)
+    compose_listed(m, dcps, looks, errors, dirs, cameras.catalogue)
 }
 /// The menu titles of the library DCPs in `sources` that share a name and camera:
 /// the name, then the file's path in its library folder, or its full path when
@@ -1001,6 +1110,11 @@ pub(super) fn import_into(
     {
         names.profile(name);
     }
+    for e in super::catalogue::catalogue().entries() {
+        for name in super::community::variation_names(&e.profile.name) {
+            names.profile(&name);
+        }
+    }
     let mut existing = Vec::new();
     collect(destination, 0, &mut existing);
     let mut looks = Vec::new();
@@ -1046,6 +1160,12 @@ pub(super) fn import_into(
         }
         if ext == "dcp" {
             let profile = from_bytes(&bytes).with_context(|| format!("{}", path.display()))?;
+            ensure!(
+                !super::community::reserved(&profile.name),
+                "{}: {}",
+                path.display(),
+                super::community::RESERVED
+            );
             names.profile(&profile.name);
             bases.push(profile);
         }
@@ -1218,6 +1338,9 @@ fn adobe_installed_beside(m: &Metadata, installed: Option<&Path>) -> Vec<std::pa
         })
         .collect()
 }
+#[cfg(test)]
+#[path = "community_tests.rs"]
+mod community_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -1957,7 +2080,8 @@ pub(super) mod tests {
             MenuEntry {
                 group: Some("Pack Moody".into()),
                 section: None,
-                title: "Portra".into()
+                title: "Portra".into(),
+                short: None,
             }
         );
         assert_eq!(entry("Faded").group.as_deref(), Some("B&W"));

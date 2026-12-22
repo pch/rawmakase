@@ -1,0 +1,314 @@
+//! The community profiles' Flat, Standard and Color in the library listing, over a
+//! synthetic catalogue of original profiles.
+use super::*;
+use crate::camera_profiles::catalogue::{Found, generate, parse_sources};
+use crate::camera_profiles::community::{self, COLOR, FLAT, STANDARD};
+
+const SOURCES: &str = include_str!("../../../../data/camera-profiles/sources.toml");
+const CAMERA: &str = "NIKON Z F";
+
+/// An original synthetic DCP for [`CAMERA`]: a forward matrix that isn't the
+/// identity, a public-domain notice and, when given, a tone curve.
+fn dcp(name: &str, matrix: [f32; 9], tone: Option<&[f32]>) -> Vec<u8> {
+    let text = |s: &str| format!("{s}\0").into_bytes();
+    let rational: Vec<u8> = matrix
+        .iter()
+        .flat_map(|v| [(v * 10_000.).round() as i32, 10_000])
+        .flat_map(i32::to_le_bytes)
+        .collect();
+    let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+        (50708, 2, CAMERA.len() as u32 + 1, text(CAMERA)),
+        (50936, 2, name.len() as u32 + 1, text(name)),
+    ];
+    if let Some(tone) = tone {
+        let floats = tone.iter().flat_map(|v| v.to_le_bytes()).collect();
+        entries.push((50940, 11, tone.len() as u32, floats));
+    }
+    entries.push((50942, 2, 14, text("public domain")));
+    entries.push((50964, 10, 9, rational));
+    let mut at = 8 + 2 + entries.len() * 12 + 4;
+    let mut bytes = b"IIRC".to_vec();
+    bytes.extend(8u32.to_le_bytes());
+    bytes.extend((entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, data) in &entries {
+        bytes.extend(tag.to_le_bytes());
+        bytes.extend(kind.to_le_bytes());
+        bytes.extend(count.to_le_bytes());
+        bytes.extend((at as u32).to_le_bytes());
+        at += data.len();
+    }
+    bytes.extend(0u32.to_le_bytes());
+    for (.., data) in entries {
+        bytes.extend(data);
+    }
+    bytes
+}
+
+const FORWARD: [f32; 9] = [
+    0.6656, 0.1232, 0.1755, 0.3004, 0.6474, 0.0522, 0.0001, 0.0022, 0.8228,
+];
+const LINEAR: &[f32] = &[0., 0., 1., 1.];
+
+/// A catalogue holding `files` (RawTherapee's, by file name), kept for the test run.
+fn catalogue_of(files: &[(&str, &[u8])]) -> &'static Catalogue {
+    let files: Vec<_> = files
+        .iter()
+        .map(|(file, bytes)| ("rawtherapee", *file, *bytes))
+        .collect();
+    Catalogue::for_test(&files)
+}
+
+fn zf() -> Metadata {
+    Metadata {
+        make: "NIKON".into(),
+        model: "Z f".into(),
+        ..Default::default()
+    }
+}
+
+fn cameras(catalogue: &'static Catalogue) -> Cameras {
+    Cameras {
+        catalogue,
+        ..Cameras::default()
+    }
+}
+
+fn find<'a>(listed: &'a Listed, name: &str) -> &'a Arc<CameraProfile> {
+    listed
+        .profiles
+        .iter()
+        .find(|p| p.name == name)
+        .unwrap_or_else(|| panic!("{name} is not listed"))
+}
+
+/// The file the catalogue pins, with a flat curve, lists as Flat beside Standard
+/// with the DNG default curve and Color with the community Color look, all three in
+/// a submenu named after the profile and its source; the library's cached scan and
+/// an in-memory snapshot list the same.
+#[test]
+fn a_community_profile_lists_as_flat_standard_and_color() -> Result<()> {
+    let bytes = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &bytes)]);
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("NIKON Z F.dcp"), &bytes)?;
+    let dirs = [dir.path().to_path_buf()];
+    let scanned = listed_in(&dirs, &zf(), &cameras(catalogue));
+    let snapshot = ProfileSnapshot::from_dirs_in(&dirs, catalogue).listed(&zf());
+    for listed in [&scanned, &snapshot] {
+        let file = find(listed, CAMERA);
+        let standard = find(listed, "NIKON Z F Standard");
+        let color = find(listed, "NIKON Z F Color");
+        for (p, title) in [(file, FLAT), (standard, STANDARD), (color, COLOR)] {
+            assert_eq!(
+                listed.groups.entry(p),
+                MenuEntry {
+                    group: Some("NIKON Z F (RawTherapee)".into()),
+                    section: None,
+                    title: format!("NIKON Z F {title} (RawTherapee)"),
+                    short: Some(title.into()),
+                }
+            );
+        }
+        assert_eq!(file.tone, [[0., 0.], [1., 1.]]);
+        assert!(file.enhanced.is_none());
+        // Standard is the file with the default curve, nothing else changed: a
+        // camera profile, not a look, whose table would clip before Vibrance.
+        let mut expected = (**file).clone();
+        expected.name = "NIKON Z F Standard".into();
+        expected.tone = crate::camera_profiles::default_tone();
+        assert_eq!(**standard, expected);
+        // Color is a look over Standard with Profile Amount and a stable UUID
+        // derived from the pinned digest alone.
+        let color_look = color.enhanced.as_ref().unwrap();
+        assert_eq!(color_look.base_name, CAMERA);
+        assert!(color_look.amount.is_some());
+        assert_eq!(color_look.uuid.len(), 32);
+        let mut bare = (**color).clone();
+        bare.enhanced = None;
+        bare.name = standard.name.clone();
+        assert_eq!(bare, **standard);
+        // Color keeps neutrals neutral and preserves black and white.
+        for v in [0., 0.05, 0.18, 0.5, 0.9] {
+            let out = color.finish([v; 3]);
+            assert!(
+                (out[0] - out[1]).abs() < 1e-4 && (out[1] - out[2]).abs() < 1e-4,
+                "{v}: {out:?}"
+            );
+        }
+        let black = color.finish([0.; 3]);
+        assert!(black.iter().all(|c| c.abs() < 1e-4), "{black:?}");
+        let white = color.finish([1.; 3]);
+        assert!(white.iter().all(|c| (c - 1.).abs() < 1e-3), "{white:?}");
+    }
+    Ok(())
+}
+
+/// A file under the catalogue profile's name, camera and notice that doesn't hold
+/// its bytes gets neither variation and stays at the menu's top level.
+#[test]
+fn another_file_with_the_same_name_gets_no_variations() -> Result<()> {
+    let pinned = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &pinned)]);
+    let mut changed = FORWARD;
+    changed[0] = 0.7;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(
+        dir.path().join("NIKON Z F.dcp"),
+        dcp(CAMERA, changed, Some(LINEAR)),
+    )?;
+    let listed = listed_in(&[dir.path().to_path_buf()], &zf(), &cameras(catalogue));
+    let names: Vec<_> = listed.profiles.iter().map(|p| p.name.as_str()).collect();
+    assert!(names.contains(&CAMERA), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n.starts_with("NIKON Z F ")),
+        "{names:?}"
+    );
+    assert_eq!(listed.groups.entry(find(&listed, CAMERA)).group, None);
+    Ok(())
+}
+
+/// A catalogue profile with a tone curve of its own keeps it: no Standard or Color,
+/// and it is listed at the top level by its own name and source.
+#[test]
+fn a_community_profile_with_its_own_curve_is_listed_alone() -> Result<()> {
+    let curved = dcp(CAMERA, FORWARD, Some(&[0., 0., 0.5, 0.6, 1., 1.]));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &curved)]);
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("NIKON Z F.dcp"), &curved)?;
+    let listed = listed_in(&[dir.path().to_path_buf()], &zf(), &cameras(catalogue));
+    assert!(
+        !listed
+            .profiles
+            .iter()
+            .any(|p| p.name.starts_with("NIKON Z F "))
+    );
+    let at = listed.groups.entry(find(&listed, CAMERA));
+    assert_eq!(
+        (at.group.as_deref(), at.title.as_str(), at.short),
+        (None, "NIKON Z F (RawTherapee)", None)
+    );
+    Ok(())
+}
+
+/// Download & Apply and Apply use the file's Standard, or the file when it has none.
+#[test]
+fn the_preferred_profile_is_standard() {
+    let flat = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let curved = dcp(
+        "NIKON Z F Curved",
+        FORWARD,
+        Some(&[0., 0., 0.5, 0.6, 1., 1.]),
+    );
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &flat), ("Curved.dcp", &curved)]);
+    let flat_entry = catalogue.exact(&flat).unwrap();
+    let file = crate::camera_profiles::from_bytes(&flat).unwrap();
+    assert_eq!(
+        community::preferred(file, flat_entry).name,
+        "NIKON Z F Standard"
+    );
+    let curved_entry = catalogue.exact(&curved).unwrap();
+    let file = crate::camera_profiles::from_bytes(&curved).unwrap();
+    assert_eq!(community::preferred(file.clone(), curved_entry), file);
+}
+
+/// A catalogue can't name one profile as another's Standard or Color: XMP couldn't
+/// tell them apart.
+#[test]
+fn a_catalogue_naming_a_profile_as_anothers_variation_is_refused() {
+    let sources = parse_sources(SOURCES).unwrap();
+    let found = [
+        ("NIKON Z F.dcp", dcp(CAMERA, FORWARD, Some(LINEAR))),
+        ("Other.dcp", dcp("NIKON Z F Color", FORWARD, None)),
+    ]
+    .into_iter()
+    .map(|(file, bytes)| Found {
+        source: "rawtherapee".into(),
+        file: file.into(),
+        bytes,
+    })
+    .collect();
+    let generated = generate(&sources, found).unwrap();
+    let error = Catalogue::parse(SOURCES, &generated.catalogue_toml()).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("Standard or Color"),
+        "{error:#}"
+    );
+}
+
+/// The shipped catalogue's variation names are reserved: no rename or LUT import
+/// can take one.
+#[test]
+fn the_shipped_variation_names_are_reserved() {
+    let entry = &crate::camera_profiles::catalogue::catalogue().entries()[0];
+    for name in community::variation_names(&entry.profile.name) {
+        assert!(community::reserved(&name), "{name}");
+    }
+    assert!(!community::reserved(&entry.profile.name));
+}
+
+/// A library DCP named as a community profile's Standard never takes its place,
+/// listed before the community file or with no community file at all: Standard is
+/// found by its name, so such a file would change what presets and raw defaults
+/// render. It is reported instead.
+#[test]
+fn a_file_under_a_variations_name_is_never_listed() -> Result<()> {
+    let pinned = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &pinned)]);
+    let mut other = FORWARD;
+    other[0] = 0.5;
+    for with_file in [true, false] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("00-other.dcp"),
+            dcp("NIKON Z F Standard", other, None),
+        )?;
+        if with_file {
+            std::fs::write(dir.path().join("NIKON Z F.dcp"), &pinned)?;
+        }
+        let dirs = [dir.path().to_path_buf()];
+        for listed in [
+            listed_in(&dirs, &zf(), &cameras(catalogue)),
+            ProfileSnapshot::from_dirs_in(&dirs, catalogue).listed(&zf()),
+        ] {
+            let standards: Vec<_> = listed
+                .profiles
+                .iter()
+                .filter(|p| p.name == "NIKON Z F Standard")
+                .collect();
+            if with_file {
+                assert_eq!(standards.len(), 1);
+                assert_eq!(standards[0].forward1, find(&listed, CAMERA).forward1);
+            } else {
+                assert!(standards.is_empty());
+            }
+            assert!(
+                listed
+                    .errors
+                    .iter()
+                    .any(|e| e.contains("00-other.dcp") && e.contains(community::RESERVED)),
+                "{:?}",
+                listed.errors
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Importing a DCP under a shipped community profile's Standard or Color name is
+/// refused before anything is written.
+#[test]
+fn importing_a_dcp_under_a_variations_name_is_refused() -> Result<()> {
+    let shipped = &crate::camera_profiles::catalogue::catalogue().entries()[0].profile;
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("impostor.dcp");
+    let name = format!("{} Standard", shipped.name);
+    std::fs::write(&file, dcp(&name, FORWARD, None))?;
+    let dest = temp.path().join("library");
+    let error = import_into(std::slice::from_ref(&file), &dest, LutSpace::Srgb).unwrap_err();
+    assert!(
+        format!("{error:#}").contains(community::RESERVED),
+        "{error:#}"
+    );
+    assert!(!dest.join("impostor.dcp").exists());
+    Ok(())
+}

@@ -132,7 +132,9 @@ pub fn sections(
         items
             .into_iter()
             .map(|(title, p)| Tile {
-                key: tile_key(Some(p), &title),
+                // By the profile's full title, the one Favorites shows too, not the
+                // short one its submenu's name completes: one tile key per profile.
+                key: tile_key(Some(p), &groups.entry(p).title),
                 title,
                 profile: Some(p.clone()),
             })
