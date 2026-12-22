@@ -2248,3 +2248,120 @@ fn export_image_uses_reduced_preview_and_validates_provenance_and_live_file() {
         assert!(!target.exists());
     }
 }
+
+#[test]
+fn mask_overlay_weights_handles_full_size_panels_range_and_errors() {
+    use rawmakase_model::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use rawmakase_model::model::panels::{Panel, PanelState};
+
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let image = photo.decode(Decode::Full, Cancel::NEVER).unwrap();
+    let base = photo.starting_recipe(&adobe()).unwrap().recipe;
+
+    // Missing mask index returns Ok(None).
+    assert!(image.mask_overlay_weights(&base, 0, 128).unwrap().is_none());
+
+    // Invalid recipe returns ErrorKind::Invalid rather than Ok(None).
+    let mut invalid = base.clone();
+    invalid.0.exposure = f32::NAN;
+    let err = image
+        .mask_overlay_weights(&invalid, 0, 128)
+        .expect_err("invalid recipe must fail");
+    assert_eq!(err.kind(), ErrorKind::Invalid, "{err:#}");
+
+    // Linear gradient mask.
+    let mut with_linear = base.clone();
+    with_linear.0.masks.push(MaskGroup {
+        name: "Linear".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.0, 0.2],
+            to: [0.0, 0.8],
+        })],
+        ..Default::default()
+    });
+
+    // max_edge == 0 evaluates at full output resolution (not 1x1).
+    let (full_w, full_h) = image.output_size(&with_linear).unwrap();
+    let (w, h, alpha) = image
+        .mask_overlay_weights(&with_linear, 0, 0)
+        .unwrap()
+        .expect("linear mask overlay");
+    assert_eq!((w, h), (full_w, full_h));
+    assert_eq!(alpha.len(), (full_w as usize) * (full_h as usize));
+    assert!(alpha.iter().any(|&v| v > 200));
+    assert!(alpha.iter().any(|&v| v < 50));
+
+    // Switched-off Transform panel must match the untransformed overlay.
+    let baseline = image
+        .mask_overlay_weights(&with_linear, 0, 128)
+        .unwrap()
+        .expect("baseline linear overlay");
+    let mut transform_off = with_linear.clone();
+    transform_off.0.transform.vertical = 0.5;
+    transform_off.0.transform.rotate = 10.0;
+    transform_off
+        .0
+        .panels
+        .set(Panel::Transform, PanelState::Off);
+    let after_off = image
+        .mask_overlay_weights(&transform_off, 0, 128)
+        .unwrap()
+        .expect("transform-off linear overlay");
+    assert_eq!(after_off, baseline);
+
+    // Switched-off Masks panel returns Ok(None), matching resolved recipe policy.
+    let mut masks_off = with_linear.clone();
+    masks_off.0.panels.set(Panel::Masks, PanelState::Off);
+    assert!(
+        image
+            .mask_overlay_weights(&masks_off, 0, 128)
+            .unwrap()
+            .is_none()
+    );
+
+    // Luminance range mask reads developed pixels rather than an all-black buffer.
+    let mut with_range = base.clone();
+    with_range.0.masks.push(MaskGroup {
+        name: "Highlights".into(),
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.4,
+            high: 1.0,
+            falloff: [0.0, 0.0],
+        })],
+        ..Default::default()
+    });
+    let (rw, rh, range_alpha) = image
+        .mask_overlay_weights(&with_range, 0, 128)
+        .unwrap()
+        .expect("luminance range overlay");
+    assert_eq!(range_alpha.len(), (rw as usize) * (rh as usize));
+    assert!(
+        range_alpha.iter().any(|&v| v > 0),
+        "luminance range 0.4..=1.0 must select non-black chart pixels"
+    );
+    assert!(
+        range_alpha.iter().any(|&v| v < 255),
+        "luminance range 0.4..=1.0 must exclude dark chart pixels"
+    );
+
+    // Missing bitmap mask asset returns ErrorKind::Missing(Missing::Raster), never zeros.
+    let mut with_missing_bitmap = base;
+    with_missing_bitmap.0.masks.push(MaskGroup {
+        name: "Missing".into(),
+        components: vec![MaskComponent::new(MaskShape::Bitmap(
+            rawmakase_model::model::masks::BitmapMask {
+                id: "00000000000000000000000000000000".into(),
+                width: 8,
+                height: 8,
+                sampling: rawmakase_model::model::masks::BITMAP_SAMPLING,
+                source: None,
+            },
+        ))],
+        ..Default::default()
+    });
+    let err = image
+        .mask_overlay_weights(&with_missing_bitmap, 0, 128)
+        .expect_err("missing bitmap raster must fail");
+    assert_eq!(err.kind(), ErrorKind::Missing(Missing::Raster), "{err:#}");
+}

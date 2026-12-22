@@ -197,6 +197,32 @@ impl Image {
         rawmakase_engine::develop::quality::rendered_size(&self.image, &recipe.0, max_edge)
             .map_err(|e| crate::Error::of(rawmakase_model::error::Invalid::from_error(e).into()))
     }
+
+    /// Computes mask `index` overlay alpha (`0..=255`) warped through the exact lens
+    /// correction, crop, straighten, transform, rotation, and flip matching the output image.
+    ///
+    /// Resolves `recipe` for this image using the same panel policy as rendering: switched-off
+    /// Transform and Lens Corrections panels do not shift the overlay, and a switched-off Masks
+    /// panel returns `Ok(None)`. A `max_edge` of `0` evaluates at full output resolution,
+    /// matching [`Image::preview`].
+    ///
+    /// For masks with range components (color or luminance range), the pre-mask developed image
+    /// is rendered at the overlay dimensions so range weights reflect the actual photo pixels.
+    /// Returns `Ok(None)` when mask `index` does not exist or has no components, and
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) if `recipe` does not validate.
+    pub fn mask_overlay_weights(
+        &self,
+        recipe: &Recipe,
+        index: usize,
+        max_edge: u32,
+    ) -> crate::Result<Option<(u32, u32, Vec<u8>)>> {
+        let checked = recipe
+            .0
+            .checked()
+            .map_err(|e| crate::Error::of(rawmakase_model::error::Invalid::from_error(e).into()))?;
+        rawmakase_engine::develop::masks::overlay_weights_at(&self.image, &checked, index, max_edge)
+            .map_err(crate::Error::of)
+    }
 }
 
 impl std::fmt::Debug for Image {

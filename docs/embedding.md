@@ -795,3 +795,11 @@ change to the listing comes with a line here.
   Removal, or Infrared Dust Removal), and `Photo::export_image` exports directly
   from a pre-decoded `Image` of the same photo without re-decoding at full
   sensor resolution.
+- **Mask overlay weights**: `Image::mask_overlay_weights` computes 8-bit overlay
+  alpha (`0..=255`) for a mask index at a given `max_edge` (`0` for full output
+  resolution), returning `Result<Option<(u32, u32, Vec<u8>)>>`. It resolves the
+  recipe with the same panel policy as rendering (switched-off Transform and
+  Lens Corrections panels do not shift the overlay; a switched-off Masks panel
+  returns `Ok(None)`), validates bitmap mask assets, and renders the pre-mask
+  developed pixels through the full preview path when the mask contains color
+  or luminance range components.
