@@ -54,6 +54,9 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
             (Action::Copy, "Copy"),
             (Action::Paste, "Paste"),
             (Action::SelectAll, "Select All"),
+            command("select_none", "Select None"),
+            command("deselect_active", "Deselect Active Photo"),
+            command("select_flagged", "Select Flagged Photos"),
         ],
     ),
     (
@@ -223,12 +226,59 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
         &[
             (Action::Library, "Library"),
             (Action::Develop, "Develop"),
+            command("close_view", "Grid"),
+            command("library:compare", "Compare"),
+            command("library:survey", "Survey"),
+            command("zoom", "Toggle Zoom View"),
+            command("zoom:in", "Zoom In"),
+            command("zoom:out", "Zoom Out"),
+            command("fit", "Zoom to Fit"),
+            command("zoom:100", "Zoom to 100%"),
+            command("magnifier", "Magnifier"),
+        ],
+    ),
+    (
+        "View",
+        Some("Before/After"),
+        &[
+            command("before_after:left_right", "Left/Right"),
+            command("before_after:split", "Left/Right Split"),
+            command("before_after:top_bottom", "Top/Bottom"),
+            command("compare", "Before Only"),
+        ],
+    ),
+    (
+        "View",
+        None,
+        &[
+            command("reference_view", "Reference View"),
+            command("camera_thumbnail", "Camera Thumbnail"),
+            command("clipping", "Show Clipping"),
+        ],
+    ),
+    (
+        "View",
+        Some("Loupe Info"),
+        &[command("info", "Cycle Info Display")],
+    ),
+    (
+        "View",
+        Some("Grid View Style"),
+        &[command("grid:cell_style", "Cycle View Style")],
+    ),
+    (
+        "View",
+        None,
+        &[
             (Action::Sidebar, "Show Sidebar"),
             (Action::Inspector, "Show Inspector"),
             (Action::Filmstrip, "Show Filmstrip"),
+            command("panels:sides", "Toggle Side Panels"),
+            command("panels:all", "Toggle All Panels"),
             (Action::Histogram, "Show Histogram"),
             (Action::Vectorscope, "Show Vectorscope"),
             (Action::LightsOut, "Lights Out"),
+            command("chrome", "Hide All but the Photo"),
             (Action::Fullscreen, "Enter Full Screen"),
         ],
     ),
@@ -257,7 +307,10 @@ pub(crate) fn separated(action: Action) -> bool {
             | Action::Close
             | Action::AutoStack
             | Action::Command(
-                "virtual_copy"
+                "select_none"
+                    | "close_view"
+                    | "zoom"
+                    | "virtual_copy"
                     | "rotate_left"
                     | "flag:raise"
                     | "rating:lower"

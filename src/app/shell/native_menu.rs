@@ -238,6 +238,34 @@ impl Editor {
             Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             Action::Command("auto_sync") => self.core.session.auto_sync,
+            Action::Command("chrome") => self.core.chrome.hidden(self.core.module),
+            // As the toolbar shows it: off where it can't magnify, and where
+            // no photos show.
+            Action::Command("magnifier") => {
+                library
+                    && !self.onboarding.visible
+                    && !self.people_hides_photos()
+                    && self.view.magnifier.on
+                    && self.magnifier_blocked().is_none()
+            }
+            Action::Command("reference_view") => self.reference_view(),
+            Action::Command("clipping") => {
+                self.core.module == Module::Develop && self.view.clipping.both_on()
+            }
+            Action::Command(id) if self.core.module == Module::Develop => {
+                use crate::app::develop::before_after::{Axis, Compare};
+                match self.view.compare {
+                    Compare::Off => false,
+                    Compare::BeforeOnly => id == "compare",
+                    Compare::CameraThumbnail => id == "camera_thumbnail",
+                    Compare::SideBySide(Axis::LeftRight) => id == "before_after:left_right",
+                    Compare::SideBySide(Axis::TopBottom) => id == "before_after:top_bottom",
+                    Compare::Split(Axis::LeftRight) => id == "before_after:split",
+                    // Only the toolbar's: Left/Right Split would show the
+                    // other split, not turn this one off.
+                    Compare::Split(Axis::TopBottom) => false,
+                }
+            }
             _ => false,
         };
         (enabled, checked)

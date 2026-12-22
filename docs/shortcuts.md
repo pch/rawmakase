@@ -193,9 +193,14 @@ The menu bar has Lightroom Classic's items for the key map's commands: Photo's
 Open in Loupe, Stacking, Create Virtual Copy, Rotate, Set Flag, Set Rating, Set
 Color Label, Develop Settings (with Match Total Exposures) and the delete items;
 Develop's New Snapshot…, New Preset…, Enable Auto Sync, Reset Crop and Set
-Before; and
+Before;
 Tools' Crop, Spot Removal, White Balance Selector, Masking (Create New Mask),
-Targeted Adjustment and Guided Upright. An item runs its command as its key
+Targeted Adjustment and Guided Upright; Edit's Select None, Deselect Active
+Photo and Select Flagged Photos; and View's Grid, Compare, Survey, the zoom
+items, Magnifier, Before/After, Reference View, Camera Thumbnail, Show
+Clipping, Loupe Info, Grid View Style, Toggle Side Panels,
+Toggle All Panels and Hide All but the Photo, with a check mark on the
+views that are on. An item runs its command as its key
 does and is on wherever the key would run it (never over the People view).
 Keys pressed in the same instant as an item is chosen are left, so none acts
 first on another selection; items chosen together run one after another. With a tool open, the tool keeps
