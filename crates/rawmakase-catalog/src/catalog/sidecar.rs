@@ -1,7 +1,8 @@
 //! Descriptive metadata and Lightroom/Camera Raw develop settings (`crs:*`)
 //! read from XMP sidecars and from the XMP inside JPEG,
-//! TIFF, PNG, WebP, AVIF, HEIF, JPEG XL, DNG and CR3 files (a CR3's found by the
-//! reader the app passes in): when a folder is added, for its
+//! TIFF, PNG, WebP, AVIF, HEIF, JPEG XL, DNG, Fujifilm RAF (plus older
+//! Fujifilm RAFs' MakerNote Rating `0x1431`) and CR3 files (a CR3's found by
+//! the reader the app passes in): when a folder is added, for its
 //! new photos, and on Read Metadata from Files, for photos already in the
 //! catalog. Never at render time; the catalog stays the source of truth.
 use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
@@ -227,21 +228,113 @@ fn sidecars_listed(file: &Path, listing: Option<&Listing>) -> Vec<PathBuf> {
 /// its reader in: `photo::raw_xmp`. `None` for other files.
 pub type RawXmpReader = fn(&Path) -> Option<Vec<u8>>;
 
+/// Removes trailing NUL bytes that containers or cameras (TIFF tag 700,
+/// Leica DNGs, iPhones, Fujifilm RAF APP1 XMP) sometimes append after an XMP
+/// packet, which XML parsers reject.
+fn trim_trailing_nuls(text: String) -> String {
+    match text.trim_end_matches('\0') {
+        trimmed if trimmed.len() == text.len() => text,
+        trimmed => trimmed.to_string(),
+    }
+}
+
 /// The XMP inside a JPEG (its standard APP1 packet), TIFF (tag 700), PNG (its
 /// XMP text chunk), WebP ("XMP " chunk), AVIF or HEIF (its XMP item) or JPEG
 /// XL ("xml " box, or "brob" box compressing one); in another file, what
 /// `raw_xmp` finds.
-///
-/// A packet is read without the NULs that end it: TIFF ends its strings
-/// with one, and so do Leica's DNGs and iPhones' in tag 700, which XML can't
-/// read past.
 fn embedded(file: &Path, raw_xmp: RawXmpReader) -> Result<Option<String>> {
-    Ok(
-        embedded_packet(file, raw_xmp)?.map(|text| match text.trim_end_matches('\0') {
-            trimmed if trimmed.len() == text.len() => text,
-            trimmed => trimmed.to_string(),
-        }),
-    )
+    Ok(embedded_packet(file, raw_xmp)?.map(trim_trailing_nuls))
+}
+
+/// Reads descriptive metadata and optional develop settings embedded inside
+/// `file`: for a Fujifilm RAF, its preview JPEG's APP1 XMP packet and (when
+/// that packet is absent or omits `xmp:Rating`) its MakerNote Rating tag
+/// `0x1431`; for other formats, [`embedded`]. Errors are recorded in `report`.
+fn read_embedded(
+    file: &Path,
+    raw_xmp: RawXmpReader,
+    report: &mut SidecarReport,
+) -> Option<(Read, crate::xmp::DevelopXmp)> {
+    if RasterFormat::of(file).is_none()
+        && file
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("raf"))
+    {
+        match std::fs::File::open(file) {
+            Ok(mut f) => match crate::raf::preview_meta(&mut f) {
+                Ok(Some(mut meta)) => {
+                    return match meta.xmp.take() {
+                        Some(bytes) => match text(Some(bytes))
+                            .map(|x| x.map(trim_trailing_nuls))
+                            .and_then(|x| x.map(|t| read_packet(&t, file, report)).transpose())
+                        {
+                            Ok(Some((mut desc, dev))) => {
+                                if desc.rating.is_none() {
+                                    match meta.makernote_rating(&mut f) {
+                                        Ok(rating) => desc.rating = rating,
+                                        Err(e) => {
+                                            report
+                                                .unreadable
+                                                .push((file.to_path_buf(), format!("{e:#}")));
+                                        }
+                                    }
+                                }
+                                Some((desc, dev))
+                            }
+                            Ok(None) => None,
+                            Err(e) => {
+                                report
+                                    .unreadable
+                                    .push((file.to_path_buf(), format!("{e:#}")));
+                                None
+                            }
+                        },
+                        None => match meta.makernote_rating(&mut f) {
+                            Ok(Some(rating)) => Some((
+                                Read {
+                                    rating: Some(rating),
+                                    ..Default::default()
+                                },
+                                crate::xmp::DevelopXmp::Absent,
+                            )),
+                            Ok(None) => None,
+                            Err(e) => {
+                                report
+                                    .unreadable
+                                    .push((file.to_path_buf(), format!("{e:#}")));
+                                None
+                            }
+                        },
+                    };
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    report
+                        .unreadable
+                        .push((file.to_path_buf(), format!("{e:#}")));
+                    return None;
+                }
+            },
+            // Offline RAF: leave existing catalog metadata untouched on reread.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                report
+                    .unreadable
+                    .push((file.to_path_buf(), format!("{e:#}")));
+                return None;
+            }
+        }
+    }
+    match embedded(file, raw_xmp).and_then(|x| x.map(|t| read_packet(&t, file, report)).transpose())
+    {
+        Ok(read) => read,
+        Err(e) => {
+            report
+                .unreadable
+                .push((file.to_path_buf(), format!("{e:#}")));
+            None
+        }
+    }
 }
 
 /// [`embedded`]'s packet as its container holds it.
@@ -524,17 +617,7 @@ pub(in crate::catalog) fn read_file_listed(
         }
     });
     let sidecar_failed = sidecar_present && sidecar.is_none();
-    let inside = match embedded(file, raw_xmp)
-        .and_then(|x| x.map(|t| read_packet(&t, file, &mut report)).transpose())
-    {
-        Ok(read) => read,
-        Err(e) => {
-            report
-                .unreadable
-                .push((file.to_path_buf(), format!("{e:#}")));
-            None
-        }
-    };
+    let inside = read_embedded(file, raw_xmp, &mut report);
     let read = match (sidecar, inside) {
         (Some((s_desc, s_dev)), Some((i_desc, i_dev))) => {
             let develop = match s_dev {
