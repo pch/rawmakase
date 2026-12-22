@@ -126,6 +126,31 @@ fn several_photos_are_renamed_in_the_order_they_were_taken() -> anyhow::Result<(
 }
 
 #[test]
+fn batch_rename_with_an_already_named_photo_finishes_cleanly() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_folders(&["Trip-1.RAF", "z.RAF"])?;
+    let (a, b) = (photo(&e, &d, "Trip-1.RAF"), photo(&e, &d, "z.RAF"));
+    select(&mut e, &[a, b]);
+    tap(&mut e, Key::F2, Modifiers::NONE);
+    settle(&mut e);
+    frame(&mut e, Vec::new());
+    type_text(&mut e, "Trip");
+    settle(&mut e);
+    let shown = e.file_ops.rename_shown().unwrap();
+    assert!(shown.can_rename, "{:?}", shown.rows);
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    assert!(!e.core.activity.is_busy());
+    assert_eq!(at(&e, &d, a), "Trip-1.RAF");
+    assert_eq!(at(&e, &d, b), "Trip-2.RAF");
+    assert_eq!(e.core.messages.line(), "Renamed 1 photo");
+    assert_eq!(
+        e.core.messages.level(),
+        crate::app::shell::messages::Level::Done
+    );
+    Ok(())
+}
+
+#[test]
 fn a_batch_with_one_name_taken_renames_none() -> anyhow::Result<()> {
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "b.RAF", "Trip-2.RAF"])?;
     let (a, b) = (photo(&e, &d, "a.RAF"), photo(&e, &d, "b.RAF"));

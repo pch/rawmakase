@@ -87,8 +87,8 @@ fn shortcuts_never_overlap_their_labels() {
     let drawn = frames.last().unwrap();
     let mut rows = 0;
     for label in [
-        "Remove from Catalog…",
-        "Move to Trash…",
+        "Remove from Catalog",
+        "Move to Trash",
         "Create Virtual Copy",
         "Export…",
         "Export with Previous",
@@ -145,7 +145,7 @@ fn remove_from_collection_is_offered_only_when_the_source_takes_photos_out() {
     let frames = open_menu(cell, None);
     let drawn = frames.last().unwrap();
     assert!(
-        find(drawn, "Remove from Catalog…").is_some(),
+        find(drawn, "Remove from Catalog").is_some(),
         "the menu showed"
     );
     assert!(find(drawn, "Remove from Collection").is_none());

@@ -902,8 +902,11 @@ Some features span several owners; each module's docs describe its part:
   recipe defaults must account for older saved edits.
 - Never change an original's contents or a Lightroom source. A photo's file is
   moved, renamed or put in the Trash only by a file operation the user
-  confirmed (`catalog::file_ops`); nothing copies over, replaces or deletes
-  one. A move to another volume copies it, verified, and puts the original in
+  invoked (`catalog::file_ops`), confirmed in a dialog except for operations
+  already asked for and Lightroom's direct Remove from Catalog (`⌥Delete`) and
+  Move to Trash (`⌘⌥⇧Delete`, which still asks when any photo is on a drive
+  with no Trash); nothing copies over, replaces or deletes
+  one outright without confirmation. A move to another volume copies it, verified, and puts the original in
   the Trash only once the catalog follows the copy. Editable previews
   ([docs/editable-previews.md](editable-previews.md)) are not a user's photos
   but RAWmakase's own derived files in the catalog's copies folder: their

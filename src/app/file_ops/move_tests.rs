@@ -211,6 +211,27 @@ fn new_folder_inside_takes_a_typed_name_and_moves_the_selection_into_it() -> any
 }
 
 #[test]
+fn stopped_new_folder_inside_does_not_blame_a_skipped_photo() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_folders(&["a.RAF", "b.RAF"])?;
+    let (a, b) = (photo(&e, &d, "a.RAF"), photo(&e, &d, "b.RAF"));
+    std::fs::remove_file(d.path().join("photos/b.RAF"))?;
+    let r = root(&e);
+    e.name_new_folder(r, String::new(), "photos".into(), vec![a, b], true);
+    frame(&mut e, Vec::new());
+    type_text(&mut e, "Selects");
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    assert!(e.file_ops.confirming());
+    e.file_ops.stop_first = true;
+    e.confirm_file_op();
+    settle(&mut e);
+    assert!(!e.core.activity.is_busy());
+    assert!(!d.path().join("photos/Selects").exists());
+    assert_eq!(e.core.messages.line(), "Folder Selects not made");
+    Ok(())
+}
+
+#[test]
 fn a_new_folder_with_nothing_to_move_is_made_on_create() -> anyhow::Result<()> {
     let (d, mut e, _) = editor_with_folders(&["a.RAF", "2024/day1/x.RAF"])?;
     let r = root(&e);
