@@ -23,6 +23,9 @@ pub(crate) struct Monitor(isize);
 #[cfg(windows)]
 pub(crate) mod changes;
 
+#[cfg(target_os = "linux")]
+pub(crate) mod hyprland;
+
 /// How often the window reads its display again where the system announces no
 /// change to it: everywhere but Windows, and there while [`changes_announced`]
 /// is false.
@@ -78,6 +81,20 @@ pub(crate) fn changes_announced() -> bool {
         changes::announced()
     }
     #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Whether a linear float surface on this session needs periodic rechecking for
+/// compositor SDR-white changes that Wayland's color-management feedback does not
+/// announce (Hyprland's `sdr_max_luminance` / `sdr_min_luminance`).
+pub(crate) fn hyprland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        hyprland::active()
+    }
+    #[cfg(not(target_os = "linux"))]
     {
         false
     }
@@ -726,7 +743,7 @@ pub(crate) mod wayland {
     impl Anchor {
         /// The anchor of the compositor this session runs under.
         pub(crate) fn of_session() -> Self {
-            if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
+            if super::hyprland::active() {
                 Self::Nits80
             } else {
                 Self::Reference
@@ -734,15 +751,105 @@ pub(crate) mod wayland {
         }
     }
 
-    impl Description {
-        /// The interface's white in cd/m² (see [`Anchor`]).
-        fn white(&self, anchor: Anchor) -> f32 {
-            match anchor {
-                Anchor::Reference => self.reference as f32,
+    /// How the compositor maps a linear extended-sRGB surface (`1.0`) and ordinary
+    /// sRGB windows on the current output, in cd/m².
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(crate) struct SurfaceCalibration {
+        /// Luminance of linear `1.0` on the window's `ExtendedSrgbLinear` surface.
+        pub(crate) linear_one_nits: f32,
+        /// Where the compositor displays an ordinary sRGB window's white (`1.0`).
+        pub(crate) sdr_white_nits: f32,
+        /// Where the compositor displays an ordinary sRGB window's black (`0.0`).
+        pub(crate) sdr_black_nits: f32,
+    }
+
+    /// Whether the Vulkan WSI for this adapter declares scRGB reference white
+    /// (`203 cd/m²`) on `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`:
+    /// - NVIDIA's proprietary Vulkan driver calls `set_luminances(0, 80, 203)`.
+    /// - Mesa 27.0+ calls `create_windows_scrgb()` when advertised (Hyprland
+    ///   advertises it and assigns `reference = 203`).
+    /// - Earlier Mesa omits `set_luminances`, leaving Hyprland's default `80 cd/m²`.
+    pub(crate) fn wsi_scrgb_reference_203(vendor: u32, driver: &str, driver_info: &str) -> bool {
+        if vendor == 0x10de && driver.eq_ignore_ascii_case("NVIDIA") {
+            return true;
+        }
+        mesa_version(driver_info).is_some_and(|v| v >= (27, 0))
+    }
+
+    fn mesa_version(driver_info: &str) -> Option<(u32, u32)> {
+        let idx = driver_info.find("Mesa ")?;
+        let rest = &driver_info[idx + "Mesa ".len()..];
+        let token = rest.split_whitespace().next()?;
+        let mut parts = token.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts
+            .next()?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<u32>()
+            .ok()?;
+        Some((major, minor))
+    }
+
+    impl SurfaceCalibration {
+        /// Default calibration when only the compositor's session anchor is known.
+        pub(crate) fn for_anchor(desc: &Description, anchor: Anchor) -> Self {
+            let white = match anchor {
+                Anchor::Reference => desc.reference as f32,
                 Anchor::Nits80 => 80.,
+            };
+            Self {
+                linear_one_nits: white,
+                sdr_white_nits: white,
+                sdr_black_nits: desc.min,
             }
         }
 
+        /// Calibration on Hyprland, combining the output's Wayland description,
+        /// the monitor's IPC SDR settings, Hyprland's `EXT_LINEAR` reference-white
+        /// scaling (`scales_ref`, Hyprland 0.58+), and whether the swapchain's
+        /// Vulkan WSI declares scRGB reference white 203 (`scrgb_ref_203`; see
+        /// [`wsi_scrgb_reference_203`]).
+        pub(crate) fn for_hyprland(
+            desc: &Description,
+            monitor: Option<&super::hyprland::MonitorSdr>,
+            scales_ref: bool,
+            scrgb_ref_203: bool,
+        ) -> Self {
+            let linear_one_nits = if scales_ref {
+                let src_ref = if scrgb_ref_203 { 203. } else { 80. };
+                let dst_ref = if desc.reference > 0 {
+                    desc.reference as f32
+                } else {
+                    80.
+                };
+                80. * (dst_ref / src_ref)
+            } else {
+                80.
+            };
+            // Hyprland applies `sdr_max_luminance` and `sdr_min_luminance` to sRGB
+            // windows only on HDR outputs (`isSDR2HDR`). On SDR outputs sRGB white
+            // stays at 80 cd/m² and black at the output's minimum.
+            let (sdr_white_nits, sdr_black_nits) = if desc.pq {
+                match monitor.filter(|m| m.hdr_preset) {
+                    Some(m) => (
+                        m.sdr_max_nits.unwrap_or(80.),
+                        m.sdr_min_nits.unwrap_or(desc.min),
+                    ),
+                    None => (80., desc.min),
+                }
+            } else {
+                (80., desc.min)
+            };
+            Self {
+                linear_one_nits,
+                sdr_white_nits,
+                sdr_black_nits,
+            }
+        }
+    }
+
+    impl Description {
         /// The most the display reaches: its target luminance, or else the maximum
         /// unless that is PQ's nominal 10000 cd/m², which says nothing of the display.
         fn reach(&self) -> Option<f32> {
@@ -753,22 +860,59 @@ pub(crate) mod wayland {
             }
         }
 
+        /// How far above SDR white the display shows light under `cal`, as a linear
+        /// factor (1 = none).
+        pub(crate) fn headroom_with(&self, cal: SurfaceCalibration) -> f32 {
+            let white = cal.sdr_white_nits;
+            match self.reach() {
+                Some(reach) if white > 0. && white.is_finite() => (reach / white).max(1.),
+                _ => 1.,
+            }
+        }
+
         /// How far above the interface's white the display shows light, as a linear
         /// factor (1 = none).
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) fn headroom(&self, anchor: Anchor) -> f32 {
-            let white = self.white(anchor);
-            match self.reach() {
-                Some(reach) if white > 0. => (reach / white).max(1.),
-                _ => 1.,
+            self.headroom_with(SurfaceCalibration::for_anchor(self, anchor))
+        }
+
+        /// The linear surface value SDR white must be presented at so the interface
+        /// matches neighboring sRGB windows under `cal`.
+        pub(crate) fn linear_white(&self, cal: SurfaceCalibration) -> f32 {
+            if cal.linear_one_nits > 0.
+                && cal.sdr_white_nits > 0.
+                && cal.linear_one_nits.is_finite()
+                && cal.sdr_white_nits.is_finite()
+            {
+                cal.sdr_white_nits / cal.linear_one_nits
+            } else {
+                1.
+            }
+        }
+
+        /// The linear surface value SDR black must be presented at under `cal`,
+        /// clamped below [`Self::linear_white`] so output never inverts.
+        pub(crate) fn linear_black(&self, cal: SurfaceCalibration) -> f32 {
+            let white = self.linear_white(cal);
+            if cal.linear_one_nits > 0.
+                && cal.sdr_black_nits >= 0.
+                && cal.linear_one_nits.is_finite()
+                && cal.sdr_black_nits.is_finite()
+            {
+                let black = cal.sdr_black_nits / cal.linear_one_nits;
+                if black < white { black } else { 0. }
+            } else {
+                0.
             }
         }
 
         /// The output's black as a fraction of the interface's white: where a linear
         /// surface's black has to be for the interface to look as it does on an sRGB
         /// surface.
+        #[cfg_attr(not(test), allow(dead_code))]
         pub(crate) fn black(&self, anchor: Anchor) -> f32 {
-            let white = self.white(anchor);
-            if white > 0. { self.min / white } else { 0. }
+            self.linear_black(SurfaceCalibration::for_anchor(self, anchor))
         }
     }
 
@@ -839,28 +983,62 @@ pub(crate) mod wayland {
         let Some(manager) = outputs.manager.clone() else {
             return false;
         };
-        for output in &outputs.outputs {
+        outputs
+            .readings
+            .resize(outputs.outputs.len(), Description::default());
+        for (idx, output) in outputs.outputs.iter().enumerate() {
             let output = manager.get_output(output, &handle, ());
-            output.get_image_description(&handle, ());
+            output.get_image_description(&handle, idx);
         }
-        // The descriptions get ready, then their information arrives.
+        // The descriptions get ready, then their information arrives (along with
+        // each `wl_output`'s v4 connector name).
         for _ in 0..3 {
             if queue.roundtrip(&mut outputs).is_err() {
                 return false;
             }
         }
-        outputs
+        let anchor = Anchor::of_session();
+        let hypr_monitors = if anchor == Anchor::Nits80 {
+            super::hyprland::monitors()
+        } else {
+            None
+        };
+        let described: Vec<_> = outputs
             .described
             .iter()
-            .any(|d| d.headroom(Anchor::of_session()) > 1.05)
+            .map(|&(idx, desc)| (outputs.names.get(idx).and_then(Clone::clone), desc))
+            .collect();
+        outputs_have_headroom(&described, anchor, hypr_monitors.as_deref())
+    }
+
+    /// Whether any output in `described` has usable headroom (`> 1.05`) above its
+    /// actual SDR white, incorporating Hyprland's per-monitor `sdr_max_luminance`
+    /// when matched by `wl_output` connector name.
+    pub(super) fn outputs_have_headroom(
+        described: &[(Option<String>, Description)],
+        anchor: Anchor,
+        hypr_monitors: Option<&[super::hyprland::MonitorSdr]>,
+    ) -> bool {
+        described.iter().any(|(name, desc)| {
+            let cal = if anchor == Anchor::Nits80 {
+                let matched = name
+                    .as_deref()
+                    .and_then(|n| hypr_monitors?.iter().find(|m| m.name == n));
+                SurfaceCalibration::for_hyprland(desc, matched, false, false)
+            } else {
+                SurfaceCalibration::for_anchor(desc, anchor)
+            };
+            desc.headroom_with(cal) > 1.05
+        })
     }
 
     #[derive(Default)]
     struct Outputs {
         manager: Option<WpColorManagerV1>,
         outputs: Vec<WlOutput>,
-        reading: Description,
-        described: Vec<Description>,
+        names: Vec<Option<String>>,
+        readings: Vec<Description>,
+        described: Vec<(usize, Description)>,
     }
 
     /// Records an image description's information into `reading`; `true` at its end.
@@ -989,54 +1167,86 @@ pub(crate) mod wayland {
             } else if let wayland_client::protocol::wl_registry::Event::Global {
                 name,
                 interface,
-                ..
+                version,
             } = event
                 && interface == WlOutput::interface().name
             {
-                outputs.outputs.push(registry.bind(name, 1, qh, ()));
+                let idx = outputs.outputs.len();
+                outputs.names.push(None);
+                outputs
+                    .outputs
+                    .push(registry.bind(name, version.min(4), qh, idx));
             }
         }
     }
 
-    impl Dispatch<WpImageDescriptionV1, ()> for Outputs {
+    impl Dispatch<WlOutput, usize> for Outputs {
+        fn event(
+            outputs: &mut Self,
+            _: &WlOutput,
+            event: wayland_client::protocol::wl_output::Event,
+            &idx: &usize,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let wayland_client::protocol::wl_output::Event::Name { name } = event
+                && let Some(slot) = outputs.names.get_mut(idx)
+            {
+                *slot = Some(name);
+            }
+        }
+    }
+
+    impl Dispatch<WpImageDescriptionV1, usize> for Outputs {
         fn event(
             _: &mut Self,
             description: &WpImageDescriptionV1,
             event: description::Event,
-            _: &(),
+            &idx: &usize,
             _: &Connection,
             qh: &QueueHandle<Self>,
         ) {
-            if let description::Event::Ready { .. } = event {
-                description.get_information(qh, ());
+            match event {
+                description::Event::Ready { .. } => {
+                    description.get_information(qh, idx);
+                    description.destroy();
+                }
+                description::Event::Failed { .. } => {
+                    description.destroy();
+                }
+                _ => {}
             }
         }
     }
 
-    impl Dispatch<WpImageDescriptionInfoV1, ()> for Outputs {
+    impl Dispatch<WpImageDescriptionInfoV1, usize> for Outputs {
         fn event(
             outputs: &mut Self,
             _: &WpImageDescriptionInfoV1,
             event: info::Event,
-            _: &(),
+            &idx: &usize,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if read(&mut outputs.reading, event) {
-                outputs.described.push(std::mem::take(&mut outputs.reading));
+            if let Some(reading) = outputs.readings.get_mut(idx)
+                && read(reading, event)
+            {
+                outputs.described.push((idx, std::mem::take(reading)));
             }
         }
     }
 
     wayland_client::delegate_noop!(State: ignore WpColorManagerV1);
     wayland_client::delegate_noop!(Outputs: ignore WpColorManagerV1);
-    wayland_client::delegate_noop!(Outputs: ignore WlOutput);
     wayland_client::delegate_noop!(Outputs: ignore WpColorManagementOutputV1);
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod wayland_tests {
-    use super::wayland::{Anchor, Description};
+    use super::hyprland::MonitorSdr;
+    use super::wayland::{
+        Anchor, Description, SurfaceCalibration, outputs_have_headroom, wsi_scrgb_reference_203,
+    };
 
     /// Hyprland 0.56's SDR output: sRGB, black at 0.2 cd/m², reference white and
     /// maximum at 80 cd/m².
@@ -1124,6 +1334,168 @@ mod wayland_tests {
         assert!((SDR.black(Anchor::Nits80) - 0.0025).abs() < 1e-7);
         assert!((HDR.black(Anchor::Nits80) - 0.005 / 80.).abs() < 1e-9);
         assert!((HDR.black(Anchor::Reference) - 0.005 / 203.).abs() < 1e-9);
+    }
+
+    /// Hyprland 0.57.2 with `sdr_max_luminance = 450` and `sdr_min_luminance = 0`
+    /// on a 455-nit OLED (#1703): SDR white scales to `450 / 80`, black stays at `0`,
+    /// headroom is `455 / 450` (not `455 / 80`), and startup stays on the 8-bit surface
+    /// since headroom is below 1.05. Lowering `sdr_max_luminance` to 203 (or using a
+    /// brighter HDR mode) exposes real headroom and selects the float surface.
+    #[test]
+    fn hyprland_scales_white_and_headroom_to_monitor_sdr_max_luminance() {
+        let dp3_desc = Description {
+            min: 0.0003,
+            reference: 203,
+            max: 455,
+            target_max: Some(455),
+            pq: true,
+        };
+        let dp3_450 = MonitorSdr {
+            id: 0,
+            name: "DP-3".to_string(),
+            hdr_preset: true,
+            sdr_min_nits: Some(0.),
+            sdr_max_nits: Some(450.),
+            focused: true,
+        };
+        let dp2_sdr = MonitorSdr {
+            id: 1,
+            name: "DP-2".to_string(),
+            hdr_preset: false,
+            sdr_min_nits: Some(0.2),
+            sdr_max_nits: Some(80.),
+            focused: false,
+        };
+
+        let cal = SurfaceCalibration::for_hyprland(&dp3_desc, Some(&dp3_450), false, true);
+        assert!((dp3_desc.linear_white(cal) - 450. / 80.).abs() < 1e-6);
+        assert_eq!(dp3_desc.linear_black(cal), 0.);
+        assert!((dp3_desc.headroom_with(cal) - 455. / 450.).abs() < 1e-6);
+
+        // At 455 / 450 = 1.011 <= 1.05, startup keeps an 8-bit surface.
+        assert!(!outputs_have_headroom(
+            &[
+                (Some("DP-3".to_string()), dp3_desc),
+                (Some("DP-2".to_string()), SDR),
+            ],
+            Anchor::Nits80,
+            Some(&[dp3_450.clone(), dp2_sdr.clone()]),
+        ));
+
+        // Lowering sdr_max_luminance to 203 gives 2.24x headroom and enables float surface.
+        let dp3_203 = MonitorSdr {
+            sdr_max_nits: Some(203.),
+            ..dp3_450.clone()
+        };
+        let cal_203 = SurfaceCalibration::for_hyprland(&dp3_desc, Some(&dp3_203), false, true);
+        assert!((dp3_desc.linear_white(cal_203) - 203. / 80.).abs() < 1e-6);
+        assert!((dp3_desc.headroom_with(cal_203) - 455. / 203.).abs() < 1e-6);
+        assert!(outputs_have_headroom(
+            &[
+                (Some("DP-3".to_string()), dp3_desc),
+                (Some("DP-2".to_string()), SDR),
+            ],
+            Anchor::Nits80,
+            Some(&[dp3_203, dp2_sdr]),
+        ));
+
+        // Peak 1000 mode at sdr_max_luminance = 450 has 2.22x headroom.
+        let dp3_1000 = Description {
+            max: 1000,
+            target_max: Some(1000),
+            ..dp3_desc
+        };
+        assert!(outputs_have_headroom(
+            &[(Some("DP-3".to_string()), dp3_1000)],
+            Anchor::Nits80,
+            Some(&[dp3_450]),
+        ));
+    }
+
+    /// On an SDR output, Hyprland does not apply `sdr_max_luminance` to sRGB windows,
+    /// so `SurfaceCalibration::for_hyprland` keeps SDR white at 80 cd/m² even if the
+    /// monitor record carries a higher `sdrMaxLuminance`.
+    #[test]
+    fn hyprland_sdr_output_ignores_sdr_max_luminance() {
+        let sdr_mon = MonitorSdr {
+            id: 1,
+            name: "DP-2".to_string(),
+            hdr_preset: false,
+            sdr_min_nits: Some(0.),
+            sdr_max_nits: Some(450.),
+            focused: true,
+        };
+        let cal = SurfaceCalibration::for_hyprland(&SDR, Some(&sdr_mon), false, true);
+        assert_eq!(SDR.linear_white(cal), 1.);
+        assert!((SDR.linear_black(cal) - 0.2 / 80.).abs() < 1e-7);
+        assert_eq!(SDR.headroom_with(cal), 1.);
+    }
+
+    /// Hyprland 0.58+ scales `EXT_LINEAR` by `DST_REF / SRC_REF`: NVIDIA's WSI sets
+    /// `SRC_REF = 203` (so HDR `DST_REF = 203` stays at 80 cd/m² while SDR `DST_REF = 80`
+    /// scales down to `80 * 80 / 203`), whereas Mesa leaves `SRC_REF = 80` (so HDR
+    /// `DST_REF = 203` moves linear 1.0 to 203 cd/m²).
+    #[test]
+    fn hyprland_058_ref_scaling_handles_nvidia_and_mesa_wsi() {
+        let mon = MonitorSdr {
+            id: 0,
+            name: "DP-3".to_string(),
+            hdr_preset: true,
+            sdr_min_nits: Some(0.),
+            sdr_max_nits: Some(450.),
+            focused: true,
+        };
+        // NVIDIA on HDR (DST_REF = 203, SRC_REF = 203): linear 1.0 stays at 80 cd/m².
+        let nv_hdr = SurfaceCalibration::for_hyprland(&HDR, Some(&mon), true, true);
+        assert!((HDR.linear_white(nv_hdr) - 450. / 80.).abs() < 1e-6);
+        assert!((HDR.headroom_with(nv_hdr) - 600. / 450.).abs() < 1e-6);
+
+        // NVIDIA moved to SDR (DST_REF = 80, SRC_REF = 203): linear 203/80 lands at 80 cd/m².
+        let nv_sdr = SurfaceCalibration::for_hyprland(&SDR, None, true, true);
+        assert!((SDR.linear_white(nv_sdr) - 203. / 80.).abs() < 1e-6);
+        assert!((SDR.linear_black(nv_sdr) - 0.2 / (80. * 80. / 203.)).abs() < 1e-6);
+
+        // Mesa on HDR (DST_REF = 203, SRC_REF = 80): linear 1.0 lands at 203 cd/m².
+        let mesa_hdr = SurfaceCalibration::for_hyprland(&HDR, Some(&mon), true, false);
+        assert!((HDR.linear_white(mesa_hdr) - 450. / 203.).abs() < 1e-6);
+        assert!((HDR.headroom_with(mesa_hdr) - 600. / 450.).abs() < 1e-6);
+
+        // Mesa on SDR (DST_REF = 80, SRC_REF = 80): linear 1.0 lands at 80 cd/m².
+        let mesa_sdr = SurfaceCalibration::for_hyprland(&SDR, None, true, false);
+        assert_eq!(SDR.linear_white(mesa_sdr), 1.);
+    }
+
+    /// NVIDIA proprietary and Mesa 27.0+ declare scRGB reference white 203, while
+    /// earlier Mesa leaves Hyprland's default 80 cd/m² reference white.
+    #[test]
+    fn detects_wsi_scrgb_reference_203_for_nvidia_and_mesa_27() {
+        assert!(wsi_scrgb_reference_203(0x10de, "NVIDIA", "620.85.02"));
+        assert!(!wsi_scrgb_reference_203(0x10de, "NVK", "Mesa 26.3.1"));
+        assert!(wsi_scrgb_reference_203(0x10de, "NVK", "Mesa 27.0.0-devel"));
+        assert!(!wsi_scrgb_reference_203(0x1002, "radv", "Mesa 26.3.4"));
+        assert!(wsi_scrgb_reference_203(
+            0x8086,
+            "Intel open-source Mesa driver",
+            "Mesa 27.0.0"
+        ));
+        assert!(wsi_scrgb_reference_203(
+            0x1002,
+            "radv",
+            "Mesa 28.1.2 (LLVM 21.1)"
+        ));
+        assert!(!wsi_scrgb_reference_203(0x1002, "radv", ""));
+    }
+
+    /// A black level at or above SDR white is clamped to 0 so `LinearOutput` never inverts.
+    #[test]
+    fn black_never_exceeds_white() {
+        let bad = SurfaceCalibration {
+            linear_one_nits: 80.,
+            sdr_white_nits: 80.,
+            sdr_black_nits: 100.,
+        };
+        assert_eq!(HDR.linear_white(bad), 1.);
+        assert_eq!(HDR.linear_black(bad), 0.);
     }
 }
 

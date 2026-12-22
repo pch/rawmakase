@@ -71,8 +71,8 @@ already shows HDR as the window opens (an output's image description, from the
 color-management protocol, gives it headroom); an SDR display keeps the 8-bit
 surface, and a display that shows HDR only later says HDR shows after RAWmakase
 restarts. Wayland has no gamma-encoded extended sRGB, so the float surface is
-linear extended sRGB (wgpu's `ExtendedSrgbLinear`), which Mesa's Vulkan WSI declares
-to the compositor itself, with no luminances. Mesa holds the surface's color
+linear extended sRGB (wgpu's `ExtendedSrgbLinear`), which the Vulkan WSI
+declares to the compositor itself. The WSI holds the surface's color
 management object for the swapchain's whole life, so RAWmakase can't declare
 anything of its own: a second one is a protocol error that ends the connection.
 egui still renders the same sRGB-encoded values, and the egui fork's last pass
@@ -80,22 +80,36 @@ decodes them to linear (`egui_wgpu::WgpuConfiguration::linear_float_surface`), s
 the HDR preview needs no other encoding.
 
 Where a compositor shows that surface's 1.0 decides the headroom and the black
-level (`window_platform::display::wayland::Anchor`). Hyprland 0.56 (by its source) reads an
-undescribed linear surface as Windows' scRGB: 1.0 is 80 cd/m², absolute, on any
-output, and 0 is no light. Its sRGB windows' white is the monitor's
-`sdr_max_luminance`, 80 cd/m² unless set, so the interface matches them then; the
-headroom is the display's target luminance over 80 cd/m², not over the 203 cd/m²
-reference its HDR outputs describe; and the last pass lifts black to the output's
-minimum over 80 cd/m², or the interface's dark greys sink below its sRGB windows'
-(measured on an SDR output, the interface then matches the 8-bit surface to one code
-value). Other compositors are assumed to anchor 1.0 to the output's reference
+level (`window_platform::display::wayland::SurfaceCalibration`). On Hyprland
+0.56–0.57, an `EXT_LINEAR` surface's 1.0 lands at 80 cd/m² (whether Mesa omits
+`set_luminances` or NVIDIA calls `set_luminances(0, 80, 203)`), while ordinary
+sRGB windows on an HDR output are mapped to the monitor's `sdr_min_luminance`
+and `sdr_max_luminance` (default 80 cd/m²). Those values are not exposed through
+`wp_color_manager_v1` (Hyprland's HDR output description always reports 203 cd/m²
+as reference white), so on Hyprland RAWmakase reads the window's monitor from
+Hyprland's IPC socket (`j/monitors` and `j/clients`, `window_platform::display::hyprland`):
+at startup `any_output_has_headroom` matches each `wl_output` v4 connector name
+against `j/monitors` so an HDR output whose `sdr_max_luminance` already sits near
+its peak keeps the 8-bit surface, and while running on a float surface the last
+pass scales SDR white to `sdr_max_luminance` and lifts black to `sdr_min_luminance`
+on HDR outputs (measuring headroom from `sdr_max_luminance`, and falling back to
+80 cd/m² on SDR outputs or when IPC is unavailable). Hyprland `j/version` is also
+read once (on a float surface) so Hyprland 0.58+'s `DST_REF / SRC_REF` scaling
+for `EXT_LINEAR` surfaces accounts for drivers that declare scRGB reference
+white 203 (NVIDIA's `set_luminances(0, 80, 203)` and Mesa 27.0+'s
+`create_windows_scrgb()`) vs. earlier Mesa (which omits `set_luminances` and
+uses Hyprland's default 80 cd/m² reference). Development builds of Hyprland
+`main` that still report version `0.57.0` are treated as 0.57 until `0.58.0` is
+tagged. Other compositors are assumed to anchor 1.0 to the output's reference
 white, as the protocol's default luminances have it. A PQ output that names no
-target luminance (nor a maximum of its own) shows no HDR. The headroom is the
-window's surface's preferred image description, read on winit's own connection and
-read again when the compositor changes it (a move to another output, HDR turned on
-or off). A Hyprland `sdr_max_luminance` or `sdrbrightness` other than its default
-isn't visible through the protocol and is not followed. Light above SDR white on a
-Wayland HDR display has not been seen yet: no HDR display was available.
+target luminance (nor a maximum of its own) shows no HDR. The headroom is read
+from the window's surface's preferred image description on winit's own
+connection and refreshed on `preferred_changed`, focus regain, or `RECHECK`
+(2 s; moving between two HDR monitors with identical Wayland descriptions may
+wait up to `RECHECK` or focus). Hyprland's `render:cm_auto_hdr` (which keeps
+`colorManagementPreset` non-HDR in `j/monitors`) and `sdrbrightness` other than
+1.0 (applied in encoded output space) are not followed. Light above SDR white on
+a Wayland HDR display has not been seen yet: no HDR display was available.
 
 On Windows the surface is 16-bit float when a display can show HDR as the window
 opens, its HDR switch on or not (`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`'s
