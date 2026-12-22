@@ -220,13 +220,8 @@ impl Image {
             .0
             .checked()
             .map_err(|e| crate::Error::of(rawmakase_model::error::Invalid::from_error(e).into()))?;
-        rawmakase_engine::develop::masks::overlay_weights_at(
-            &self.image,
-            &checked,
-            index,
-            max_edge,
-        )
-        .map_err(crate::Error::of)
+        rawmakase_engine::develop::masks::overlay_weights_at(&self.image, &checked, index, max_edge)
+            .map_err(crate::Error::of)
     }
 }
 

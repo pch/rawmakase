@@ -2300,7 +2300,10 @@ fn mask_overlay_weights_handles_full_size_panels_range_and_errors() {
     let mut transform_off = with_linear.clone();
     transform_off.0.transform.vertical = 0.5;
     transform_off.0.transform.rotate = 10.0;
-    transform_off.0.panels.set(Panel::Transform, PanelState::Off);
+    transform_off
+        .0
+        .panels
+        .set(Panel::Transform, PanelState::Off);
     let after_off = image
         .mask_overlay_weights(&transform_off, 0, 128)
         .unwrap()
@@ -2343,7 +2346,7 @@ fn mask_overlay_weights_handles_full_size_panels_range_and_errors() {
     );
 
     // Missing bitmap mask asset returns ErrorKind::Missing(Missing::Raster), never zeros.
-    let mut with_missing_bitmap = base.clone();
+    let mut with_missing_bitmap = base;
     with_missing_bitmap.0.masks.push(MaskGroup {
         name: "Missing".into(),
         components: vec![MaskComponent::new(MaskShape::Bitmap(
