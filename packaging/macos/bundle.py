@@ -70,6 +70,22 @@ def install_icon_assets(root, resources, minimum_macos, precompiled=None):
         return False
 
 
+def sign(app, executable, nested, entitlements):
+    """Sign the bundle ad hoc, the executable and the app with `entitlements`.
+
+    Release signing replaces these signatures and keeps their entitlements:
+    unsigned executable memory, for the extension filters' WASM that wasmtime
+    compiles. Without it the hardened runtime kills the app as a filter loads.
+    """
+    # Signing the main executable can validate its enclosing bundle, so sign
+    # every nested library and program first.
+    for path in nested:
+        subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True)
+    for path in (executable, app):
+        subprocess.run(["codesign", "--force", "--sign", "-",
+                        "--entitlements", str(entitlements), str(path)], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
@@ -188,15 +204,8 @@ def main():
         metadata["CFBundleIconName"] = "RAWmakase"
         with (app / "Contents/Info.plist").open("wb") as handle:
             plistlib.dump(metadata, handle)
-    # Ad-hoc signatures allow local verification; release signing replaces them.
-    # Signing the main executable can validate its enclosing bundle, so sign
-    # every nested library and program first.
-    signing_order = [path for path in copies.values() if path != executable]
-    signing_order.extend(programs)
-    signing_order.append(executable)
-    for destination in signing_order:
-        subprocess.run(["codesign", "--force", "--sign", "-", str(destination)], check=True)
-    subprocess.run(["codesign", "--force", "--sign", "-", str(app)], check=True)
+    nested = [path for path in copies.values() if path != executable] + programs
+    sign(app, executable, nested, root / "packaging/macos/entitlements.plist")
     for destination in copies.values():
         for dependency in dependencies(destination):
             if not system(dependency) and not dependency.startswith(("@loader_path/", "@executable_path/", "@rpath/")):

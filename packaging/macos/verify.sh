@@ -23,6 +23,14 @@ done
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Contents/Info.plist")" = RAWmakase
 codesign --verify --strict --deep "$app"
 spctl --assess --type execute --verbose=2 "$app"
+# Without it the hardened runtime kills the app when it loads an extension's
+# filter (packaging/macos/entitlements.plist).
+entitlement=com.apple.security.cs.allow-unsigned-executable-memory
+if ! codesign --display --entitlements - --xml "$app" 2>/dev/null |
+    python3 -c 'import plistlib, sys; sys.exit(plistlib.loads(sys.stdin.buffer.read()).get(sys.argv[1]) is not True)' "$entitlement" 2>/dev/null; then
+  echo "Missing entitlement: $entitlement" >&2
+  exit 1
+fi
 # The bundled extensions' programs, from the first release that ships them:
 # each signed on its own (release signing signs them before the app) and
 # checked with the app's executables below.
