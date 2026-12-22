@@ -8,11 +8,11 @@
 //! windows and measures HDR headroom from the real SDR white.
 
 use std::ffi::OsStr;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Bound each local IPC roundtrip so a stalled compositor never blocks a frame.
 const IPC_TIMEOUT: Duration = Duration::from_millis(100);
@@ -64,9 +64,15 @@ pub(crate) fn scales_ext_linear_ref() -> Option<bool> {
 }
 
 /// Resolves the Hyprland monitor currently showing `pid`'s window.
+///
+/// Returns `None` on IPC or JSON parse failure (including `j/clients`), so the
+/// caller preserves its last known calibration rather than replacing it with a
+/// fallback monitor. Fallback selection is used only when `j/clients` succeeds
+/// with a valid array that does not contain `pid`.
 pub(crate) fn window_monitor(pid: u32, want_hdr: bool) -> Option<WindowMonitor> {
     let monitors = monitors()?;
-    let client_id = query("j/clients").and_then(|json| parse_client_monitor_id(&json, pid));
+    let clients_json = query("j/clients")?;
+    let client_id = parse_client_monitor_id(&clients_json, pid)?;
     Some(select_window_monitor(&monitors, client_id, want_hdr))
 }
 
@@ -105,17 +111,29 @@ fn query(command: &str) -> Option<String> {
 
 fn query_at(path: &Path, command: &str) -> Option<String> {
     let mut stream = UnixStream::connect(path).ok()?;
-    let _ = stream.set_read_timeout(Some(IPC_TIMEOUT));
+    let deadline = Instant::now() + IPC_TIMEOUT;
     let _ = stream.set_write_timeout(Some(IPC_TIMEOUT));
     stream.write_all(command.as_bytes()).ok()?;
     let _ = stream.shutdown(Shutdown::Write);
     let mut buf = Vec::new();
-    stream
-        .take((MAX_RESPONSE_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_RESPONSE_BYTES {
-        return None;
+    let mut chunk = [0u8; 8192];
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(remaining)).ok()?;
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len().saturating_add(n) > MAX_RESPONSE_BYTES {
+                    return None;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
     }
     String::from_utf8(buf).ok()
 }
@@ -164,7 +182,12 @@ pub(crate) fn parse_monitors(json: &str) -> Option<Vec<MonitorSdr>> {
     Some(out)
 }
 
-pub(crate) fn parse_client_monitor_id(json: &str, pid: u32) -> Option<i64> {
+/// Parses `j/clients` for `pid`'s monitor id.
+///
+/// Returns `None` when `json` is not a valid JSON array, `Some(None)` when it
+/// is a valid array with no matching mapped window, and `Some(Some(id))` on a
+/// match.
+pub(crate) fn parse_client_monitor_id(json: &str, pid: u32) -> Option<Option<i64>> {
     let items = serde_json::from_str::<serde_json::Value>(json)
         .ok()?
         .as_array()?
@@ -204,7 +227,7 @@ pub(crate) fn parse_client_monitor_id(json: &str, pid: u32) -> Option<i64> {
             best = Some(candidate);
         }
     }
-    best.map(|(_, _, monitor)| monitor)
+    Some(best.map(|(_, _, monitor)| monitor))
 }
 
 pub(crate) fn select_window_monitor(
@@ -348,9 +371,11 @@ mod tests {
             {"pid": 200, "mapped": true, "visible": true, "monitor": 3, "focusHistoryID": 4},
             {"pid": 200, "mapped": true, "visible": true, "monitor": 2, "focusHistoryID": 1}
         ]"#;
-        assert_eq!(parse_client_monitor_id(json, 100), Some(1));
-        assert_eq!(parse_client_monitor_id(json, 200), Some(2));
-        assert_eq!(parse_client_monitor_id(json, 999), None);
+        assert_eq!(parse_client_monitor_id(json, 100), Some(Some(1)));
+        assert_eq!(parse_client_monitor_id(json, 200), Some(Some(2)));
+        assert_eq!(parse_client_monitor_id(json, 999), Some(None));
+        assert_eq!(parse_client_monitor_id("not json", 100), None);
+        assert_eq!(parse_client_monitor_id(r#"{"error":true}"#, 100), None);
     }
 
     #[test]
@@ -468,16 +493,25 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
 
         let server = std::thread::spawn(move || {
-            for i in 0..2 {
+            for i in 0..3 {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut req = String::new();
                 stream.read_to_string(&mut req).unwrap();
                 if i == 0 {
                     assert_eq!(req, "j/monitors");
                     stream.write_all(br#"[{"id":0,"name":"DP-3"}]"#).unwrap();
-                } else {
+                } else if i == 1 {
                     let huge = vec![b'x'; MAX_RESPONSE_BYTES + 16];
                     let _ = stream.write_all(&huge);
+                } else {
+                    // Trickle 1 byte every 40ms across > IPC_TIMEOUT so per-read
+                    // timeouts would not fire, verifying the total read deadline.
+                    for _ in 0..6 {
+                        if stream.write_all(b"[").is_err() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
                 }
             }
         });
@@ -486,6 +520,8 @@ mod tests {
         assert_eq!(ok.as_deref(), Some(r#"[{"id":0,"name":"DP-3"}]"#));
         let too_large = query_at(&path, "j/monitors");
         assert_eq!(too_large, None);
+        let trickled = query_at(&path, "j/monitors");
+        assert_eq!(trickled, None);
         server.join().unwrap();
     }
 }
