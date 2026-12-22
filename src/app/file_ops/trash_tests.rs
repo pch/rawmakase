@@ -561,11 +561,17 @@ fn move_to_trash_reports_photos_skipped_during_planning() -> anyhow::Result<()> 
 fn move_to_trash_with_some_photos_on_a_drive_without_a_trash_still_asks() -> anyhow::Result<()> {
     struct MixedTrash {
         dir: PathBuf,
-        no_trash_dir: PathBuf,
+    }
+    impl MixedTrash {
+        fn on_share(path: &Path) -> bool {
+            path.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "share")
+        }
     }
     impl Trash for MixedTrash {
         fn trash(&self, path: &Path) -> Result<TrashReceipt, TrashError> {
-            if path.starts_with(&self.no_trash_dir) {
+            if Self::on_share(path) {
                 return Err(TrashError::Unsupported);
             }
             let location = self.dir.join(path.file_name().unwrap());
@@ -573,7 +579,7 @@ fn move_to_trash_with_some_photos_on_a_drive_without_a_trash_still_asks() -> any
             Ok(TrashReceipt { location })
         }
         fn supports(&self, path: &Path) -> TrashSupport {
-            if path.starts_with(&self.no_trash_dir) {
+            if Self::on_share(path) {
                 TrashSupport::No
             } else {
                 TrashSupport::Yes
@@ -604,10 +610,7 @@ fn move_to_trash_with_some_photos_on_a_drive_without_a_trash_still_asks() -> any
     let library = crate::app::library::Library::load(&catalog_path, ctx)?;
     e.set_library(library);
     e.core.module = crate::app::Module::Library;
-    e.file_ops.trash = Arc::new(MixedTrash {
-        dir: trash,
-        no_trash_dir: share.clone(),
-    });
+    e.file_ops.trash = Arc::new(MixedTrash { dir: trash });
     let (a, b) = (id(&e, "a.RAF"), id(&e, "b.RAF"));
     select(&mut e, &[a, b]);
     tap(&mut e, Key::Delete, TRASH_KEYS);
