@@ -268,8 +268,10 @@ fn makernote_rating_in_tiff<R: Read + Seek>(r: &mut R, at: u64, len: u64) -> Opt
     let mn_at = u64::from(t.u32(&mn.value));
     // Fujifilm's MakerNote IFD is always little-endian with offsets relative
     // to the start of the "FUJIFILM" header, even when the enclosing EXIF TIFF
-    // is big-endian. `part(..., None, true)` stays strictly bounded by `len`.
-    let mut note = t.part(mn_at, None, true)?;
+    // is big-endian. Bound reads by the declared MakerNote length, clamped to
+    // the enclosing APP1 Exif segment (`len`).
+    let bound = mn_len.min(len.checked_sub(mn_at)?);
+    let mut note = t.part(mn_at, Some(bound), true)?;
     let head = note.bytes(0, 12)?;
     if !head.starts_with(FUJIFILM_MAKER_NOTE) {
         return None;
@@ -451,6 +453,31 @@ mod tests {
         // Count != 1 is rejected.
         let mut exif_payload = b"Exif\0\0".to_vec();
         exif_payload.extend(fuji_exif(true, Some((kind::LONG, 2, 3))));
+        let mut jpeg = vec![0xff, 0xd8];
+        jpeg.extend(segment(APP1, &exif_payload));
+        jpeg.extend([0xff, SOS, 0x00, 0x02, 0xff, EOI]);
+        let raf = wrap_raf(&jpeg, 0);
+        let mut cursor = Cursor::new(&raf);
+        let meta = preview_meta(&mut cursor).unwrap().unwrap();
+        assert_eq!(meta.makernote_rating(&mut cursor).unwrap(), None);
+
+        // A MakerNote IFD offset pointing past the declared MakerNote length
+        // into later EXIF bytes must not be read.
+        let mut exif_payload = b"Exif\0\0".to_vec();
+        let mut tiff = fuji_exif(true, None);
+        // Append a valid-looking MakerNote IFD with Rating=4 right after the
+        // declared MakerNote bytes, and point the MakerNote header's dir_at to
+        // that trailing offset.
+        let mn_start = 44usize;
+        let mn_len = tiff.len() - mn_start;
+        tiff[mn_start + 8..mn_start + 12].copy_from_slice(&(mn_len as u32).to_le_bytes());
+        tiff.extend(1u16.to_le_bytes());
+        tiff.extend(FUJIFILM_RATING_TAG.to_le_bytes());
+        tiff.extend(kind::LONG.to_le_bytes());
+        tiff.extend(1u32.to_le_bytes());
+        tiff.extend(4u32.to_le_bytes());
+        tiff.extend(0u32.to_le_bytes());
+        exif_payload.extend(tiff);
         let mut jpeg = vec![0xff, 0xd8];
         jpeg.extend(segment(APP1, &exif_payload));
         jpeg.extend([0xff, SOS, 0x00, 0x02, 0xff, EOI]);

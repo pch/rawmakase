@@ -276,7 +276,6 @@ fn read_embedded(
                                             report
                                                 .unreadable
                                                 .push((file.to_path_buf(), format!("{e:#}")));
-                                            return None;
                                         }
                                     }
                                 }
