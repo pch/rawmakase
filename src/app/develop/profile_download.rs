@@ -1,6 +1,8 @@
 //! Community camera profile downloads orchestration on `Editor` (state lives in
 //! [`super::profile_download_state`]).
-pub(in crate::app) use super::profile_download_state::{Downloads, Offer, OfferAction, Offered};
+pub(in crate::app) use super::profile_download_state::{
+    CameraDefault, Downloads, Offer, OfferAction, Offered,
+};
 use super::profile_download_state::{Job, Measured, Origin, camera_key};
 #[cfg(test)]
 use super::profile_download_state::{Listed, measure_key};
@@ -12,6 +14,7 @@ use crate::camera_profiles::catalogue::catalogue;
 use crate::camera_profiles::catalogue::{Entry, MAX_BYTES, Status};
 use crate::camera_profiles::{CameraProfile, community};
 use crate::develop::black_white::TreatmentChoice;
+use crate::raw_defaults::{DefaultChoice, RawDefaults, camera_name};
 use crate::storage::Identity;
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
@@ -102,6 +105,50 @@ impl Editor {
         (!quiet).then_some(Offer { profiles, running })
     }
 
+    /// Whether to ask if the open photo's camera should start from the profile the
+    /// offer just applied: while the photo still has it, and where that one click
+    /// changes only this camera ([`RawDefaults::with_camera_default`]).
+    pub(in crate::app) fn camera_default_offer(&self) -> Option<CameraDefault> {
+        let (profile, _) = self.camera_default()?;
+        Some(CameraDefault {
+            profile: profile.name.clone(),
+            camera: camera_name(self.core.document.metadata.as_ref()?),
+        })
+    }
+
+    /// The profile the offer applied to the open photo and the raw defaults that make
+    /// it the camera's, if they can.
+    fn camera_default(&self) -> Option<(Arc<CameraProfile>, RawDefaults)> {
+        let (load, profile) = self.core.profile_download.applied.as_ref()?;
+        let m = self.core.document.metadata.as_ref()?;
+        if *load != self.core.document.load_id()
+            || self.core.document.edit.recipe().profile.as_ref() != Some(profile)
+        {
+            return None;
+        }
+        let choice = DefaultChoice::profile(profile)?;
+        let settings = self.core.raw_defaults().settings();
+        Some((profile.clone(), settings.with_camera_default(m, choice)?))
+    }
+
+    fn use_for_camera(&mut self) {
+        let Some((profile, settings)) = self.camera_default() else {
+            return;
+        };
+        let camera = self.core.document.metadata.as_ref().map(camera_name);
+        self.core.profile_download.applied = None;
+        match self.set_raw_defaults(settings) {
+            Ok(()) => self.core.messages.done(format!(
+                "Unedited {} photos now start from {}. Change it in Preferences › Raw Defaults",
+                camera.unwrap_or_default(),
+                profile.name
+            )),
+            Err(e) => self.core.messages.fail(format!(
+                "The new default applies, but could not be saved for next time: {e:#}"
+            )),
+        }
+    }
+
     /// Whether the open photo's profile is the one its raw defaults give it: the
     /// user hasn't chosen another.
     fn has_default_profile(&self) -> bool {
@@ -144,6 +191,8 @@ impl Editor {
                 let _ = self.save_session();
             }
             OfferAction::Cancel => self.core.profile_download.cancel(),
+            OfferAction::UseForCamera => self.use_for_camera(),
+            OfferAction::NotNow => self.core.profile_download.applied = None,
             OfferAction::Download(id) => {
                 if let Some((entry, _)) = listed(&self.core.profile_download.measured, id) {
                     self.download_profile(entry, _ctx);
@@ -167,12 +216,12 @@ impl Editor {
                     return;
                 };
                 let profile = self.listed_profile(community::preferred(profile, entry));
-                let name = profile.name.clone();
+                let applied = profile.clone();
                 let mut draft = self.core.document.edit.recipe().clone();
                 let old = draft.choose_profile(Some(profile), Some(&m));
                 self.apply_profile_treatment(&mut draft, old.as_deref());
                 self.change_edit(None, |r| *r = draft);
-                self.applied(entry, &name);
+                self.applied(entry, applied);
             }
         }
     }
@@ -366,12 +415,12 @@ impl Editor {
                 return;
             }
         };
-        let name = profile.name.clone();
+        let applied = profile.clone();
         self.change_edit(None, |r| {
             let old = r.choose_profile(Some(profile), Some(&m));
             r.follow_profile_treatment(old.as_deref(), None);
         });
-        self.applied(entry, &name);
+        self.applied(entry, applied);
     }
 
     /// The listed profile `profile` is, so the menu shows it chosen.
@@ -385,11 +434,14 @@ impl Editor {
             .unwrap_or_else(|| Arc::new(profile))
     }
 
-    /// Says that `name`, the profile `entry` or one built over it, was applied.
-    fn applied(&mut self, entry: &Entry, name: &str) {
-        self.core
-            .messages
-            .done(format!("{name} applied, from {}", entry.source.name));
+    /// Says that `profile`, `entry`'s or one built over it, was applied, and has the
+    /// card ask about the camera's other photos.
+    fn applied(&mut self, entry: &Entry, profile: Arc<CameraProfile>) {
+        self.core.messages.done(format!(
+            "{} applied, from {}",
+            profile.name, entry.source.name
+        ));
+        self.core.profile_download.applied = Some((self.core.document.load_id(), profile));
     }
 }
 

@@ -19,20 +19,27 @@ profile its raw defaults gave it, a **Community** card appears under
 **Basic › Profile**, as Lens Corrections offers Lensfun's profiles. It leads with
 each profile for this camera: its name, who made it with a link to the exact file
 at its pinned revision, and its terms (public domain or CC0, as the file itself
-states; the file's own notice is in the hover text), then says a free profile is
-available. Matching uses the catalogue shipped
+states; the file's own notice is in the hover text), then says what applying it
+gives. Matching uses the catalogue shipped
 with the app and the same camera rule as imported profiles, so another body's
 profile is never offered or substituted. Rendered files (JPEG, TIFF and the other
 rendered formats) and bodies the catalogue doesn't cover show nothing.
 
 - **Download & Apply** downloads that exact file, checks it, adds it to your
-  profile library and uses its **Standard** (below) for this photo, or the file
+  profile library and uses its **Color** (below) for this photo, or the file
   itself when it has a tone curve of its own: one History step, **Profile**, as
   choosing a profile in the menu is, at 100% Amount, with Temp and Tint and
   Treatment following the profile. Your other settings stay as they are.
 - **Apply** appears instead when the exact file is already in your profile
   library, installed before or imported by hand; it uses it the same way, with no
   download.
+- **Use for This Camera** replaces the card's button once a profile is applied, while
+  the photo keeps it (in a list you asked for, in that profile's row): it makes the profile the camera's default in Preferences › Raw
+  Defaults, so photos of that camera without an edit, and new ones, start from it.
+  Photos with edits stay as they are. **Not Now** leaves it to this photo. The card
+  doesn't ask where the click would change something else you chose: a default the
+  camera has already, a preset as the default, a picture-style rule for the photo, or
+  other cameras' defaults that are switched off.
 - **Dismiss** hides the card for this camera, also after a restart (the session
   keeps the dismissed cameras). Other cameras keep theirs.
   **Profile › Show community profiles for this camera** brings it back for the
@@ -43,8 +50,8 @@ profile is not its raw defaults' one), when the photo uses one of these profiles
 or when Adobe's profiles for the camera are imported (Adobe Standard is listed):
 Adobe's profiles take precedence. Adobe profiles that could be imported but are
 not yet don't quiet it; the Profile menu offers both.
-Nothing changes the default profile of new photos; that stays the raw defaults'
-choice (Preferences › Raw Defaults).
+Only **Use for This Camera** changes what new photos start from; without it that
+stays the raw defaults' choice (Preferences › Raw Defaults).
 
 **Download & Apply** is the only thing that contacts the profile's host
 (raw.githubusercontent.com). No photo, file path or metadata is sent. The download
@@ -77,7 +84,7 @@ profile names, so an edit's XMP, which names its profile, tells them apart; a
 second source's profile with the same name and camera as a listed one is
 excluded.
 
-#### Flat, Standard and Color
+#### Color, Standard and Flat
 
 RawTherapee's and ART's profiles measure a camera's colour and leave contrast to a
 later step of those programs: their tone curve is a straight line, so on their own
@@ -86,21 +93,23 @@ exact bytes and has such a curve, the Profile menu lists three in a submenu of i
 own, named after the profile and its source ("NIKON Z F (RawTherapee)"), beside
 RAWmakase's other groups rather than under one group for all community profiles:
 
-- **Flat**: the file as it is.
+- **Color**: an all-rounder look over Standard: a gentle contrast curve,
+  slightly calmer colour throughout, foliage quieter and warmer, skies a little
+  deeper and away from violet, evenly lit skin close to the hue the profile measured,
+  skin yellowed by shade or foliage (and straw, tan and wood of that hue) up to 2.5°
+  back toward orange, a saturation roll-off near white, and Profile Amount (0–200%).
+  Download & Apply and Apply use it.
 - **Standard**: the same camera profile with the DNG default tone curve, the one
   RAWmakase Standard has, and nothing else changed. The curve
   replaces the file's in the profile itself, where the file's own curve applies,
   rather than as a look's curve, which applies later, channel by channel; and it
   is not a look, whose table would clip colours above white before Vibrance.
-- **Color**: an all-rounder look over that Standard: a gentle contrast curve,
-  slightly calmer colour throughout, foliage quieter and warmer, skies a little
-  deeper and away from violet, skin at the hue the profile measured, a saturation
-  roll-off near white, and Profile Amount (0–200%).
+- **Flat**: the file as it is.
 
 Elsewhere (the closed menu, Favorites, Raw Defaults) they read in full, "NIKON Z F
 Standard (RawTherapee)", and the Looks tab shows each submenu as a section of its own.
 Color is designed on its own. On 22 Nikon Z f and Fujifilm X-T2 photos it renders skin
-and reds at about 95% of Standard's chroma and greens at about 87%. A
+and reds at about 95% of Standard's chroma and greens at about 92% (median CIELAB chroma). A
 file with a tone curve of its own is listed at the top level as it is, alone, as
 "NIKON Z F (RawTherapee)".
 
@@ -167,7 +176,8 @@ or the app.
 - `catalogue.toml`, generated: one entry per profile with a stable id
   (`<source>/<slug>`), its file, the name it installs under, the DCP's camera,
   name and copyright notice verbatim, the terms that notice states, its size and
-  SHA-256.
+  SHA-256, and `own_curve` where the DCP's tone curve isn't a straight line, so it
+  comes [as it is](#color-standard-and-flat), without Color and Standard.
 - `excluded.toml`, generated: every other DCP at those revisions, with why it is
   left out.
 

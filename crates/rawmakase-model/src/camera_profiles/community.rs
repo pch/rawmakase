@@ -51,12 +51,22 @@ const COLOR_BANDS: &[Band] = &[
         saturation: 0.99,
         value: 0.98,
     },
-    // Skin keeps the hue the profile measured, a little softer.
+    // Evenly lit skin keeps close to the hue the profile measured, a little softer.
     Band {
         hue: 31.,
         width: 20.,
         shift: 0.,
         saturation: 0.98,
+        value: 1.,
+    },
+    // Skin in shade or under foliage turns yellow-green; bring it back toward orange.
+    // Every community profile shares the look, so the shift stays small rather than
+    // correcting for any one camera.
+    Band {
+        hue: 40.,
+        width: 14.,
+        shift: -2.5,
+        saturation: 1.,
         value: 1.,
     },
     // Yellows warmer.
@@ -159,12 +169,12 @@ fn color_look(base_name: String, uuid: String) -> Enhanced {
     }
 }
 
-/// What Download & Apply and Apply use for `file`: its Standard, else the file
-/// itself when it already has a tone curve.
+/// What Download & Apply and Apply use for `file`: its Color, as RAWmakase's own
+/// default is a Color look, else the file itself when it already has a tone curve.
 pub fn preferred(file: CameraProfile, entry: &Entry) -> CameraProfile {
     variations(&file, entry)
         .into_iter()
-        .find(|p| p.name == format!("{} {STANDARD}", file.name))
+        .find(|p| p.name == format!("{} {COLOR}", file.name))
         .unwrap_or(file)
 }
 
@@ -172,13 +182,19 @@ pub fn preferred(file: CameraProfile, entry: &Entry) -> CameraProfile {
 /// renders exactly as the file would with that curve (a look's table would clip
 /// colours above white before Vibrance, which a camera profile's doesn't).
 fn standard(file: &CameraProfile) -> Option<CameraProfile> {
-    if file.enhanced.is_some() || !is_linear(&file.tone) {
+    if file.enhanced.is_some() || has_own_curve(file) {
         return None;
     }
     let mut p = file.clone();
     p.name = format!("{} {STANDARD}", file.name);
     p.tone = super::default_tone();
     Some(p)
+}
+
+/// Whether `file` has a tone curve of its own rather than a straight line, so no
+/// Standard or Color is built over it.
+pub fn has_own_curve(file: &CameraProfile) -> bool {
+    !is_linear(&file.tone)
 }
 
 /// Whether every point of a profile tone curve lies on the identity.
@@ -199,7 +215,7 @@ fn uuid(kind: &str, entry: &Entry) -> String {
 /// `file`, the catalogue profile `entry`'s exact file, and its [`variations`], each
 /// with where the Profile menu lists it: in a submenu of its own named after the
 /// profile and its source ("NIKON Z F (RawTherapee)"), beside RAWmakase's own groups
-/// rather than under one for all community profiles, as Flat, Standard and Color
+/// rather than under one for all community profiles, as Color, Standard and Flat
 /// there, and elsewhere (the closed menu, Favorites) under a title that names the
 /// profile and source too. A file with a curve of its own has no variations and is
 /// listed at the top level by that title alone.
@@ -212,18 +228,21 @@ pub(super) fn listed(file: &CameraProfile, entry: &Entry) -> Vec<(CameraProfile,
             section: None,
             title: named,
             short: None,
+            rank: 0,
         };
         return vec![(file.clone(), top)];
     }
-    let at = |kind: &str| MenuEntry {
+    let at = |kind: &str, rank: u8| MenuEntry {
         group: Some(named.clone()),
         section: None,
         title: format!("{} {kind} ({})", file.name, entry.source.name),
         short: Some(kind.into()),
+        rank,
     };
-    let mut listed = vec![(file.clone(), at(FLAT))];
-    for (p, kind) in variations.into_iter().zip([STANDARD, COLOR]) {
-        listed.push((p, at(kind)));
+    // Ranked with the one Apply uses first and the raw material last.
+    let mut listed = vec![(file.clone(), at(FLAT, 2))];
+    for (p, (kind, rank)) in variations.into_iter().zip([(STANDARD, 1), (COLOR, 0)]) {
+        listed.push((p, at(kind, rank)));
     }
     listed
 }

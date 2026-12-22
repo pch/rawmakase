@@ -102,6 +102,11 @@ pub struct Profile {
     pub terms: Terms,
     pub size: u64,
     pub sha256: String,
+    /// The DCP has a tone curve of its own, so it is used as it is: no Color or
+    /// Standard is built over it ([`super::community`]). Written only when true, for
+    /// the offer to say what a download gives before there is a file to read.
+    #[serde(default)]
+    pub own_curve: bool,
 }
 
 #[derive(Deserialize)]
@@ -602,6 +607,7 @@ pub fn generate(sources: &[Source], mut found: Vec<Found>) -> Result<Generated> 
             exclude("no camera or profile name".into());
             continue;
         }
+        let own_curve = super::community::has_own_curve(&dcp);
         let sha256 = checksum(&f.bytes);
         if let Some(same) = profiles.iter().find(|p| p.sha256 == sha256) {
             exclude(format!("the same file as {}", same.id));
@@ -640,6 +646,7 @@ pub fn generate(sources: &[Source], mut found: Vec<Found>) -> Result<Generated> 
             terms,
             size: f.bytes.len() as u64,
             sha256,
+            own_curve,
         });
     }
     let names: Vec<String> = profiles
@@ -694,6 +701,9 @@ impl Generated {
             out.push_str(&format!("terms = {}\n", quote(p.terms.key())));
             out.push_str(&format!("size = {}\n", p.size));
             out.push_str(&format!("sha256 = {}\n", quote(&p.sha256)));
+            if p.own_curve {
+                out.push_str("own_curve = true\n");
+            }
         }
         out
     }
@@ -745,6 +755,8 @@ const HEADER: &str = "\
 #         rawtherapee=<checkout>/rtdata/dcpprofiles art=<checkout>/data/dcpprofiles
 #
 # terms come from each DCP's own notice (its ProfileCopyright, verbatim here).
+# own_curve marks a DCP whose tone curve is not a straight line: it is used as it is,
+# with no Color or Standard built over it.
 ";
 
 const EXCLUDED_HEADER: &str = "\

@@ -16,7 +16,7 @@ pub type Section<'a> = (Option<String>, Vec<(String, &'a Arc<CameraProfile>)>);
 pub type Group<'a> = (String, Vec<Section<'a>>);
 
 /// Groups and sections sort by name, ignoring case; profiles keep the listing's
-/// order, which is by name. A favourite is listed first and in its place too, as
+/// order, which is by name, unless their [`MenuEntry::rank`] says otherwise. A favourite is listed first and in its place too, as
 /// Lightroom's Favorites group does; a favourite in a hidden group is still listed
 /// first. The Looks tab lays its tiles out by it too.
 pub fn layout<'a>(
@@ -27,17 +27,22 @@ pub fn layout<'a>(
     let mut favorites = Vec::new();
     let mut top = Vec::new();
     let mut grouped: Vec<Group<'a>> = Vec::new();
-    for profile in profiles {
+    let mut entries: Vec<_> = profiles.iter().map(|p| (groups.entry(p), p)).collect();
+    for (entry, profile) in &entries {
+        let uuid = profile.enhanced.as_ref().map(|look| look.uuid.as_str());
+        if choices.favorite(&profile.name, uuid) {
+            favorites.push((entry.title.clone(), *profile));
+        }
+    }
+    entries.sort_by_key(|(entry, _)| entry.rank);
+    for (entry, profile) in entries {
         let MenuEntry {
             group,
             section,
             title,
             short,
-        } = groups.entry(profile);
-        let uuid = profile.enhanced.as_ref().map(|look| look.uuid.as_str());
-        if choices.favorite(&profile.name, uuid) {
-            favorites.push((title.clone(), profile));
-        }
+            rank: _,
+        } = entry;
         if group
             .as_ref()
             .is_some_and(|g| choices.hidden_groups.contains(g))

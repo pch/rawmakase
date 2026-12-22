@@ -588,6 +588,9 @@ pub struct MenuEntry {
     /// The title inside its group's submenu, where the group's name says the rest
     /// ("Color" under "NIKON Z F (RawTherapee)"); `title` everywhere else.
     pub short: Option<String>,
+    /// The place among its group's profiles, lowest first; those that share a rank
+    /// keep the listing's order, by name.
+    pub rank: u8,
 }
 impl Groups {
     fn insert(&mut self, name: &str, uuid: &str, group: &str) {
@@ -635,6 +638,7 @@ impl Groups {
             section: None,
             title,
             short: None,
+            rank: 0,
         }
     }
 }
@@ -2082,6 +2086,7 @@ pub(super) mod tests {
                 section: None,
                 title: "Portra".into(),
                 short: None,
+                rank: 0,
             }
         );
         assert_eq!(entry("Faded").group.as_deref(), Some("B&W"));

@@ -1199,7 +1199,7 @@ fn a_favourite_community_look_is_one_tile_in_both_its_places() {
 }
 
 /// Searching the Looks tab for a community profile's source finds all three of
-/// its versions, though their tiles are titled Flat, Standard and Color.
+/// its versions, though their tiles are titled Color, Standard and Flat.
 #[test]
 fn searching_for_a_community_source_finds_its_versions() {
     let (_, mut e) = editor();

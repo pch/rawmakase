@@ -1,4 +1,4 @@
-//! The community profiles' Flat, Standard and Color in the library listing, over a
+//! The community profiles' Color, Standard and Flat in the library listing, over a
 //! synthetic catalogue of original profiles.
 use super::*;
 use crate::camera_profiles::catalogue::{Found, generate, parse_sources};
@@ -98,7 +98,7 @@ fn a_community_profile_lists_as_flat_standard_and_color() -> Result<()> {
         let file = find(listed, CAMERA);
         let standard = find(listed, "NIKON Z F Standard");
         let color = find(listed, "NIKON Z F Color");
-        for (p, title) in [(file, FLAT), (standard, STANDARD), (color, COLOR)] {
+        for (p, title, rank) in [(color, COLOR, 0), (standard, STANDARD, 1), (file, FLAT, 2)] {
             assert_eq!(
                 listed.groups.entry(p),
                 MenuEntry {
@@ -106,6 +106,7 @@ fn a_community_profile_lists_as_flat_standard_and_color() -> Result<()> {
                     section: None,
                     title: format!("NIKON Z F {title} (RawTherapee)"),
                     short: Some(title.into()),
+                    rank,
                 }
             );
         }
@@ -190,9 +191,10 @@ fn a_community_profile_with_its_own_curve_is_listed_alone() -> Result<()> {
     Ok(())
 }
 
-/// Download & Apply and Apply use the file's Standard, or the file when it has none.
+/// Download & Apply and Apply use the file's Color, or the file when it has none, and
+/// the catalogue says which before the download.
 #[test]
-fn the_preferred_profile_is_standard() {
+fn the_preferred_profile_is_color() {
     let flat = dcp(CAMERA, FORWARD, Some(LINEAR));
     let curved = dcp(
         "NIKON Z F Curved",
@@ -204,11 +206,13 @@ fn the_preferred_profile_is_standard() {
     let file = crate::camera_profiles::from_bytes(&flat).unwrap();
     assert_eq!(
         community::preferred(file, flat_entry).name,
-        "NIKON Z F Standard"
+        "NIKON Z F Color"
     );
     let curved_entry = catalogue.exact(&curved).unwrap();
     let file = crate::camera_profiles::from_bytes(&curved).unwrap();
     assert_eq!(community::preferred(file.clone(), curved_entry), file);
+    assert!(!flat_entry.profile.own_curve);
+    assert!(curved_entry.profile.own_curve);
 }
 
 /// A catalogue can't name one profile as another's Standard or Color: XMP couldn't
@@ -311,4 +315,30 @@ fn importing_a_dcp_under_a_variations_name_is_refused() -> Result<()> {
     );
     assert!(!dest.join("impostor.dcp").exists());
     Ok(())
+}
+
+/// The Color look turns skin that green surroundings pushed toward yellow back
+/// toward orange, leaves evenly lit skin close to the hue the profile measured, and
+/// never folds two hues over each other.
+#[test]
+fn color_warms_yellowed_skin_and_leaves_lit_skin_alone() {
+    let bytes = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &bytes)]);
+    let file = crate::camera_profiles::from_bytes(&bytes).unwrap();
+    let color = community::preferred(file, catalogue.exact(&bytes).unwrap());
+    let table = color.enhanced.unwrap().table.unwrap();
+    let [hues, saturations, values] = table.dims;
+    let step = 360. / hues as f32;
+    // Hue shift in degrees of a saturated mid-tone, where the look is at full strength.
+    let shift = |hue: usize| {
+        table.data[(values / 2 * hues + hue % hues) * saturations + saturations / 2][0]
+    };
+    let at = |degrees: f32| shift((degrees / step).round() as usize);
+    assert!((-3. ..=-2.).contains(&at(40.)), "{}", at(40.));
+    for lit in [25., 30.] {
+        assert!(at(lit).abs() <= 0.6, "{lit}: {}", at(lit));
+    }
+    for hue in 0..hues {
+        assert!(step + shift(hue + 1) - shift(hue) > 0., "hue {hue} folds");
+    }
 }

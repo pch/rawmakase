@@ -29,11 +29,13 @@
 //!
 //! What applies is `Entry::read_installed`: the installed file read once, bounded,
 //! and verified as the download was, so a file substituted after installation is
-//! never applied or credited. The profile applied is the file's Standard
+//! never applied or credited. The profile applied is the file's Color
 //! (`camera_profiles::community::preferred`), or the file itself when it has a tone
 //! curve of its own. An installed profile's Apply is clicked during
 //! Develop's edit frame and changes the profile in place, as the menu does, so the
-//! frame records its one step. Measuring keeps each installed profile's verified
+//! frame records its one step. While the photo keeps what was applied, the card asks
+//! whether the camera's other photos should start from it too ([`CameraDefault`]):
+//! only that click changes the raw defaults. Measuring keeps each installed profile's verified
 //! content, which says whether the photo uses it: sources may share a profile name
 //! and camera. Cancellation and publication claim one atomic state, so a published
 //! install cannot be reported as cancelled. Task generations reject cancelled,
@@ -69,6 +71,9 @@ pub struct Downloads {
     /// Cameras whose offer was asked for from the Profile menu this session: shown
     /// even where it would stay quiet, dismissed or not.
     pub requested: HashSet<String>,
+    /// The profile the offer last applied and the load it applied it to, until the
+    /// camera default it could become is set or declined.
+    pub applied: Option<(u64, Arc<CameraProfile>)>,
     /// The open photo's catalogue profiles and where they are installed, measured
     /// when its camera or the profile library changes rather than every frame.
     pub measured: Option<Measured>,
@@ -151,6 +156,16 @@ pub struct Offered {
     pub failure: Option<String>,
 }
 
+/// The question the card asks once it has applied a profile: whether photos from this
+/// camera that have no edit should start from it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraDefault {
+    /// The applied profile's name.
+    pub profile: String,
+    /// The camera, as Raw Defaults names it.
+    pub camera: String,
+}
+
 /// What the user asked of the offer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OfferAction {
@@ -158,6 +173,10 @@ pub enum OfferAction {
     Apply(&'static str),
     Cancel,
     Dismiss,
+    /// Make the applied profile the camera's raw default.
+    UseForCamera,
+    /// Leave the raw defaults as they are.
+    NotNow,
 }
 
 /// What the measured profiles depend on: the names the photo's camera matches by,
@@ -219,6 +238,7 @@ impl Downloads {
     pub fn request(&mut self, m: &Metadata) {
         // An explicit search also rechecks files changed outside the app.
         self.measured = None;
+        self.applied = None;
         self.requested.insert(camera_key(m));
     }
 
