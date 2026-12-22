@@ -763,6 +763,34 @@ pub(crate) mod wayland {
         pub(crate) sdr_black_nits: f32,
     }
 
+    /// Whether the Vulkan WSI for this adapter declares scRGB reference white
+    /// (`203 cd/m²`) on `VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT`:
+    /// - NVIDIA's proprietary Vulkan driver calls `set_luminances(0, 80, 203)`.
+    /// - Mesa 27.0+ calls `create_windows_scrgb()` when advertised (Hyprland
+    ///   advertises it and assigns `reference = 203`).
+    /// - Earlier Mesa omits `set_luminances`, leaving Hyprland's default `80 cd/m²`.
+    pub(crate) fn wsi_scrgb_reference_203(vendor: u32, driver: &str, driver_info: &str) -> bool {
+        if vendor == 0x10de && driver.eq_ignore_ascii_case("NVIDIA") {
+            return true;
+        }
+        mesa_version(driver_info).is_some_and(|v| v >= (27, 0))
+    }
+
+    fn mesa_version(driver_info: &str) -> Option<(u32, u32)> {
+        let idx = driver_info.find("Mesa ")?;
+        let rest = &driver_info[idx + "Mesa ".len()..];
+        let token = rest.split_whitespace().next()?;
+        let mut parts = token.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        let minor = parts
+            .next()?
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?
+            .parse::<u32>()
+            .ok()?;
+        Some((major, minor))
+    }
+
     impl SurfaceCalibration {
         /// Default calibration when only the compositor's session anchor is known.
         pub(crate) fn for_anchor(desc: &Description, anchor: Anchor) -> Self {
@@ -779,18 +807,17 @@ pub(crate) mod wayland {
 
         /// Calibration on Hyprland, combining the output's Wayland description,
         /// the monitor's IPC SDR settings, Hyprland's `EXT_LINEAR` reference-white
-        /// scaling (`scales_ref`, added post-0.57.2), and whether the swapchain's
-        /// Vulkan WSI declares scRGB reference white (`nvidia_wsi`: NVIDIA's WSI
-        /// calls `set_luminances(0, 80, 203)`, whereas Mesa omits `set_luminances`
-        /// and gets Hyprland's default reference white of 80 cd/m²).
+        /// scaling (`scales_ref`, Hyprland 0.58+), and whether the swapchain's
+        /// Vulkan WSI declares scRGB reference white 203 (`scrgb_ref_203`; see
+        /// [`wsi_scrgb_reference_203`]).
         pub(crate) fn for_hyprland(
             desc: &Description,
             monitor: Option<&super::hyprland::MonitorSdr>,
             scales_ref: bool,
-            nvidia_wsi: bool,
+            scrgb_ref_203: bool,
         ) -> Self {
             let linear_one_nits = if scales_ref {
-                let src_ref = if nvidia_wsi { 203. } else { 80. };
+                let src_ref = if scrgb_ref_203 { 203. } else { 80. };
                 let dst_ref = if desc.reference > 0 {
                     desc.reference as f32
                 } else {
@@ -1217,7 +1244,9 @@ pub(crate) mod wayland {
 #[cfg(all(test, target_os = "linux"))]
 mod wayland_tests {
     use super::hyprland::MonitorSdr;
-    use super::wayland::{Anchor, Description, SurfaceCalibration, outputs_have_headroom};
+    use super::wayland::{
+        Anchor, Description, SurfaceCalibration, outputs_have_headroom, wsi_scrgb_reference_203,
+    };
 
     /// Hyprland 0.56's SDR output: sRGB, black at 0.2 cd/m², reference white and
     /// maximum at 80 cd/m².
@@ -1434,6 +1463,27 @@ mod wayland_tests {
         // Mesa on SDR (DST_REF = 80, SRC_REF = 80): linear 1.0 lands at 80 cd/m².
         let mesa_sdr = SurfaceCalibration::for_hyprland(&SDR, None, true, false);
         assert_eq!(SDR.linear_white(mesa_sdr), 1.);
+    }
+
+    /// NVIDIA proprietary and Mesa 27.0+ declare scRGB reference white 203, while
+    /// earlier Mesa leaves Hyprland's default 80 cd/m² reference white.
+    #[test]
+    fn detects_wsi_scrgb_reference_203_for_nvidia_and_mesa_27() {
+        assert!(wsi_scrgb_reference_203(0x10de, "NVIDIA", "620.85.02"));
+        assert!(!wsi_scrgb_reference_203(0x10de, "NVK", "Mesa 26.3.1"));
+        assert!(wsi_scrgb_reference_203(0x10de, "NVK", "Mesa 27.0.0-devel"));
+        assert!(!wsi_scrgb_reference_203(0x1002, "radv", "Mesa 26.3.4"));
+        assert!(wsi_scrgb_reference_203(
+            0x8086,
+            "Intel open-source Mesa driver",
+            "Mesa 27.0.0"
+        ));
+        assert!(wsi_scrgb_reference_203(
+            0x1002,
+            "radv",
+            "Mesa 28.1.2 (LLVM 21.1)"
+        ));
+        assert!(!wsi_scrgb_reference_203(0x1002, "radv", ""));
     }
 
     /// A black level at or above SDR white is clamped to 0 so `LinearOutput` never inverts.

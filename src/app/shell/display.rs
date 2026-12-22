@@ -157,6 +157,10 @@ struct HyprlandCache {
     last_description: Option<crate::window_platform::display::wayland::Description>,
     monitor: Option<crate::window_platform::display::hyprland::MonitorSdr>,
     pid_matched: bool,
+    /// Number of fast `PID_RETRY` attempts spent since startup or the last
+    /// Wayland description change; capped so an unmatchable PID (e.g. a PID
+    /// namespace) backs off to `RECHECK`.
+    fast_retries: u8,
 }
 
 #[cfg(target_os = "linux")]
@@ -164,13 +168,31 @@ impl HyprlandCache {
     /// Shorter retry interval while waiting for `j/clients` to map our window on
     /// startup or immediately after a cross-monitor move.
     const PID_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
+    const MAX_PID_RETRIES: u8 = 5;
+
+    fn pending_fast_retry(&self) -> bool {
+        !self.pid_matched
+            && self.fast_retries < Self::MAX_PID_RETRIES
+            && self.last_description.is_some_and(|d| d.pq)
+    }
 
     fn needs_refresh(
         &self,
         now: std::time::Instant,
         description: crate::window_platform::display::wayland::Description,
         refocused: bool,
+        linear_float: bool,
     ) -> bool {
+        // On SDR outputs `for_hyprland` ignores `monitor`, so IPC is needed only
+        // once (to learn `j/version`) when presenting a linear float surface.
+        if !description.pq {
+            if !linear_float || self.scales_ref.is_some() {
+                return false;
+            }
+            return self.last_read.is_none_or(|last| {
+                now.duration_since(last) >= crate::window_platform::display::RECHECK
+            });
+        }
         let Some(last) = self.last_read else {
             return true;
         };
@@ -178,10 +200,77 @@ impl HyprlandCache {
             return true;
         }
         let elapsed = now.duration_since(last);
-        if !self.pid_matched && elapsed >= Self::PID_RETRY {
+        if self.pending_fast_retry() && elapsed >= Self::PID_RETRY {
             return true;
         }
         elapsed >= crate::window_platform::display::RECHECK
+    }
+
+    fn refresh_with(
+        &mut self,
+        now: std::time::Instant,
+        description: crate::window_platform::display::wayland::Description,
+        refocused: bool,
+        linear_float: bool,
+        query_scales_ref: impl FnOnce() -> Option<bool>,
+        query_monitor: impl FnOnce(
+            bool,
+        )
+            -> Option<crate::window_platform::display::hyprland::WindowMonitor>,
+    ) {
+        let description_changed = self.last_description != Some(description);
+        if !description.pq {
+            if description_changed {
+                self.monitor = None;
+                self.pid_matched = false;
+                self.fast_retries = 0;
+                self.last_description = Some(description);
+            }
+            if linear_float
+                && self.scales_ref.is_none()
+                && self.needs_refresh(now, description, refocused, linear_float)
+            {
+                self.last_read = Some(now);
+                if let Some(scales) = query_scales_ref() {
+                    self.scales_ref = Some(scales);
+                }
+            }
+            return;
+        }
+        if !self.needs_refresh(now, description, refocused, linear_float) {
+            return;
+        }
+        if description_changed {
+            self.fast_retries = 0;
+        } else if !self.pid_matched && !refocused {
+            self.fast_retries = self.fast_retries.saturating_add(1);
+        }
+        self.last_read = Some(now);
+        self.last_description = Some(description);
+        if linear_float
+            && self.scales_ref.is_none()
+            && let Some(scales) = query_scales_ref()
+        {
+            self.scales_ref = Some(scales);
+        }
+        match query_monitor(description.pq) {
+            Some(found) => {
+                self.monitor = found.monitor;
+                self.pid_matched = found.pid_matched;
+                if self.pid_matched {
+                    self.fast_retries = 0;
+                }
+            }
+            None => {
+                // Preserve the last known calibration across transient IPC errors
+                // when the output description has not changed, so the UI doesn't
+                // flash dark or trigger a bogus HDR re-render.
+                if description_changed {
+                    self.monitor = None;
+                }
+                self.pid_matched = false;
+            }
+        }
     }
 }
 
@@ -195,6 +284,19 @@ impl HeadroomReader {
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         let _ = focused;
+    }
+
+    /// How soon the window should repaint next when polling display state:
+    /// uses the shorter `PID_RETRY` interval while Hyprland's `j/clients` is
+    /// still converging on this window's HDR monitor, and [`RECHECK`] otherwise.
+    ///
+    /// [`RECHECK`]: crate::window_platform::display::RECHECK
+    pub(in crate::app) fn recheck_after(&self) -> std::time::Duration {
+        #[cfg(target_os = "linux")]
+        if self.hyprland.pending_fast_retry() {
+            return HyprlandCache::PID_RETRY;
+        }
+        crate::window_platform::display::RECHECK
     }
 }
 
@@ -264,42 +366,37 @@ impl HeadroomReader {
             .as_mut()?
             .description()?;
         let refocused = std::mem::take(&mut self.refocused);
+        let render_state = frame.wgpu_render_state();
+        let linear_float = render_state.is_some_and(|s| {
+            extended_surface(s.target_format, s.target_color_space)
+                && s.surface_format().0 == wgpu::TextureFormat::Rgba16Float
+        });
         let cal = if hyprland::active() {
-            let scales_ref = *self
-                .hyprland
-                .scales_ref
-                .get_or_insert_with(hyprland::scales_ext_linear_ref);
             let now = std::time::Instant::now();
-            if self.hyprland.needs_refresh(now, description, refocused) {
-                self.hyprland.last_read = Some(now);
-                self.hyprland.last_description = Some(description);
-                match hyprland::window_monitor(std::process::id(), description.pq) {
-                    Some(found) => {
-                        self.hyprland.monitor = found.monitor;
-                        self.hyprland.pid_matched = found.pid_matched;
-                    }
-                    None => {
-                        self.hyprland.monitor = None;
-                        self.hyprland.pid_matched = false;
-                    }
-                }
-            }
-            let nvidia_wsi = frame.wgpu_render_state().is_some_and(|s| {
+            self.hyprland.refresh_with(
+                now,
+                description,
+                refocused,
+                linear_float,
+                hyprland::scales_ext_linear_ref,
+                |want_hdr| hyprland::window_monitor(std::process::id(), want_hdr),
+            );
+            let scrgb_ref_203 = render_state.is_some_and(|s| {
                 let info = s.adapter.get_info();
-                info.vendor == 0x10de && info.driver.eq_ignore_ascii_case("NVIDIA")
+                wayland::wsi_scrgb_reference_203(info.vendor, &info.driver, &info.driver_info)
             });
             wayland::SurfaceCalibration::for_hyprland(
                 &description,
                 self.hyprland.monitor.as_ref(),
-                scales_ref,
-                nvidia_wsi,
+                self.hyprland.scales_ref.unwrap_or(false),
+                scrgb_ref_203,
             )
         } else {
             wayland::SurfaceCalibration::for_anchor(&description, wayland::Anchor::Reference)
         };
         // Scale SDR white and lift black on the linear float surface so the
         // interface matches neighboring sRGB windows.
-        if let Some(state) = frame.wgpu_render_state() {
+        if let Some(state) = render_state {
             let output = eframe::egui_wgpu::LinearOutput {
                 white: description.linear_white(cal),
                 black: description.linear_black(cal),
@@ -483,9 +580,13 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn hyprland_cache_refreshes_on_change_focus_recheck_and_unmatched_pid() {
-        use super::HyprlandCache;
-        use crate::window_platform::display::{RECHECK, wayland::Description};
+    fn hyprland_cache_skips_sdr_ipc_bounds_pid_retries_and_survives_transient_errors() {
+        use super::{HeadroomReader, HyprlandCache};
+        use crate::window_platform::display::{
+            RECHECK,
+            hyprland::{MonitorSdr, WindowMonitor},
+            wayland::Description,
+        };
 
         let hdr = Description {
             min: 0.0003,
@@ -501,26 +602,109 @@ mod tests {
             target_max: Some(80),
             pq: false,
         };
+        let dp3 = MonitorSdr {
+            id: 0,
+            name: "DP-3".to_string(),
+            hdr_preset: true,
+            sdr_min_nits: Some(0.),
+            sdr_max_nits: Some(450.),
+            focused: true,
+        };
         let t0 = std::time::Instant::now();
-        let mut cache = HyprlandCache::default();
-        assert!(cache.needs_refresh(t0, hdr, false));
 
-        cache.last_read = Some(t0);
-        cache.last_description = Some(hdr);
-        cache.pid_matched = true;
+        // 1. SDR output on an 8-bit surface never queries IPC.
+        let mut sdr_cache = HyprlandCache::default();
+        sdr_cache.refresh_with(
+            t0,
+            sdr,
+            false,
+            false,
+            || panic!("j/version must not be queried on an 8-bit SDR surface"),
+            |_| panic!("window_monitor must not be queried on an SDR output"),
+        );
+        assert!(!sdr_cache.pending_fast_retry());
+
+        // 2. Transient j/version failure does not latch `scales_ref = Some(false)`,
+        //    and transient window_monitor failure preserves cached monitor on same description.
+        let mut reader = HeadroomReader::default();
+        reader.hyprland.refresh_with(
+            t0,
+            hdr,
+            false,
+            true,
+            || None,
+            |_| {
+                Some(WindowMonitor {
+                    monitor: Some(dp3.clone()),
+                    pid_matched: true,
+                })
+            },
+        );
+        assert_eq!(reader.hyprland.scales_ref, None);
+        assert_eq!(reader.hyprland.monitor, Some(dp3.clone()));
+        assert_eq!(reader.recheck_after(), RECHECK);
+
         // Steady state within RECHECK does not hit IPC.
-        assert!(!cache.needs_refresh(t0 + RECHECK / 2, hdr, false));
-        // Description change (move between outputs or HDR toggle) refreshes immediately.
-        assert!(cache.needs_refresh(t0 + std::time::Duration::from_millis(10), sdr, false));
-        // Focus regain refreshes immediately.
-        assert!(cache.needs_refresh(t0 + std::time::Duration::from_millis(10), hdr, true));
-        // RECHECK interval refreshes.
-        assert!(cache.needs_refresh(t0 + RECHECK, hdr, false));
+        reader.hyprland.refresh_with(
+            t0 + RECHECK / 2,
+            hdr,
+            false,
+            true,
+            || panic!("unexpected refresh before RECHECK"),
+            |_| panic!("unexpected refresh before RECHECK"),
+        );
 
-        // Unmatched PID retries after PID_RETRY, not on every frame.
-        cache.pid_matched = false;
-        assert!(!cache.needs_refresh(t0 + HyprlandCache::PID_RETRY / 2, hdr, false));
-        assert!(cache.needs_refresh(t0 + HyprlandCache::PID_RETRY, hdr, false));
+        // On RECHECK, transient window_monitor None preserves dp3; j/version now succeeds.
+        reader
+            .hyprland
+            .refresh_with(t0 + RECHECK, hdr, false, true, || Some(true), |_| None);
+        assert_eq!(reader.hyprland.scales_ref, Some(true));
+        assert_eq!(reader.hyprland.monitor, Some(dp3.clone()));
+        assert!(reader.hyprland.pending_fast_retry());
+        assert_eq!(reader.recheck_after(), HyprlandCache::PID_RETRY);
+
+        // 3. Unmatched PID fast retries are bounded to MAX_PID_RETRIES, then back off to RECHECK.
+        let mut t = t0 + RECHECK;
+        for _ in 0..HyprlandCache::MAX_PID_RETRIES {
+            t += HyprlandCache::PID_RETRY;
+            reader.hyprland.refresh_with(
+                t,
+                hdr,
+                false,
+                true,
+                || panic!("j/version already latched"),
+                |_| {
+                    Some(WindowMonitor {
+                        monitor: Some(dp3.clone()),
+                        pid_matched: false,
+                    })
+                },
+            );
+        }
+        assert!(!reader.hyprland.pending_fast_retry());
+        assert_eq!(reader.recheck_after(), RECHECK);
+        // Further ticks at PID_RETRY do not query IPC until RECHECK elapses.
+        reader.hyprland.refresh_with(
+            t + HyprlandCache::PID_RETRY,
+            hdr,
+            false,
+            true,
+            || panic!("j/version already latched"),
+            |_| panic!("must back off to RECHECK after MAX_PID_RETRIES"),
+        );
+
+        // 4. Moving to SDR clears cached monitor and skips window_monitor IPC.
+        reader.hyprland.refresh_with(
+            t + HyprlandCache::PID_RETRY + std::time::Duration::from_millis(10),
+            sdr,
+            false,
+            true,
+            || panic!("j/version already latched"),
+            |_| panic!("window_monitor must not be queried on an SDR output"),
+        );
+        assert_eq!(reader.hyprland.monitor, None);
+        assert!(!reader.hyprland.pending_fast_retry());
+        assert_eq!(reader.recheck_after(), RECHECK);
     }
 
     /// A backend that presents a float surface only as plain sRGB (wgpu's OpenGL, or a

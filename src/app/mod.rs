@@ -1006,7 +1006,7 @@ impl eframe::App for Editor {
             || (cfg!(target_os = "linux") && self.hdr_awaits_display())
         {
             ui.ctx()
-                .request_repaint_after(crate::window_platform::display::RECHECK);
+                .request_repaint_after(self.headroom.recheck_after());
         }
         crate::app::shell::display::paint(
             ui,

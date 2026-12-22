@@ -56,9 +56,11 @@ pub(crate) fn monitors() -> Option<Vec<MonitorSdr>> {
 }
 
 /// Whether the running Hyprland scales `EXT_LINEAR` surfaces by `DST_REF / SRC_REF`
-/// (introduced on Hyprland `main` after 0.57.2, targeting 0.58+).
-pub(crate) fn scales_ext_linear_ref() -> bool {
-    query("j/version").is_some_and(|json| parse_scales_ext_linear_ref(&json))
+/// (introduced on Hyprland `main` after 0.57.2, targeting 0.58+). Returns `None`
+/// when IPC or version parsing fails so callers can retry rather than latching `false`.
+pub(crate) fn scales_ext_linear_ref() -> Option<bool> {
+    let json = query("j/version")?;
+    parse_scales_ext_linear_ref(&json)
 }
 
 /// Resolves the Hyprland monitor currently showing `pid`'s window.
@@ -244,29 +246,18 @@ pub(crate) fn select_window_monitor(
     }
 }
 
-pub(crate) fn parse_scales_ext_linear_ref(json: &str) -> bool {
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(json) else {
-        return false;
-    };
+pub(crate) fn parse_scales_ext_linear_ref(json: &str) -> Option<bool> {
+    let val = serde_json::from_str::<serde_json::Value>(json).ok()?;
     let raw = val
         .get("version")
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
-        .or_else(|| val.get("tag").and_then(serde_json::Value::as_str))
-        .unwrap_or("");
+        .or_else(|| val.get("tag").and_then(serde_json::Value::as_str))?;
     let trimmed = raw.trim().trim_start_matches('v');
     let mut parts = trimmed.split('.');
-    let Some(major) = parts.next().and_then(|p| p.parse::<u32>().ok()) else {
-        return false;
-    };
-    let Some(minor) = parts
-        .next()
-        .and_then(|p| p.split('-').next())
-        .and_then(|p| p.parse::<u32>().ok())
-    else {
-        return false;
-    };
-    (major, minor) >= (0, 58)
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.split('-').next()?.parse::<u32>().ok()?;
+    Some((major, minor) >= (0, 58))
 }
 
 #[cfg(test)]
@@ -442,13 +433,32 @@ mod tests {
 
     #[test]
     fn parses_hyprland_version_for_ext_linear_ref_scaling() {
-        assert!(!parse_scales_ext_linear_ref(r#"{"version":"0.56.2"}"#));
-        assert!(!parse_scales_ext_linear_ref(r#"{"version":"0.57.2"}"#));
-        assert!(!parse_scales_ext_linear_ref(r#"{"tag":"v0.57.0"}"#));
-        assert!(parse_scales_ext_linear_ref(r#"{"version":"0.58.0"}"#));
-        assert!(parse_scales_ext_linear_ref(r#"{"tag":"v0.58.0-rc1"}"#));
-        assert!(parse_scales_ext_linear_ref(r#"{"version":"1.0.0"}"#));
-        assert!(!parse_scales_ext_linear_ref("not json"));
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"version":"0.56.2"}"#),
+            Some(false)
+        );
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"version":"0.57.2"}"#),
+            Some(false)
+        );
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"tag":"v0.57.0"}"#),
+            Some(false)
+        );
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"version":"0.58.0"}"#),
+            Some(true)
+        );
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"tag":"v0.58.0-rc1"}"#),
+            Some(true)
+        );
+        assert_eq!(
+            parse_scales_ext_linear_ref(r#"{"version":"1.0.0"}"#),
+            Some(true)
+        );
+        assert_eq!(parse_scales_ext_linear_ref("not json"), None);
+        assert_eq!(parse_scales_ext_linear_ref(r#"{"version":""}"#), None);
     }
 
     #[test]
