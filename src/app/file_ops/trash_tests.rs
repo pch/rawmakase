@@ -554,6 +554,7 @@ fn move_to_trash_reports_photos_skipped_during_planning() -> anyhow::Result<()> 
         "{}",
         e.core.messages.line()
     );
+    assert_eq!(e.core.messages.level(), Level::Warning);
     Ok(())
 }
 
@@ -652,6 +653,7 @@ fn move_to_trash_with_some_photos_on_a_drive_without_a_trash_still_asks() -> any
         "{}",
         e.core.messages.line()
     );
+    assert_eq!(e.core.messages.level(), Level::Warning);
     Ok(())
 }
 
