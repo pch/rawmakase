@@ -990,17 +990,19 @@ impl eframe::App for Editor {
         // The display's headroom follows its brightness, and nothing repaints an idle
         // window when it moves: read it again while an HDR photo is due. A Wayland
         // display that turns HDR on wakes no window either, so on Linux also while an
-        // HDR edit waits for one. On Windows a float surface's whole window follows
-        // the HDR switch and the SDR content brightness (`HeadroomReader`); a move
-        // repaints the window there, and the watcher wakes it for those changes,
-        // unless it can't watch them.
+        // HDR edit waits for one. On Windows and Hyprland a float surface's whole window
+        // follows SDR white changes (`HeadroomReader`); a move repaints the window, and
+        // on Windows the watcher wakes it for those changes unless it can't watch them.
         let polled = !display_changes_announced;
-        let windows_float = cfg!(windows)
-            && self.presentation.render_state().is_some_and(|s| {
-                s.target_color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear
-            });
+        let linear_float = self
+            .presentation
+            .render_state()
+            .is_some_and(|s| s.target_color_space == wgpu::SurfaceColorSpace::ExtendedSrgbLinear);
+        let windows_float = cfg!(windows) && linear_float;
+        let hyprland_float = crate::window_platform::display::hyprland_session() && linear_float;
         if (self.view.hdr_shown && polled)
             || (windows_float && polled)
+            || hyprland_float
             || (cfg!(target_os = "linux") && self.hdr_awaits_display())
         {
             ui.ctx()

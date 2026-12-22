@@ -78,8 +78,7 @@ impl HdrDisplay {
         // off changes it, so the potential headroom is the current one.
         #[cfg(target_os = "linux")]
         let (headroom, potential) = {
-            let anchor = crate::window_platform::display::wayland::Anchor::of_session();
-            let headroom = reader.read(frame).map_or(1., |d| d.headroom(anchor));
+            let headroom = reader.read(frame).unwrap_or(1.);
             (headroom, headroom)
         };
         // Windows' HDR switch is a display setting, not something a window asks for:
@@ -133,6 +132,9 @@ pub(in crate::app) struct HeadroomReader {
     /// compositor with color management.
     #[cfg(target_os = "linux")]
     wayland: Option<Option<crate::window_platform::display::wayland::Surface>>,
+    /// Cached Hyprland IPC monitor SDR settings and version capability.
+    #[cfg(target_os = "linux")]
+    hyprland: HyprlandCache,
     /// The display Windows was last asked about, when, and what it said.
     #[cfg(windows)]
     windows: Option<(
@@ -140,22 +142,58 @@ pub(in crate::app) struct HeadroomReader {
         Option<crate::window_platform::display::WindowsHdr>,
     )>,
     /// The window had the focus at the last frame.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     focused: bool,
     /// The window gained the focus since the last read.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     refocused: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct HyprlandCache {
+    scales_ref: Option<bool>,
+    last_read: Option<std::time::Instant>,
+    last_description: Option<crate::window_platform::display::wayland::Description>,
+    monitor: Option<crate::window_platform::display::hyprland::MonitorSdr>,
+    pid_matched: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl HyprlandCache {
+    /// Shorter retry interval while waiting for `j/clients` to map our window on
+    /// startup or immediately after a cross-monitor move.
+    const PID_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
+
+    fn needs_refresh(
+        &self,
+        now: std::time::Instant,
+        description: crate::window_platform::display::wayland::Description,
+        refocused: bool,
+    ) -> bool {
+        let Some(last) = self.last_read else {
+            return true;
+        };
+        if self.last_description != Some(description) || refocused {
+            return true;
+        }
+        let elapsed = now.duration_since(last);
+        if !self.pid_matched && elapsed >= Self::PID_RETRY {
+            return true;
+        }
+        elapsed >= crate::window_platform::display::RECHECK
+    }
 }
 
 impl HeadroomReader {
     /// Whether the window has the focus this frame.
     pub(in crate::app) fn focus(&mut self, focused: bool) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.refocused |= focused && !self.focused;
             self.focused = focused;
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = focused;
     }
 }
@@ -217,31 +255,61 @@ impl HeadroomReader {
 
 impl HeadroomReader {
     #[cfg(target_os = "linux")]
-    fn read(
-        &mut self,
-        frame: &eframe::Frame,
-    ) -> Option<crate::window_platform::display::wayland::Description> {
+    fn read(&mut self, frame: &eframe::Frame) -> Option<f32> {
+        use crate::window_platform::display::{hyprland, wayland};
+
         let description = self
             .wayland
-            .get_or_insert_with(|| {
-                crate::window_platform::display::wayland::Surface::from_window(frame)
-            })
+            .get_or_insert_with(|| wayland::Surface::from_window(frame))
             .as_mut()?
             .description()?;
-        // A linear surface's black is lifted to where the display shows an sRGB
-        // window's; SDR white stays at 1 (the compositor anchors it to reference white).
+        let refocused = std::mem::take(&mut self.refocused);
+        let cal = if hyprland::active() {
+            let scales_ref = *self
+                .hyprland
+                .scales_ref
+                .get_or_insert_with(hyprland::scales_ext_linear_ref);
+            let now = std::time::Instant::now();
+            if self.hyprland.needs_refresh(now, description, refocused) {
+                self.hyprland.last_read = Some(now);
+                self.hyprland.last_description = Some(description);
+                match hyprland::window_monitor(std::process::id(), description.pq) {
+                    Some(found) => {
+                        self.hyprland.monitor = found.monitor;
+                        self.hyprland.pid_matched = found.pid_matched;
+                    }
+                    None => {
+                        self.hyprland.monitor = None;
+                        self.hyprland.pid_matched = false;
+                    }
+                }
+            }
+            let nvidia_wsi = frame.wgpu_render_state().is_some_and(|s| {
+                let info = s.adapter.get_info();
+                info.vendor == 0x10de && info.driver.eq_ignore_ascii_case("NVIDIA")
+            });
+            wayland::SurfaceCalibration::for_hyprland(
+                &description,
+                self.hyprland.monitor.as_ref(),
+                scales_ref,
+                nvidia_wsi,
+            )
+        } else {
+            wayland::SurfaceCalibration::for_anchor(&description, wayland::Anchor::Reference)
+        };
+        // Scale SDR white and lift black on the linear float surface so the
+        // interface matches neighboring sRGB windows.
         if let Some(state) = frame.wgpu_render_state() {
             let output = eframe::egui_wgpu::LinearOutput {
-                white: 1.,
-                black: description
-                    .black(crate::window_platform::display::wayland::Anchor::of_session()),
+                white: description.linear_white(cal),
+                black: description.linear_black(cal),
             };
             let mut current = state.linear_output.write();
             if *current != output {
                 *current = output;
             }
         }
-        Some(description)
+        Some(description.headroom_with(cal))
     }
 }
 
@@ -411,6 +479,48 @@ mod tests {
             HdrDisplay::default().unavailable(),
             Some("this display shows no HDR")
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn hyprland_cache_refreshes_on_change_focus_recheck_and_unmatched_pid() {
+        use super::HyprlandCache;
+        use crate::window_platform::display::{RECHECK, wayland::Description};
+
+        let hdr = Description {
+            min: 0.0003,
+            reference: 203,
+            max: 455,
+            target_max: Some(455),
+            pq: true,
+        };
+        let sdr = Description {
+            min: 0.2,
+            reference: 80,
+            max: 80,
+            target_max: Some(80),
+            pq: false,
+        };
+        let t0 = std::time::Instant::now();
+        let mut cache = HyprlandCache::default();
+        assert!(cache.needs_refresh(t0, hdr, false));
+
+        cache.last_read = Some(t0);
+        cache.last_description = Some(hdr);
+        cache.pid_matched = true;
+        // Steady state within RECHECK does not hit IPC.
+        assert!(!cache.needs_refresh(t0 + RECHECK / 2, hdr, false));
+        // Description change (move between outputs or HDR toggle) refreshes immediately.
+        assert!(cache.needs_refresh(t0 + std::time::Duration::from_millis(10), sdr, false));
+        // Focus regain refreshes immediately.
+        assert!(cache.needs_refresh(t0 + std::time::Duration::from_millis(10), hdr, true));
+        // RECHECK interval refreshes.
+        assert!(cache.needs_refresh(t0 + RECHECK, hdr, false));
+
+        // Unmatched PID retries after PID_RETRY, not on every frame.
+        cache.pid_matched = false;
+        assert!(!cache.needs_refresh(t0 + HyprlandCache::PID_RETRY / 2, hdr, false));
+        assert!(cache.needs_refresh(t0 + HyprlandCache::PID_RETRY, hdr, false));
     }
 
     /// A backend that presents a float surface only as plain sRGB (wgpu's OpenGL, or a
