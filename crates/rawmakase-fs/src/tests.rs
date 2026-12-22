@@ -1226,3 +1226,95 @@ fn what_the_system_keeps_for_itself_is_neither_carried_nor_compared() {
         }
     }
 }
+
+/// A folder a file inside of is open in another program for a moment (an
+/// antivirus scanner, the search indexer, a viewer) can't be renamed meanwhile:
+/// it is once that program lets go.
+#[cfg(windows)]
+#[test]
+fn a_folder_held_open_for_a_moment_is_renamed_once_let_go() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let (from, to) = (d.path().join("day1"), d.path().join("day2"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("a.RAF"), b"raw").unwrap();
+    // Shared with nobody, as a scanner opens a file.
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(from.join("a.RAF"))
+        .unwrap();
+    let let_go = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    rename_exclusive(&from, &to).unwrap();
+    let_go.join().unwrap();
+    assert!(to.join("a.RAF").is_file() && !from.exists());
+}
+
+/// One held open for longer is refused, after a moment, as before.
+#[cfg(windows)]
+#[test]
+fn a_folder_held_open_is_refused() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let (from, to) = (d.path().join("day1"), d.path().join("day2"));
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("a.RAF"), b"raw").unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(from.join("a.RAF"))
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        rename_exclusive(&from, &to),
+        Err(FsError::PermissionDenied)
+    ));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(from.join("a.RAF").is_file() && !to.exists());
+}
+
+/// A file held open is refused at once, as before: photos are renamed a
+/// hundred at a time, and Stop is seen between batches.
+#[cfg(windows)]
+#[test]
+fn a_file_held_open_is_refused_at_once() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let (from, to) = (d.path().join("a.RAF"), d.path().join("b.RAF"));
+    fs::write(&from, b"raw").unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&from)
+        .unwrap();
+    let started = std::time::Instant::now();
+    assert!(rename_exclusive(&from, &to).is_err());
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+}
+
+/// Another folder put in the place of one whose rename was refused isn't
+/// renamed in its stead.
+#[cfg(windows)]
+#[test]
+fn a_folder_replaced_while_held_open_is_left_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let (from, to) = (d.path().join("day1"), d.path().join("day2"));
+    fs::create_dir(&from).unwrap();
+    let mut tries = 0;
+    let renamed = super::windows::while_held(&from, || {
+        tries += 1;
+        if tries == 1 {
+            fs::rename(&from, d.path().join("aside"))?;
+            fs::create_dir(&from)?;
+            let denied = windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+            return Err(std::io::Error::from_raw_os_error(denied as i32));
+        }
+        fs::rename(&from, &to)
+    });
+    assert!(matches!(renamed, Err(FsError::PermissionDenied)));
+    assert_eq!(tries, 1);
+    assert!(from.is_dir() && !to.exists());
+}

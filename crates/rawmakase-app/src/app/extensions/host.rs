@@ -2790,6 +2790,29 @@ impl Host {
                     run.handshake = Handshake::Ready;
                     let id = e.manifest.extension.id.clone();
                     for q in queued {
+                        let e = &mut self.extensions[index];
+                        // Queued behind the beginning of a delivery refused
+                        // below: the program never heard of it.
+                        if matches!(&q.pending, Pending::Delivery { delivery, .. }
+                            if !e.delivering.contains_key(delivery))
+                        {
+                            outcomes.extend(Self::stopped(e, q.pending, &ErrorCode::Cancelled));
+                            continue;
+                        }
+                        let admitted =
+                            super::destinations::still_admitted(e, &q.request, &q.pending);
+                        // Its program never had it, so nothing to tell it.
+                        if let (Err(why), Pending::Delivery { delivery, step, .. }) =
+                            (admitted, &q.pending)
+                        {
+                            self.extensions[index].delivering.remove(delivery);
+                            outcomes.push(Outcome::Delivery {
+                                delivery: delivery.clone(),
+                                step: *step,
+                                result: Err(RemoteError::new(ErrorCode::InvalidRequest, why)),
+                            });
+                            continue;
+                        }
                         if let Err(why) = self.send(&id, q.request, q.pending.clone(), q.buffers) {
                             self.failed_request(index, q.pending, why, outcomes);
                         }

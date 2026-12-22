@@ -84,7 +84,7 @@ fn shown_name(e: &Extension, d: &ExportDestination) -> Option<String> {
     let alike = |names: &[Option<String>], name: &String| {
         names.iter().filter(|n| n.as_ref() == Some(name)).count() > 1
     };
-    let told: Vec<Option<String>> = all
+    let mut told: Vec<Option<String>> = all
         .iter()
         .zip(&given)
         .map(|(d, name)| {
@@ -95,12 +95,48 @@ fn shown_name(e: &Extension, d: &ExportDestination) -> Option<String> {
             })
         })
         .collect();
+    // A name may be typed as another's label: each round lengthens the named
+    // ones that still meet another, by their ids, which differ.
+    for _ in 0..=all.len() {
+        let before = told.clone();
+        for (d, label) in all.iter().zip(&mut told) {
+            if let Some(name) = label.as_mut()
+                && d.name_setting.is_some()
+                && alike(&before, name)
+            {
+                name.push_str(&format!(" [{}]", d.id));
+            }
+        }
+        if told == before {
+            break;
+        }
+    }
     let at = all.iter().position(|o| o.id == d.id)?;
-    let name = told[at].clone()?;
-    Some(match alike(&told, &name) && d.name_setting.is_some() {
-        true => format!("{name} [{}]", d.id),
-        false => name,
-    })
+    told[at].clone()
+}
+
+/// Whether the `export.begin` queued as `request` for `pending`, while its
+/// program started, may still go: checked again as [`Host::begin_delivery`]
+/// checks it, since the destination may be called something else by now.
+pub(super) fn still_admitted(
+    e: &Extension,
+    request: &AppRequest,
+    pending: &Pending,
+) -> Result<(), String> {
+    let (AppRequest::ExportBegin(begin), Pending::Delivery { name, .. }) = (request, pending)
+    else {
+        return Ok(());
+    };
+    let all = &e.manifest.export_destinations;
+    let declared = (all.iter().find(|d| d.id == begin.destination))
+        .ok_or_else(|| format!("{} no longer has that destination", e.name()))?;
+    let now = receiver(e, declared)?;
+    match now == *name {
+        true => Ok(()),
+        false => Err(format!(
+            "it was renamed {now} while the export waited; export again"
+        )),
+    }
 }
 
 /// Destination `d` of `e` as a delivery to it would go now: its name; or why
