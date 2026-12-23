@@ -20,6 +20,24 @@ keywords stay, on the photos too. It is not undone, and the Undo steps of people
 go with it, in another window too (Undo there says all face data was deleted since,
 puts nothing back and lets go of the step), and a scan another window started before it keeps nothing, even once finding people is on again: the faces can be found again by turning finding people back on.
 
+## Naming people after an import
+
+Preferences › Catalog › People › **Offer to name people after an import**, off by
+default and kept in the catalog (`meta` `name_people_after_import`), means nothing while
+finding people is off. With it on, the photos an Import Photos added are remembered
+(`LibraryCore::people_imported`); the scan takes the newest import's photos first, and
+once none of them is left to scan and grouping has answered, a strip over the Library's
+photos says how many of them have faces, with **Name People…** and **Not Now**. A
+photo that can't be read doesn't hold it up, and an import with no faces offers
+nothing. Name People… opens the People view showing only the import: the named people
+with a face confirmed or suggested in it, and the unnamed groups with a face in it,
+whole; a person's page shows only their faces from it. **Show Everyone**, or leaving
+the view, shows everyone again. A later import's offer takes an earlier one's place;
+turning the setting off ends it. Faces are found once the copy ends, so the copy is no
+slower: measured on an M4 Pro (release build) with 100 CR3 files (2.5 GB) from a
+folder on the internal disk, the copy took 4.5 to 5.4 s with finding people off or on,
+and the offer came about 3 s after it ended.
+
 ## Models
 
 Two ONNX models from OpenCV Zoo, run through the ONNX Runtime the app bundles
