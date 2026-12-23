@@ -194,7 +194,14 @@ times at most.
 - **Suggestions** are never names: a face is suggested for a person when its two
   nearest of their exemplars (one when they have one face) are each within 0.6, and
   their mean distance is smaller by 0.05 than the next person's. A face rejected for a
-  person is never suggested for them and doesn't stand in another's way.
+  person is never suggested for them and doesn't stand in another's way. Nor is a face
+  nearer one of the faces rejected for them than to any of their exemplars (of those,
+  256 at most, chosen as exemplars are): the frames of a burst are faces of their own,
+  and in an event catalog over half of 1,229 rejections were of a face nearly the same
+  as another rejected for that person. Counting rejections so would have caught 91% of
+  them there, and rules out 1.1% of the faces confirmed as the person. A rejection
+  works out every face against that person again: 46 ms on grouping's thread for
+  18,000 faces of 30 people on an M4 Pro, rather than 24 ms.
 - **Exemplars** are the confirmed faces a person is compared by: all of them up to
   256 (`EXEMPLARS`), else 256 chosen to cover how they look, so that someone with
   thousands of photos is still recognised at another age, with glasses or in other
@@ -269,7 +276,8 @@ Develop, Sync Settings) are drawn off over it too.
 
 Saying a face is not someone, from their page or the Loupe, whether it was confirmed
 or suggested, makes it nobody's (so it can join a group again), remembers that it is
-not them (never suggested for them again), and takes their keyword off its photo only
+not them (never suggested for them again, nor are the faces more like it than like
+them, as another frame of the same burst), and takes their keyword off its photo only
 where naming gave it there and no other face in the photo is theirs; a keyword the
 photo had before, or was given by hand, stays.
 
