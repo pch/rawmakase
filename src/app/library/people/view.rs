@@ -13,7 +13,7 @@ use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::plural;
-use crate::catalog::{FaceId, FaceState, PersonId, StoredFace};
+use crate::catalog::{FaceId, FaceState, PersonId, PhotoId, StoredFace};
 use crate::catalog_session::PeopleEdit;
 use eframe::egui::{self, Color32, Sense, Vec2};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -56,6 +56,16 @@ pub(in crate::app::library) struct State {
     /// The name typed for the groups chosen, while its field is open, and their faces
     /// when it was first drawn, as for [`Self::naming`].
     naming_chosen: Option<(String, Option<Vec<FaceId>>)>,
+    /// The photos of the import whose faces the view shows alone, from the offer to
+    /// name them, until Show Everyone or the view is left.
+    only: Option<HashSet<PhotoId>>,
+}
+
+impl State {
+    /// Shows everyone again, not only the faces of an import.
+    pub(in crate::app::library) fn show_everyone(&mut self) {
+        self.only = None;
+    }
 }
 
 #[cfg(test)]
@@ -227,6 +237,8 @@ enum Do {
     StartRename(PersonId, String),
     Hide(PersonId, bool),
     ShowPhotos(i64),
+    /// Leaves the faces of an import alone for everyone's.
+    ShowEveryone,
 }
 
 /// The tiles of the overview: named people (by name, or by photos), then the unnamed
@@ -365,6 +377,76 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         Action::None
     }
 
+    /// Over the Library's photos once the faces of the last Import Photos are found
+    /// and grouped, while naming after an import is on: how many of its photos have
+    /// faces, Name People… (the People view with those faces alone) and Not Now.
+    pub(in crate::app::library) fn people_offer_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(photos) = self.people_offer() else {
+            return;
+        };
+        let palette = theme::palette(ui.ctx());
+        let mut answer = None;
+        // Flush with the bar under it, as the filter bar's own lines are.
+        let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.);
+        egui::Frame::new()
+            .fill(palette.tone(Tone::FIELD))
+            .inner_margin(crate::app::ui::design::inset::BAR)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().interact_size.y = crate::app::ui::design::size::CONTROL;
+                let row = Vec2::new(ui.available_width(), crate::app::ui::design::size::CONTROL);
+                let centred = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, centred, |ui| {
+                    let (icon, _) = ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                    icons::paint_at(
+                        ui.painter(),
+                        Icon::People,
+                        icon.center(),
+                        16.,
+                        palette.tone(Tone::STRONG),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Faces found in {} of the last import.",
+                            plural(photos, "photo", "photos")
+                        ))
+                        .color(palette.tone(Tone::STRONG)),
+                    );
+                    ui.add_space(space::L);
+                    if ui
+                        .button("Name People…")
+                        .on_hover_text("The People view, with the faces of this import alone")
+                        .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                    if ui.button("Not Now").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        ui.spacing_mut().item_spacing.y = gap;
+        match answer {
+            Some(true) => self.name_imported_people(),
+            Some(false) => self.end_people_offer(),
+            None => {}
+        }
+    }
+
+    /// The People view with the faces of the last import alone, from its offer.
+    pub(in crate::app::library) fn name_imported_people(&mut self) {
+        let Some(photos) = self.people_offer_photos().cloned() else {
+            return;
+        };
+        self.end_people_offer();
+        self.open_people();
+        let view = &mut self.ui.people.view;
+        view.person = None;
+        view.selection = Selection::default();
+        view.naming = None;
+        view.only = Some(photos);
+    }
+
     fn people_do(&mut self, d: Do) {
         match d {
             Do::Edit(edit, summary) => {
@@ -393,11 +475,32 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                     self.messages.fail(format!("Person not hidden: {e:#}"));
                 }
             }
+            Do::ShowEveryone => self.ui.people.view.show_everyone(),
             Do::ShowPhotos(keyword) => {
                 self.close_people_view();
                 self.show_keyword(keyword);
             }
         }
+    }
+
+    /// The overview's tiles: as sorted, searched and shown hidden, and only those of
+    /// the import it shows alone, if any.
+    fn shown_tiles(&mut self) -> Vec<Tile> {
+        let view = &self.ui.people.view;
+        let (sort, hidden, search) = (view.sort, view.show_hidden, view.search.clone());
+        let only = view.only.clone();
+        let data = self.people_data();
+        let mut shown = tiles(&data.faces, &data.people, sort, hidden, &search);
+        if let Some(photos) = &only {
+            shown.retain(|t| in_import(t, &data.faces, photos));
+        }
+        shown
+    }
+
+    /// The unnamed groups the overview shows, for the tests.
+    #[cfg(test)]
+    pub(in crate::app::library) fn overview_groups_for_tests(&mut self) -> Vec<i64> {
+        self.shown_tiles().iter().filter_map(|t| t.group).collect()
     }
 
     /// The page of every person and unnamed group.
@@ -406,13 +509,10 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         let on = self.finds_people();
         let progress = self.people_progress();
         let models = self.face_models_installed();
-        let (sort, hidden, search) = (
-            self.ui.people.view.sort,
-            self.ui.people.view.show_hidden,
-            self.ui.people.view.search.clone(),
-        );
+        let search = self.ui.people.view.search.clone();
+        let only = self.ui.people.view.only.clone();
+        let tiles = self.shown_tiles();
         let data = self.people_data();
-        let tiles = tiles(&data.faces, &data.people, sort, hidden, &search);
         let faces: HashMap<FaceId, StoredFace> =
             data.faces.iter().map(|f| (f.id, f.clone())).collect();
         let named_people: Vec<(PersonId, String, usize)> = data
@@ -466,6 +566,9 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 });
             });
         });
+        if only.is_some() {
+            import_line(ui, "The people in the last import.", todo);
+        }
         ui.add_space(space::XL);
         if !on {
             ui.label(
@@ -494,6 +597,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 ui.label(
                     egui::RichText::new(if !search.trim().is_empty() {
                         "No one of that name."
+                    } else if only.is_some() {
+                        "No one left to name in the last import."
                     } else if faces.is_empty() {
                         "No faces found yet."
                     } else if faces.values().all(|f| f.state == FaceState::Confirmed) {
@@ -929,6 +1034,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     fn person_page(&mut self, ui: &mut egui::Ui, person: PersonId, todo: &mut Vec<Do>) {
         let palette = theme::palette(ui.ctx());
         let ctx = ui.ctx().clone();
+        let only = self.ui.people.view.only.clone();
         let data = self.people_data();
         let Some(who) = data.people.iter().find(|p| p.id == person).cloned() else {
             todo.push(Do::Open(None));
@@ -938,12 +1044,14 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             .faces
             .iter()
             .filter(|f| f.person == Some(person) && f.state == FaceState::Confirmed)
+            .filter(|f| only.as_ref().is_none_or(|p| p.contains(&f.photo)))
             .cloned()
             .collect();
         let suggested: Vec<StoredFace> = data
             .faces
             .iter()
             .filter(|f| f.person == Some(person) && f.state == FaceState::Suggested)
+            .filter(|f| only.as_ref().is_none_or(|p| p.contains(&f.photo)))
             .cloned()
             .collect();
         let ids = |faces: &[StoredFace]| faces.iter().map(|f| f.id.0).collect::<Vec<_>>();
@@ -1069,6 +1177,13 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 }
             });
         });
+        if only.is_some() {
+            import_line(
+                ui,
+                &format!("{}'s faces in the last import.", who.name),
+                todo,
+            );
+        }
         ui.add_space(space::XL);
         egui::ScrollArea::vertical()
             .id_salt("people-person")
@@ -1239,6 +1354,36 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
 fn row_shown(ui: &egui::Ui, side: f32) -> bool {
     let row = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), side));
     ui.is_rect_visible(row.expand2(Vec2::new(0., side + GAP)))
+}
+
+/// Whether tile `tile` has a face in `photos`, the import the view shows alone: a
+/// person with a face confirmed or suggested there, a group with one of its faces.
+fn in_import(tile: &Tile, faces: &[StoredFace], photos: &HashSet<PhotoId>) -> bool {
+    faces.iter().any(|f| {
+        photos.contains(&f.photo)
+            && match (tile.person, tile.group) {
+                (Some(person), _) => f.person == Some(person),
+                (None, Some(group)) => f.cluster == Some(group) && f.state != FaceState::Confirmed,
+                (None, None) => false,
+            }
+    })
+}
+
+/// Under the title while the view shows an import's faces alone: what it shows, and
+/// Show Everyone.
+fn import_line(ui: &mut egui::Ui, what: &str, todo: &mut Vec<Do>) {
+    let palette = theme::palette(ui.ctx());
+    ui.add_space(space::M);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(what).color(palette.tone(Tone::SECONDARY)));
+        if ui
+            .link("Show Everyone")
+            .on_hover_text("Everyone in the catalog, not only the last import")
+            .clicked()
+        {
+            todo.push(Do::ShowEveryone);
+        }
+    });
 }
 
 /// The ✗ under a face that isn't `name` (person `person`): it is said not to be them.

@@ -129,6 +129,17 @@ pub struct People {
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub todo_reads: usize,
+    /// The photos of the last Import Photos, while their faces are to be offered for
+    /// naming ([`LibraryCore::people_imported`]).
+    offer: Option<Offer>,
+}
+
+/// The faces of an import offered for naming: its photos, and once their faces are
+/// found and grouped, how many of them have any.
+#[derive(Debug)]
+struct Offer {
+    photos: HashSet<PhotoId>,
+    ready: Option<usize>,
 }
 
 /// How many times grouping is started again after its thread is lost.
@@ -188,6 +199,101 @@ impl LibraryCore {
             self.resume_finding_people();
         }
         Ok(())
+    }
+
+    /// Whether the faces of each Import Photos are offered for naming once found.
+    pub fn names_people_after_import(&self) -> bool {
+        self.session
+            .catalog()
+            .names_people_after_import()
+            .unwrap_or(false)
+    }
+
+    /// Turns offering the faces of each Import Photos for naming on or off; off, an
+    /// offer waiting or shown goes.
+    pub fn set_names_people_after_import(&mut self, on: bool) -> anyhow::Result<()> {
+        self.session.set_names_people_after_import(on)?;
+        if !on {
+            self.people.offer = None;
+        }
+        Ok(())
+    }
+
+    /// Import Photos added `photos`: with finding people and naming after an import
+    /// on, their faces are offered for naming once found and grouped
+    /// ([`LibraryCore::people_offer`]). A later import's offer takes this one's place.
+    pub fn people_imported(&mut self, photos: &[PhotoId]) {
+        self.people.offer = (!photos.is_empty()
+            && self.finds_people()
+            && self.names_people_after_import())
+        .then(|| Offer {
+            photos: photos.iter().copied().collect(),
+            ready: None,
+        });
+    }
+
+    /// How many photos of the last import have faces to name, once they are all
+    /// scanned and grouped, while the offer stands.
+    pub fn people_offer(&self) -> Option<usize> {
+        self.people.offer.as_ref()?.ready
+    }
+
+    /// The photos of the import whose faces are offered.
+    pub fn people_offer_photos(&self) -> Option<&HashSet<PhotoId>> {
+        self.people.offer.as_ref().map(|o| &o.photos)
+    }
+
+    /// An offer of `photos`' faces, ready with `with_faces` photos, for the shots.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offer_people_for_tests(&mut self, photos: &[PhotoId], with_faces: usize) {
+        self.people.offer = Some(Offer {
+            photos: photos.iter().copied().collect(),
+            ready: Some(with_faces),
+        });
+    }
+
+    /// The offer is taken or declined: it goes.
+    pub fn end_people_offer(&mut self) {
+        self.people.offer = None;
+    }
+
+    /// Settles a waiting offer once none of its photos is left to scan and grouping
+    /// has answered everything: ready with how many of its photos have faces, or gone
+    /// when none has. Photos that can't be read are tried no further this session and
+    /// don't hold it up.
+    fn settle_people_offer(&mut self, folder_change: bool) {
+        let waiting = self
+            .people
+            .offer
+            .as_ref()
+            .is_some_and(|o| o.ready.is_none());
+        if !waiting
+            || folder_change
+            || self.people.scan.is_some()
+            || self.people.worker.as_ref().is_none_or(worker::Worker::busy)
+        {
+            return;
+        }
+        let todo = self.people_todo();
+        let Some(offer) = &self.people.offer else {
+            return;
+        };
+        if todo.iter().any(|(id, _)| offer.photos.contains(id)) {
+            return;
+        }
+        let photos = offer.photos.clone();
+        let model = FACES.key();
+        let with_faces: HashSet<PhotoId> = self
+            .people_data()
+            .faces
+            .iter()
+            .filter(|f| f.model == model && photos.contains(&f.photo))
+            .map(|f| f.photo)
+            .collect();
+        self.people.offer = (!with_faces.is_empty()).then(|| Offer {
+            photos,
+            ready: Some(with_faces.len()),
+        });
     }
 
     /// Scans again what is still to scan, as after the face models were installed:
@@ -302,6 +408,11 @@ impl LibraryCore {
         // for one every frame meanwhile. One passing during the poll is still asked for.
         let now = std::time::Instant::now();
         self.poll_people_now(models, pause, folder_change);
+        if self.people.on == Some(true) {
+            self.settle_people_offer(folder_change);
+        } else {
+            self.people.offer = None;
+        }
         [
             self.people.read_again_at,
             self.people.todo_again_at,
@@ -486,7 +597,13 @@ impl LibraryCore {
             })
             .filter(|p| self.is_available(&p.path))
             .map(|p| (p.id, p.path.clone()))
-            .collect())
+            .collect::<Vec<_>>())
+        .map(|mut todo| {
+            // The newest import first, so its faces are offered for naming soon.
+            let imported = self.session.previous_import();
+            todo.sort_by_key(|(id, _)| !imported.contains(id));
+            todo
+        })
     }
 
     /// Saves what the scan found, and hands the faces to grouping.

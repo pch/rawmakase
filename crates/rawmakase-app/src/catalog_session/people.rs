@@ -10,6 +10,10 @@ impl CatalogSession {
     pub(crate) fn set_finds_people(&mut self, on: bool) -> Result<()> {
         self.catalog_for_write().set_finds_people(on)
     }
+    /// Turns offering the faces of each Import Photos for naming on or off.
+    pub(crate) fn set_names_people_after_import(&mut self, on: bool) -> Result<()> {
+        self.catalog_for_write().set_names_people_after_import(on)
+    }
     /// Records scans read in the background, started when all face data had been
     /// deleted `deletions` times, where that was read. Names carried to a face found
     /// again change no keyword; a person keyword taken off because its face was not

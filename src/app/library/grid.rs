@@ -120,6 +120,9 @@ impl<
         if self.people_open() {
             return self.people_view(ui, chrome);
         }
+        if chrome {
+            self.people_offer_bar(ui);
+        }
         if self.compare_open() {
             return self.compare(ui, magnifier, minimap);
         }

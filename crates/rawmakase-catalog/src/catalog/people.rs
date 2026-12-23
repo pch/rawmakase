@@ -28,6 +28,10 @@ pub const PEOPLE_KEYWORD: &str = "People";
 /// The `meta` key saying whether finding people is on.
 const FIND_PEOPLE: &str = "find_people";
 
+/// The `meta` key saying whether the People view is offered for the faces of each
+/// Import Photos, once they are found.
+const NAME_AFTER_IMPORT: &str = "name_people_after_import";
+
 /// The `meta` key counting how many times all face data was deleted
 /// ([`Catalog::delete_face_data`]): rows taken before the last deletion
 /// ([`PeopleRows`]) put nothing back, in whichever window they are undone.
@@ -249,6 +253,18 @@ impl Catalog {
     /// deleted: [`Catalog::delete_face_data`] does that.
     pub fn set_finds_people(&mut self, on: bool) -> Result<()> {
         self.set_meta(FIND_PEOPLE, if on { "1" } else { "0" })
+    }
+
+    /// Whether the faces of each Import Photos are offered for naming once they are
+    /// found: off until a person turns it on. Kept in the catalog beside
+    /// [`Catalog::finds_people`], and meaning nothing while that is off.
+    pub fn names_people_after_import(&self) -> Result<bool> {
+        Ok(self.meta(NAME_AFTER_IMPORT)?.as_deref() == Some("1"))
+    }
+
+    /// Turns offering the faces of each Import Photos for naming on or off.
+    pub fn set_names_people_after_import(&mut self, on: bool) -> Result<()> {
+        self.set_meta(NAME_AFTER_IMPORT, if on { "1" } else { "0" })
     }
 
     /// How many masters `model` scanned, how many faces it found and how many people

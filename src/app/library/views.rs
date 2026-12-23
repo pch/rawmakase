@@ -65,6 +65,7 @@ impl<
         if self.people_open() {
             self.core.view = View::Grid;
         }
+        self.ui.people.view.show_everyone();
     }
     /// A rating, flag or label key, applied as the view shows photos: to
     /// every one selected in the grid, else to the active one. With

@@ -72,6 +72,23 @@ fn count(cat: &Catalog, sql: &str) -> Result<i64> {
     Ok(cat.db_for_tests().query_row(sql, [], |r| r.get(0))?)
 }
 
+/// Offering the faces of an import for naming is off until turned on, kept in the
+/// catalog, and outlasts deleting all face data, as a preference does.
+#[test]
+fn naming_people_after_an_import_is_a_setting_of_the_catalog() -> Result<()> {
+    let (dir, mut cat, _) = catalog()?;
+    assert!(!cat.names_people_after_import()?);
+    cat.set_names_people_after_import(true)?;
+    drop(cat);
+    let mut cat = Catalog::open(dir.path().join("Photos.rawmakase"))?;
+    assert!(cat.names_people_after_import()?);
+    cat.delete_face_data()?;
+    assert!(cat.names_people_after_import()?);
+    cat.set_names_people_after_import(false)?;
+    assert!(!cat.names_people_after_import()?);
+    Ok(())
+}
+
 #[test]
 fn a_scan_keeps_its_faces_with_the_master_and_the_file_it_read() -> Result<()> {
     let (_dir, mut cat, ids) = catalog()?;

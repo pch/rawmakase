@@ -559,6 +559,114 @@ fn shots_of_the_people_view() -> Result<()> {
     Ok(())
 }
 
+/// Naming people after an import: the Library's offer over the grid, the People view
+/// with the import's faces alone (the overview and a person's page), and the setting
+/// in Preferences.
+#[test]
+fn shots_of_naming_people_after_an_import() -> Result<()> {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let (_d, path) = crowd()?;
+    let models = tempfile::tempdir()?;
+    // Ada's, Bo's and Carla's photos and two unnamed groups' were imported last.
+    let imported = |library: &mut LibraryCore| -> Vec<PhotoId> {
+        let data = library.people_data();
+        let named: Vec<PersonId> = data
+            .people
+            .iter()
+            .filter(|p| ["Ada", "Bo", "Carla"].contains(&p.name.as_str()))
+            .map(|p| p.id)
+            .collect();
+        let groups: std::collections::BTreeSet<i64> = data
+            .faces
+            .iter()
+            .filter(|f| f.state != FaceState::Confirmed)
+            .filter_map(|f| f.cluster)
+            .take(2)
+            .collect();
+        data.faces
+            .iter()
+            .filter(|f| {
+                f.person.is_some_and(|p| named.contains(&p))
+                    || f.cluster.is_some_and(|g| groups.contains(&g))
+                        && f.state != FaceState::Confirmed
+            })
+            .map(|f| f.photo)
+            .collect()
+    };
+    let open = |e: &mut Editor, ctx: &egui::Context| {
+        let mut library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+        library.stop_finding_people();
+        e.core.faces_model = fake_models(models.path());
+        wait_for_crops(&mut library, ctx);
+        e.set_library(library);
+        e.core.module = crate::app::Module::Library;
+        e.core.panels.library.right = crate::session::Visibility::Hidden;
+        let library = e.core.library.as_mut().unwrap();
+        library.set_names_people_after_import(true).unwrap();
+        let photos = imported(library);
+        let with_faces = photos.len();
+        library.offer_people_for_tests(&photos, with_faces);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-offer",
+        egui::vec2(1400., 800.),
+        open,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let overview = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let mut library = e.library_host().unwrap();
+        library.name_imported_people();
+        wait_for_crops(&mut library, ctx);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-overview",
+        egui::vec2(1400., 800.),
+        overview,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let person = |e: &mut Editor, ctx: &egui::Context| {
+        overview(e, ctx);
+        let library = e.core.library.as_mut().unwrap();
+        let carla = library
+            .people_data()
+            .people
+            .iter()
+            .find(|p| p.name == "Carla")
+            .unwrap()
+            .id;
+        e.library_ui.as_mut().unwrap().people.view.person = Some(carla);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-person",
+        egui::vec2(1400., 800.),
+        person,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let preferences = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        e.onboarding.visible = false;
+        e.open_preferences(crate::app::preferences::Tab::Catalog);
+        // Scrolled down to the People group.
+        e.preferences.scroll_for_tests = Some(1800.);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-preferences",
+        egui::vec2(1100., 900.),
+        preferences,
+        |e, ctx| e.preferences_window(ctx),
+    );
+    Ok(())
+}
+
 /// A naming saved while the catalog's keyword lists can't be read again is still a
 /// step for Undo: only listing the photos again failed.
 #[test]
@@ -889,6 +997,103 @@ fn a_people_redo_from_before_face_data_was_deleted_elsewhere_is_let_go_of() -> R
         assert_eq!(rating, 3, "headless: {headless}");
         assert_eq!(e.core.undo_log.len(), (1, 0));
     }
+    Ok(())
+}
+
+/// The faces of an import are offered for naming once none of its photos is left to
+/// scan and grouping has answered, with how many of its photos have faces; only
+/// while naming after an import is on. Name People… shows the import's people and
+/// groups alone, until Show Everyone.
+#[test]
+fn an_imports_faces_are_offered_once_found() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Photos 0 to 2 of one person, 3 to 5 of another.
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    // Off: nothing is offered.
+    library.people_imported(&ids[..2]);
+    assert_eq!(library.people_offer_photos(), None);
+    library.set_names_people_after_import(true)?;
+    // Photo 1 not scanned yet: the offer waits for it.
+    let db = library.session.catalog_mut_for_tests().db_for_tests();
+    db.execute(
+        "CREATE TEMP TABLE kept AS SELECT * FROM face_scans WHERE photo=?",
+        [ids[1].0],
+    )?;
+    db.execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    library.resume_finding_people();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert!(library.people_offer_photos().is_some());
+    // Scanned: offered, with both photos having faces.
+    let db = library.session.catalog_mut_for_tests().db_for_tests();
+    db.execute_batch("INSERT INTO face_scans SELECT * FROM kept")?;
+    library.resume_finding_people();
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(2));
+
+    // Name People…: the first person's group alone, the import being theirs.
+    let mut host = e.library_host().unwrap();
+    host.name_imported_people();
+    assert!(host.people_open());
+    assert_eq!(host.people_offer_photos(), None);
+    let shown = host.overview_groups_for_tests();
+    let all: std::collections::BTreeSet<i64> = host
+        .people_data()
+        .faces
+        .iter()
+        .filter_map(|f| f.cluster)
+        .collect();
+    assert_eq!(all.len(), 2, "two groups in the catalog");
+    assert_eq!(shown.len(), 1, "one in the import: {shown:?}");
+    host.ui.people.view.show_everyone();
+    assert_eq!(host.overview_groups_for_tests().len(), 2);
+
+    // Not Now, or turning it off, ends an offer.
+    let library = e.core.library.as_mut().unwrap();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(2));
+    library.set_names_people_after_import(false)?;
+    assert_eq!(library.people_offer(), None);
+    Ok(())
+}
+
+/// The newest import's photos are scanned first, so their faces are offered soon.
+#[test]
+fn the_newest_import_is_scanned_first() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let later = d.path().join("later");
+    std::fs::create_dir(&later)?;
+    std::fs::copy(d.path().join("photos/face-000.jpg"), later.join("new.jpg"))?;
+    {
+        let mut catalog = crate::catalog::Catalog::open(&path)?;
+        catalog.add_folder(&later)?;
+        catalog
+            .db_for_tests()
+            .execute("DELETE FROM face_scans WHERE photo=?", [ids[0].0])?;
+    }
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    let new = *library
+        .session
+        .previous_import()
+        .iter()
+        .next()
+        .expect("the later folder");
+    let todo: Vec<PhotoId> = library
+        .people_todo_for_tests()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(todo, [new, ids[0]]);
     Ok(())
 }
 

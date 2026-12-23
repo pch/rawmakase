@@ -300,6 +300,37 @@ fn the_dialogs_choices_are_the_engines_request() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// With finding people and naming after an import on, the photos Import Photos
+/// added are kept to offer their faces for naming once found; with either off,
+/// nothing is.
+#[test]
+fn an_import_is_offered_for_naming_people_only_when_asked() -> anyhow::Result<()> {
+    for asked in [false, true] {
+        let (_d, mut e, _, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF"])?;
+        if !copies_proven(&library) {
+            return Ok(());
+        }
+        let shown = e.core.library.as_mut().unwrap();
+        shown.set_finds_people(true)?;
+        shown.set_names_people_after_import(asked)?;
+        frame(&mut e, Vec::new());
+        settle(&mut e);
+        e.press_import();
+        settle(&mut e);
+        let shown = e.core.library.as_ref().unwrap();
+        let offered = shown.people_offer_photos().cloned();
+        if asked {
+            assert_eq!(offered.as_ref(), Some(shown.session.previous_import()));
+            assert_eq!(offered.map(|p| p.len()), Some(2));
+        } else {
+            assert_eq!(offered, None);
+        }
+        // Not until their faces are found: these files have none to find.
+        assert_eq!(shown.people_offer(), None);
+    }
+    Ok(())
+}
+
 #[test]
 fn photos_are_copied_into_date_folders_named_by_the_template() -> anyhow::Result<()> {
     let (_d, mut e, source, library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_3.RAF"])?;
