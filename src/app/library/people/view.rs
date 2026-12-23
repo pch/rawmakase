@@ -70,6 +70,10 @@ impl State {
 
 #[cfg(test)]
 impl State {
+    /// `typed` in Search People.
+    pub(super) fn search_for_tests(&mut self, typed: &str) {
+        self.search = typed.to_string();
+    }
     /// Group `group` being named, `typed` so far.
     pub(super) fn naming_for_shot(&mut self, group: i64, typed: &str) {
         self.naming = Some((group, typed.to_string(), None));
@@ -444,6 +448,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         view.person = None;
         view.selection = Selection::default();
         view.naming = None;
+        // A search left typed would hide the import's groups.
+        view.search.clear();
         view.only = Some(photos);
     }
 

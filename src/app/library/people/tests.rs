@@ -1156,6 +1156,12 @@ fn the_people_view_shows_everyone_again_however_it_is_left() -> Result<()> {
     let mut host = e.library_host().unwrap();
     host.open_people();
     assert_eq!(host.overview_groups_for_tests().len(), 2);
+    // A search left typed doesn't hide the import's groups from Name People….
+    host.ui.people.view.search_for_tests("Ann");
+    host.close_people_view();
+    host.offer_people_for_tests(&ids[..1], 1);
+    host.name_imported_people();
+    assert_eq!(host.overview_groups_for_tests().len(), 1);
     Ok(())
 }
 
