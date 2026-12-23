@@ -516,10 +516,15 @@ fn shots_of_the_community_offer() {
         e.assume_catalogue_profiles(profiles);
     }
     fn applied(e: &mut Editor, name: &str) {
-        let profile = crate::camera_profiles::from_bytes(&dcp(name, 1)).unwrap();
+        let mut profile = crate::camera_profiles::from_bytes(&dcp(name, 1)).unwrap();
+        profile.camera = camera_name(e.core.document.metadata.as_ref().unwrap());
         let profile = list(e, profile);
         e.change_edit(None, |r| r.profile = Some(profile.clone()));
         e.core.profile_download.applied = Some((e.core.document.load_id(), profile));
+        assert!(
+            e.camera_default_offer().is_some(),
+            "{name}: the question shows"
+        );
     }
     let states: [(&str, Setup); 7] = [
         ("available", |e| {
