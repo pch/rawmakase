@@ -432,17 +432,16 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         ui.spacing_mut().item_spacing.y = gap;
         match answer {
             Some(true) => self.name_imported_people(),
-            Some(false) => self.end_people_offer(),
+            Some(false) => drop(self.take_people_offer()),
             None => {}
         }
     }
 
     /// The People view with the faces of the last import alone, from its offer.
     pub(in crate::app::library) fn name_imported_people(&mut self) {
-        let Some(photos) = self.people_offer_photos().cloned() else {
+        let Some(photos) = self.take_people_offer() else {
             return;
         };
-        self.end_people_offer();
         self.open_people();
         let view = &mut self.ui.people.view;
         view.person = None;

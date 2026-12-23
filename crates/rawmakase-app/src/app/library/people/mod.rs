@@ -240,7 +240,8 @@ impl LibraryCore {
         self.people.offer.as_ref()?.ready
     }
 
-    /// The photos of the import whose faces are offered.
+    /// The photos of the import whose faces are offered, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn people_offer_photos(&self) -> Option<&HashSet<PhotoId>> {
         self.people.offer.as_ref().map(|o| &o.photos)
     }
@@ -254,9 +255,9 @@ impl LibraryCore {
         });
     }
 
-    /// The offer is taken or declined: it goes.
-    pub fn end_people_offer(&mut self) {
-        self.people.offer = None;
+    /// The offer is taken or declined: it goes, with the photos of its import.
+    pub fn take_people_offer(&mut self) -> Option<HashSet<PhotoId>> {
+        self.people.offer.take().map(|o| o.photos)
     }
 
     /// Settles a waiting offer once none of its photos is left to scan and grouping
