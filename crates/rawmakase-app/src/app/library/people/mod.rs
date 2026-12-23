@@ -223,13 +223,15 @@ impl LibraryCore {
     /// on, their faces are offered for naming once found and grouped
     /// ([`LibraryCore::people_offer`]). A later import's offer takes this one's place.
     pub fn people_imported(&mut self, photos: &[PhotoId]) {
-        self.people.offer = (!photos.is_empty()
-            && self.finds_people()
-            && self.names_people_after_import())
-        .then(|| Offer {
-            photos: photos.iter().copied().collect(),
-            ready: None,
-        });
+        // An import that added nothing leaves an offer as it was.
+        if photos.is_empty() {
+            return;
+        }
+        self.people.offer =
+            (self.finds_people() && self.names_people_after_import()).then(|| Offer {
+                photos: photos.iter().copied().collect(),
+                ready: None,
+            });
     }
 
     /// How many photos of the last import have faces to name, once they are all
@@ -274,8 +276,10 @@ impl LibraryCore {
         {
             return;
         }
-        let todo = self.people_todo();
-        let Some(offer) = &self.people.offer else {
+        // Only once the catalog said which photos are left to scan: a read that
+        // failed isn't none left.
+        self.refresh_people_todo();
+        let (Some(todo), Some(offer)) = (&self.people.todo, &self.people.offer) else {
             return;
         };
         if todo.iter().any(|(id, _)| offer.photos.contains(id)) {
@@ -283,11 +287,23 @@ impl LibraryCore {
         }
         let photos = offer.photos.clone();
         let model = FACES.key();
-        let with_faces: HashSet<PhotoId> = self
-            .people_data()
+        let data = self.people_data();
+        // The faces the People view shows for the import: one in a group, or a
+        // person's who isn't hidden. Another has nothing to name there.
+        let shown: HashSet<PersonId> = data
+            .people
+            .iter()
+            .filter(|p| !p.hidden)
+            .map(|p| p.id)
+            .collect();
+        let with_faces: HashSet<PhotoId> = data
             .faces
             .iter()
             .filter(|f| f.model == model && photos.contains(&f.photo))
+            .filter(|f| {
+                f.person.is_some_and(|p| shown.contains(&p))
+                    || f.state != FaceState::Confirmed && f.cluster.is_some()
+            })
             .map(|f| f.photo)
             .collect();
         self.people.offer = (!with_faces.is_empty()).then(|| Offer {
@@ -513,6 +529,14 @@ impl LibraryCore {
     /// change them: photos added or removed, files moved, scans saved, more photos
     /// online, checksums read, finding people turned on.
     pub(crate) fn people_todo(&mut self) -> Vec<(PhotoId, PathBuf)> {
+        self.refresh_people_todo();
+        self.people.todo.clone().unwrap_or_default()
+    }
+
+    /// Works out the photos to scan again when something changed that may change
+    /// them, unless a failed read waits to be tried again: `people.todo` is then
+    /// `None`.
+    fn refresh_people_todo(&mut self) {
         let now = (self.session.generation(), self.session.photos().len());
         if self.people.todo_for != now {
             self.people.todo = None;
@@ -540,7 +564,6 @@ impl LibraryCore {
                 }
             }
         }
-        self.people.todo.clone().unwrap_or_default()
     }
 
     /// Lets the photos to scan be worked out again: something may have changed them.

@@ -120,6 +120,8 @@ impl<
         if self.people_open() {
             return self.people_view(ui, chrome);
         }
+        // Left by any way, the People view shows everyone when it opens again.
+        self.ui.people.view.show_everyone();
         if chrome {
             self.people_offer_bar(ui);
         }

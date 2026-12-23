@@ -941,13 +941,16 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
     pub(in crate::app::library) fn people_keys(&mut self, keys: &FrameKeys) {
         use crate::app::shell::commands::registry::bindings as b;
         let person = self.ui.people.view.person;
+        let only = self.ui.people.view.only.clone();
         let (sections, name) = match person {
             Some(person) => {
                 let data = self.people_data();
+                // As the page shows them: an import's alone, when it shows one.
                 let of = |state| -> Vec<i64> {
                     data.faces
                         .iter()
                         .filter(|f| f.person == Some(person) && f.state == state)
+                        .filter(|f| only.as_ref().is_none_or(|p| p.contains(&f.photo)))
                         .map(|f| f.id.0)
                         .collect()
                 };
@@ -970,6 +973,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
                 let data = self.people_data();
                 let groups = group_tiles(&data.faces, &search)
                     .iter()
+                    .filter(|t| only.as_ref().is_none_or(|p| in_import(t, &data.faces, p)))
                     .filter_map(|t| t.group)
                     .collect();
                 (vec![(Section::Groups, groups)], String::new())

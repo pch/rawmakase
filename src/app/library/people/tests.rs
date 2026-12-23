@@ -1089,7 +1089,10 @@ fn an_offer_waits_while_the_photos_to_scan_cant_be_read() -> Result<()> {
     library.resume_finding_people();
     library.poll_people(None, false, false);
     assert_eq!(library.people_offer(), None, "settled on a failed read");
-    assert!(library.people_offer_photos().is_some(), "dropped on a failed read");
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped on a failed read"
+    );
     Ok(())
 }
 
@@ -1143,11 +1146,12 @@ fn the_people_view_shows_everyone_again_however_it_is_left() -> Result<()> {
     settle_grouping(&mut e);
     let library = e.core.library.as_mut().unwrap();
     library.offer_people_for_tests(&ids[..1], 1);
-    let mut host = e.library_host().unwrap();
-    host.name_imported_people();
-    assert_eq!(host.overview_groups_for_tests().len(), 1);
-    host.show_grid_view();
-    drop(host);
+    {
+        let mut host = e.library_host().unwrap();
+        host.name_imported_people();
+        assert_eq!(host.overview_groups_for_tests().len(), 1);
+        host.show_grid_view();
+    }
     window(&mut e, vec![]);
     let mut host = e.library_host().unwrap();
     host.open_people();
