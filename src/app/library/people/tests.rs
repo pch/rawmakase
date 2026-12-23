@@ -892,6 +892,77 @@ fn a_people_redo_from_before_face_data_was_deleted_elsewhere_is_let_go_of() -> R
     Ok(())
 }
 
+/// Not Ann said of one frame of a burst holds for its other frames: a face nearer the
+/// one rejected than to any of Ann's is no longer suggested for her, and goes to the
+/// person it is nearest instead.
+#[test]
+fn not_them_said_of_one_frame_holds_for_its_twin() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    // In a plane: Ann at 0, 4 and 8 degrees, Ben at 90, and two frames of one burst
+    // at 30 and 31, nearer Ann than Ben.
+    let at = |degrees: f32| -> Vec<u8> {
+        let r = degrees.to_radians();
+        let mut v = vec![0.0f32; 16];
+        v[0] = r.cos();
+        v[1] = r.sin();
+        v.into_iter().flat_map(f32::to_le_bytes).collect()
+    };
+    {
+        let catalog = crate::catalog::Catalog::open(&path)?;
+        let ids: Vec<i64> = catalog
+            .faces(&FACES.key())?
+            .iter()
+            .map(|f| f.id.0)
+            .collect();
+        for (id, degrees) in ids.iter().zip([0.0, 4.0, 8.0, 90.0, 30.0, 31.0]) {
+            catalog.db_for_tests().execute(
+                "UPDATE faces SET embedding=? WHERE id=?",
+                rusqlite::params![at(degrees), id],
+            )?;
+        }
+    }
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library
+        .session
+        .catalog()
+        .faces(&FACES.key())?
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    library.change_people(
+        PeopleEdit::Name(faces[..3].to_vec(), "Ann".into()),
+        "Name Ann",
+    );
+    library.change_people(PeopleEdit::Name(vec![faces[3]], "Ben".into()), "Name Ben");
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let people = library.session.catalog().people(&FACES.key())?;
+    let person = |name: &str| people.iter().find(|p| p.name == name).map(|p| p.id);
+    let (ann, ben) = (person("Ann").unwrap(), person("Ben").unwrap());
+    let suggested = |library: &mut LibraryCore, face: FaceId| -> Option<PersonId> {
+        library
+            .session
+            .catalog()
+            .faces(&FACES.key())
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == face && f.state == FaceState::Suggested)
+            .and_then(|f| f.person)
+    };
+    assert_eq!(suggested(library, faces[4]), Some(ann));
+    assert_eq!(suggested(library, faces[5]), Some(ann));
+
+    library.change_people(PeopleEdit::Reject(vec![faces[4]], ann), "Not Ann");
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(suggested(library, faces[4]), Some(ben));
+    assert_eq!(suggested(library, faces[5]), Some(ben));
+    Ok(())
+}
+
 /// A face found again where one rejected for a person was is still not them, for
 /// grouping too: it is grouped with the faces like it rather than left out as
 /// though suggested for them.

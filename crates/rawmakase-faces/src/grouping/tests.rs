@@ -195,14 +195,104 @@ fn suggestions_need_the_persons_faces_near_and_a_margin_over_the_next() {
 
     // Rejected for person 1, face 1 is nobody's: person 2 is beyond reach. Face 2,
     // rejected for person 2, is person 1's now that person 2 is out of the way.
-    let grouping = regroup(PARAMS, &faces, &[(1, 1), (2, 2)], BTreeMap::new());
+    let grouping = regroup(PARAMS, &faces, &[(1, 1)], BTreeMap::new());
     assert!(!grouping.suggestions.contains_key(&1));
+    let grouping = regroup(PARAMS, &faces, &[(2, 2)], BTreeMap::new());
     assert_eq!(grouping.suggestions[&2].person, 1);
 
     // With three votes, person 3's one face still counts: as many as they have.
     let three = GroupingParams { votes: 3, ..PARAMS };
     let grouping = regroup(three, &faces, &[], BTreeMap::new());
     assert_eq!(grouping.suggestions[&3].person, 3);
+}
+
+#[test]
+fn a_face_like_one_said_not_to_be_someone_is_not_suggested_for_them() {
+    // Frames of one burst: faces 1 and 2 are one face a degree apart. Both are nearer
+    // person 1 (0 to 8 degrees) than person 2 (one face at 90), so both are suggested
+    // for person 1, as the user found on person 1's page.
+    let faces = vec![
+        confirmed(101, 1, at(0.0)),
+        confirmed(102, 1, at(4.0)),
+        confirmed(103, 1, at(8.0)),
+        confirmed(201, 2, at(90.0)),
+        unnamed(1, at(30.0)),
+        unnamed(2, at(31.0)),
+        // Nearer person 1's faces than face 1.
+        unnamed(3, at(12.0)),
+    ];
+    let grouping = regroup(PARAMS, &faces, &[], BTreeMap::new());
+    let person = |g: &Grouping, face: i64| g.suggestions.get(&face).map(|s| s.person);
+    assert_eq!(person(&grouping, 1), Some(1));
+    assert_eq!(person(&grouping, 2), Some(1));
+
+    // Face 1 is said not to be person 1. Face 2, nearer face 1 than any face of
+    // person 1, is not suggested for them either, and person 1 no longer stands in
+    // person 2's way. Face 3, nearer person 1's own faces, is still theirs.
+    let grouping = regroup(PARAMS, &faces, &[(1, 1)], BTreeMap::new());
+    assert_eq!(person(&grouping, 1), Some(2));
+    assert_eq!(person(&grouping, 2), Some(2));
+    assert_eq!(person(&grouping, 3), Some(1));
+
+    // The same said of face 1 once it is confirmed as person 2.
+    let mut named = faces;
+    named[4].person = Some(2);
+    let grouping = regroup(PARAMS, &named, &[(1, 1)], BTreeMap::new());
+    assert_eq!(person(&grouping, 2), Some(2));
+}
+
+#[test]
+fn a_rejection_changes_grouping_as_it_would_from_nothing() {
+    let faces = vec![
+        confirmed(101, 1, at(0.0)),
+        confirmed(102, 1, at(4.0)),
+        confirmed(103, 1, at(8.0)),
+        confirmed(201, 2, at(90.0)),
+        unnamed(1, at(30.0)),
+        unnamed(2, at(31.0)),
+        unnamed(3, at(12.0)),
+    ];
+    let fresh = |faces: &[FaceEntry], rejections: &[(i64, i64)]| {
+        regroup(PARAMS, faces, rejections, BTreeMap::new()).suggestions
+    };
+
+    // Rejected once the faces are grouped.
+    let mut grouper = Grouper::new(PARAMS);
+    grouper.insert(&faces);
+    grouper.grouping();
+    grouper.reject(1, 1);
+    assert_eq!(grouper.grouping().suggestions, fresh(&faces, &[(1, 1)]));
+
+    // Taken back.
+    grouper.unreject(1, 1);
+    assert_eq!(grouper.grouping().suggestions, fresh(&faces, &[]));
+
+    // Rejected before the face rejected is there, as a scan finding it again brings
+    // its rejection along.
+    let mut grouper = Grouper::new(PARAMS);
+    let (rejected, others): (Vec<FaceEntry>, Vec<FaceEntry>) =
+        faces.iter().cloned().partition(|f| f.id == 1);
+    grouper.insert(&others);
+    grouper.reject(1, 1);
+    grouper.grouping();
+    grouper.insert(&rejected);
+    assert_eq!(grouper.grouping().suggestions, fresh(&faces, &[(1, 1)]));
+
+    // The face rejected removed: it rules out nobody any more.
+    grouper.remove(&[1]);
+    assert_eq!(grouper.grouping().suggestions, fresh(&others, &[(1, 1)]));
+
+    // Confirmed as person 2, then made nobody's again.
+    let mut grouper = Grouper::new(PARAMS);
+    grouper.insert(&faces);
+    grouper.reject(1, 1);
+    grouper.grouping();
+    let mut named = faces.clone();
+    named[4].person = Some(2);
+    grouper.insert(&named[4..5]);
+    assert_eq!(grouper.grouping().suggestions, fresh(&named, &[(1, 1)]));
+    grouper.insert(&faces[4..5]);
+    assert_eq!(grouper.grouping().suggestions, fresh(&faces, &[(1, 1)]));
 }
 
 #[test]
