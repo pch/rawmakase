@@ -2923,6 +2923,39 @@ fn every_suggestion_chosen_is_confirmed_with_return() -> Result<()> {
     Ok(())
 }
 
+/// With the People view showing an import alone, Cmd+A chooses only the faces it
+/// shows: Return confirms the import's suggestion, not every one of the person's.
+#[test]
+fn cmd_a_over_an_import_chooses_only_what_it_shows() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let others: Vec<StoredFace> = library
+        .people_data()
+        .faces
+        .iter()
+        .filter(|f| f.person.is_none())
+        .cloned()
+        .collect();
+    assert_eq!(others.len(), 3);
+    library.session.catalog_mut_for_tests().save_face_grouping(
+        &FACES.key(),
+        &others.iter().map(|f| f.id).collect(),
+        &BTreeMap::new(),
+        &others.iter().map(|f| (f.id, ann)).collect(),
+    )?;
+    library.people.forget_data_for_tests();
+    // The last import holds one of the three photos suggested for Ann.
+    library.offer_people_for_tests(&[others[0].photo], 1);
+    e.library_host().unwrap().name_imported_people();
+    click_on(&mut e, "Ann, 5 Photos");
+    press_key(&mut e, egui::Key::A, egui::Modifiers::COMMAND);
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(photos_of(&mut e, "Ann"), 6);
+    Ok(())
+}
+
 /// Unnamed groups chosen with Cmd-click are named together.
 #[test]
 fn groups_chosen_are_named_together() -> Result<()> {
