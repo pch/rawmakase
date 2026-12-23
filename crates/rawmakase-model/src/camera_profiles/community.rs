@@ -7,7 +7,7 @@
 //! dark on their own. For such a file, Standard is the same profile with the DNG
 //! default tone curve, the one RAWmakase Standard has; and Color
 //! is an all-rounder look over that Standard with deeper, film-like shadows, slightly
-//! calmer colour and a few small hue shifts. The base
+//! calmer colour, most of all in skin, and a few small hue shifts. The base
 //! curve replaces the file's in the profile itself rather than coming as a look's
 //! curve: a look's curve applies after the profile's tone, channel by channel, and
 //! would render differently.
@@ -50,6 +50,15 @@ const COLOR_BANDS: &[Band] = &[
         shift: 1.5,
         saturation: 0.99,
         value: 0.98,
+    },
+    // Skin calmer: over some of these profiles, fair skin comes out flushed without it.
+    // It is wide, so calming fades evenly from red to orange, and it moves no hue.
+    Band {
+        hue: 24.,
+        width: 24.,
+        shift: 0.,
+        saturation: 0.9,
+        value: 1.,
     },
     // Evenly lit skin keeps close to the hue the profile measured, a little softer.
     Band {

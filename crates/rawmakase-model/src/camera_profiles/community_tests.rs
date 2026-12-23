@@ -467,6 +467,28 @@ fn color_warms_yellowed_skin_and_leaves_lit_skin_alone() {
     }
 }
 
+/// Color calms skin more than colours no band touches, but not so far that faces turn
+/// pale.
+#[test]
+fn color_calms_skin_more_than_other_colors() {
+    let bytes = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &bytes)]);
+    let file = crate::camera_profiles::from_bytes(&bytes).unwrap();
+    let color = community::preferred(file, catalogue.exact(&bytes).unwrap());
+    let table = color.enhanced.unwrap().table.unwrap();
+    let [hues, saturations, values] = table.dims;
+    // Saturation scale of a mid-tone, where the look is at full strength.
+    let scale = |degrees: f32| {
+        let hue = (degrees * hues as f32 / 360.).round() as usize;
+        table.data[(values / 2 * hues + hue) * saturations + saturations / 2][1]
+    };
+    let untouched = scale(160.);
+    for skin in [15., 20., 25., 30.] {
+        let calmed = scale(skin) / untouched;
+        assert!((0.86..=0.95).contains(&calmed), "{skin}: {calmed}");
+    }
+}
+
 /// Color is visibly deeper than Standard in the shadows and close to it from mid grey
 /// up, and keeps shadow detail apart, also with Profile Amount at its most.
 #[test]
