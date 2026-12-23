@@ -142,7 +142,9 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
 
     // Photo sidecar without `photoshop:SidecarForExtension`, with `Adobe Standard`
     // (must fall back to RAWmakase Standard under photo-settings rules) and
-    // resolved `WhiteBalance="Auto"` Temperature/Tint (must be preserved).
+    // resolved `WhiteBalance="Auto"` Temperature/Tint (must be preserved). Its first
+    // spot needs AI: each command leaves it out, says so and keeps the rest.
+    let left_out = "Spot 1: heal_patchmatch spots need AI (not supported)";
     let sidecar_body = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
             <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
@@ -151,6 +153,19 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
                 crs:WhiteBalance="Auto" crs:Temperature="6350" crs:Tint="+10"
                 crs:Exposure2012="+0.50" crs:HasSettings="True">
                 <crs:Preset><rdf:Description crs:Name="Provenance"/></crs:Preset>
+                <crs:RetouchAreas><rdf:Seq>
+                    <rdf:li><rdf:Description crs:SpotType="heal_patchmatch" crs:SourceX="0.7" crs:OffsetY="0.6">
+                        <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.05" crs:SizeY="0.05"/></rdf:Seq></crs:Masks>
+                    </rdf:Description></rdf:li>
+                    <rdf:li><rdf:Description crs:SpotType="clone" crs:SourceX="0.7" crs:OffsetY="0.6">
+                        <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.05" crs:SizeY="0.05"/></rdf:Seq></crs:Masks>
+                    </rdf:Description></rdf:li>
+                </rdf:Seq></crs:RetouchAreas>
+                <crs:MaskGroupBasedCorrections><rdf:Seq>
+                    <rdf:li><rdf:Description crs:What="Correction" crs:LocalExposure2012="-0.5">
+                        <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="0" crs:ZeroX="0.5" crs:ZeroY="0.5" crs:FullX="0.5" crs:FullY="0.1"/></rdf:Seq></crs:CorrectionMasks>
+                    </rdf:Description></rdf:li>
+                </rdf:Seq></crs:MaskGroupBasedCorrections>
             </rdf:Description>
         </rdf:RDF>
     </x:xmpmeta>"#;
@@ -182,6 +197,10 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&recipe_out)?)?;
     assert_eq!(saved["recipe"]["temperature"], 6350.0);
     assert_eq!(saved["recipe"]["tint"], 10.0);
+    // A saved recipe holds the masks but no spots.
+    assert_eq!(saved["masks"].as_array().map(Vec::len), Some(1), "{saved}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(left_out), "{said}");
 
     // 2. `rawmakase-cli render-batch` with `"sidecar"`
     let batch_out = out_dir.join("batch.tif");
@@ -208,6 +227,8 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(batch_out.is_file());
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains(left_out), "{said}");
 
     // 3. `rawmakase-cli worker` with `"sidecar"`
     let mut child = cli(&data, &cache, &local)
@@ -233,6 +254,7 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
     assert!(out.status.success(), "{out:?}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
     assert_eq!(report["status"], "completed", "{report}");
+    assert_eq!(report["rendered"]["notices"][0], left_out, "{report}");
     assert!(out_dir.join("worker.tif").is_file());
     Ok(())
 }

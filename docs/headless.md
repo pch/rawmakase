@@ -155,7 +155,8 @@ A job names a source, an edit and a destination:
 - **The edit.** `recipe` (a RAWmakase recipe or preset as JSON), `sidecar` (a
   photo's own Lightroom/Camera Raw XMP sidecar, read under photo-settings rules
   over Adobe Default regardless of path or `photoshop:SidecarForExtension`;
-  conflicts with `recipe`), `xmp` (a develop preset layered on top) and
+  conflicts with `recipe`; the spots and masks RAWmakase can't make are left out
+  and listed in the report's `rendered.notices`), `xmp` (a develop preset layered on top) and
   `profile` (a `.dcp` or look `.xmp`) are given inline or by a path under an
   allowed root, then `exposure`, `auto_wb` and `auto`, as `render` layers them.
   Without `recipe` or `sidecar` a photo starts from the raw defaults in the

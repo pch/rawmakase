@@ -198,6 +198,21 @@ impl Preset {
         image: Option<&dyn PhotoMeasures>,
         lensfun: &Handle,
     ) -> Result<Recipe> {
+        let (recipe, skipped) = self.apply_reporting(base, m, profiles, image, lensfun)?;
+        ensure!(skipped.is_empty(), "{}", skipped.join("; "));
+        Ok(recipe)
+    }
+    /// [`Preset::apply`], except that the spots and masks of a photo's own settings
+    /// that RAWmakase can't make are left out and returned, one line each. A preset
+    /// with any is refused.
+    pub fn apply_reporting(
+        &self,
+        base: &Recipe,
+        m: &Metadata,
+        profiles: &[Arc<CameraProfile>],
+        image: Option<&dyn PhotoMeasures>,
+        lensfun: &Handle,
+    ) -> Result<(Recipe, Vec<String>)> {
         ensure!(self.blockers.is_empty(), "{}", self.blockers.join("; "));
         let mut settings = Settings {
             values: &self.settings,
@@ -221,12 +236,16 @@ impl Preset {
         self.apply_panels(&mut settings, &mut recipe)?;
         self.apply_hdr(&mut settings, &mut recipe)?;
         let skipped = self.apply_local(&mut recipe, m);
-        ensure!(skipped.is_empty(), "{}", skipped.join("; "));
+        ensure!(
+            self.photo_settings || skipped.is_empty(),
+            "{}",
+            skipped.join("; ")
+        );
         self.validate_remaining(&mut settings, m, &recipe)?;
         self.keep_upright_fitting(base, &mut recipe);
         recipe.preset_name = self.name.clone();
         recipe.validate()?;
-        Ok(recipe)
+        Ok((recipe, skipped))
     }
     /// Lightroom-style best effort: when `apply` rejects the preset (missing
     /// profile, camera restriction, unsupported settings), apply every stage
@@ -650,8 +669,9 @@ impl Preset {
 
     /// The note for white balance these settings carry that photo `m` ignores:
     /// Kelvin Temperature and Tint, and the named modes they stand for, apply to RAW
-    /// files only, as in Lightroom. [`Preset::apply`] leaves it out without
-    /// saying so; [`Preset::apply_lenient`] says so.
+    /// files only, as in Lightroom. [`Preset::apply`] and
+    /// [`Preset::apply_reporting`] leave it out without saying so;
+    /// [`Preset::apply_lenient`] says so.
     pub fn ignored_white_balance(&self, m: &Metadata) -> Option<String> {
         let v = &self.settings;
         let kelvin = v.contains_key("Temperature")

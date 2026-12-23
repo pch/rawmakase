@@ -794,6 +794,41 @@ fn settings_applied_to_a_rendered_file_say_they_left_its_kelvin_out() {
     assert!(raw.skipped.is_empty(), "{:?}", raw.skipped);
 }
 
+/// A photo's own settings apply without the spots that need AI, which are listed,
+/// and keep the others; the same settings as a preset are refused.
+#[test]
+fn a_photos_own_settings_say_which_spots_they_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+    let spot = |kind: &str| {
+        format!(
+            r#"<rdf:li><rdf:Description crs:SpotType="{kind}" crs:SourceX="0.7" crs:OffsetY="0.6"><crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.05" crs:SizeY="0.05"/></rdf:Seq></crs:Masks></rdf:Description></rdf:li>"#
+        )
+    };
+    let file = dir.path().join("photo.xmp");
+    std::fs::write(
+        &file,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Version="15.0" crs:Exposure2012="+0.50"><crs:RetouchAreas><rdf:Seq>{}{}</rdf:Seq></crs:RetouchAreas></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            spot("heal_patchmatch"),
+            spot("clone")
+        ),
+    )
+    .unwrap();
+    let own = ctx.load_photo_settings(&file).unwrap();
+    let applied = photo.apply_settings(&recipe, &own, None).unwrap();
+    assert_eq!(
+        applied.skipped,
+        ["Spot 1: heal_patchmatch spots need AI (not supported)"]
+    );
+    assert_eq!(applied.recipe.0.retouch.len(), 1);
+    assert_eq!(photo.value(&applied.recipe, Parameter::Exposure), 0.5);
+    let preset = ctx.load_preset(&file).unwrap();
+    assert!(photo.apply_settings(&recipe, &preset, None).is_err());
+}
+
 /// A photo's own settings naming an Adobe profile this camera lacks render
 /// with RAWmakase's stand-in, which `apply_settings` names as `apply_preset`
 /// does.

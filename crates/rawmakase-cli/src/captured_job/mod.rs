@@ -2060,9 +2060,9 @@ fn render_to_staged_file(
             .preset
             .measures_photo()
             .then_some(&measures as &dyn rawmakase_model::model::measures::PhotoMeasures);
-        recipe = captured_sidecar
+        let (applied, skipped) = captured_sidecar
             .preset
-            .apply(
+            .apply_reporting(
                 &recipe,
                 &metadata,
                 &profiles,
@@ -2070,6 +2070,9 @@ fn render_to_staged_file(
                 &job.assets.lensfun,
             )
             .map_err(map_err)?;
+        recipe = applied;
+        notices.extend(captured_sidecar.preset.ignored_white_balance(&metadata));
+        notices.extend(skipped);
     }
     if let Some(e) = job.edit.exposure {
         recipe.exposure = e;
@@ -2088,9 +2091,9 @@ fn render_to_staged_file(
             .preset
             .measures_photo()
             .then_some(&measures as &dyn rawmakase_model::model::measures::PhotoMeasures);
-        recipe = captured_xmp
+        let (applied, skipped) = captured_xmp
             .preset
-            .apply(
+            .apply_reporting(
                 &recipe,
                 &metadata,
                 &profiles,
@@ -2098,6 +2101,9 @@ fn render_to_staged_file(
                 &job.assets.lensfun,
             )
             .map_err(map_err)?;
+        recipe = applied;
+        notices.extend(captured_xmp.preset.ignored_white_balance(&metadata));
+        notices.extend(skipped);
         if let Some(e) = job.edit.exposure {
             recipe.exposure = e;
         }

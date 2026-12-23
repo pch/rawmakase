@@ -803,3 +803,7 @@ change to the listing comes with a line here.
   returns `Ok(None)`), validates bitmap mask assets, and renders the pre-mask
   developed pixels through the full preview path when the mask contains color
   or luminance range components.
+- **A photo's own AI spots and masks** (#1731): `Photo::apply_settings` leaves
+  out the spots and masks of a photo's own settings that RAWmakase can't make
+  and lists them in `Applied::skipped`, where it refused the settings. It still
+  refuses a preset that holds any.

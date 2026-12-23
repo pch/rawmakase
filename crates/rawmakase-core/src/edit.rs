@@ -107,9 +107,10 @@ pub struct Applied {
     pub recipe: Recipe,
     /// What of the preset did not fit this photo and was left as it was, one
     /// line each. [`Photo::apply_settings`] refuses settings that don't fit,
-    /// except a Kelvin white balance on a rendered file, which applies to RAW
-    /// files only: it is left out and listed here, as `apply_preset` lists
-    /// it.
+    /// except two it leaves out and lists here, as `apply_preset` does: a
+    /// Kelvin white balance on a rendered file, which applies to RAW files
+    /// only, and the spots and masks of a photo's own settings that RAWmakase
+    /// can't make, such as those Lightroom makes with AI.
     pub skipped: Vec<String>,
     /// The profile used in place of one the preset names that this camera
     /// lacks, by name. [`Photo::apply_settings`] stands one in as a photo's
@@ -382,9 +383,11 @@ impl Photo {
     /// [`Applied::upright`]; settings that change a lens setting drop the
     /// photo's own corrections too, so pass the full decode whenever the app
     /// holds one. A Kelvin white balance on a rendered file is left out, as
-    /// Lightroom leaves it, and listed in [`Applied::skipped`]; nothing else
-    /// is skipped. A profile stood in for one this camera lacks is named in
-    /// [`Applied::substitute`], as `apply_preset` names it.
+    /// Lightroom leaves it, and so are the spots and masks of a photo's own
+    /// settings that RAWmakase can't make; both are listed in
+    /// [`Applied::skipped`], and nothing else is skipped. A profile stood in
+    /// for one this camera lacks is named in [`Applied::substitute`], as
+    /// `apply_preset` names it.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode; settings that can't be applied whole (a
@@ -402,7 +405,7 @@ impl Photo {
         let measures = image.map(|i| Measures(i.camera()));
         settings
             .0
-            .apply(
+            .apply_reporting(
                 &recipe.0,
                 self.facts(),
                 self.camera_profiles(),
@@ -411,7 +414,7 @@ impl Photo {
                     .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
                 self.context().lensfun(),
             )
-            .map(|mut done| {
+            .map(|(mut done, left_out)| {
                 let upright = measured_on(&mut done, image);
                 Applied {
                     recipe: Recipe(done),
@@ -419,6 +422,7 @@ impl Photo {
                         .0
                         .ignored_white_balance(self.facts())
                         .into_iter()
+                        .chain(left_out)
                         .collect(),
                     substitute: settings
                         .0

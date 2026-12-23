@@ -1673,6 +1673,62 @@ fn lightroom_spots_and_masks_convert_to_image_space() -> Result<()> {
     );
     Ok(())
 }
+/// A photo's own settings apply without the spots and masks that need AI, which are
+/// reported; the same settings as a preset are refused.
+#[test]
+fn photo_settings_leave_out_and_report_spots_and_masks_that_need_ai() -> Result<()> {
+    let spot = |kind: &str| {
+        format!(
+            r#"<r:li><r:Description c:SpotType="{kind}" c:SourceX="0.7" c:OffsetY="0.6">
+              <c:Masks><r:Seq><r:li c:What="Mask/Ellipse" c:X="0.3" c:Y="0.3" c:SizeX="0.05" c:SizeY="0.05"/></r:Seq></c:Masks>
+            </r:Description></r:li>"#
+        )
+    };
+    let text = xml(
+        r#"c:Exposure2012="0.2""#,
+        &format!(
+            r#"<c:RetouchAreas><r:Seq>{}{}</r:Seq></c:RetouchAreas>
+          <c:MaskGroupBasedCorrections><r:Seq>
+            <r:li><r:Description c:What="Correction" c:LocalExposure2012="1">
+              <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Image" c:MaskSubType="1"/></r:Seq></c:CorrectionMasks>
+            </r:Description></r:li>
+          </r:Seq></c:MaskGroupBasedCorrections>"#,
+            spot("heal_patchmatch"),
+            spot("clone")
+        ),
+    );
+    let m = Metadata {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let photo = parse_photo_settings(Path::new("photo.xmp"), &text)?;
+    let (r, skipped) = photo.apply_reporting(&Recipe::default(), &m, &[], None, &none)?;
+    assert_eq!(r.exposure, 0.2);
+    assert_eq!(r.retouch.len(), 1);
+    assert!(r.masks.is_empty());
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert_eq!(
+        skipped[0],
+        "Spot 1: heal_patchmatch spots need AI (not supported)"
+    );
+    assert!(skipped[1].contains("Select Subject"), "{skipped:?}");
+    assert!(
+        photo
+            .apply(&Recipe::default(), &m, &[], None, &none)
+            .is_err()
+    );
+
+    let preset = parse(Path::new("preset.xmp"), &text)?;
+    assert!(!preset.photo_settings);
+    assert!(
+        preset
+            .apply_reporting(&Recipe::default(), &m, &[], None, &none)
+            .is_err()
+    );
+    Ok(())
+}
 #[test]
 fn lightroom_catalog_tables_parse_as_data() -> Result<()> {
     use super::local::Node;

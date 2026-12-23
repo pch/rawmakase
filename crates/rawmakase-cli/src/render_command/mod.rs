@@ -541,6 +541,9 @@ pub fn render(
             None
         };
         let applied = photo.apply_settings(&edit, &preset, measured)?;
+        for skipped in &applied.skipped {
+            writeln!(console.err, "{}: {skipped}", output.display())?;
+        }
         if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
             writeln!(console.err, "{}: {why}", output.display())?;
         }
@@ -566,13 +569,17 @@ pub fn render(
             ctx.load_preset(path)?
         };
         // Whole, with what the XMP records (Upright's corrections), or
-        // refused; decoded first only when it measures the photo.
+        // refused, but for what `apply_settings` leaves out and lists; decoded
+        // first only when it measures the photo.
         let measured = if preset.measures_photo() {
             Some(image()?)
         } else {
             None
         };
         let applied = photo.apply_settings(&edit, &preset, measured)?;
+        for skipped in &applied.skipped {
+            writeln!(console.err, "{}: {skipped}", output.display())?;
+        }
         // Guides corrected only as nearly as they allow say why here, once;
         // the export measures guides that corrected nothing and notes them.
         if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
@@ -1212,12 +1219,13 @@ pub fn render_batch(
             } else {
                 default_base.clone()
             };
-            let mut partly = Vec::new();
+            let mut said = Vec::new();
             if let Some(sidecar) = &job.sidecar {
                 let preset = ctx.load_photo_settings(sidecar)?;
                 let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                said.extend(applied.skipped);
                 if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
-                    partly.push(why);
+                    said.push(why.to_string());
                 }
                 edit = applied.recipe;
             }
@@ -1230,10 +1238,11 @@ pub fn render_batch(
                     ctx.load_preset(xmp)?
                 };
                 let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                said.extend(applied.skipped);
                 // As `render` says it: guides that corrected nothing are noted by
                 // the export, which measures them again.
                 if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
-                    partly.push(why);
+                    said.push(why.to_string());
                 }
                 edit = applied.recipe;
             }
@@ -1259,11 +1268,8 @@ pub fn render_batch(
                 }
                 None => photo.export(&edit, &request, cancel, |_| {})?.notices,
             };
-            Ok(partly
-                .iter()
-                .map(ToString::to_string)
-                .chain(notices.iter().map(ToString::to_string))
-                .collect())
+            said.extend(notices.iter().map(ToString::to_string));
+            Ok(said)
         })();
         match rendered {
             Ok(notices) => {
