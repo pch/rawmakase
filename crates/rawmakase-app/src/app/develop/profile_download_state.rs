@@ -242,9 +242,11 @@ impl Downloads {
         self.requested.insert(camera_key(m));
     }
 
+    /// Puts the card away for `m`'s camera, with any question it was asking.
     pub fn dismiss(&mut self, m: &Metadata) {
         let camera = camera_key(m);
         self.requested.remove(&camera);
+        self.applied = None;
         self.dismissed.insert(camera);
     }
 

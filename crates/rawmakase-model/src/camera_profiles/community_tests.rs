@@ -317,6 +317,94 @@ fn importing_a_dcp_under_a_variations_name_is_refused() -> Result<()> {
     Ok(())
 }
 
+/// A look XMP named `name` that applies over any camera profile: an imported LUT's.
+fn look(name: &str) -> Result<String> {
+    let temp = tempfile::tempdir()?;
+    let cube = temp.path().join("Original.cube");
+    std::fs::write(
+        &cube,
+        "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n",
+    )?;
+    let imported = import_into(&[cube], &temp.path().join("library"), LutSpace::Srgb)?;
+    Ok(std::fs::read_to_string(&imported[0].path)?.replace("Original", name))
+}
+
+/// A look XMP can't take a variation's name either, in the library or at import: with
+/// no community file installed, what names Standard or Color would find the look.
+#[test]
+fn a_look_under_a_variations_name_is_neither_listed_nor_imported() -> Result<()> {
+    let pinned = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &pinned)]);
+    let shipped = &crate::camera_profiles::catalogue::catalogue().entries()[0].profile;
+    // With a camera matrix, so the looks have RAWmakase Standard to go over.
+    let camera = Metadata {
+        cam_xyz: [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.05, 0.15, 0.6]],
+        ..zf()
+    };
+    for kind in [STANDARD, COLOR] {
+        let temp = tempfile::tempdir()?;
+        let name = format!("{CAMERA} {kind}");
+        std::fs::write(temp.path().join("impostor.xmp"), look(&name)?)?;
+        std::fs::write(temp.path().join("other.xmp"), look("Some Look")?)?;
+        let dirs = [temp.path().to_path_buf()];
+        for listed in [
+            listed_in(&dirs, &camera, &cameras(catalogue)),
+            ProfileSnapshot::from_dirs_in(&dirs, catalogue).listed(&camera),
+        ] {
+            assert!(listed.profiles.iter().any(|p| p.name == "Some Look"));
+            assert!(listed.profiles.iter().all(|p| p.name != name), "{name}");
+            assert!(
+                listed
+                    .errors
+                    .iter()
+                    .any(|e| e.contains("impostor.xmp") && e.contains(community::RESERVED)),
+                "{:?}",
+                listed.errors
+            );
+        }
+
+        let file = temp.path().join("shipped.xmp");
+        std::fs::write(&file, look(&format!("{} {kind}", shipped.name))?)?;
+        let dest = temp.path().join("library");
+        let error = import_into(std::slice::from_ref(&file), &dest, LutSpace::Srgb).unwrap_err();
+        assert!(
+            format!("{error:#}").contains(community::RESERVED),
+            "{error:#}"
+        );
+        assert!(!dest.join("shipped.xmp").exists());
+    }
+    Ok(())
+}
+
+/// A copy that parses to the same profile but isn't the catalogue's exact file (here
+/// with a byte added at its end) doesn't keep the exact file's Standard and Color out,
+/// whichever is found first.
+#[test]
+fn a_padded_copy_does_not_hide_the_exact_files_variations() -> Result<()> {
+    let pinned = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &pinned)]);
+    let mut padded = pinned.clone();
+    padded.push(0);
+    for copy in ["00-padded.dcp", "zz-padded.dcp"] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("NIKON Z F.dcp"), &pinned)?;
+        std::fs::write(dir.path().join(copy), &padded)?;
+        let dirs = [dir.path().to_path_buf()];
+        for listed in [
+            listed_in(&dirs, &zf(), &cameras(catalogue)),
+            ProfileSnapshot::from_dirs_in(&dirs, catalogue).listed(&zf()),
+        ] {
+            for name in [CAMERA, "NIKON Z F Standard", "NIKON Z F Color"] {
+                let count = listed.profiles.iter().filter(|p| p.name == name).count();
+                assert_eq!(count, 1, "{copy}: {name}");
+            }
+            let flat = listed.groups.entry(find(&listed, CAMERA));
+            assert_eq!(flat.short.as_deref(), Some(FLAT), "{copy}");
+        }
+    }
+    Ok(())
+}
+
 /// The Color look turns skin that green surroundings pushed toward yellow back
 /// toward orange, leaves evenly lit skin close to the hue the profile measured, and
 /// never folds two hues over each other.

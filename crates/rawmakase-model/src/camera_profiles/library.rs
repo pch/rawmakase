@@ -728,26 +728,29 @@ fn compose_listed<'a>(
         // listed too unless it is the same profile, so either can be chosen;
         // lookups by name still find the first file, as before.
         let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
-        if !profiles[..own].iter().any(same)
-            && !sources.iter().any(|(old, _)| same(old) && **old == *p)
-        {
-            sources.push((Arc::clone(&p), path));
-            if let Some(entry) = entry {
-                // The file first, then its Standard and Color, which a profile
-                // listed before them by name and camera keeps out.
-                for (q, at) in super::community::listed(&p, entry) {
-                    if q == *p {
-                        community.push((Arc::clone(&p), at));
-                    } else if !profiles
-                        .iter()
-                        .any(|old| old.name == q.name && old.camera == q.camera)
-                    {
-                        let q = Arc::new(q);
-                        community.push((Arc::clone(&q), at));
-                        profiles.push(q);
-                    }
+        if profiles[..own].iter().any(same) {
+            continue;
+        }
+        // Before the check for a repeated profile: a copy that parses the same but
+        // isn't the catalogue's exact file may have been listed already.
+        if let Some(entry) = entry {
+            // The file first, then its Standard and Color, which a profile listed
+            // before them by name and camera keeps out.
+            for (q, at) in super::community::listed(&p, entry) {
+                if q == *p {
+                    community.push((Arc::clone(&p), at));
+                } else if !profiles
+                    .iter()
+                    .any(|old| old.name == q.name && old.camera == q.camera)
+                {
+                    let q = Arc::new(q);
+                    community.push((Arc::clone(&q), at));
+                    profiles.push(q);
                 }
             }
+        }
+        if !sources.iter().any(|(old, _)| same(old) && **old == *p) {
+            sources.push((Arc::clone(&p), path));
             profiles.push(p);
         }
     }
@@ -756,6 +759,14 @@ fn compose_listed<'a>(
     let bases = profiles.clone();
     for look_entry in looks {
         let composed = look_entry.and_then(|(look, path)| {
+            // Refused like a DCP under such a name, above.
+            if super::community::reserved_in(catalogue, &look.name) {
+                return Err(format!(
+                    "{}: {}",
+                    path.display(),
+                    super::community::RESERVED
+                ));
+            }
             let base = look_base(&look, &bases, own_builtin.as_deref())
                 .with_context(|| {
                     let name = match &look.base {
@@ -1197,6 +1208,11 @@ pub(super) fn import_into(
             let text = std::str::from_utf8(bytes)?;
             let look = LookFile::parse(text).with_context(|| format!("{file}"))?;
             let (name, uuid) = LookFile::identity(text)?;
+            ensure!(
+                !super::community::reserved(&name),
+                "{file}: {}",
+                super::community::RESERVED
+            );
             names.look(&name, &uuid, path);
             if let LookBase::Named(name) = &look.base {
                 // The base must also be for the camera the look is restricted to.

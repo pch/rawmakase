@@ -99,6 +99,19 @@ impl DefaultChoice {
             uuid,
         })
     }
+    /// Whether this choice gives photo `m` exactly `profile` out of `profiles`, its
+    /// camera's: not when that one is gone, or when another found first by the same
+    /// name would be used instead.
+    pub fn gives(
+        &self,
+        profile: &CameraProfile,
+        m: &Metadata,
+        profiles: &[Arc<CameraProfile>],
+    ) -> bool {
+        matches!(self, DefaultChoice::Profile { name, uuid }
+            if resolve_default_profile(name, uuid.as_deref(), m, profiles)
+                .is_some_and(|found| *found == *profile))
+    }
     pub fn preset(preset: &Preset) -> Self {
         DefaultChoice::Preset {
             id: preset.id.clone(),

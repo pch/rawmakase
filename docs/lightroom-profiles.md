@@ -121,10 +121,13 @@ pinned SHA-256 of the file: the same file always gives the same UUID, and no oth
 file can. Both are built only from a file that holds the pinned bytes, so a name
 always means the same rendering; a file that differs from them, even under the same
 name, gets neither. The names are reserved: a LUT import or a rename in Manage Profiles
-can't take one, a DCP named as one is refused at import and, if it is in the library
+can't take one, a DCP or look named as one is refused at import and, if it is in the library
 already, left out of the menu with the reason in its errors (a file under Standard's
 name would otherwise change what presets and raw defaults that name it render), and
-the catalogue refuses a profile named as another's Standard or Color. Lightroom has
+the catalogue refuses a profile named as another's Standard or Color. So a sidecar,
+preset or raw default that names an unrelated profile of the user's by one of these
+names no longer finds it, or finds the community one if that is installed; edits saved
+in RAWmakase keep the profile they hold. Lightroom has
 no community Color look, so an edit made with it opens there on the file itself, flat,
 as one made with RAWmakase Color does on Lightroom's fallback.
 

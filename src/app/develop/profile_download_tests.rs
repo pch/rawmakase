@@ -390,6 +390,13 @@ fn a_flat_community_profile_applies_as_its_color() {
     assert_eq!(names, ["Profile"]);
 }
 
+/// Lists `profile` for the open photo, as the library lists an installed one.
+fn list(e: &mut Editor, profile: CameraProfile) -> Arc<CameraProfile> {
+    let profile = Arc::new(profile);
+    e.core.document.profiles.push(profile.clone());
+    profile
+}
+
 /// A photo on a flat community profile's Color, just applied from the offer.
 fn just_applied(ctx: &egui::Context, dir: &Path) -> Editor {
     use crate::app::testing::{click, community_editor, controls_frame, labelled};
@@ -397,6 +404,8 @@ fn just_applied(ctx: &egui::Context, dir: &Path) -> Editor {
     let flat = synthetic("rawtherapee", "Flat X-T20", &bytes);
     let path = write(dir, "Flat X-T20.dcp", &bytes);
     let mut e = community_editor(ctx, "X-T20", false);
+    let file = crate::camera_profiles::from_bytes(&bytes).unwrap();
+    list(&mut e, community::preferred(file, flat));
     e.assume_catalogue_profiles(vec![(flat, Status::Installed(path))]);
     assert!(e.camera_default_offer().is_none(), "nothing applied yet");
     let tree = controls_frame(ctx, &mut e, vec![]);
@@ -439,15 +448,16 @@ fn an_applied_profile_can_become_its_cameras_default() {
     assert!(labelled(&tree, "Use for This Camera").is_none());
 }
 
-/// Not Now, another profile, another photo and asking for the offer again each end
-/// the question and leave the raw defaults alone.
+/// Not Now, another profile, another photo, asking for the offer again, dismissing it
+/// and removing the profile from the library each end the question and leave the raw
+/// defaults alone.
 #[test]
 fn declining_or_moving_on_leaves_the_camera_default_alone() {
     use crate::app::testing::{click, controls_frame, labelled};
     let ctx = egui::Context::default();
     let dir = tempfile::tempdir().unwrap();
     type Ends = fn(&mut Editor, &egui::Context);
-    let ends: [(&str, Ends); 4] = [
+    let ends: [(&str, Ends); 6] = [
         ("Not Now", |e, ctx| {
             let tree = controls_frame(ctx, e, vec![]);
             let not_now = labelled(&tree, "Not Now").expect("Not Now").clone();
@@ -461,6 +471,13 @@ fn declining_or_moving_on_leaves_the_camera_default_alone() {
         }),
         ("the offer asked for", |e, _| {
             e.core.profile_download.request(&x_t20());
+        }),
+        ("the offer dismissed", |e, ctx| {
+            e.profile_offer_action(OfferAction::Dismiss, ctx);
+        }),
+        // The photo keeps the profile, which no other photo could find.
+        ("the profile removed", |e, _| {
+            e.core.document.profiles.clear();
         }),
     ];
     for (how, end) in ends {
@@ -499,7 +516,8 @@ fn shots_of_the_community_offer() {
         e.assume_catalogue_profiles(profiles);
     }
     fn applied(e: &mut Editor, name: &str) {
-        let profile = Arc::new(crate::camera_profiles::from_bytes(&dcp(name, 1)).unwrap());
+        let profile = crate::camera_profiles::from_bytes(&dcp(name, 1)).unwrap();
+        let profile = list(e, profile);
         e.change_edit(None, |r| r.profile = Some(profile.clone()));
         e.core.profile_download.applied = Some((e.core.document.load_id(), profile));
     }
@@ -644,7 +662,18 @@ fn a_profile_sharing_another_sources_name_and_camera_is_not_taken_for_it() {
         let used = e.core.document.edit.recipe().profile.clone().unwrap();
         assert_eq!(*used, crate::camera_profiles::from_bytes(&b).unwrap());
         assert_eq!(steps(&e), 1);
-        // The list asked for stays, with the camera's question in the used one's row.
+        // A raw default finds a profile by its name, so the camera's question waits
+        // until that name finds this one, not the first source's.
+        let own = e.core.document.profiles.clone();
+        list(&mut e, crate::camera_profiles::from_bytes(&a).unwrap());
+        list(&mut e, (*used).clone());
+        assert!(
+            e.camera_default_offer().is_none(),
+            "finds the first source's"
+        );
+        e.core.document.profiles = own;
+        list(&mut e, (*used).clone());
+        // The list asked for stays, with the question in the used one's row.
         let tree = controls_frame(&ctx, &mut e, vec![]);
         assert!(labelled(&tree, "Use for This Camera").is_some());
         assert!(labelled(&tree, "Not Now").is_none());

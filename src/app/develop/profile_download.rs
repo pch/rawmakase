@@ -106,8 +106,9 @@ impl Editor {
     }
 
     /// Whether to ask if the open photo's camera should start from the profile the
-    /// offer just applied: while the photo still has it, and where that one click
-    /// changes only this camera ([`RawDefaults::with_camera_default`]).
+    /// offer just applied: while the photo still has it, where a raw default
+    /// finds that very profile, and where that one click changes only this camera
+    /// ([`RawDefaults::with_camera_default`]).
     pub(in crate::app) fn camera_default_offer(&self) -> Option<CameraDefault> {
         let (profile, _) = self.camera_default()?;
         Some(CameraDefault {
@@ -126,7 +127,12 @@ impl Editor {
         {
             return None;
         }
+        // An edit keeps a profile that the library has lost or that shares its name with
+        // another, but a raw default finds one by name.
         let choice = DefaultChoice::profile(profile)?;
+        if !choice.gives(profile, m, &self.core.document.profiles) {
+            return None;
+        }
         let settings = self.core.raw_defaults().settings();
         Some((profile.clone(), settings.with_camera_default(m, choice)?))
     }
