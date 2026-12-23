@@ -430,3 +430,37 @@ fn color_warms_yellowed_skin_and_leaves_lit_skin_alone() {
         assert!(step + shift(hue + 1) - shift(hue) > 0., "hue {hue} folds");
     }
 }
+
+/// Color is visibly deeper than Standard in the shadows and close to it from mid grey
+/// up, and keeps shadow detail apart, also with Profile Amount at its most.
+#[test]
+fn color_deepens_shadows_without_blocking_them() {
+    let bytes = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &bytes)]);
+    let file = crate::camera_profiles::from_bytes(&bytes).unwrap();
+    let color = community::preferred(file, catalogue.exact(&bytes).unwrap());
+    let look = color.enhanced.unwrap();
+    // The look's curve on an sRGB-encoded grey, in 8-bit levels.
+    let change = |level: f32| (look.curve().evaluate(level / 255.) * 255.) - level;
+    for shadow in [30., 45., 60.] {
+        assert!(
+            (-13. ..=-7.).contains(&change(shadow)),
+            "{shadow}: {}",
+            change(shadow)
+        );
+    }
+    for lit in [128., 160., 200., 240.] {
+        assert!(change(lit).abs() <= 4., "{lit}: {}", change(lit));
+    }
+    for (amount, least) in [(1., 0.5), (2., 0.25)] {
+        let look = look.at_amount(amount);
+        for level in 0..255 {
+            let [a, b] = [level, level + 1].map(|v| look.curve().evaluate(v as f32 / 255.));
+            assert!(
+                (b - a) * 255. >= least,
+                "{level} at {amount}: {}",
+                (b - a) * 255.
+            );
+        }
+    }
+}

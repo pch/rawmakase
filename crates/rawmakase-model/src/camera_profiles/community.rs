@@ -6,7 +6,7 @@
 //! step of their own, so their tone curve is a straight line and they look flat and
 //! dark on their own. For such a file, Standard is the same profile with the DNG
 //! default tone curve, the one RAWmakase Standard has; and Color
-//! is an all-rounder look over that Standard with a gentle contrast curve, slightly
+//! is an all-rounder look over that Standard with deeper, film-like shadows, slightly
 //! calmer colour and a few small hue shifts. The base
 //! curve replaces the file's in the profile itself rather than coming as a look's
 //! curve: a look's curve applies after the profile's tone, channel by channel, and
@@ -39,7 +39,7 @@ const UUID_SCHEME: &str = "rawmakase-community-look-v1";
 /// Saturation of every colour in the Color look, before [`COLOR_BANDS`]: it offsets
 /// the saturation the look's curve adds, evenly, so no hue is left stronger than its
 /// neighbours.
-const COLOR_SATURATION: f32 = 0.94;
+const COLOR_SATURATION: f32 = 0.92;
 /// Hue bands of the Color look, in degrees of linear ProPhoto RGB. The shifts are
 /// small: these profiles measure colour well, and the look should not undo that.
 const COLOR_BANDS: &[Band] = &[
@@ -109,15 +109,19 @@ const COLOR_HIGHLIGHT_ROLLOFF: (f32, f32) = (0.76, 0.2);
 /// Encoded-sRGB shadow saturation roll-off `(end, strength)` for the Color look,
 /// keeping deep shadows clean without draining warmth from shaded skin.
 const COLOR_SHADOW_ROLLOFF: (f32, f32) = (0.18, 0.05);
-/// Encoded-sRGB points of the Color look's curve: an S around mid grey that deepens
-/// shadows more than it lifts highlights, so lit skin keeps its detail.
+/// Encoded-sRGB points of the Color look's curve: film-like depth in the shadows and
+/// lower mid-tones over a soft toe, and little lift above mid grey, so lit skin keeps
+/// its detail. The toe never gets flat enough to block up shadow detail. Part of
+/// the depth makes up for these profiles, which with the default curve render
+/// shadows lighter than the plain camera matrix does.
 const COLOR_CURVE: &[[f32; 2]] = &[
     [0., 0.],
-    [0.08, 0.066],
-    [0.25, 0.229],
-    [0.5, 0.503],
-    [0.75, 0.763],
-    [0.9, 0.909],
+    [0.1, 0.066],
+    [0.2, 0.157],
+    [0.33, 0.304],
+    [0.5, 0.498],
+    [0.75, 0.764],
+    [0.9, 0.911],
     [1., 1.],
 ];
 

@@ -93,9 +93,9 @@ exact bytes and has such a curve, the Profile menu lists three in a submenu of i
 own, named after the profile and its source ("NIKON Z F (RawTherapee)"), beside
 RAWmakase's other groups rather than under one group for all community profiles:
 
-- **Color**: an all-rounder look over Standard: a gentle contrast curve,
-  slightly calmer colour throughout, foliage quieter and warmer, skies a little
-  deeper and away from violet, evenly lit skin close to the hue the profile measured,
+- **Color**: an all-rounder look over Standard: deeper, film-like shadows with a
+  soft toe and little change above mid grey, slightly calmer colour throughout,
+  foliage quieter and warmer, skies a little deeper and away from violet, evenly lit skin close to the hue the profile measured,
   skin yellowed by shade or foliage (and straw, tan and wood of that hue) up to 2.5°
   back toward orange, a saturation roll-off near white, and Profile Amount (0–200%).
   Download & Apply and Apply use it.
@@ -109,7 +109,7 @@ RAWmakase's other groups rather than under one group for all community profiles:
 Elsewhere (the closed menu, Favorites, Raw Defaults) they read in full, "NIKON Z F
 Standard (RawTherapee)", and the Looks tab shows each submenu as a section of its own.
 Color is designed on its own. On 22 Nikon Z f and Fujifilm X-T2 photos it renders skin
-and reds at about 95% of Standard's chroma and greens at about 92% (median CIELAB chroma). A
+and reds at about 97% of Standard's chroma and greens at about 94% (median CIELAB chroma). A
 file with a tone curve of its own is listed at the top level as it is, alone, as
 "NIKON Z F (RawTherapee)".
 
