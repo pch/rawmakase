@@ -91,7 +91,7 @@ pub struct Listed {
     /// The installed file's profile, read and verified as it was measured: what
     /// tells whether the photo uses this one, not its name, which another source's
     /// profile for the camera may share.
-    pub installed: Option<Arc<CameraProfile>>,
+    installed: Option<Arc<CameraProfile>>,
     /// The Standard and Color built over the installed file
     /// (`camera_profiles::community`), which the photo may use instead.
     variations: Vec<CameraProfile>,

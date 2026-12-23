@@ -62,7 +62,7 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # read_edits}`), and a community profile's follow-up question
 # (`profile_download_state::CameraDefault`, `Downloads::applied`, `Listed::uses`),
 # which the app reads across the crate boundary.
-APP_ITEM_BUDGET = 4341
+APP_ITEM_BUDGET = 4340
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (
