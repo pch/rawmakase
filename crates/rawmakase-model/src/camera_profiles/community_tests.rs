@@ -405,6 +405,42 @@ fn a_padded_copy_does_not_hide_the_exact_files_variations() -> Result<()> {
     Ok(())
 }
 
+/// A DNG that embeds a profile under the community file's name and camera hides the
+/// file's Flat, which it repeats by name, but not its Standard and Color, which it
+/// doesn't have.
+#[test]
+fn an_embedded_profile_of_the_same_name_keeps_the_variations() -> Result<()> {
+    let pinned = dcp(CAMERA, FORWARD, Some(LINEAR));
+    let catalogue = catalogue_of(&[("NIKON Z F.dcp", &pinned)]);
+    let mut other = FORWARD;
+    other[0] = 0.5;
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("NIKON Z F.dcp"), &pinned)?;
+    let dirs = [dir.path().to_path_buf()];
+    for (embedded, flat) in [
+        (pinned.clone(), true),
+        (dcp(CAMERA, other, Some(LINEAR)), false),
+    ] {
+        let m = Metadata {
+            embedded_dcp: Some(embedded.into()),
+            ..zf()
+        };
+        for listed in [
+            listed_in(&dirs, &m, &cameras(catalogue)),
+            ProfileSnapshot::from_dirs_in(&dirs, catalogue).listed(&m),
+        ] {
+            for name in [CAMERA, "NIKON Z F Standard", "NIKON Z F Color"] {
+                let count = listed.profiles.iter().filter(|p| p.name == name).count();
+                assert_eq!(count, 1, "{name}");
+            }
+            // The embedded profile is the submenu's Flat only when it is the same one.
+            let entry = listed.groups.entry(find(&listed, CAMERA));
+            assert_eq!(entry.short.as_deref() == Some(FLAT), flat);
+        }
+    }
+    Ok(())
+}
+
 /// The Color look turns skin that green surroundings pushed toward yellow back
 /// toward orange, leaves evenly lit skin close to the hue the profile measured, and
 /// never folds two hues over each other.

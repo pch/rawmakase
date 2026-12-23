@@ -178,9 +178,13 @@ pub fn sections(
     let query = filter.trim().to_lowercase();
     for section in &mut out {
         if !query.is_empty() && !section.name.to_lowercase().contains(&query) {
-            section
-                .tiles
-                .retain(|t| t.title.to_lowercase().contains(&query));
+            section.tiles.retain(|t| {
+                // The full title too: a tile in a submenu may show a short one.
+                t.title.to_lowercase().contains(&query)
+                    || t.profile
+                        .as_ref()
+                        .is_some_and(|p| groups.entry(p).title.to_lowercase().contains(&query))
+            });
         }
     }
     out.retain(|s| !s.tiles.is_empty());

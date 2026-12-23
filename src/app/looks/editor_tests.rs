@@ -1216,3 +1216,30 @@ fn searching_for_a_community_source_finds_its_versions() {
     assert_eq!(names, ["TEST CAMERA (RawTherapee)"], "{names:?}");
     assert!(found.iter().all(|s| s.tiles.len() == 3));
 }
+
+/// Searching for a community profile by its full title, as Favorites and the closed
+/// menu show it, finds that version though its tile has the short title.
+#[test]
+fn searching_for_a_community_profiles_full_title_finds_it() {
+    let (_, mut e) = editor();
+    with_community_scene(&mut e);
+    // Two sources have a profile for this camera, so its name alone finds both.
+    for (query, count) in [
+        ("test camera standard", 2),
+        ("TEST CAMERA Standard (RawTherapee)", 1),
+    ] {
+        let found = super::sections(
+            &e.core.document.profiles,
+            &e.core.document.profile_groups,
+            &e.core.profile_menu,
+            true,
+            None,
+            query,
+        );
+        let titles: Vec<_> = found
+            .iter()
+            .flat_map(|s| s.tiles.iter().map(|t| t.title.as_str()))
+            .collect();
+        assert_eq!(titles, vec!["Standard"; count], "{query}");
+    }
+}

@@ -728,11 +728,9 @@ fn compose_listed<'a>(
         // listed too unless it is the same profile, so either can be chosen;
         // lookups by name still find the first file, as before.
         let same = |old: &Arc<CameraProfile>| old.name == p.name && old.camera == p.camera;
-        if profiles[..own].iter().any(same) {
-            continue;
-        }
-        // Before the check for a repeated profile: a copy that parses the same but
-        // isn't the catalogue's exact file may have been listed already.
+        // Before the checks for a repeated profile: a DNG may embed one under this
+        // name, or a copy that parses the same but isn't the catalogue's exact file
+        // may have been listed already. Neither brings Standard and Color.
         if let Some(entry) = entry {
             // The file first, then its Standard and Color, which a profile listed
             // before them by name and camera keeps out.
@@ -748,6 +746,9 @@ fn compose_listed<'a>(
                     profiles.push(q);
                 }
             }
+        }
+        if profiles[..own].iter().any(same) {
+            continue;
         }
         if !sources.iter().any(|(old, _)| same(old) && **old == *p) {
             sources.push((Arc::clone(&p), path));

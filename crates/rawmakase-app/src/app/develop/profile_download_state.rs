@@ -94,7 +94,7 @@ pub struct Listed {
     pub installed: Option<Arc<CameraProfile>>,
     /// The Standard and Color built over the installed file
     /// (`camera_profiles::community`), which the photo may use instead.
-    pub variations: Vec<CameraProfile>,
+    variations: Vec<CameraProfile>,
 }
 
 impl Listed {
