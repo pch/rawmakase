@@ -1065,6 +1065,96 @@ fn an_imports_faces_are_offered_once_found() -> Result<()> {
     Ok(())
 }
 
+/// An offer waits while the catalog can't say which of the import's photos are
+/// scanned, rather than take that for none left to scan.
+#[test]
+fn an_offer_waits_while_the_photos_to_scan_cant_be_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    library.resume_finding_people();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    library.people.fail_scan_reads = true;
+    library.resume_finding_people();
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None, "settled on a failed read");
+    assert!(library.people_offer_photos().is_some(), "dropped on a failed read");
+    Ok(())
+}
+
+/// Only faces the People view shows for an import are counted: a face in no group
+/// and suggested for no one has nothing to name there, so it offers nothing.
+#[test]
+fn an_import_whose_faces_show_nowhere_offers_nothing() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Three photos of one person, and one of another alone: in no group.
+    let (_d, path, ids) = catalog_of_faces(4, |i| if i < 3 { 0 } else { 1 })?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[3..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert_eq!(library.people_offer_photos(), None);
+    // With a group among them, only the photos with a face to show count.
+    library.people_imported(&ids[2..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(1));
+    Ok(())
+}
+
+/// An import that added nothing leaves an offer as it was.
+#[test]
+fn an_import_of_nothing_keeps_the_offer() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.offer_people_for_tests(&ids, 3);
+    library.people_imported(&[]);
+    assert_eq!(library.people_offer(), Some(3));
+    Ok(())
+}
+
+/// Leaving the People view however it is left, by the grid a Find Missing Photos
+/// shows too, shows everyone when it opens again.
+#[test]
+fn the_people_view_shows_everyone_again_however_it_is_left() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.offer_people_for_tests(&ids[..1], 1);
+    let mut host = e.library_host().unwrap();
+    host.name_imported_people();
+    assert_eq!(host.overview_groups_for_tests().len(), 1);
+    host.show_grid_view();
+    drop(host);
+    window(&mut e, vec![]);
+    let mut host = e.library_host().unwrap();
+    host.open_people();
+    assert_eq!(host.overview_groups_for_tests().len(), 2);
+    Ok(())
+}
+
 /// The newest import's photos are scanned first, so their faces are offered soon.
 #[test]
 fn the_newest_import_is_scanned_first() -> Result<()> {
