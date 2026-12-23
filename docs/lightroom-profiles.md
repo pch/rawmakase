@@ -77,6 +77,8 @@ excluded.
 
 ### Import files
 
+**Import Adobe profiles for this camera** in the Develop Profile menu and the Lightroom setup view find the profiles a local Lightroom or Camera Raw installed. On macOS they look in `/Library/Application Support/Adobe/CameraRaw`, then inside the Lightroom Classic app, where version 15 keeps them; on Windows, in `C:\ProgramData\Adobe\CameraRaw`.
+
 Use **Import profiles…** in the Develop Profile menu or **Import Profiles…** in Preferences. Select one or more `.dcp` / `.xmp` files, `.cube` or HaldCLUT `.png` LUTs (see [.cube LUTs](#cube-luts)), or folders holding them. **Import LUTs…** in the Profile menu and **Import LUTs…** in Preferences import LUTs only, asking first which color space they expect ([below](#cube-luts)); a folder chosen there gives its `.cube` files and HaldCLUTs and leaves the DCPs and look XMPs beside them, which LUT packs often ship, to **Import profiles from folder…**. For Adobe Color and the other Adobe Raw looks, import both the camera model's **Adobe Standard DCP** and the desired **XMP look profiles**. You can select these together or import the DCP first. Missing dependencies produce an error; another camera's profile is never substituted. A preset import in the Presets panel also imports the look XMPs among its files, so a preset pack shipped with its looks needs one import ([XMP presets](xmp-presets.md)).
 
 The CLI uses the same importer:

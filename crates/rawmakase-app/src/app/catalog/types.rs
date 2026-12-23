@@ -96,8 +96,8 @@ pub struct OnboardingFound {
     /// Adobe lens profiles for the catalog's camera makers and common
     /// third-party lens brands, plus your own lens profiles.
     pub lens_profiles: Vec<PathBuf>,
-    /// Models the catalog records that Adobe has no profiles for, to match
-    /// your own profiles by.
+    /// The cameras by the models the catalog records, to match your own profiles
+    /// by where Adobe names the camera otherwise or has no profiles for it.
     pub models: Vec<String>,
     /// Makers of the catalog's cameras, e.g. "Sony".
     pub makers: BTreeSet<String>,
