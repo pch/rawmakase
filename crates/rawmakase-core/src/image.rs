@@ -223,6 +223,45 @@ impl Image {
         rawmakase_engine::develop::masks::overlay_weights_at(&self.image, &checked, index, max_edge)
             .map_err(crate::Error::of)
     }
+
+    /// Image-space position (unclamped, `[0, 1]²` over the camera-oriented default crop)
+    /// shown at rendered view position `(u, v)`.
+    pub fn view_to_image(&self, recipe: &Recipe, u: f32, v: f32) -> [f32; 2] {
+        let rendered = recipe.0.as_rendered();
+        rawmakase_engine::develop::ViewMapping::new(&self.image, &rendered).to_image(u, v)
+    }
+
+    /// Rendered view position (`[0, 1]²`, unclamped) where image-space position `[x, y]` is shown.
+    pub fn image_to_view(&self, recipe: &Recipe, x: f32, y: f32) -> [f32; 2] {
+        let rendered = recipe.0.as_rendered();
+        rawmakase_engine::develop::ViewMapping::new(&self.image, &rendered).to_view([x, y])
+    }
+
+    /// View-space radii `[rx, ry]` (as fractions of rendered view width and height) for a
+    /// `LongEdge` radius `r` at image-space position `[x, y]`.
+    pub fn view_radius(&self, recipe: &Recipe, x: f32, y: f32, radius: f32) -> [f32; 2] {
+        let rendered = recipe.0.as_rendered();
+        rawmakase_engine::develop::ViewMapping::new(&self.image, &rendered)
+            .view_radius([x, y], radius)
+    }
+
+    /// Batch version of [`Image::view_to_image`] reusing a single [`ViewMapping`].
+    pub fn view_points_to_image(&self, recipe: &Recipe, points_uv: &[f32]) -> Vec<f32> {
+        let rendered = recipe.0.as_rendered();
+        let mapping = rawmakase_engine::develop::ViewMapping::new(&self.image, &rendered);
+        let mut out = Vec::with_capacity(points_uv.len());
+        for chunk in points_uv.chunks_exact(2) {
+            let p = mapping.to_image(chunk[0], chunk[1]);
+            out.push(p[0]);
+            out.push(p[1]);
+        }
+        out
+    }
+
+    /// Width over height of the oriented image frame (`ImageFrame::aspect`), used for `LongEdge` units.
+    pub fn image_aspect(&self) -> f32 {
+        rawmakase_model::model::image_frame::ImageFrame::new(&self.image).aspect()
+    }
 }
 
 impl std::fmt::Debug for Image {
