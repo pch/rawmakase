@@ -868,20 +868,10 @@ impl Editor {
             && (self.view.retouching()
                 || self.view.is(Tool::RedEye)
                 || (self.view.is(Tool::Mask) && self.mask_brush_shown()));
-        let scrolled = ui.input(|i| i.smooth_scroll_delta);
-        // Under the lens the wheel's vertical scroll steps its level, as does
-        // its horizontal scroll with Shift (`Magnifier::read_wheel`); a
-        // plain horizontal swipe still pans.
-        let scrolled = match (over_lens, ui.input(|i| i.modifiers.shift)) {
-            (false, _) => scrolled,
-            (true, false) => Vec2::new(scrolled.x, 0.),
-            (true, true) => Vec2::ZERO,
-        };
+        let scrolled = navigator::scroll_pan(ui, &response, over_lens);
         if zoomed_in
             && scrolled != Vec2::ZERO
-            && response.hovered()
             && !on_minimap
-            && !pointer_down
             && !sizes_tool
             && !self.view.is(Tool::Crop)
         {

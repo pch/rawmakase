@@ -34,7 +34,7 @@ use super::zoom::{Regions, Source, Turn};
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::view::navigator::Zoom;
+use crate::app::view::navigator::{Zoom, scroll_pan};
 use crate::catalog::PhotoId;
 use eframe::egui::{self, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -75,7 +75,7 @@ pub(super) struct Pane {
     pub regions: Regions,
     /// Where the photo was drawn last frame at Fit, to place a click on it.
     shown: Option<Rect>,
-    /// Dragged this frame, in points, to pan by as it is drawn.
+    /// Dragged or scrolled this frame, in points, to pan by as it is drawn.
     drag: Vec2,
     /// What the magnifier reads this frame, and where.
     pub lens: Option<LensSource>,
@@ -262,7 +262,7 @@ pub(super) struct Compare {
     /// Both sides' zoom before the last click on `Side` toggled it, and
     /// when, for a double-click there to undo.
     before_click: Option<([Zoom; 2], f64, Side)>,
-    /// The side dragged this frame, whose pan a linked side takes.
+    /// The side dragged or scrolled this frame, whose pan a linked side takes.
     dragged: Option<Side>,
     /// The magnifier was on as Compare was last drawn: both photos' 1:1
     /// pixels are read, as when zoomed in. Off once Compare is left, so that
@@ -770,10 +770,11 @@ impl<
                 .gpu
                 .prune_compare_zoom(Side::Candidate.index(), regions);
         }
-        // Both sides take their clicks and drags first, so a linked side
-        // follows in the same frame.
+        // Both sides take their clicks, drags and scrolls first, so a linked
+        // side follows in the same frame.
+        let lens_follows = magnifier.as_ref().is_some_and(|m| m.follows());
         for (side, rect) in panes {
-            if self.compare_input(ui, side, rect) {
+            if self.compare_input(ui, side, rect, lens_follows) {
                 return Action::None;
             }
         }
@@ -946,10 +947,18 @@ impl<
         self.ui.compare.retry_zoomed();
     }
     /// A click on `side`'s photo makes it active and zooms in at the point
-    /// clicked, or back to Fit, as Lightroom's Compare does; a drag pans the
-    /// zoomed photo; a double-click opens it in the Loupe, its first click's
-    /// zoom undone. Returns whether the Loupe opened.
-    fn compare_input(&mut self, ui: &mut egui::Ui, side: Side, rect: Rect) -> bool {
+    /// clicked, or back to Fit, as Lightroom's Compare does; a drag or a
+    /// two-finger scroll pans the zoomed photo; a double-click opens it in the
+    /// Loupe, its first click's zoom undone. `lens_follows` says that the
+    /// magnifier is on and its lens follows the pointer. Returns whether the
+    /// Loupe opened.
+    fn compare_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        side: Side,
+        rect: Rect,
+        lens_follows: bool,
+    ) -> bool {
         let id = egui::Id::new(("library-compare", side.name()));
         let response = ui.interact(rect, id, egui::Sense::click_and_drag());
         if self.ui.compare.id(side).is_none() {
@@ -978,6 +987,18 @@ impl<
         let pressed_on_area = on_area(ui.ctx().input(|i| i.pointer.press_origin()));
         if response.dragged() && pane.zoom.on && pressed_on_area {
             pane.drag += response.drag_delta();
+            compare.dragged = Some(side);
+        }
+        // The lens shows over the photo alone, once its 1:1 size is known.
+        let under_lens = lens_follows
+            && pane.scale.is_some()
+            && pane.lens.as_ref().is_some_and(|lens| {
+                let seen = lens.at.intersect(lens.area);
+                response.hover_pos().is_some_and(|pos| seen.contains(pos))
+            });
+        let scrolled = scroll_pan(ui, &response, under_lens);
+        if scrolled != Vec2::ZERO && pane.zoom.on && on_area(response.hover_pos()) {
+            pane.drag += scrolled;
             compare.dragged = Some(side);
         }
         if response.clicked() {

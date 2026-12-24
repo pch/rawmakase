@@ -8429,6 +8429,188 @@ fn compare_zooms_and_pans_both_photos_while_focus_is_linked() -> Result<()> {
     Ok(())
 }
 
+/// A two-finger scroll of `delta` points, as a trackpad sends it.
+fn swipe(delta: egui::Vec2) -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Zoomed in Compare, a two-finger scroll over a photo pans it as a drag
+/// does, both ways at once: with focus linked the other photo follows, and
+/// unlinked it stays. It does nothing at Fit, over a caption or while a
+/// button is held, and leaves the active photo as it is. Under the lens that
+/// follows the pointer, only a sideways scroll pans, as in Develop: the rest
+/// steps the lens's level.
+#[test]
+fn a_two_finger_scroll_pans_the_photos_zoomed_in_compare() -> Result<()> {
+    use compare::Side;
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    for name in ["a.jpg", "b.jpg"] {
+        image::RgbImage::from_pixel(3000, 2000, image::Rgb([90, 120, 90]))
+            .save(folder.join(name))?;
+    }
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_compare();
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let mut magnifier = crate::app::view::magnifier::Magnifier::default();
+    let mut frame = |library: &mut Library, magnify: bool, events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                magnifier.on = magnify;
+                library.grid(
+                    ui,
+                    &mut zoom,
+                    true,
+                    magnify.then_some(&mut magnifier),
+                    Default::default(),
+                    Default::default(),
+                );
+            },
+        )
+        .textures_delta
+        .clear();
+        magnifier.level(1.)
+    };
+    // The pointer at `at`, then a scroll there, and frames until egui's
+    // smoothing has handed all of it out.
+    let mut scroll = |library: &mut Library, magnify: bool, at: egui::Pos2, delta: egui::Vec2| {
+        frame(library, magnify, vec![egui::Event::PointerMoved(at)]);
+        for pane in &mut library.ui.compare.panes {
+            pane.regions.wait();
+        }
+        frame(library, magnify, vec![]);
+        let mut level = frame(library, magnify, vec![swipe(delta)]);
+        for _ in 0..120 {
+            level = frame(library, magnify, vec![]);
+        }
+        level
+    };
+    let pans = |library: &Library| library.ui.compare.panes.each_ref().map(|p| p.zoom.pan);
+    let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
+    let candidate = egui::pos2(900., 300.);
+    let delta = egui::vec2(-300., -200.);
+    let middle = [0.5, 0.5];
+    // At Fit, nothing to pan.
+    scroll(&mut library, false, candidate, delta);
+    assert_eq!(pans(&library), [middle, middle]);
+    // At 100% each photo is 3000 x 2000 points across: focus linked, both
+    // pan alike.
+    library.toggle_compare_zoom();
+    scroll(&mut library, false, candidate, delta);
+    let panned = [0.6, 0.6];
+    for pan in pans(&library) {
+        assert!(near(pan, panned), "{pan:?}");
+    }
+    assert_eq!(library.ui.compare.active, Side::Select);
+    // Not over the caption at the pane's foot, as for a drag.
+    let caption = egui::pos2(900., 800. - stage::MARGIN - 13.);
+    scroll(&mut library, false, caption, delta);
+    assert!(near(pans(&library)[1], panned), "{:?}", pans(&library));
+    // Unlinked, the photo scrolled over alone.
+    library.ui.compare.unlinked = true;
+    scroll(&mut library, false, candidate, -delta);
+    assert!(near(pans(&library)[0], panned), "{:?}", pans(&library));
+    assert!(near(pans(&library)[1], middle), "{:?}", pans(&library));
+    // Under the lens, which shows once the previews are drawn, a vertical
+    // scroll steps its level, and a sideways one pans.
+    let started = std::time::Instant::now();
+    let mut shown = scroll(&mut library, true, candidate, egui::Vec2::ZERO);
+    while library.ui.compare.panes[1].lens.is_none() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        library.poll_previews();
+        shown = scroll(&mut library, true, candidate, egui::Vec2::ZERO);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let stepped = scroll(&mut library, true, candidate, egui::vec2(0., 200.));
+    assert_ne!(stepped, shown);
+    assert!(near(pans(&library)[1], middle), "{:?}", pans(&library));
+    let after = scroll(&mut library, true, candidate, egui::vec2(-300., 0.));
+    assert_eq!(after, stepped);
+    assert!(near(pans(&library)[1], [0.6, 0.5]), "{:?}", pans(&library));
+    Ok(())
+}
+
+/// Zoomed in on a photo the Loupe shows itself, a JPEG without an edit, a
+/// two-finger scroll pans it as over a photo developed there. At Fit it does
+/// nothing.
+#[test]
+fn a_two_finger_scroll_pans_a_photo_the_loupe_shows_itself() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    image::RgbImage::from_pixel(3000, 2000, image::Rgb([90, 120, 90]))
+        .save(folder.join("a.jpg"))?;
+    let path = directory.path().join("library.rawmakase");
+    Catalog::create(&path)?.add_folder(&folder)?;
+    let ctx = egui::Context::default();
+    let mut library = Library::load(&path, ctx.clone())?;
+    library.wait_for_availability();
+    let ids = ids_of(&library);
+    library.select(Some(ids[0]));
+    library.open_loupe();
+    assert!(library.loupe_develops().is_none());
+    let mut zoom = crate::app::view::navigator::Zoom::default();
+    let frame = |library: &mut Library,
+                 zoom: &mut crate::app::view::navigator::Zoom,
+                 events: Vec<egui::Event>| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                library.grid(ui, zoom, true, None, Default::default(), Default::default());
+            },
+        )
+        .textures_delta
+        .clear();
+    };
+    let delta = egui::vec2(-300., 200.);
+    let over = egui::Event::PointerMoved(egui::pos2(600., 400.));
+    let scroll = |library: &mut Library, zoom: &mut crate::app::view::navigator::Zoom| {
+        frame(library, zoom, vec![over.clone()]);
+        library.ui.loupe.regions.wait();
+        frame(library, zoom, vec![]);
+        frame(library, zoom, vec![swipe(delta)]);
+        for _ in 0..120 {
+            frame(library, zoom, vec![]);
+        }
+    };
+    scroll(&mut library, &mut zoom);
+    assert_eq!(zoom.pan, [0.5, 0.5]);
+    // At 100% the photo is 3000 x 2000 points across.
+    zoom.set(1.);
+    scroll(&mut library, &mut zoom);
+    let [x, y] = zoom.pan;
+    assert!((x - 0.6).abs() < 1e-3, "{x}");
+    assert!((y - 0.4).abs() < 1e-3, "{y}");
+    Ok(())
+}
+
 /// Two photos of rings, one sharp and one blurred, in a catalog for Compare
 /// shots.
 fn compare_shot_catalog() -> Result<(tempfile::TempDir, PathBuf)> {

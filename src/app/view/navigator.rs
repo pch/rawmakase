@@ -25,6 +25,29 @@ pub(in crate::app) fn rect_from_plain(rect: Rect2) -> Rect {
     )
 }
 
+/// How far this frame's two-finger scroll on a trackpad, or mouse wheel, pans
+/// the zoomed-in photo of the view `response` is, in points, as a hand drag
+/// would. Every view that zooms a photo pans by it. Nothing while the pointer
+/// is off the view or a button is held. `under_lens`, where the magnifier's
+/// lens follows the pointer, the vertical scroll steps the lens's level, as
+/// does the horizontal scroll with Shift (`Magnifier::read_wheel`); a plain
+/// horizontal swipe still pans.
+pub(in crate::app) fn scroll_pan(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    under_lens: bool,
+) -> Vec2 {
+    if !response.hovered() {
+        return Vec2::ZERO;
+    }
+    ui.input(|i| match (under_lens, i.modifiers.shift) {
+        _ if i.pointer.any_down() => Vec2::ZERO,
+        (false, _) => i.smooth_scroll_delta,
+        (true, false) => Vec2::new(i.smooth_scroll_delta.x, 0.),
+        (true, true) => Vec2::ZERO,
+    })
+}
+
 /// A photo's texture as the minimap draws it.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) struct Photo {

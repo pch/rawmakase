@@ -23,8 +23,9 @@
 use crate::app::Editor;
 use crate::app::develop::before_after::{Axis, FitKey, Pane, Side, best_axis};
 use crate::app::develop::sample_points::Shown;
+use crate::app::develop::state::Tool;
 use crate::app::ui::design::{Tone, text};
-use crate::app::view::navigator::Zoom;
+use crate::app::view::navigator::{Zoom, scroll_pan};
 use crate::app::worker::{ReferenceJob, ReferenceOutcome, Resolution};
 use crate::model::recipe::Recipe;
 use crate::{
@@ -879,9 +880,9 @@ impl Editor {
         }
     }
     /// Clicks, drags and drops on the reference's view (`response`): a click
-    /// zooms the reference between Fit and 100%, a drag pans it, and a photo
-    /// dragged from the filmstrip becomes the reference. While a click places
-    /// the sample points, the press is theirs instead
+    /// zooms the reference between Fit and 100%, a drag or a two-finger scroll
+    /// pans it, and a photo dragged from the filmstrip becomes the reference.
+    /// While a click places the sample points, the press is theirs instead
     /// ([`Editor::sample_points_ui`]).
     fn reference_pointer(
         &mut self,
@@ -902,18 +903,33 @@ impl Editor {
             self.set_reference(dropped.0);
             return;
         }
-        // The sample points take the press instead (`Editor::sample_points_ui`).
-        if self.places_sample_points() && !ui.input(|i| i.key_down(egui::Key::Space)) {
-            return;
-        }
         let (Some(rect), Some(side)) = (photo, self.reference_side()) else {
             return;
         };
         let recipe = side.recipe.as_rendered();
         let g = Geometry::new(&side.image, &recipe, 0);
-        let zoom = &mut self.reference.zoom;
-        let zoomed_in = zoom.on
+        let zoomed_in = self.reference.zoom.on
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
+        // Where the magnifier's lens shows here (`Editor::magnifier_ui`).
+        let under_lens = self.view.magnifier.on
+            && self.view.magnifier.follows()
+            && self.view.zoom_anim.is_none()
+            && self.view.is(Tool::None)
+            && response.hover_pos().is_some_and(|p| pane.clip.contains(p));
+        let scrolled = scroll_pan(ui, response, under_lens);
+        if zoomed_in && scrolled != Vec2::ZERO {
+            self.reference.zoom.pan_by(
+                scrolled.into(),
+                rect.size().into(),
+                pane.area.size().into(),
+            );
+            self.schedule_sides();
+        }
+        // The sample points take the press instead (`Editor::sample_points_ui`).
+        if self.places_sample_points() && !ui.input(|i| i.key_down(egui::Key::Space)) {
+            return;
+        }
+        let zoom = &mut self.reference.zoom;
         if response.hovered() {
             ui.ctx()
                 .set_cursor_icon(match (zoomed_in, response.dragged()) {
@@ -2192,6 +2208,63 @@ mod tests {
         // renders for its own.
         assert_eq!(e.view.viewport.x, 450., "the edit's view is the other half");
         assert!(e.reference.viewport.x < 450., "{:?}", e.reference.viewport);
+    }
+
+    /// Zoomed in on the reference, a two-finger scroll over it pans it as a
+    /// drag does, and leaves the photo edited where it is, with a tool open
+    /// too. It stops at the reference's edge, and does nothing at Fit.
+    #[test]
+    fn a_two_finger_scroll_pans_the_zoomed_in_reference() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        let mut time = 0.;
+        let mut scroll = |e: &mut Editor, delta: Vec2| {
+            let mut frame = |e: &mut Editor, events| {
+                time += 1. / 60.;
+                viewport_frame(&ctx, e, time, events);
+            };
+            frame(e, vec![]);
+            let at = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+            frame(e, vec![egui::Event::PointerMoved(at.center())]);
+            frame(
+                e,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            for _ in 0..120 {
+                frame(e, vec![]);
+            }
+        };
+        scroll(&mut e, Vec2::new(-60., -40.));
+        assert_eq!(e.reference.zoom.pan, [0.5, 0.5]);
+        // At 200% the 600 x 400 reference is 1200 x 800 points across.
+        e.reference.zoom.set(2.);
+        e.view.zoom.set(2.);
+        scroll(&mut e, Vec2::new(-60., -40.));
+        let [x, y] = e.reference.zoom.pan;
+        assert!((x - 0.55).abs() < 1e-3, "{x}");
+        assert!((y - 0.55).abs() < 1e-3, "{y}");
+        assert_eq!(e.view.zoom.pan, [0.5, 0.5]);
+        // The wheel sizes a brush over the photo edited alone.
+        e.view.set_tool(crate::app::develop::state::Tool::Remove);
+        let brush = e.view.retouch.brush.size;
+        scroll(&mut e, Vec2::new(60., 40.));
+        let [x, y] = e.reference.zoom.pan;
+        assert!((x - 0.5).abs() < 1e-3, "{x}");
+        assert!((y - 0.5).abs() < 1e-3, "{y}");
+        assert_eq!(e.view.retouch.brush.size, brush);
+        // Past the edge it stops there, so it moves back at once.
+        scroll(&mut e, Vec2::new(5000., 0.));
+        let edge = e.reference.zoom.pan[0];
+        scroll(&mut e, Vec2::new(-60., 0.));
+        let back = e.reference.zoom.pan[0] - edge;
+        assert!((back - 0.05).abs() < 1e-3, "{back}");
     }
 
     /// A long file name in a narrow panel never widens it, and Close stays

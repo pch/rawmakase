@@ -11,7 +11,7 @@ use crate::app::ui::design::text;
 use crate::app::ui::theme;
 use crate::app::view::backdrop::Backdrop;
 use crate::app::view::magnifier::StandInAt;
-use crate::app::view::navigator::Zoom;
+use crate::app::view::navigator::{Zoom, scroll_pan};
 use crate::app::worker::Latest;
 use crate::catalog::{Photo, PhotoId};
 use crate::model::orientation::Orientation;
@@ -700,7 +700,8 @@ impl<
         let fit = texture
             .as_ref()
             .map(|t| super::stage::fitted_rect(inset, t.size_vec2(), ppp));
-        // A click zooms in at the point clicked, and back; a drag pans. The
+        // A click zooms in at the point clicked, and back; a drag or a
+        // two-finger scroll pans. The
         // second click of a double-click is not another toggle, and zooming
         // in starts on the photo, not in the margin around it.
         let on_photo = response
@@ -794,7 +795,10 @@ impl<
                 let drag = if response.dragged() {
                     response.drag_delta()
                 } else {
-                    Vec2::ZERO
+                    // The lens that follows the pointer shows anywhere over the
+                    // view once the photo's size is known, as it is here.
+                    let under_lens = magnifier.as_ref().is_some_and(|m| m.follows());
+                    scroll_pan(ui, &response, under_lens)
                 };
                 Some(zoomed_rect(rect, full, ppp, zoom, drag))
             }
@@ -870,9 +874,10 @@ impl<
                 .full
                 .filter(|_| regions.reads(photo.id, &photo.path, &source))
                 .or(lib_ui.loupe.full.filter(|_| own).map(|(w, h)| [w, h]));
-            // The wheel over the lens sets its level, at any zoom: the Loupe pans
-            // by drag alone. Until the photo shows and its size is known, the
-            // parked loupe stays where it was, and only its glass waits.
+            // The wheel over the lens sets its level, at any zoom; only a
+            // sideways scroll pans under it. Until the photo shows and its size
+            // is known, the parked loupe stays where it was, and only its glass
+            // waits.
             match shown.zip(size) {
                 Some((photo_at, size)) => {
                     magnifier.note_size(size);
