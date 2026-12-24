@@ -569,8 +569,8 @@ impl Editor {
             }
         }
         let rect = match self.view.zoom_anim {
-            Some((start, from)) => {
-                let t = ((now - start) / 0.22).clamp(0., 1.) as f32;
+            Some((_, from)) => {
+                let t = self.view.zoom_eased(now);
                 let ease = 1. - (1. - t).powi(3);
                 if t >= 1. {
                     self.view.zoom_anim = None;

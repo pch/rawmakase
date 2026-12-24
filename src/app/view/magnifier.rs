@@ -1160,8 +1160,9 @@ impl Magnifier {
         egui::Popup::menu(&badge).show(|ui| {
             self.menu(ui, scale, eyes.offered());
         });
-        let faces =
-            (self.mode() == Mode::Eyes).then(|| self.faces_tab(ui, id, centre, radius, view, eyes));
+        // Over no photo, no tab is drawn, so none takes the pointer.
+        let faces = (self.mode() == Mode::Eyes && photo.is_positive())
+            .then(|| self.faces_tab(ui, id, centre, radius, view, eyes));
         let cursor = if grip.hovered() || grip.dragged() {
             Some(egui::CursorIcon::ResizeNwSe)
         } else if body.dragged() {
@@ -5605,6 +5606,50 @@ mod tests {
         assert!(!photo);
         let (moved, ..) = frame(&mut m, at - Vec2::new(40., 0.), vec![]);
         assert!((moved.center().x - tab.center().x + 40.).abs() < 0.5);
+    }
+
+    /// Over no photo the parked loupe draws no faces tab, so none takes the
+    /// pointer or the wheel above it, with finding people on or off.
+    #[test]
+    fn the_loupe_over_no_photo_leaves_the_place_of_its_faces_tab_alone() {
+        for people in [true, false] {
+            let ctx = egui::Context::default();
+            let mut m = Magnifier {
+                on: true,
+                modes: [Mode::Eyes; Screen::COUNT],
+                ..Default::default()
+            };
+            let view = Rect::from_min_size(Pos2::ZERO, Vec2::new(600., 400.));
+            // The loupe, whether what is under it has the pointer, and whether
+            // the loupe reads the wheel at `at`.
+            let mut frame = |at: Pos2| {
+                let mut out = None;
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(view),
+                        events: vec![egui::Event::PointerMoved(at)],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let sense = egui::Sense::click_and_drag();
+                        let under = ui.interact(view, egui::Id::new("under"), sense);
+                        let placed = m
+                            .empty(ui, view, Corner::default(), people)
+                            .expect("parked");
+                        let wheel = placed.wheel_area().contains(at);
+                        out = Some((placed.bounds(), under.hovered(), wheel));
+                    },
+                )
+                .textures_delta
+                .clear();
+                out.expect("drawn")
+            };
+            let (loupe, ..) = frame(Pos2::new(5., 5.));
+            let above = Pos2::new(loupe.center().x, loupe.top() - TAB_HEIGHT / 4.);
+            frame(above);
+            let (_, under, wheel) = frame(above);
+            assert!(under && !wheel, "{people}");
+        }
     }
 
     /// While the photo loads, the parked loupe over its stand-in with Track

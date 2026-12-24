@@ -911,11 +911,12 @@ impl Editor {
         let zoomed_in = self.reference.zoom.on
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
         // Where the magnifier's lens shows here (`Editor::magnifier_ui`): not
-        // over a half-size decode (`Editor::reference_pane_info`).
+        // over a half-size decode (`Editor::reference_pane_info`), nor while the
+        // edit's zoom eases, which the viewport ends only after this.
         let under_lens = side.full
             && self.view.magnifier.on
             && self.view.magnifier.follows()
-            && self.view.zoom_anim.is_none()
+            && self.view.zoom_eased(ui.input(|i| i.time)) >= 1.
             && self.view.is(Tool::None)
             && response.hover_pos().is_some_and(|p| pane.clip.contains(p));
         let scrolled = scroll_pan(ui, response, under_lens);
@@ -2294,6 +2295,49 @@ mod tests {
         let pan = e.reference.zoom.pan;
         scroll(&mut e, Vec2::new(0., -200.));
         assert_ne!(e.view.magnifier.level(2.), stepped);
+        assert_eq!(e.reference.zoom.pan, pan);
+    }
+
+    /// The lens is back in the very frame the edit's zoom has eased to its end,
+    /// which the reference is drawn before: the wheel then steps the lens's
+    /// level and leaves the reference in place.
+    #[test]
+    fn the_wheel_as_the_zoom_s_ease_ends_leaves_the_reference_under_the_lens() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.reference.zoom.set(2.);
+        e.view.zoom.set(2.);
+        e.toggle_magnifier();
+        let mut time = 0.;
+        let mut frame = |e: &mut Editor, events| {
+            time += 1. / 60.;
+            viewport_frame(&ctx, e, time, events);
+            time
+        };
+        frame(&mut e, vec![]);
+        let at = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        frame(&mut e, vec![egui::Event::PointerMoved(at.center())]);
+        let mut now = 0.;
+        for _ in 0..40 {
+            now = frame(&mut e, vec![]);
+        }
+        assert!(e.view.zoom_anim.is_none());
+        let shown = e.view.shown_rect.expect("shown");
+        e.view.zoom_anim = Some((now - 1., shown));
+        let (pan, level) = (e.reference.zoom.pan, e.view.magnifier.level(2.));
+        let notch = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0., 1.),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut e, vec![notch]);
+        for _ in 0..60 {
+            frame(&mut e, vec![]);
+        }
+        assert_ne!(e.view.magnifier.level(2.), level);
         assert_eq!(e.reference.zoom.pan, pan);
     }
 
