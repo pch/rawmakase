@@ -299,6 +299,7 @@ fn apply_dng_and_lens(raw: &mut Raw, dng: Option<crate::dng::Dng>, lenses: &Lens
         // 0 is the DNG default; the camera table is for other raw formats.
         metadata.baseline_exposure = Some(dng.baseline_exposure.unwrap_or(0.));
         metadata.dng_neutral_calibration = dng.neutral_calibration;
+        metadata.distortion_correction_already_applied = dng.distortion_correction_already_applied;
         // A profile needs a forward matrix; one written as color matrices alone
         // still describes the camera's color, so keep that when it is all there is.
         let profile = dng
@@ -1896,5 +1897,77 @@ mod tests {
         let missing = dir.path().join("missing.CR2");
         assert_eq!(super::source(&missing), Source::Raw);
         assert!(super::open_source(&missing, &super::LensProfiles::none(), Cancel::NEVER).is_err());
+    }
+
+    /// A merged panorama DNG whose embedded XMP sets
+    /// `aux:DistortionCorrectionAlreadyApplied="True"` never applies profile
+    /// distortion again when Enable Profile Corrections is turned on, while
+    /// still applying the profile's vignetting (#1391).
+    #[test]
+    fn a_dng_with_distortion_already_applied_skips_profile_distortion() {
+        use rawmakase_model::lens::lcp::{Library, test_profile};
+        use rawmakase_model::model::recipe::{ProfileCorrections, Recipe};
+        use std::sync::Arc;
+
+        let rgb = vec![1000u16; 4 * 2 * 3];
+        let xmp = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:IsMergedPanorama="True"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#
+            .to_vec();
+        let (_dir, pano) = linear_rgb_dng_with(
+            4,
+            2,
+            &rgb,
+            vec![(700, 1, xmp.len() as u32, xmp)],
+            "merged-pano.dng",
+        );
+        let (_plain_dir, plain) = linear_rgb_dng(4, 2, &rgb);
+        let lcp = test_profile("Maker", "Test 35mm F2", "Adobe (Test 35mm F2)", -0.05, -0.5);
+        let lenses =
+            super::LensProfiles::fixed(Arc::new(Library::from_texts([("test.lcp", lcp.as_str())])));
+
+        let mut plain_raw = super::open(&plain, &lenses).unwrap();
+        plain_raw.metadata.focal = 35.;
+        plain_raw.metadata.aperture = 2.;
+        // Custom profile selection applies to the DNG even without EXIF lens tags.
+        let profile = plain_raw.metadata.lens_profiles.all()[0].profile.clone();
+        let mut recipe = Recipe::default();
+        recipe.lens_profile_choice.choose(&profile);
+        recipe.set_profile_corrections(&plain_raw.metadata, ProfileCorrections::On);
+        let plain_corr = recipe.lens_correction(&plain_raw.metadata).unwrap();
+        assert!(plain_corr.distortion.is_some());
+        assert!(plain_corr.vignetting.is_some());
+
+        for opened in [
+            super::open(&pano, &lenses).unwrap(),
+            match super::open_bytes(
+                std::fs::read(&pano).unwrap(),
+                "merged-pano.dng",
+                &lenses,
+                Cancel::NEVER,
+            )
+            .unwrap()
+            {
+                super::Opened::Raw(raw) => raw,
+                super::Opened::Rendered(_) => panic!("opened as rendered"),
+            },
+        ] {
+            let mut m = opened.metadata;
+            m.focal = 35.;
+            m.aperture = 2.;
+            let corr = recipe.lens_correction(&m).unwrap();
+            assert!(
+                corr.distortion.is_none(),
+                "profile distortion must be skipped when aux:DistortionCorrectionAlreadyApplied=True"
+            );
+            assert!(corr.vignetting.is_some());
+        }
     }
 }

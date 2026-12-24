@@ -1083,35 +1083,57 @@ impl Recipe {
     /// [`Self::lens_file_correction`] is on. A Lensfun lens renders from the edit's own copy of its calibration; when it
     /// can't correct this photo (not resolved, or not covering it), the built-in
     /// correction renders, never an Adobe profile.
+    ///
+    /// When [`Metadata::distortion_correction_already_applied`] is set (for example
+    /// on a merged panorama DNG whose stitch already undid lens distortion), profile
+    /// distortion is stripped from the returned correction while vignetting,
+    /// chromatic aberration and any explicit always-on file correction (`default_on`)
+    /// stay intact.
     pub fn lens_correction<'a>(
         &self,
         m: &'a Metadata,
     ) -> Option<std::borrow::Cow<'a, crate::optics::LensCorrection>> {
         use std::borrow::Cow;
+        let strip_profile_distortion = |correction: Cow<'a, crate::optics::LensCorrection>| {
+            if !m.distortion_correction_already_applied || correction.distortion.is_none() {
+                return Some(correction);
+            }
+            let mut stripped = correction.into_owned();
+            stripped.distortion = None;
+            (!stripped.is_empty()).then_some(Cow::Owned(stripped))
+        };
         if let Some(lensfun) = self.lensfun_in_use() {
-            return lensfun
-                .apply(m)
-                .correction
-                .map(Cow::Owned)
-                .or_else(|| self.builtin_correction(m).map(Cow::Borrowed));
-        }
-        if let Some(lcp) = self
+            if let Some(correction) = lensfun.apply(m).correction {
+                return strip_profile_distortion(Cow::Owned(correction));
+            }
+        } else if let Some(lcp) = self
             .lens_profile_in_use(m)
             .used
             .and_then(|c| c.correction(m))
         {
-            if let Some(file) = self
+            let correction = if let Some(file) = self
                 .profile_keeps_file_chromatic(m)
                 .filter(|_| self.lens_file_correction)
             {
                 let mut combined = lcp.clone();
                 combined.chromatic = file.chromatic.clone();
                 combined.chromatic_at_source = file.chromatic_at_source;
-                return Some(Cow::Owned(combined));
-            }
-            return Some(Cow::Borrowed(lcp));
+                Cow::Owned(combined)
+            } else {
+                Cow::Borrowed(lcp)
+            };
+            return strip_profile_distortion(correction);
         }
-        self.builtin_correction(m).map(Cow::Borrowed)
+        let builtin = self.builtin_correction(m)?;
+        let is_profile_stand_in = !builtin.default_on
+            || m.lens_stand_in
+                .as_ref()
+                .is_some_and(|s| std::ptr::eq(s, builtin));
+        if is_profile_stand_in {
+            strip_profile_distortion(Cow::Borrowed(builtin))
+        } else {
+            Some(Cow::Borrowed(builtin))
+        }
     }
     /// Recipe as rendered in SDR: switched-off panels bypassed, profile-internal
     /// adjustments and the default profile. A monochrome photo renders without white
@@ -2169,6 +2191,165 @@ mod tests {
         assert!((lcp_b.eval(0.) - 0.999).abs() < 1e-5, "{}", lcp_b.eval(0.));
         assert!(!c_lcp.chromatic_at_source);
         assert!(r.file_lens_correction_replaced(&m));
+    }
+
+    /// When a DNG declares `aux:DistortionCorrectionAlreadyApplied="True"`,
+    /// profile distortion is stripped across Adobe LCP, Lensfun, stand-in and
+    /// optional built-in profiles while vignetting, chromatic aberration and
+    /// always-on DNG opcodes stay intact (#1391).
+    #[test]
+    fn distortion_already_applied_strips_only_profile_distortion() {
+        use crate::lens::lensfun::{LensfunCamera, LensfunChoice, LensfunLens};
+        use crate::optics::lensfun::{Calibration, Distortion, DistortionRow, VignettingRow};
+        use crate::optics::{LensCorrection, Radial};
+        use std::sync::Arc;
+
+        let lcp_full = crate::lens::lcp::test_profile(
+            "SONY",
+            "FE 55mm F1.8 ZA",
+            "Adobe (Sony FE 55mm F1.8 ZA)",
+            -0.05,
+            -0.5,
+        )
+        .replace(
+            r#"<stCamera:VignetteModel"#,
+            r#"<stCamera:ChromaticRedGreenModel stCamera:ScaleFactor="1.001" stCamera:RadialDistortParam1="0.0005"/>
+            <stCamera:ChromaticBlueGreenModel stCamera:ScaleFactor="0.999" stCamera:RadialDistortParam1="-0.0005"/>
+            <stCamera:VignetteModel"#,
+        );
+        let lcp_dist_only = crate::lens::lcp::test_profile(
+            "SONY",
+            "FE 55mm F1.8 ZA",
+            "Adobe (Sony FE 55mm F1.8 ZA)",
+            -0.05,
+            0.,
+        )
+        .replace(
+            r#"<stCamera:VignetteModel stCamera:VignetteModelParam1="0"/>"#,
+            "",
+        );
+        let mut m = Metadata {
+            make: "SONY".into(),
+            model: "ILCE-7M3".into(),
+            lens_model: "FE 55mm F1.8 ZA".into(),
+            focal: 35.,
+            aperture: 2.,
+            width: 6000,
+            height: 4000,
+            distortion_correction_already_applied: true,
+            ..Default::default()
+        };
+        m.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("full.lcp", lcp_full.as_str())]).for_photo(&m);
+
+        // Adobe LCP with distortion + vignetting + CA: distortion stripped, rest kept.
+        let mut r = Recipe::for_metadata(&m);
+        r.set_profile_corrections(&m, ProfileCorrections::On);
+        r.lens_distortion = 2.;
+        let c = r.lens_correction(&m).expect("vignetting and CA remain");
+        assert!(c.distortion.is_none());
+        assert!(c.vignetting.is_some());
+        assert!(c.chromatic.is_some());
+
+        // Adobe LCP with distortion only: stripped to None.
+        m.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("dist.lcp", lcp_dist_only.as_str())])
+                .for_photo(&m);
+        assert!(r.lens_correction(&m).is_none());
+        m.lens_profiles = Default::default();
+
+        // Lensfun with distortion + vignetting: distortion stripped, vignetting kept.
+        let lf = |with_vignette: bool| {
+            let mut choice = LensfunChoice::unresolved(
+                LensfunLens {
+                    maker: "Sony".into(),
+                    model: "FE 55mm F1.8 ZA".into(),
+                    crop: 1.,
+                    aspect: 1.5,
+                    mounts: vec!["Sony E".into()],
+                },
+                "FE 55mm F1.8 ZA".into(),
+                1,
+            );
+            choice.camera = Some(LensfunCamera {
+                make: "SONY".into(),
+                model: "ILCE-7M3".into(),
+                crop: 1.,
+                aspect: Some(1.5),
+                ..Default::default()
+            });
+            choice.calibration = Some(Arc::new(Calibration {
+                crop: 1.,
+                aspect: 1.5,
+                focal: [35., 35.],
+                distortion: vec![DistortionRow {
+                    focal: 35.,
+                    model: Distortion::Ptlens([0., -0.05, 0.]),
+                }],
+                vignetting: if with_vignette {
+                    vec![VignettingRow {
+                        focal: 35.,
+                        aperture: 2.,
+                        distance: 1000.,
+                        k: [-0.4, 0., 0.],
+                    }]
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            }));
+            choice
+        };
+        let mut r_lf = Recipe::for_metadata(&m);
+        r_lf.lens_profile = true;
+        r_lf.lens_profile_choice.choose_lensfun(lf(true));
+        let c_lf = r_lf
+            .lens_correction(&m)
+            .expect("Lensfun vignetting remains");
+        assert!(c_lf.distortion.is_none());
+        assert!(c_lf.vignetting.is_some());
+
+        // Lensfun with distortion only: stripped to None (does not fall back to built-in).
+        r_lf.lens_profile_choice.choose_lensfun(lf(false));
+        assert!(r_lf.lens_correction(&m).is_none());
+
+        // Stand-in and optional built-in profiles: distortion stripped, vignetting kept.
+        let warp = Radial::new(vec![0., 1.], vec![1., 1.03]);
+        let vig = Radial::new(vec![0., 1.], vec![1., 1.4]);
+        let mut stand_in_photo = Metadata {
+            lens_stand_in: Some(LensCorrection {
+                source: LensCorrection::SONY_BUILTIN.into(),
+                default_on: false,
+                distortion: warp.clone(),
+                vignetting: vig.clone(),
+                ..Default::default()
+            }),
+            distortion_correction_already_applied: true,
+            ..Default::default()
+        };
+        let mut r_si = Recipe::for_metadata(&stand_in_photo);
+        r_si.set_profile_corrections(&stand_in_photo, ProfileCorrections::On);
+        let c_si = r_si.lens_correction(&stand_in_photo).unwrap();
+        assert!(c_si.distortion.is_none());
+        assert!(c_si.vignetting.is_some());
+
+        stand_in_photo.lens_stand_in = None;
+        stand_in_photo.lens = Some(LensCorrection {
+            source: "Nikon built-in".into(),
+            default_on: false,
+            distortion: warp.clone(),
+            vignetting: vig,
+            ..Default::default()
+        });
+        let c_opt = r_si.lens_correction(&stand_in_photo).unwrap();
+        assert!(c_opt.distortion.is_none());
+        assert!(c_opt.vignetting.is_some());
+
+        // Explicit always-on DNG opcodes stay intact (matches Camera Raw 19.0.1).
+        stand_in_photo.lens.as_mut().unwrap().source = LensCorrection::DNG_OPCODES.into();
+        stand_in_photo.lens.as_mut().unwrap().default_on = true;
+        let c_op = r_si.lens_correction(&stand_in_photo).unwrap();
+        assert_eq!(c_op.distortion, warp);
     }
 
     /// As Camera Raw 18.7 writes it: Denoise on sets manual noise reduction to 0, off

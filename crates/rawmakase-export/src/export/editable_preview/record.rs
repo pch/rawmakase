@@ -72,6 +72,7 @@ pub(super) fn of(
         dng_neutral_calibration,
         dng_analog_balance,
         dng_matrix_profile_signature,
+        distortion_correction_already_applied,
         source,
         hdr_source,
         // Rendered files, including their baked-in orientation, are refused below.
@@ -186,6 +187,7 @@ pub(super) fn of(
         ),
         dng_analog_balance: *dng_analog_balance,
         dng_matrix_profile_signature: dng_matrix_profile_signature.clone(),
+        distortion_correction_already_applied: *distortion_correction_already_applied,
         levels: *levels,
         auto_ca: lateral_ca.get().map(|measured| match measured {
             Some([red, blue]) => AutoCa {

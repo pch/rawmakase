@@ -111,7 +111,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
             if r.lens_profile {
                 subheading(ui, "Amount");
                 ui.push_id("lens-amount", |ui| {
-                    setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo);
+                    let distortion_applied =
+                        metadata.is_some_and(|m| m.distortion_correction_already_applied);
+                    ui.add_enabled_ui(!distortion_applied, |ui| {
+                        setting_control(ui, step, r, ParameterId::LensDistortion, 1., photo);
+                    });
                     setting_control(ui, step, r, ParameterId::LensVignetting, 1., photo);
                 });
             }
@@ -200,6 +204,22 @@ const FILE_CORRECTION_LABEL: &str = "Lens correction stored in the file";
 /// place ([`Recipe::file_lens_correction_replaced`]). Where the file's other tables
 /// follow Enable Profile Corrections (Sony's), only part of it does.
 fn correction_note(r: &Recipe, m: &Metadata) -> Option<String> {
+    let base = file_correction_note(r, m);
+    if !m.distortion_correction_already_applied {
+        return base;
+    }
+    const ALREADY: &str =
+        "Distortion correction is already applied to this file, so profile distortion is skipped.";
+    Some(match base {
+        Some(base) => {
+            let sep = if base.ends_with('.') { " " } else { ". " };
+            format!("{base}{sep}{ALREADY}")
+        }
+        None => ALREADY.into(),
+    })
+}
+
+fn file_correction_note(r: &Recipe, m: &Metadata) -> Option<String> {
     let r = r.as_rendered();
     let missing = r.missing_lens_profile(m);
     if r.file_lens_correction(m).is_none() {
@@ -422,5 +442,36 @@ mod tests {
             said.ends_with("lateral chromatic aberration correction stored in this file."),
             "{said}"
         );
+    }
+
+    /// A DNG whose embedded XMP declares `aux:DistortionCorrectionAlreadyApplied="True"`
+    /// explains in the panel that profile distortion is skipped, both on its own and
+    /// alongside a missing-profile notice (#1391).
+    #[test]
+    fn the_note_explains_when_distortion_is_already_applied() {
+        let lens = "FE 55mm F1.8 ZA";
+        let mut m = Metadata {
+            make: "SONY".into(),
+            lens_model: lens.into(),
+            focal: 35.,
+            aperture: 2.,
+            width: 600,
+            height: 400,
+            distortion_correction_already_applied: true,
+            ..Default::default()
+        };
+        const ALREADY: &str = "Distortion correction is already applied to this file, so profile distortion is skipped.";
+        assert_eq!(note(&m, Off, true), ALREADY);
+        let missing = note(&m, On, true);
+        assert!(
+            missing.contains("No matching imported Adobe lens profile"),
+            "{missing}"
+        );
+        assert!(missing.ends_with(&format!(". {ALREADY}")), "{missing}");
+
+        let lcp = crate::lens::lcp::test_profile("SONY", lens, "Adobe (Sony FE 55mm)", -0.05, -0.5);
+        m.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())]).for_photo(&m);
+        assert_eq!(note(&m, On, true), ALREADY);
     }
 }

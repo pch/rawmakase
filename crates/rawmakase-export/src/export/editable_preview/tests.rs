@@ -125,6 +125,17 @@ fn the_synthetic_charts_embedded_profile_comes_back() {
     );
 }
 
+#[test]
+fn distortion_correction_already_applied_comes_back_in_editable_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut original = decoded(&chart(CHARTS[0]));
+    original.metadata.distortion_correction_already_applied = true;
+    let path = dir.path().join("pano-copy.dng");
+    write_at(&path, &original, None, EDGE, Cancel::NEVER).unwrap();
+    let copy = open(&path, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap();
+    assert!(copy.image.metadata.distortion_correction_already_applied);
+}
+
 /// A synthetic recovered image in camera space, with values up to 3.5 times
 /// white, as recovery leaves the brightest highlights.
 fn bright() -> CameraImage {
@@ -295,7 +306,7 @@ fn a_record_names_every_fact_by_its_name() {
     let w = written(CHARTS[0]);
     let record = record::of(&w.original.metadata, [3, 2], None).unwrap();
     let bytes = record::to_bytes(&record).unwrap();
-    assert!(bytes.starts_with(b"RAWmakase\0\0\x01{"));
+    assert!(bytes.starts_with(b"RAWmakase\0\0\x02{"));
     let json: serde_json::Value = serde_json::from_slice(&bytes[12..]).unwrap();
     for name in ["width", "copy_width", "wb", "cam_xyz", "auto_ca"] {
         assert!(json.get(name).is_some(), "{name}");
