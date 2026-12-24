@@ -432,14 +432,16 @@ impl Photo {
             .map_err(Error::of)
     }
 
-    /// The XMP's settings applied over `recipe` on a best-effort basis, keeping
-    /// what the file records of this photo (Upright's stored corrections and
-    /// panel switches, as [`Photo::apply_settings`] does, rather than
-    /// re-analysing Upright or turning panels back on as [`Photo::apply_preset`]
-    /// does). Stages, spots or masks that cannot be applied — such as
-    /// `heal_patchmatch` spots, AI masks, unsupported settings or missing
-    /// profiles — are left out and listed in [`Applied::skipped`] while the
-    /// remaining settings apply.
+    /// The XMP's settings applied over `recipe` on a best-effort basis, through
+    /// the same lenient pipeline as Lightroom catalog import: keeping what the
+    /// file records of this photo (Upright's stored corrections and panel
+    /// switches, as [`Photo::apply_settings`] does, rather than re-analysing
+    /// Upright or turning panels back on as [`Photo::apply_preset`] does),
+    /// translating pre-2012 tone controls on photo sidecars, and preserving
+    /// `CameraProfile` when an enhanced `Look` is missing. Unsupported spots,
+    /// masks or settings — such as `heal_patchmatch` spots, AI masks, unknown
+    /// settings or missing profiles — are left out and listed in
+    /// [`Applied::skipped`] while the remaining settings apply.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode or when the resulting recipe does not validate.
@@ -451,30 +453,26 @@ impl Photo {
     ) -> Result<Applied> {
         image.map(|i| self.decoded_here(i)).transpose()?;
         let measures = image.map(|i| Measures(i.camera()));
-        settings
-            .0
-            .apply_lenient(
-                &recipe.0,
-                self.facts(),
-                self.camera_profiles(),
-                measures
-                    .as_ref()
-                    .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
-                self.context().lensfun(),
-            )
-            .map(|(mut done, skipped)| {
-                let upright = measured_on(&mut done, image);
-                Applied {
-                    recipe: Recipe(done),
-                    skipped,
-                    substitute: settings
-                        .0
-                        .profile_substitute(self.facts(), self.camera_profiles())
-                        .map(|(_, used)| used),
-                    upright,
-                }
-            })
-            .map_err(Error::of)
+        rawmakase_interop::lr_develop::apply_settings_lenient(
+            &settings.0,
+            &recipe.0,
+            self.facts(),
+            self.camera_profiles(),
+            measures
+                .as_ref()
+                .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
+            self.context().lensfun(),
+        )
+        .map(|mut out| {
+            let upright = measured_on(&mut out.recipe, image);
+            Applied {
+                recipe: Recipe(out.recipe),
+                skipped: out.skipped,
+                substitute: out.substitute.map(|(_, used)| used),
+                upright,
+            }
+        })
+        .map_err(Error::of)
     }
 
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,

@@ -424,7 +424,19 @@ fn convert_xmp_develop(
     image: Option<&dyn crate::xmp::PhotoMeasures>,
 ) -> Result<(Recipe, Vec<String>)> {
     let mut preset = crate::xmp::parse_photo_settings(std::path::Path::new("sidecar.xmp"), text)?;
-    let mut warnings = std::mem::take(&mut preset.blockers);
+    let mut warnings = Vec::new();
+    normalize_xmp_photo_settings(&mut preset, &mut warnings);
+    convert_preset(preset, warnings, m, profiles, image)
+}
+
+/// Normalizes a parsed XMP photo sidecar before lenient application: moves any
+/// parser blockers into `warnings`, translates pre-2012 (`ProcessVersion < 6.7`)
+/// tone keys into 2012 controls, and drops inert Lightroom bookkeeping keys.
+fn normalize_xmp_photo_settings(preset: &mut crate::xmp::Preset, warnings: &mut Vec<String>) {
+    warnings.extend(std::mem::take(&mut preset.blockers));
+    if !preset.photo_settings {
+        return;
+    }
     let pv = preset.settings.get("ProcessVersion").map(String::as_str);
     let legacy = pv.is_some_and(crate::xmp::before_process_2012);
     let pv2003 = pv.is_some_and(|v| v.parse::<f32>().is_ok_and(|v| v < 5.7));
@@ -466,9 +478,37 @@ fn convert_xmp_develop(
         preset.settings.insert(key, value);
     }
     if legacy {
-        apply_legacy_tone(&mut preset, &old, pv2003);
+        apply_legacy_tone(preset, &old, pv2003);
     }
-    convert_preset(preset, warnings, m, profiles, image)
+}
+
+/// The outcome of leniently applying a photo's XMP settings over a base recipe.
+#[derive(Clone, Debug)]
+pub struct LenientApply {
+    pub recipe: Recipe,
+    /// Settings, spots, masks, or blockers that could not be applied.
+    pub skipped: Vec<String>,
+    /// `(asked, used)` when the accepted profile stood in another profile for
+    /// one the settings named that this camera lacks.
+    pub substitute: Option<(String, String)>,
+}
+
+/// Applies parsed XMP settings over `base` through the same per-group/per-key
+/// lenient pipeline used by Lightroom catalog import (including pre-2012 tone
+/// translation and missing-look fallback to `CameraProfile`), while preserving
+/// `base`, `lensfun` resolution, stored Upright corrections, and panel switches.
+pub fn apply_settings_lenient(
+    preset: &crate::xmp::Preset,
+    base: &Recipe,
+    m: &crate::camera_data::Metadata,
+    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
+    image: Option<&dyn crate::xmp::PhotoMeasures>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+) -> Result<LenientApply> {
+    let mut normalized = preset.clone();
+    let mut warnings = Vec::new();
+    normalize_xmp_photo_settings(&mut normalized, &mut warnings);
+    convert_preset_over(normalized, warnings, base, m, profiles, image, lensfun)
 }
 
 fn apply_legacy_tone(
@@ -495,8 +535,8 @@ fn apply_legacy_tone(
 }
 
 fn convert_preset(
-    mut preset: crate::xmp::Preset,
-    mut warnings: Vec<String>,
+    preset: crate::xmp::Preset,
+    warnings: Vec<String>,
     m: &crate::camera_data::Metadata,
     profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
     image: Option<&dyn crate::xmp::PhotoMeasures>,
@@ -504,148 +544,220 @@ fn convert_preset(
     // Only RAWmakase's own settings name a Lensfun lens, and a Lightroom edit
     // has none of them: it is converted against no database.
     let none = crate::lens::lensfun::installed::Handle::none();
-    // A look that isn't available is reported on its own, so the base profile's
-    // fallback and every other setting still apply.
-    if !preset.look_available(m, profiles) {
-        warnings.push(format!(
-            "Missing or unsupported enhanced profile ‘{}’ for {}",
-            preset.look, m.model
-        ));
-        preset.look.clear();
-        preset.settings.remove("RAWmakaseLookUUID");
-        preset.settings.remove(crate::xmp::look::SETTING);
-        preset.settings.remove(crate::xmp::look::GRAYSCALE);
+    let base = Recipe::with_profiles(m, profiles);
+    let mut out = convert_preset_over(preset, warnings, &base, m, profiles, image, &none)?;
+    if let Some((asked, used)) = out.substitute {
+        out.skipped
+            .push(format!("{asked} isn't imported; rendered with {used}"));
     }
+    out.skipped.extend(out.recipe.missing_lens_profile(m));
+    out.skipped.sort();
+    out.skipped.dedup();
+    Ok((out.recipe, out.skipped))
+}
+
+fn push_unique(warnings: &mut Vec<String>, msg: String) {
+    if !warnings.contains(&msg) {
+        warnings.push(msg);
+    }
+}
+
+fn convert_preset_over(
+    mut preset: crate::xmp::Preset,
+    mut warnings: Vec<String>,
+    base: &Recipe,
+    m: &crate::camera_data::Metadata,
+    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
+    image: Option<&dyn crate::xmp::PhotoMeasures>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+) -> Result<LenientApply> {
+    warnings.extend(std::mem::take(&mut preset.blockers));
     // Spots and masks convert on their own and report what they skip.
     let local_settings = std::mem::take(&mut preset.local);
-    // Build a compatible patch before application. Related fields are validated together.
-    let mut accepted = preset.clone();
-    accepted.settings.clear();
-    let mut grouped = std::collections::BTreeSet::new();
-    // Upright's mode and the corrections Lightroom stored for it.
-    let upright: Vec<&str> = std::iter::once("PerspectiveUpright")
-        .chain(
-            preset
-                .settings
-                .keys()
-                .map(String::as_str)
-                .filter(|k| k.starts_with("Upright")),
-        )
-        .collect();
-    // Auto black & white is judged with the mix Lightroom resolved for it; without
-    // Auto, each mixer channel stands on its own.
-    let auto_gray_mix = crate::xmp::boolean(&preset.settings, "AutoGrayscaleMix")
-        .ok()
-        .flatten()
-        == Some(true);
-    let gray_mix: Vec<&str> = if auto_gray_mix {
-        preset
-            .settings
-            .keys()
-            .map(String::as_str)
-            .filter(|k| *k == "AutoGrayscaleMix" || k.starts_with("GrayMixer"))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let look_keys = vec![
-        "RAWmakaseLookUUID",
-        crate::xmp::look::SETTING,
-        crate::xmp::look::GRAYSCALE,
-        crate::xmp::FITTED_PROFILE_KEY,
-    ];
-    let lensfun: Vec<&str> = crate::xmp::LENSFUN_KEYS.to_vec();
-    // Every group and key is tried on, and the accepted ones applied to, the
-    // photo's own defaults: worked out once, as they are the same each time.
-    let base = Recipe::with_profiles(m, profiles);
-    for (keep_look, keys) in [
-        (false, vec!["WhiteBalance", "Temperature", "Tint"]),
-        (
-            false,
-            vec![
-                "CropLeft",
-                "CropTop",
-                "CropRight",
-                "CropBottom",
-                "CropAngle",
-            ],
-        ),
-        (
-            false,
-            vec![
-                "ParametricShadowSplit",
-                "ParametricMidtoneSplit",
-                "ParametricHighlightSplit",
-            ],
-        ),
-        (false, upright),
-        (false, gray_mix),
-        (false, vec!["PointColors", "ColorVariance"]),
-        (true, look_keys),
-        (false, lensfun),
-    ] {
-        let mut p = preset.clone();
-        if !keep_look {
-            p.look.clear();
-        }
-        p.settings.retain(|k, _| keys.contains(&k.as_str()));
-        for k in &keys {
-            grouped.insert(k.to_string());
-        }
-        if p.settings.is_empty() && p.look.is_empty() {
-            continue;
-        }
-        match p.apply(&base, m, profiles, image, &none) {
-            Ok(_) => accepted.settings.extend(p.settings),
-            Err(e) => {
-                if keep_look {
-                    accepted.look.clear();
+
+    // Fast path: when all global settings apply cleanly (including sidecars
+    // whose only unsupported items are spots/masks or parser blockers already
+    // collected above), skip per-group/per-key probing.
+    let (mut recipe, substitute) = match preset.apply(base, m, profiles, image, lensfun) {
+        Ok(recipe) => (recipe, preset.profile_substitute(m, profiles)),
+        Err(_) => {
+            // A look that isn't available is reported on its own, so the base
+            // profile's fallback and every other setting still apply. Keep a
+            // carried fitted camera look for the look group's own validation.
+            let is_fitted = preset.look == crate::camera_profiles::fitted::LOOK
+                || preset.settings.contains_key(crate::xmp::FITTED_PROFILE_KEY);
+            if !is_fitted && !preset.look_available(m, profiles) {
+                push_unique(
+                    &mut warnings,
+                    format!(
+                        "Missing or unsupported enhanced profile ‘{}’ for {}",
+                        preset.look, m.model
+                    ),
+                );
+                preset.look.clear();
+                preset.settings.remove("RAWmakaseLookUUID");
+                preset.settings.remove(crate::xmp::look::SETTING);
+                preset.settings.remove(crate::xmp::look::GRAYSCALE);
+            }
+            // Build a compatible patch before application. Related fields are validated together.
+            let mut accepted = preset.clone();
+            accepted.settings.clear();
+            let mut grouped = std::collections::BTreeSet::new();
+            // Upright's mode and the corrections Lightroom stored for it.
+            let upright: Vec<&str> = std::iter::once("PerspectiveUpright")
+                .chain(
+                    preset
+                        .settings
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|k| k.starts_with("Upright")),
+                )
+                .collect();
+            // Auto black & white is judged with the mix Lightroom resolved for it; without
+            // Auto, each mixer channel stands on its own.
+            let auto_gray_mix = crate::xmp::boolean(&preset.settings, "AutoGrayscaleMix")
+                .ok()
+                .flatten()
+                == Some(true);
+            let gray_mix: Vec<&str> = if auto_gray_mix {
+                preset
+                    .settings
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|k| *k == "AutoGrayscaleMix" || k.starts_with("GrayMixer"))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut wb_keys = vec!["WhiteBalance", "Temperature", "Tint"];
+            if m.is_rendered() {
+                wb_keys.extend(["IncrementalTemperature", "IncrementalTint"]);
+            }
+            let profile_keys = vec![
+                "CameraModelRestriction",
+                "RequiresRGBTables",
+                "CameraProfile",
+            ];
+            let look_keys = vec![
+                "RAWmakaseLookUUID",
+                crate::xmp::look::SETTING,
+                crate::xmp::look::GRAYSCALE,
+                crate::xmp::FITTED_PROFILE_KEY,
+            ];
+            let lensfun_keys: Vec<&str> = crate::xmp::LENSFUN_KEYS.to_vec();
+            for (keep_look, keys) in [
+                (false, profile_keys),
+                (false, wb_keys),
+                (
+                    false,
+                    vec![
+                        "HasCrop",
+                        "CropLeft",
+                        "CropTop",
+                        "CropRight",
+                        "CropBottom",
+                        "CropAngle",
+                    ],
+                ),
+                (
+                    false,
+                    vec![
+                        "ParametricShadowSplit",
+                        "ParametricMidtoneSplit",
+                        "ParametricHighlightSplit",
+                    ],
+                ),
+                (false, upright),
+                (false, gray_mix),
+                (false, vec!["PointColors", "ColorVariance"]),
+                (true, look_keys),
+                (false, lensfun_keys),
+            ] {
+                let mut p = preset.clone();
+                if !keep_look {
+                    p.look.clear();
                 }
-                warnings.push(e.to_string());
+                p.settings.retain(|k, _| keys.contains(&k.as_str()));
+                // Keep camera/table restrictions attached when probing a look so
+                // a restricted preset cannot install its look either.
+                if keep_look {
+                    for guard in ["CameraModelRestriction", "RequiresRGBTables"] {
+                        if let Some(val) = preset.settings.get(guard) {
+                            p.settings.insert(guard.into(), val.clone());
+                        }
+                    }
+                }
+                for k in &keys {
+                    grouped.insert(k.to_string());
+                }
+                if p.settings.is_empty() && p.look.is_empty() {
+                    continue;
+                }
+                match p.apply(base, m, profiles, image, lensfun) {
+                    Ok(_) => {
+                        for k in &keys {
+                            if let Some(v) = p.settings.get(*k) {
+                                accepted.settings.insert((*k).to_string(), v.clone());
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if keep_look {
+                            accepted.look.clear();
+                        }
+                        push_unique(&mut warnings, e.to_string());
+                    }
+                }
             }
-        }
-    }
-    // Each remaining setting is tried on its own, in a copy of the preset
-    // without its other settings or look.
-    let mut alone = preset.clone();
-    alone.look.clear();
-    alone.settings.clear();
-    for (key, value) in &preset.settings {
-        if grouped.contains(key) {
-            continue;
-        }
-        let mut p = alone.clone();
-        p.settings.insert(key.clone(), value.clone());
-        // A tone slider is read with Auto, whose placeholder it may hold.
-        if crate::xmp::AUTO_TONE_KEYS.contains(&key.as_str())
-            && let Some(auto) = preset.settings.get("AutoTone")
-        {
-            p.settings.insert("AutoTone".into(), auto.clone());
-        }
-        // The lens profile's chromatic aberration scale is inert while profile
-        // corrections are off (`validate_remaining`), which only its photo's
-        // `LensProfileEnable` tells. Not grouped with it: `LensProfileEnable`
-        // 1 would then fail the scale and the switch together.
-        if key == "LensProfileChromaticAberrationScale"
-            && let Some(enable) = preset.settings.get("LensProfileEnable")
-            && enable.trim().parse::<f32>().ok() == Some(0.)
-        {
-            p.settings
-                .insert("LensProfileEnable".into(), enable.clone());
-        }
-        match p.apply(&base, m, profiles, image, &none) {
-            Ok(_) => {
-                accepted.settings.insert(key.clone(), value.clone());
+            // Each remaining setting is tried on its own, in a copy of the preset
+            // without its other settings or look.
+            let mut alone = preset.clone();
+            alone.look.clear();
+            alone.settings.clear();
+            for (key, value) in &preset.settings {
+                if grouped.contains(key) {
+                    continue;
+                }
+                let mut p = alone.clone();
+                p.settings.insert(key.clone(), value.clone());
+                // A tone slider is read with Auto, whose placeholder it may hold.
+                if crate::xmp::AUTO_TONE_KEYS.contains(&key.as_str())
+                    && let Some(auto) = preset.settings.get("AutoTone")
+                {
+                    p.settings.insert("AutoTone".into(), auto.clone());
+                }
+                // The lens profile's chromatic aberration scale is inert while profile
+                // corrections are off (`validate_remaining`), which only its photo's
+                // `LensProfileEnable` tells. Not grouped with it: `LensProfileEnable`
+                // 1 would then fail the scale and the switch together.
+                if key == "LensProfileChromaticAberrationScale"
+                    && let Some(enable) = preset.settings.get("LensProfileEnable")
+                    && enable.trim().parse::<f32>().ok() == Some(0.)
+                {
+                    p.settings
+                        .insert("LensProfileEnable".into(), enable.clone());
+                }
+                // Under ProcessVersion >= 6.7, inert PV2003/2010 leftovers require
+                // `ProcessVersion` to be seen by `validate_remaining`.
+                if crate::xmp::LEGACY_TONE_KEYS.contains(&key.as_str())
+                    && let Some(pv) = preset.settings.get("ProcessVersion")
+                {
+                    p.settings.insert("ProcessVersion".into(), pv.clone());
+                }
+                match p.apply(base, m, profiles, image, lensfun) {
+                    Ok(_) => {
+                        accepted.settings.insert(key.clone(), value.clone());
+                    }
+                    Err(e) => push_unique(&mut warnings, e.to_string()),
+                }
             }
-            Err(e) => warnings.push(e.to_string()),
+            let recipe = accepted.apply(base, m, profiles, image, lensfun)?;
+            (recipe, accepted.profile_substitute(m, profiles))
         }
+    };
+    if let Some(note) = preset.ignored_white_balance(m) {
+        push_unique(&mut warnings, note);
     }
-    let mut recipe = accepted.apply(&base, m, profiles, image, &none)?;
-    if let Some((asked, used)) = accepted.profile_substitute(m, profiles) {
-        warnings.push(format!("{asked} isn't imported; rendered with {used}"));
-    }
-    warnings.extend(recipe.missing_lens_profile(m));
-    warnings.extend(preset.ignored_white_balance(m));
     let local = crate::xmp::local::convert(
         &local_settings,
         crate::model::image_frame::ImageFrame::for_lightroom(m),
@@ -661,9 +773,11 @@ fn convert_preset(
     }
     warnings.extend(local.skipped);
     recipe.validate()?;
-    warnings.sort();
-    warnings.dedup();
-    Ok((recipe, warnings))
+    Ok(LenientApply {
+        recipe,
+        skipped: warnings,
+        substitute,
+    })
 }
 
 /// Keep every swatch in place until [`crate::model::point_color::parse_list`]
