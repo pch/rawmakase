@@ -100,6 +100,9 @@ pub(super) struct Loupe {
     /// The size of the image shown, and of the view in pixels, for its Fit.
     full: Option<(u32, u32)>,
     pub(super) view: Vec2,
+    /// The photo zoomed in when the view was last drawn, and the part of it in
+    /// view (`Zoom::shown`), for the minimap; none when all of it shows.
+    in_view: Option<(PhotoId, [f32; 4])>,
     /// The zoom before the last click toggled it, and when, for a
     /// double-click to undo.
     before_click: Option<(Zoom, f64, Option<PhotoId>)>,
@@ -177,6 +180,7 @@ impl Loupe {
         };
         Self {
             regions: super::zoom::Regions::new(wake.clone()),
+            in_view: None,
             worker: worker(tx.clone(), wake.clone()),
             ahead: worker(tx, wake),
             ahead_cancel: Default::default(),
@@ -701,9 +705,9 @@ impl<
             .as_ref()
             .map(|t| super::stage::fitted_rect(inset, t.size_vec2(), ppp));
         // A click zooms in at the point clicked, and back; a drag or a
-        // two-finger scroll pans. The
-        // second click of a double-click is not another toggle, and zooming
-        // in starts on the photo, not in the margin around it.
+        // two-finger scroll pans. The second click of a double-click is not
+        // another toggle, and zooming in starts on the photo, not in the
+        // margin around it.
         let on_photo = response
             .interact_pointer_pos()
             .zip(fit)
@@ -816,6 +820,10 @@ impl<
             }
             None => fit,
         };
+        lib_ui.loupe.in_view = full.and_then(|[w, h]| {
+            let view = [rect.width() * ppp, rect.height() * ppp];
+            Some((photo.id, zoom.shown(view, [w as f32, h as f32])?))
+        });
         if zoom.on && zoomable && !reads_suspended {
             // The image pixels that fill the view at this level.
             let size =
@@ -973,6 +981,10 @@ impl<
             _ if zoom.on && (self.ui.loupe.regions.loading() || full.is_none()) => {
                 "Loading…".into()
             }
+            // Its pixels can come in before the preview under them.
+            _ if full.is_some() && own_region && self.ui.loupe.regions.region.is_some() => {
+                String::new()
+            }
             (State::Loading, ..) => "Loading…".into(),
             // A failure is said in the top bar.
             (State::Ready | State::Failed(_), ..) => String::new(),
@@ -1067,12 +1079,9 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
         let shown = self
             .ui
             .loupe
-            .regions
-            .region
-            .as_ref()
-            .filter(|_| self.ui.loupe.regions.photo == Some(photo.id))
-            .map(|(_, rect)| *rect)
-            .filter(|[_, _, w, h]| *w < 1. || *h < 1.);
+            .in_view
+            .filter(|(id, _)| *id == photo.id)
+            .map(|(_, part)| part);
         let photo =
             crate::app::view::navigator::Photo::turned(texture.id(), texture.size_vec2(), 0);
         Some((photo, shown))

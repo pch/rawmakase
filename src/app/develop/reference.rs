@@ -910,8 +910,10 @@ impl Editor {
         let g = Geometry::new(&side.image, &recipe, 0);
         let zoomed_in = self.reference.zoom.on
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
-        // Where the magnifier's lens shows here (`Editor::magnifier_ui`).
-        let under_lens = self.view.magnifier.on
+        // Where the magnifier's lens shows here (`Editor::magnifier_ui`): not
+        // over a half-size decode (`Editor::reference_pane_info`).
+        let under_lens = side.full
+            && self.view.magnifier.on
             && self.view.magnifier.follows()
             && self.view.zoom_anim.is_none()
             && self.view.is(Tool::None)
@@ -941,8 +943,7 @@ impl Editor {
         }
         if zoom.on && response.dragged() {
             let delta = ui.input(|i| i.pointer.delta());
-            zoom.pan[0] = (zoom.pan[0] - delta.x / rect.width()).clamp(0., 1.);
-            zoom.pan[1] = (zoom.pan[1] - delta.y / rect.height()).clamp(0., 1.);
+            zoom.pan_by(delta.into(), rect.size().into(), pane.area.size().into());
             self.schedule_sides();
         } else if response.clicked()
             && !response.double_clicked()
@@ -2212,7 +2213,9 @@ mod tests {
 
     /// Zoomed in on the reference, a two-finger scroll over it pans it as a
     /// drag does, and leaves the photo edited where it is, with a tool open
-    /// too. It stops at the reference's edge, and does nothing at Fit.
+    /// too. It stops at the reference's edge, and does nothing at Fit. Under
+    /// the lens that follows the pointer, only a sideways scroll pans it: the
+    /// rest steps the lens's level.
     #[test]
     fn a_two_finger_scroll_pans_the_zoomed_in_reference() {
         let ctx = egui::Context::default();
@@ -2265,6 +2268,115 @@ mod tests {
         scroll(&mut e, Vec2::new(-60., 0.));
         let back = e.reference.zoom.pan[0] - edge;
         assert!((back - 0.05).abs() < 1e-3, "{back}");
+        e.view.set_tool(crate::app::develop::state::Tool::None);
+        e.toggle_magnifier();
+        let (pan, level) = (e.reference.zoom.pan, e.view.magnifier.level(2.));
+        scroll(&mut e, Vec2::new(0., 200.));
+        let stepped = e.view.magnifier.level(2.);
+        assert_ne!(stepped, level);
+        assert_eq!(e.reference.zoom.pan, pan);
+        scroll(&mut e, Vec2::new(-60., 0.));
+        assert_eq!(e.view.magnifier.level(2.), stepped);
+        let [x, y] = e.reference.zoom.pan;
+        assert!((x - pan[0] - 0.05).abs() < 1e-3, "{x}");
+        assert_eq!(y, pan[1]);
+        // A half-size decode gets no lens, so all of the scroll pans.
+        e.reference.loaded.as_mut().expect("loaded").full = false;
+        scroll(&mut e, Vec2::new(0., -40.));
+        assert_eq!(e.view.magnifier.level(2.), stepped);
+        let [_, y] = e.reference.zoom.pan;
+        assert!((y - pan[1] - 0.05).abs() < 1e-3, "{y}");
+        // Beside the camera's thumbnail, which came up as the edit's zoom
+        // eased, the lens still shows, and still takes a vertical scroll.
+        e.reference.loaded.as_mut().expect("loaded").full = true;
+        e.view.zoom_anim = Some((1e9, Rect::from_min_size(Pos2::ZERO, Vec2::splat(100.))));
+        e.view.compare = crate::app::develop::before_after::Compare::CameraThumbnail;
+        let pan = e.reference.zoom.pan;
+        scroll(&mut e, Vec2::new(0., -200.));
+        assert_ne!(e.view.magnifier.level(2.), stepped);
+        assert_eq!(e.reference.zoom.pan, pan);
+    }
+
+    /// A trackpad scroll begun with Shift held steps the lens's level to its
+    /// end, as egui turns all of it sideways: it doesn't pan the photo once
+    /// Shift is let go.
+    #[test]
+    fn letting_go_of_shift_mid_scroll_leaves_the_photo_under_the_lens() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.reference.zoom.set(2.);
+        e.toggle_magnifier();
+        let mut time = 0.;
+        let mut frame = |e: &mut Editor, events| {
+            time += 1. / 60.;
+            viewport_frame(&ctx, e, time, events);
+        };
+        let wheel = |y, phase, modifiers| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0., y),
+            phase,
+            modifiers,
+        };
+        use egui::{Modifiers, TouchPhase};
+        frame(&mut e, vec![]);
+        let at = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        frame(&mut e, vec![egui::Event::PointerMoved(at.center())]);
+        frame(&mut e, vec![wheel(0., TouchPhase::Start, Modifiers::SHIFT)]);
+        let level = e.view.magnifier.level(2.);
+        for _ in 0..5 {
+            frame(&mut e, vec![wheel(20., TouchPhase::Move, Modifiers::NONE)]);
+        }
+        frame(&mut e, vec![wheel(0., TouchPhase::End, Modifiers::NONE)]);
+        assert_ne!(e.view.magnifier.level(2.), level);
+        assert_eq!(e.reference.zoom.pan, [0.5, 0.5]);
+    }
+
+    /// A drag past the reference's edge stops there, so dragging back moves it
+    /// at once.
+    #[test]
+    fn a_drag_past_the_reference_s_edge_comes_back_at_once() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        tool_shot_setup(&mut e, &ctx);
+        e.reference.zoom.set(2.);
+        let mut time = 0.;
+        let mut frame = |e: &mut Editor, events| {
+            time += 1. / 60.;
+            viewport_frame(&ctx, e, time, events);
+        };
+        frame(&mut e, vec![]);
+        let at = e.reference.drawn.as_ref().expect("drawn").shown.clip;
+        let at = at.center();
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut e, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut e, vec![press]);
+        let far = at + Vec2::new(3000., 0.);
+        frame(&mut e, vec![egui::Event::PointerMoved(far)]);
+        let edge = e.reference.zoom.pan[0];
+        assert!(edge < 0.5);
+        let back = far - Vec2::new(60., 0.);
+        frame(&mut e, vec![egui::Event::PointerMoved(back)]);
+        // At 200% the reference is 1200 points across.
+        let moved = e.reference.zoom.pan[0] - edge;
+        assert!((moved - 0.05).abs() < 1e-3, "{moved}");
+        let half = e
+            .reference
+            .drawn
+            .as_ref()
+            .expect("drawn")
+            .shown
+            .clip
+            .width()
+            / 2400.;
+        assert!((edge - half).abs() < 0.01, "{edge} {half}");
     }
 
     /// A long file name in a narrow panel never widens it, and Close stays
