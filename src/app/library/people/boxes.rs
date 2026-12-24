@@ -133,6 +133,34 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             && !self.session.catalog().has_edit(photo).unwrap_or(true)
     }
 
+    /// Whether face boxes would actually draw over `photo` inside `area` right
+    /// now: Find People is on, the pointer is over `area` (or a face is being
+    /// named / boxes are pinned on), and the photo's master has detected faces.
+    /// Used by the preview-backed Loupe to avoid launching `Placing` disk reads
+    /// while culling photos that won't draw face boxes.
+    pub(in crate::app::library) fn wants_loupe_face_boxes(
+        &mut self,
+        ui: &egui::Ui,
+        photo: PhotoId,
+        area: Rect,
+    ) -> bool {
+        if !self.finds_people() {
+            return false;
+        }
+        let hovered = ui.rect_contains_pointer(area);
+        let naming = self.ui.people.boxes.face.is_some();
+        if !hovered && !naming && !self.ui.people.show_boxes {
+            return false;
+        }
+        let master = self
+            .photo(photo)
+            .map_or(photo, |p| p.master.unwrap_or(p.id));
+        self.people_data()
+            .by_photo
+            .get(&master)
+            .is_some_and(|faces| !faces.is_empty())
+    }
+
     /// Draws the faces of photo `photo` over it, `to_screen` placing a point of the
     /// upright photo (fractions of its width and height) on the screen (`None` behind
     /// the camera), while the

@@ -279,9 +279,66 @@ pub fn lenient_panels<'de, D: Deserializer<'de>>(d: D) -> Result<WorkspacePanels
         .shared())
 }
 
-/// Preferences > Standard Preview Size: the long edges offered.
+/// Preferences > Standard Preview Size: the fixed long edges offered beside
+/// [`StandardPreviewSize::Auto`].
 pub const STANDARD_SIZES: [u32; 3] = [1440, 2048, 2560];
+/// Fallback long edge for [`StandardPreviewSize::Auto`] when the display's size
+/// is not known (such as headless runs and tests).
 pub const DEFAULT_STANDARD_SIZE: u32 = 2048;
+/// Minimum and maximum long edge [`StandardPreviewSize::Auto`] chooses from the
+/// display's physical pixel dimensions.
+pub const AUTO_STANDARD_SIZE_RANGE: std::ops::RangeInclusive<u32> = 1440..=5120;
+
+/// Preferences > Standard Preview Size: either following the current display's
+/// long edge (`Auto`) or a fixed pixel edge from [`STANDARD_SIZES`].
+///
+/// Saved in `session.json` as `standard_preview_size: Option<u32>`, where `0`
+/// means `Auto` (older releases ignore `0` and fall back to 2048) and a fixed
+/// choice saves its pixel count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StandardPreviewSize {
+    #[default]
+    Auto,
+    Pixels(u32),
+}
+
+impl StandardPreviewSize {
+    /// Resolves this choice to a target long edge in pixels, given the display's
+    /// physical long edge when known.
+    pub fn resolve(self, display_long_edge: Option<u32>) -> u32 {
+        match self {
+            Self::Auto => {
+                display_long_edge
+                    .filter(|&edge| edge > 0)
+                    .map_or(DEFAULT_STANDARD_SIZE, |edge| {
+                        edge.clamp(
+                            *AUTO_STANDARD_SIZE_RANGE.start(),
+                            *AUTO_STANDARD_SIZE_RANGE.end(),
+                        )
+                    })
+            }
+            Self::Pixels(px) => px,
+        }
+    }
+
+    /// Value persisted in `Session::standard_preview_size`.
+    pub fn to_session(self) -> u32 {
+        match self {
+            Self::Auto => 0,
+            Self::Pixels(px) => px,
+        }
+    }
+
+    /// Reads `Session::standard_preview_size`, falling back to `Auto` when
+    /// absent or unrecognized.
+    pub fn from_session(saved: Option<u32>) -> Self {
+        match saved {
+            Some(0) | None => Self::Auto,
+            Some(size) if STANDARD_SIZES.contains(&size) => Self::Pixels(size),
+            Some(_) => Self::Auto,
+        }
+    }
+}
 /// Preferences > Automatically Discard 1:1 Previews: the choices, in days
 /// unused, as Lightroom offers them; `None` is Never.
 pub const DISCARD_CHOICES: [(Option<u32>, &str); 4] = [
@@ -678,7 +735,8 @@ pub struct Session {
     /// Preferences > Raw Defaults: what photos without an edit start from.
     #[serde(default, deserialize_with = "crate::raw_defaults::lenient_settings")]
     pub raw_defaults: crate::raw_defaults::RawDefaults,
-    /// Preferences > Standard Preview Size, the long edge in pixels.
+    /// Preferences > Standard Preview Size: `0` means Auto, or a fixed long edge
+    /// in pixels.
     #[serde(
         default,
         deserialize_with = "lenient",
@@ -816,12 +874,10 @@ impl Session {
     pub fn decoded_cache_size_gib(&self) -> u32 {
         rawmakase_cli::preferences::decoded_cache_size_gib(self.decoded_cache_size_gib)
     }
-    /// The Standard Preview Size, or the default when none of the offered
+    /// The Standard Preview Size choice, or `Auto` when none of the offered
     /// sizes was saved.
-    pub fn standard_preview_size(&self) -> u32 {
-        self.standard_preview_size
-            .filter(|size| STANDARD_SIZES.contains(size))
-            .unwrap_or(DEFAULT_STANDARD_SIZE)
+    pub fn standard_preview_size(&self) -> StandardPreviewSize {
+        StandardPreviewSize::from_session(self.standard_preview_size)
     }
     /// After how many days unused 1:1 previews are discarded; `None` keeps them.
     pub fn discard_one_to_one_after(&self) -> Option<u32> {
@@ -1396,5 +1452,52 @@ mod external_editing_tests {
         let malformed: Session =
             serde_json::from_str(r#"{"external_editors":7,"auto_advance":true}"#).unwrap();
         assert!(malformed.external_editors.is_empty() && malformed.auto_advance);
+    }
+}
+
+#[cfg(test)]
+mod standard_preview_size_tests {
+    use super::{DEFAULT_STANDARD_SIZE, Session, StandardPreviewSize};
+
+    #[test]
+    fn auto_follows_display_long_edge_within_bounds_and_falls_back_to_default() {
+        assert_eq!(
+            StandardPreviewSize::Auto.resolve(None),
+            DEFAULT_STANDARD_SIZE
+        );
+        assert_eq!(
+            StandardPreviewSize::Auto.resolve(Some(0)),
+            DEFAULT_STANDARD_SIZE
+        );
+        assert_eq!(StandardPreviewSize::Auto.resolve(Some(900)), 1440);
+        assert_eq!(StandardPreviewSize::Auto.resolve(Some(2880)), 2880);
+        assert_eq!(StandardPreviewSize::Auto.resolve(Some(3840)), 3840);
+        assert_eq!(StandardPreviewSize::Auto.resolve(Some(7680)), 5120);
+        assert_eq!(StandardPreviewSize::Pixels(1440).resolve(Some(3840)), 1440);
+        assert_eq!(StandardPreviewSize::Pixels(2560).resolve(None), 2560);
+    }
+
+    #[test]
+    fn session_round_trips_auto_as_zero_and_keeps_fixed_sizes() {
+        let auto = Session {
+            standard_preview_size: Some(StandardPreviewSize::Auto.to_session()),
+            ..Default::default()
+        };
+        assert_eq!(auto.standard_preview_size, Some(0));
+        let json = serde_json::to_string(&auto).unwrap();
+        let read: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(read.standard_preview_size(), StandardPreviewSize::Auto);
+
+        let absent: Session = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.standard_preview_size(), StandardPreviewSize::Auto);
+
+        let fixed: Session = serde_json::from_str(r#"{"standard_preview_size":2560}"#).unwrap();
+        assert_eq!(
+            fixed.standard_preview_size(),
+            StandardPreviewSize::Pixels(2560)
+        );
+
+        let unknown: Session = serde_json::from_str(r#"{"standard_preview_size":9999}"#).unwrap();
+        assert_eq!(unknown.standard_preview_size(), StandardPreviewSize::Auto);
     }
 }

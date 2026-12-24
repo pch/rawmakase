@@ -173,6 +173,12 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         }
     }
 
+    /// Looks up (or enqueues) the render geometry for `wanted` so Loupe face
+    /// boxes and Track Eyes can place faces over a stored preview.
+    pub(in crate::app::library) fn placing_get(&mut self, wanted: &Wanted) -> Option<Placed> {
+        self.placing().get(wanted)
+    }
+
     /// The renders' geometry, worked out on a thread started when first
     /// needed.
     fn placing(&mut self) -> &mut Placing {
@@ -216,6 +222,9 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             self.ui.compare.one_to_one.remove(&id);
             if self.ui.hover_lens.found_photo() == Some(id) {
                 self.ui.hover_lens.forget_one_to_one();
+            }
+            if self.loupe_stored().is_some_and(|s| s.photo == id) {
+                self.forget_loupe_stored();
             }
         }
     }

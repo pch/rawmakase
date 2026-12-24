@@ -165,6 +165,38 @@ impl LibraryUi {
         }
     }
 
+    pub(super) fn forget_loupe_stored(&mut self) {
+        self.loupe.forget_stored();
+    }
+
+    pub(super) fn loupe_renew(&mut self, path: &std::path::Path) {
+        self.loupe.renew(path);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_loupe_previews_for_tests(
+        &mut self,
+        wake: crate::app::shell::host::Wake,
+        previews: crate::catalog::preview_cache::Previews,
+    ) {
+        self.loupe = loupe::Loupe::with_previews(wake, previews);
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn loupe_regions_full_for_tests(&self) -> Option<[u32; 2]> {
+        self.loupe.regions.full
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn loupe_lens_loaded_for_tests(&self) -> bool {
+        self.loupe.regions.lens.is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn loupe_texture_id_for_tests(&self) -> Option<egui::TextureId> {
+        self.loupe.texture().map(|t| t.id())
+    }
+
     /// Applies deferred invalidation signals recorded by headless [`LibraryCore`]
     /// operations so `egui` widgets and texture caches stay in sync.
     pub(in crate::app) fn sync(&mut self, core: &mut LibraryCore) {
@@ -203,6 +235,7 @@ impl LibraryUi {
         if signals.one_to_one_stale {
             self.forget_compare_one_to_one();
             self.hover_lens.forget_one_to_one();
+            self.loupe.forget_stored();
         }
         if signals.gpu_prune_screen {
             self.gpu.prune_screen(&core.screen);

@@ -63,6 +63,9 @@ pub struct Document {
     /// (quitting, or the file moving while it loads). Only [`Document::open`],
     /// [`Document::close`] and [`Document::invalidate_load`] change it with the document.
     load: Task,
+    /// When the current document's open started, so the loading badge over a
+    /// current Standard stand-in can wait briefly before appearing.
+    load_started: Option<std::time::Instant>,
     /// The settings, their History and whether they still need saving.
     pub edit: crate::edit_session::EditSession,
     pub path: Option<PathBuf>,
@@ -455,6 +458,7 @@ impl Document {
     /// with none) and starts its load: what earlier loads bring no longer counts.
     pub fn open(&mut self, photo: Option<PhotoId>) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
         self.replace(photo);
+        self.load_started = Some(std::time::Instant::now());
         self.load.start()
     }
     /// Closes the document: its load no longer counts, and no photo is open.
@@ -503,9 +507,19 @@ impl Document {
     pub fn reset(&mut self, catalog_photo: Option<PhotoId>) {
         self.replace(catalog_photo);
     }
+    /// How long the current open has been waiting for its first live render.
+    pub fn load_elapsed(&self) -> Option<std::time::Duration> {
+        self.load_started.map(|started| started.elapsed())
+    }
+    /// For tests: overrides when the current open started.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_load_started(&mut self, started: std::time::Instant) {
+        self.load_started = Some(started);
+    }
     /// For tests: starts a load for the document as it is.
     #[cfg(any(test, feature = "test-support"))]
     pub fn start_load(&mut self) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
+        self.load_started = Some(std::time::Instant::now());
         self.load.start()
     }
     pub fn full(&self) -> Option<&Arc<CameraImage>> {

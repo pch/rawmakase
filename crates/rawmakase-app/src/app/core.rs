@@ -653,7 +653,7 @@ mod tests {
             crate::app::develop::ai_denoise_state::cached_loader(tx.clone(), wake.clone());
         let lensfun = Lensfun::suggesting(true, libraries.lensfun.clone());
         let preview_builds = PreviewBuilds::new(
-            crate::session::DEFAULT_STANDARD_SIZE,
+            crate::session::StandardPreviewSize::Auto,
             crate::session::DEFAULT_DISCARD_DAYS,
             export_backend.clone(),
         );

@@ -4548,7 +4548,24 @@ fn loupe_keeps_an_offline_photo_shown_when_a_resize_fails() -> Result<()> {
     assert!(frame(&mut library, 1200.).contains(&own));
     // Offline, with a stored preview that can no longer be read.
     library.availability.set_available(Default::default());
-    library.set_loupe_stored(Some((id, "gone".into())));
+    let path = library.photo(id).unwrap().path.clone();
+    library.set_loupe_stored(Some(crate::app::library::core::LoupeStored {
+        photo: id,
+        path,
+        available: false,
+        edit_stamp: 0,
+        identity: "gone".into(),
+        has_standard: false,
+        one_to_one_size: None,
+        hdr_enabled: false,
+        requires_live: false,
+        standard_failed: false,
+        one_to_one_failed: false,
+        use_stored: false,
+        next_checked: None,
+        next_hdr_display: false,
+        next: None,
+    }));
     frame(&mut library, 1250.);
     let started = std::time::Instant::now();
     while !matches!(library.ui.loupe.state, loupe::State::Failed(_)) {
