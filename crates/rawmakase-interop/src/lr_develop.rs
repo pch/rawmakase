@@ -459,9 +459,9 @@ fn normalize_xmp_photo_settings(preset: &mut crate::xmp::Preset, warnings: &mut 
         }
         if crate::xmp::LEGACY_TONE_KEYS.contains(&key.as_str()) {
             if legacy {
-                match value.parse::<f64>() {
-                    Ok(v) => _ = old.insert(key, v),
-                    Err(_) => warnings.push(format!("{key}: {value} is not a number")),
+                match value.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() => _ = old.insert(key, v),
+                    _ => warnings.push(format!("{key}: {value} is not a number")),
                 }
             }
             continue;
@@ -629,10 +629,17 @@ fn convert_preset_over(
             } else {
                 Vec::new()
             };
-            let mut wb_keys = vec!["WhiteBalance", "Temperature", "Tint"];
-            if m.is_rendered() {
-                wb_keys.extend(["IncrementalTemperature", "IncrementalTint"]);
-            }
+            let wb_keys: &[&str] = if m.is_rendered() {
+                &[
+                    "WhiteBalance",
+                    "Temperature",
+                    "Tint",
+                    "IncrementalTemperature",
+                    "IncrementalTint",
+                ]
+            } else {
+                &["WhiteBalance", "Temperature", "Tint"]
+            };
             let profile_keys = vec![
                 "CameraModelRestriction",
                 "RequiresRGBTables",
@@ -647,7 +654,7 @@ fn convert_preset_over(
             let lensfun_keys: Vec<&str> = crate::xmp::LENSFUN_KEYS.to_vec();
             for (keep_look, keys) in [
                 (false, profile_keys),
-                (false, wb_keys),
+                (false, wb_keys.to_vec()),
                 (
                     false,
                     vec![
@@ -694,7 +701,11 @@ fn convert_preset_over(
                 if p.settings.is_empty() && p.look.is_empty() {
                     continue;
                 }
-                match p.apply(base, m, profiles, image, lensfun) {
+                // Pass `None` for `image` during group probing so Auto WB and
+                // Auto B&W are measured once in `apply_accepted` against the
+                // accepted crop, Upright, lens and panel settings rather than
+                // against the uncropped `base` frame.
+                match p.apply(base, m, profiles, None, lensfun) {
                     Ok(_) => {
                         for k in &keys {
                             if let Some(v) = p.settings.get(*k) {
@@ -762,7 +773,16 @@ fn convert_preset_over(
                     Err(e) => push_unique(&mut warnings, e.to_string()),
                 }
             }
-            let recipe = accepted.apply(base, m, profiles, image, lensfun)?;
+            let recipe = apply_accepted(
+                &accepted,
+                base,
+                m,
+                profiles,
+                image,
+                lensfun,
+                wb_keys,
+                &mut warnings,
+            )?;
             (recipe, accepted.profile_substitute(m, profiles))
         }
     };
@@ -789,6 +809,90 @@ fn convert_preset_over(
         skipped: warnings,
         substitute,
     })
+}
+
+/// Applies the validated `accepted` preset with photo measurements, falling
+/// back with a warning if a combined measurement (Auto white balance on the
+/// accepted crop/geometry or Auto Tone) fails on `image` while keeping any
+/// other measurements and settings intact.
+#[allow(clippy::too_many_arguments)]
+fn apply_accepted(
+    accepted: &crate::xmp::Preset,
+    base: &Recipe,
+    m: &crate::camera_data::Metadata,
+    profiles: &[std::sync::Arc<crate::camera_profiles::CameraProfile>],
+    image: Option<&dyn crate::xmp::PhotoMeasures>,
+    lensfun: &crate::lens::lensfun::installed::Handle,
+    wb_keys: &[&str],
+    warnings: &mut Vec<String>,
+) -> Result<Recipe> {
+    let err = match accepted.apply(base, m, profiles, image, lensfun) {
+        Ok(recipe) => return Ok(recipe),
+        Err(err) if image.is_some() => err,
+        Err(err) => return Err(err),
+    };
+    let strip_wb = |p: &mut crate::xmp::Preset| {
+        for k in wb_keys {
+            p.settings.remove(*k);
+        }
+    };
+    let strip_auto_tone = |p: &mut crate::xmp::Preset| {
+        p.settings.remove("AutoTone");
+        for k in crate::xmp::AUTO_TONE_KEYS {
+            if p.settings
+                .get(k)
+                .is_some_and(|v| v.trim().parse::<f32>().ok() == Some(crate::xmp::UNMEASURED))
+            {
+                p.settings.remove(k);
+            }
+        }
+    };
+    let has_auto_wb = accepted
+        .settings
+        .get("WhiteBalance")
+        .is_some_and(|wb| wb == "Auto");
+    let has_auto_tone = crate::xmp::boolean(&accepted.settings, "AutoTone")
+        .ok()
+        .flatten()
+        == Some(true);
+
+    // `apply_white_balance` runs before `apply_auto_tone`, so if Auto WB fails
+    // on the combined crop/geometry/lens frame, dropping it first lets Auto
+    // Tone and Auto B&W still run.
+    if has_auto_wb {
+        let mut without_wb = accepted.clone();
+        strip_wb(&mut without_wb);
+        match without_wb.apply(base, m, profiles, image, lensfun) {
+            Ok(recipe) => {
+                push_unique(warnings, err.to_string());
+                return Ok(recipe);
+            }
+            Err(wb_free_err) if has_auto_tone => {
+                let mut without_tone = accepted.clone();
+                strip_auto_tone(&mut without_tone);
+                if let Ok(recipe) = without_tone.apply(base, m, profiles, image, lensfun) {
+                    push_unique(warnings, err.to_string());
+                    return Ok(recipe);
+                }
+                let mut without_both = without_wb;
+                strip_auto_tone(&mut without_both);
+                if let Ok(recipe) = without_both.apply(base, m, profiles, image, lensfun) {
+                    push_unique(warnings, err.to_string());
+                    push_unique(warnings, wb_free_err.to_string());
+                    return Ok(recipe);
+                }
+            }
+            Err(_) => {}
+        }
+    } else if has_auto_tone {
+        let mut without_tone = accepted.clone();
+        strip_auto_tone(&mut without_tone);
+        if let Ok(recipe) = without_tone.apply(base, m, profiles, image, lensfun) {
+            push_unique(warnings, err.to_string());
+            return Ok(recipe);
+        }
+    }
+    Err(err)
 }
 
 /// Keep every swatch in place until [`crate::model::point_color::parse_list`]

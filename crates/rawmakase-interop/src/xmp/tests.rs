@@ -5178,3 +5178,119 @@ fn legacy_tone_keys_are_ignored_on_explicit_process_version_2012_and_refused_oth
     }
     Ok(())
 }
+
+/// Auto white balance is measured on the accepted crop, not the base frame:
+/// when the crop leaves no usable pixels for Auto WB, lenient application skips
+/// WB with a warning while keeping the crop and Auto Tone; conversely, when the
+/// crop isolates usable pixels on a frame whose uncropped average would fail,
+/// Auto WB succeeds on the crop.
+#[test]
+fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
+    struct CropSensitiveMeasures {
+        fail_when_cropped: bool,
+    }
+    impl PhotoMeasures for CropSensitiveMeasures {
+        fn auto_tone(&self, base: &Recipe) -> Result<Recipe> {
+            let mut r = base.clone();
+            r.exposure = 0.75;
+            Ok(r)
+        }
+        fn auto_white_balance(&self, base: &Recipe) -> Result<Recipe> {
+            let cropped = base.crop != [0., 0., 1., 1.];
+            if cropped == self.fail_when_cropped {
+                anyhow::bail!("No usable pixels for automatic white balance");
+            }
+            let mut r = base.clone();
+            r.temperature = 6200.;
+            r.tint = 8.;
+            r.auto_white_balance = Some([6200., 8.]);
+            Ok(r)
+        }
+        fn auto_gray_mix(&self, _: &Recipe, _: &Metadata) -> [f32; 8] {
+            FakeMeasures::MIX
+        }
+    }
+
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let m = Metadata::default();
+    let base = Recipe::default();
+    let preset = parse_photo_settings(
+        Path::new("crop-wb.xmp"),
+        &xml(
+            r#"c:ProcessVersion="15.4"
+               c:HasCrop="True"
+               c:CropLeft="0.2"
+               c:CropTop="0.2"
+               c:CropRight="0.8"
+               c:CropBottom="0.8"
+               c:WhiteBalance="Auto"
+               c:AutoTone="True"
+               c:Exposure2012="-999999""#,
+            "",
+        ),
+    )?;
+
+    // 1. Base frame succeeds, accepted crop fails Auto WB -> skip WB with warning,
+    // keep the crop and still measure Auto Tone.
+    let fail_crop = CropSensitiveMeasures {
+        fail_when_cropped: true,
+    };
+    let out = crate::lr_develop::apply_settings_lenient(
+        &preset,
+        &base,
+        &m,
+        &[],
+        Some(&fail_crop),
+        &none,
+    )?;
+    assert!((out.recipe.crop[0] - 0.2).abs() < 1e-5);
+    assert!((out.recipe.crop[2] - 0.8).abs() < 1e-5);
+    assert_eq!(out.recipe.temperature, base.temperature);
+    assert!((out.recipe.exposure - 0.75).abs() < 1e-5);
+    assert!(
+        out.skipped
+            .iter()
+            .any(|w| w.contains("No usable pixels for automatic white balance")),
+        "{:?}",
+        out.skipped
+    );
+
+    // 2. Uncropped frame fails Auto WB, accepted crop succeeds -> keep both crop
+    // and Auto WB with no warning.
+    let ok_crop = CropSensitiveMeasures {
+        fail_when_cropped: false,
+    };
+    let out =
+        crate::lr_develop::apply_settings_lenient(&preset, &base, &m, &[], Some(&ok_crop), &none)?;
+    assert!((out.recipe.crop[0] - 0.2).abs() < 1e-5);
+    assert_eq!(out.recipe.temperature, 6200.);
+    assert!((out.recipe.exposure - 0.75).abs() < 1e-5);
+    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+
+    // 3. Pre-2012 sidecar with pending Auto Tone and dormant Exposure2012="0"
+    // must report `measures_photo() == true` so callers decode before applying.
+    let legacy_auto = parse_photo_settings(
+        Path::new("legacy-auto.xmp"),
+        &xml(
+            r#"c:ProcessVersion="5.7"
+               c:AutoTone="True"
+               c:Exposure="-999999"
+               c:Exposure2012="0""#,
+            "",
+        ),
+    )?;
+    assert!(legacy_auto.measures_photo());
+    // Resolved pre-2012 Auto Tone with finite Exposure does not need measuring.
+    let legacy_resolved = parse_photo_settings(
+        Path::new("legacy-resolved.xmp"),
+        &xml(
+            r#"c:ProcessVersion="5.7"
+               c:AutoTone="True"
+               c:Exposure="+1.25"
+               c:Exposure2012="0""#,
+            "",
+        ),
+    )?;
+    assert!(!legacy_resolved.measures_photo());
+    Ok(())
+}

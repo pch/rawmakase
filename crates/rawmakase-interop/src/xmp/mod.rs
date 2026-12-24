@@ -1,7 +1,9 @@
 //! Namespace-aware Adobe settings parsing and application to a develop recipe.
 mod apply;
 mod crop;
-pub(crate) use apply::{AUTO_TONE_KEYS, boolean, is_metadata_key, look_named, profile_named};
+pub(crate) use apply::{
+    AUTO_TONE_KEYS, UNMEASURED, boolean, is_metadata_key, look_named, profile_named,
+};
 pub mod descriptive;
 mod filter_list;
 pub(crate) use filter_list::read_lua as read_lua_filters;

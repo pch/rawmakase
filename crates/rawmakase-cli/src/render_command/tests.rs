@@ -2952,3 +2952,93 @@ fn render_sidecar_skips_unsupported_spots_and_masks_with_warnings() {
         "strict render-batch must not write output for refused sidecar"
     );
 }
+
+/// A pre-2012 sidecar with pending Auto Tone (`Exposure="-999999"`) and a
+/// dormant `Exposure2012="0"` must measure Auto Tone in single-image
+/// `render --sidecar` just as `render-batch` does.
+#[test]
+fn render_sidecar_measures_legacy_pending_auto_tone_like_render_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let sidecar = dir.path().join("legacy-auto.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="6.6"
+   crs:ProcessVersion="5.7"
+   crs:AutoTone="True"
+   crs:Exposure="-999999"
+   crs:Exposure2012="0"
+   crs:HasSettings="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+    let out_single = dir.path().join("single.tif");
+    let out_batch = dir.path().join("batch.tif");
+    let jobs = dir.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": sidecar, "output": out_batch, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let single = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: out_single.clone(),
+                sidecar: Some(sidecar.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(single.result.is_ok(), "{:?}: {}", single.result, single.err);
+
+    let batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo,
+                jobs,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+                strict: false,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
+
+    assert_eq!(
+        std::fs::read(&out_single).unwrap(),
+        std::fs::read(&out_batch).unwrap(),
+        "single-image render --sidecar and render-batch must both measure legacy pending Auto Tone"
+    );
+}
