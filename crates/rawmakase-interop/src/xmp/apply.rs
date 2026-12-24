@@ -48,7 +48,7 @@ pub(crate) const AUTO_TONE_KEYS: [&str; 8] = [
 ];
 /// The value Lightroom's catalog holds in each of [`AUTO_TONE_KEYS`] while an Auto
 /// Settings is still to be measured.
-const UNMEASURED: f32 = -999999.;
+pub(crate) const UNMEASURED: f32 = -999999.;
 /// Whether `key` holds Lightroom's placeholder for an Auto Settings not measured
 /// yet: [`UNMEASURED`], with `AutoTone` on. Any other value is read as it is.
 fn unmeasured(values: &BTreeMap<String, String>, key: &str) -> Result<bool> {
@@ -648,6 +648,26 @@ impl Preset {
         Ok(())
     }
 
+    /// Whether these settings ask for an Auto white balance measurement on `m`
+    /// (as opposed to carrying Lightroom's resolved values in photo settings).
+    pub(crate) fn auto_white_balance_pending(&self, m: &Metadata) -> bool {
+        let v = &self.settings;
+        if v.get("WhiteBalance").map(String::as_str) != Some("Auto") {
+            return false;
+        }
+        if !self.photo_settings {
+            return true;
+        }
+        if m.is_rendered() {
+            !["IncrementalTemperature", "IncrementalTint"]
+                .iter()
+                .any(|key| v.contains_key(*key))
+        } else {
+            !(matches!(number(v, "Temperature"), Ok(Some(_)))
+                && matches!(number(v, "Tint"), Ok(Some(_))))
+        }
+    }
+
     /// The note for white balance these settings carry that photo `m` ignores:
     /// Kelvin Temperature and Tint, and the named modes they stand for, apply to RAW
     /// files only, as in Lightroom. [`Preset::apply`] leaves it out without
@@ -950,12 +970,31 @@ impl Preset {
         Ok(boolean(v, "AutoTone")? == Some(true)
             && (!v.contains_key("Exposure2012") || unmeasured(v, "Exposure2012")?))
     }
+    /// Whether a pre-2012 photo sidecar asks for an Auto Settings measurement
+    /// once legacy tone normalization replaces any dormant `Exposure2012`.
+    fn legacy_auto_tone_pending(&self) -> Result<bool> {
+        let v = &self.settings;
+        Ok(self.photo_settings
+            && v.get("ProcessVersion")
+                .is_some_and(|pv| super::before_process_2012(pv))
+            && boolean(v, "AutoTone")? == Some(true)
+            && !v
+                .get("Exposure")
+                .and_then(|e| e.trim().parse::<f64>().ok())
+                .is_some_and(|e| e.is_finite() && e != UNMEASURED as f64))
+    }
     /// Whether applying these settings may measure the photo (Auto Settings, Auto
     /// white balance or Auto black & white), so a caller without it decoded yet
     /// knows to decode it first. Settings that can't be read count as measuring.
     pub fn measures_photo(&self) -> bool {
         let v = &self.settings;
         self.auto_tone_pending().unwrap_or(true)
+            || self.legacy_auto_tone_pending().unwrap_or(true)
+            || (boolean(v, "AutoTone").ok().flatten() == Some(true)
+                && !number(v, "Exposure2012")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|e| (-8. ..=8.).contains(&e)))
             || boolean(v, "AutoGrayscaleMix").unwrap_or(Some(true)) == Some(true)
             || v.get("WhiteBalance").is_some_and(|wb| wb == "Auto")
     }

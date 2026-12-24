@@ -817,6 +817,239 @@ fn settings_name_the_profile_they_stand_in_for() {
     assert_eq!(applied.recipe.profile(), preset.recipe.profile());
 }
 
+/// `apply_settings_lenient` applies every supported setting, spot and mask of a
+/// photo's sidecar, keeps its stored Upright corrections and panel switches
+/// (unlike `apply_preset`), reports unsupported spots/masks in `skipped` and
+/// any profile stand-in in `substitute`, while strict `apply_settings` refuses
+/// the same sidecar.
+#[test]
+fn apply_settings_lenient_skips_unsupported_local_edits_and_keeps_upright_and_panels() {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let base = photo.adobe_default().unwrap();
+    let identity = "1,0,0,0,1,0,0,0,1";
+    let level = "0.9962,-0.0872,0,0.0872,0.9962,0,0,0,1";
+    let sidecar = dir.path().join("chart.xmp");
+    std::fs::write(
+        &sidecar,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7" crs:ProcessVersion="15.4"
+    crs:CameraProfile="Adobe Color"
+    crs:Exposure2012="+0.50"
+    crs:EnableDetail="False" crs:Sharpness="60"
+    crs:PerspectiveUpright="3" crs:UprightTransformCount="6"
+    crs:UprightTransform_0="{identity}" crs:UprightTransform_1="{identity}"
+    crs:UprightTransform_2="{identity}" crs:UprightTransform_3="{level}"
+    crs:UprightTransform_4="{identity}" crs:UprightTransform_5="{identity}"
+    crs:HasSettings="True">
+   <crs:RetouchAreas><rdf:Seq>
+    <rdf:li><rdf:Description crs:SpotType="heal_patchmatch" crs:SourceState="sourceAutoComputed" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.04" crs:SizeY="0.04"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+    <rdf:li><rdf:Description crs:SpotType="heal" crs:SourceX="0.2" crs:OffsetY="0.2" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.5" crs:Y="0.5" crs:SizeX="0.03" crs:SizeY="0.03"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:RetouchAreas>
+   <crs:MaskGroupBasedCorrections><rdf:Seq>
+    <rdf:li><rdf:Description crs:What="Correction" crs:CorrectionName="Subject" crs:LocalExposure2012="0.5">
+     <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Image" crs:MaskSubType="1"/></rdf:Seq></crs:CorrectionMasks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:MaskGroupBasedCorrections>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        ),
+    )
+    .unwrap();
+    let settings = ctx.load_photo_settings(&sidecar).unwrap();
+
+    // Strict `apply_settings` refuses the unsupported spot and mask.
+    let err = photo.apply_settings(&base, &settings, None).unwrap_err();
+    assert!(err.to_string().contains("heal_patchmatch"), "{err}");
+
+    // Lenient `apply_settings_lenient` applies everything else and reports what was skipped.
+    let lenient = photo
+        .apply_settings_lenient(&base, &settings, None)
+        .unwrap();
+    assert_eq!(photo.value(&lenient.recipe, Parameter::Exposure), 0.5);
+    assert_eq!(lenient.recipe.0.retouch.len(), 1);
+    assert!(lenient.recipe.0.masks.is_empty());
+    assert_eq!(
+        lenient.recipe.0.panels.state(Panel::Detail),
+        PanelState::Off
+    );
+    assert_eq!(lenient.recipe.0.upright.corrections.len(), 6);
+    assert!(lenient.substitute.is_some());
+    assert!(
+        lenient
+            .skipped
+            .iter()
+            .any(|s| s.contains("Spot 1: heal_patchmatch")),
+        "{:?}",
+        lenient.skipped
+    );
+    assert!(
+        lenient.skipped.iter().any(|s| s.contains("Select Subject")),
+        "{:?}",
+        lenient.skipped
+    );
+
+    // Unlike `apply_preset`, `apply_settings_lenient` keeps Lightroom's stored Upright.
+    let preset = photo.apply_preset(&base, &settings, None).unwrap();
+    assert!(preset.recipe.0.upright.corrections.is_empty());
+}
+
+/// `apply_settings_lenient` matches Lightroom catalog import on tricky sidecars:
+/// - a missing enhanced `Look` still falls back to the sidecar's `CameraProfile`
+///   and reports that profile's stand-in in `substitute`;
+/// - pre-2012 (`ProcessVersion < 6.7`) sidecars translate legacy tone keys;
+/// - a single bad key in a multi-setting stage does not roll back valid peers;
+/// - a rejected `CameraModelRestriction` does not apply `CameraProfile` or report
+///   a false `substitute`;
+/// - multiple unsupported global keys are all reported in `skipped`.
+#[test]
+fn apply_settings_lenient_matches_catalog_import_edge_cases() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let base = photo.adobe_default().unwrap();
+    let load = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" {body}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+            ),
+        )
+        .unwrap();
+        ctx.load_photo_settings(&path).unwrap()
+    };
+
+    // 1. Missing enhanced Look keeps CameraProfile ("Adobe Standard" -> DNG embedded),
+    //    rather than rolling back to a `RAWmakase Color` base.
+    let color = photo
+        .profiles()
+        .iter()
+        .find(|p| p.name() == "RAWmakase Color")
+        .cloned()
+        .unwrap();
+    let mut color_base = base.clone();
+    photo.set_profile(&mut color_base, &color).unwrap();
+    let missing_look = load(
+        "missing-look.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:CameraProfile="Adobe Standard" crs:Exposure2012="+0.50" crs:HasSettings="True"><crs:Look><rdf:Description crs:Name="Adobe Vivid" crs:Amount="1"/></crs:Look>"#,
+    );
+    let r = photo
+        .apply_settings_lenient(&color_base, &missing_look, None)
+        .unwrap();
+    assert_eq!(photo.value(&r.recipe, Parameter::Exposure), 0.5);
+    assert_ne!(
+        r.recipe.profile(),
+        color_base.profile(),
+        "missing Look must fall back to sidecar's CameraProfile rather than rolling back to base"
+    );
+    assert_eq!(
+        r.substitute.as_deref(),
+        r.recipe.profile(),
+        "substitute must match the actually applied CameraProfile fallback"
+    );
+    assert!(
+        r.skipped.iter().any(|w| w.contains("Adobe Vivid")),
+        "{:?}",
+        r.skipped
+    );
+
+    // 2. Pre-2012 sidecar translates legacy tone controls.
+    let pv2010 = load(
+        "pv2010.xmp",
+        r#"crs:Version="6.6" crs:ProcessVersion="5.7" crs:Exposure="+1.50" crs:HasSettings="True">"#,
+    );
+    let r = photo.apply_settings_lenient(&base, &pv2010, None).unwrap();
+    assert!((photo.value(&r.recipe, Parameter::Exposure) - 1.5).abs() < 1e-4);
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+
+    // 3. One bad key in Effects does not roll back sibling Effects sliders.
+    let bad_style = load(
+        "bad-style.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:Clarity2012="+40" crs:Dehaze="+25" crs:PostCropVignetteAmount="-30" crs:PostCropVignetteStyle="4" crs:HasSettings="True">"#,
+    );
+    let r = photo
+        .apply_settings_lenient(&base, &bad_style, None)
+        .unwrap();
+    assert!((r.recipe.0.effects.clarity - 0.4).abs() < 1e-4);
+    assert!((r.recipe.0.effects.dehaze - 0.25).abs() < 1e-4);
+    assert!((r.recipe.0.effects.vignette + 0.3).abs() < 1e-4);
+    assert!(
+        r.skipped
+            .iter()
+            .any(|w| w.contains("PostCropVignetteStyle")),
+        "{:?}",
+        r.skipped
+    );
+
+    // 4. Failed CameraModelRestriction keeps base profile and reports no false substitute.
+    let standard = photo
+        .profiles()
+        .iter()
+        .find(|p| p.name() == "RAWmakase Standard")
+        .cloned()
+        .unwrap();
+    let mut standard_base = base.clone();
+    photo.set_profile(&mut standard_base, &standard).unwrap();
+    let restricted = load(
+        "restricted.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:CameraModelRestriction="Other Camera" crs:CameraProfile="Adobe Color" crs:Exposure2012="+0.25" crs:HasSettings="True">"#,
+    );
+    let r = photo
+        .apply_settings_lenient(&standard_base, &restricted, None)
+        .unwrap();
+    assert_eq!(r.recipe.profile(), Some("RAWmakase Standard"));
+    assert_eq!(r.substitute, None);
+    assert!(
+        r.skipped.iter().any(|w| w.contains("Other Camera")),
+        "{:?}",
+        r.skipped
+    );
+    assert_eq!(photo.value(&r.recipe, Parameter::Exposure), 0.25);
+
+    // 5. Multiple active unsupported/unknown global keys are all reported.
+    let multi = load(
+        "multi-unsupported.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:Glow="25" crs:ReshapeAmount="10" crs:UnknownFutureKey="1" crs:Exposure2012="+0.20" crs:HasSettings="True">"#,
+    );
+    let r = photo.apply_settings_lenient(&base, &multi, None).unwrap();
+    assert_eq!(photo.value(&r.recipe, Parameter::Exposure), 0.2);
+    for needle in ["Glow", "ReshapeAmount", "UnknownFutureKey"] {
+        assert!(
+            r.skipped.iter().any(|w| w.contains(needle)),
+            "expected {needle} in {:?}",
+            r.skipped
+        );
+    }
+
+    // 6. Malformed AutoTone does not poison valid tone sliders.
+    let bad_auto = load(
+        "bad-auto.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:AutoTone="bogus" crs:Exposure2012="+0.75" crs:Contrast2012="+20" crs:HasSettings="True">"#,
+    );
+    let r = photo
+        .apply_settings_lenient(&base, &bad_auto, None)
+        .unwrap();
+    assert!((photo.value(&r.recipe, Parameter::Exposure) - 0.75).abs() < 1e-4);
+    assert!((photo.value(&r.recipe, Parameter::Contrast) - 0.20).abs() < 1e-4);
+    assert!(
+        r.skipped.iter().any(|w| w.contains("AutoTone")),
+        "{:?}",
+        r.skipped
+    );
+}
+
 /// A change to a switched-off panel turns it back on, as Lightroom does, so
 /// that it shows; a change elsewhere leaves it off.
 #[test]

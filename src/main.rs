@@ -1449,10 +1449,32 @@ mod tests {
                 render: Render {
                     sidecar: Some(ref s),
                     xmp: Some(ref x),
+                    strict: false,
                     ..
                 },
                 catalog: None,
             })) if s == Path::new("other/in.xmp") && x == Path::new("look.xmp")
+        ));
+        let strict = parse(&["--sidecar", "other/in.xmp", "--strict"]).unwrap();
+        assert!(matches!(
+            strict.command,
+            Some(Command::Render(DesktopRender {
+                render: Render { strict: true, .. },
+                ..
+            }))
+        ));
+        assert!(parse(&["--strict"]).is_err());
+        assert!(matches!(
+            Args::try_parse_from([
+                "rawmakase",
+                "render-batch",
+                "in.dng",
+                "jobs.json",
+                "--strict",
+            ])
+            .unwrap()
+            .command,
+            Some(Command::RenderBatch(RenderBatch { strict: true, .. }))
         ));
         assert!(parse(&["--sidecar", "other/in.xmp", "--recipe", "r.json"]).is_err());
         assert!(parse(&["--sidecar", "other/in.xmp", "--catalog", "c.rawmakase"]).is_err());

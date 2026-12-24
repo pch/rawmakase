@@ -98,8 +98,8 @@ impl Preset {
     }
 }
 
-/// A preset applied to a photo's settings, by [`Photo::apply_preset`] or
-/// [`Photo::apply_settings`].
+/// A preset applied to a photo's settings, by [`Photo::apply_preset`],
+/// [`Photo::apply_settings`] or [`Photo::apply_settings_lenient`].
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Applied {
@@ -108,8 +108,8 @@ pub struct Applied {
     /// What of the preset did not fit this photo and was left as it was, one
     /// line each. [`Photo::apply_settings`] refuses settings that don't fit,
     /// except a Kelvin white balance on a rendered file, which applies to RAW
-    /// files only: it is left out and listed here, as `apply_preset` lists
-    /// it.
+    /// files only: it is left out and listed here, as `apply_preset` and
+    /// `apply_settings_lenient` list it.
     pub skipped: Vec<String>,
     /// The profile used in place of one the preset names that this camera
     /// lacks, by name. [`Photo::apply_settings`] stands one in as a photo's
@@ -391,7 +391,9 @@ impl Photo {
     /// profile this camera lacks with no stand-in, a setting RAWmakase
     /// doesn't render) are
     /// refused saying why, as `Missing(Profile)` for a profile and otherwise
-    /// `Other`.
+    /// `Other`. For Lightroom-style best effort that skips unsupported spots,
+    /// masks or settings and reports them in [`Applied::skipped`], use
+    /// [`Photo::apply_settings_lenient`].
     pub fn apply_settings(
         &self,
         recipe: &Recipe,
@@ -428,6 +430,52 @@ impl Photo {
                 }
             })
             .map_err(Error::of)
+    }
+
+    /// The XMP's settings applied over `recipe` on a best-effort basis, through
+    /// the same lenient pipeline as Lightroom catalog import: keeping what the
+    /// file records of this photo (Upright's stored corrections and panel
+    /// switches, as [`Photo::apply_settings`] does, rather than re-analysing
+    /// Upright or turning panels back on as [`Photo::apply_preset`] does),
+    /// translating pre-2012 tone controls on photo sidecars, and preserving
+    /// `CameraProfile` when an enhanced `Look` is missing. Unsupported spots,
+    /// masks or settings — such as `heal_patchmatch` spots, AI masks, unknown
+    /// settings or a profile this camera lacks with no stand-in — are left out
+    /// and listed in [`Applied::skipped`] while the remaining settings apply. A
+    /// profile stood in for one this camera lacks is named in
+    /// [`Applied::substitute`], as [`Photo::apply_settings`] and
+    /// [`Photo::apply_preset`] name it.
+    ///
+    /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
+    /// not this photo's decode or when the resulting recipe does not validate.
+    pub fn apply_settings_lenient(
+        &self,
+        recipe: &Recipe,
+        settings: &Preset,
+        image: Option<&Image>,
+    ) -> Result<Applied> {
+        image.map(|i| self.decoded_here(i)).transpose()?;
+        let measures = image.map(|i| Measures(i.camera()));
+        rawmakase_interop::lr_develop::apply_settings_lenient(
+            &settings.0,
+            &recipe.0,
+            self.facts(),
+            self.camera_profiles(),
+            measures
+                .as_ref()
+                .map(|m| m as &dyn rawmakase_interop::xmp::PhotoMeasures),
+            self.context().lensfun(),
+        )
+        .map(|mut out| {
+            let upright = measured_on(&mut out.recipe, image);
+            Applied {
+                recipe: Recipe(out.recipe),
+                skipped: out.skipped,
+                substitute: out.substitute.map(|(_, used)| used),
+                upright,
+            }
+        })
+        .map_err(Error::of)
     }
 
     /// Saves `recipe`, this photo's edit, as a RAWmakase preset at `path`,

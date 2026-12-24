@@ -428,6 +428,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             quality,
             gpu: false,
             preview_edge: 0,
+            strict: false,
         };
         let run = run(|console| {
             render_batch(
@@ -491,6 +492,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 quality: None,
                 gpu: false,
                 preview_edge: 0,
+                strict: false,
             },
             &Desktop {
                 context: &context_for,
@@ -540,6 +542,7 @@ fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
                     quality: None,
                     gpu: false,
                     preview_edge,
+                    strict: false,
                 },
                 &Desktop {
                     context: &context_for,
@@ -564,8 +567,8 @@ fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
     let channel_means = |img: &image::RgbImage| -> [f32; 3] {
         let mut sums = [0.0f64; 3];
         for p in img.pixels() {
-            for c in 0..3 {
-                sums[c] += p.0[c] as f64;
+            for (sum, &channel) in sums.iter_mut().zip(&p.0) {
+                *sum += channel as f64;
             }
         }
         let n = (img.width() * img.height()) as f64;
@@ -737,6 +740,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             quality: None,
             gpu,
             preview_edge: 0,
+            strict: false,
         };
         let res = run(|console| {
             render_batch(
@@ -2175,6 +2179,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 quality: None,
                 gpu: false,
                 preview_edge: 0,
+                strict: false,
             },
             &Desktop {
                 context: &context_for,
@@ -2220,6 +2225,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 quality: None,
                 gpu: false,
                 preview_edge: 0,
+                strict: false,
             },
             &Desktop {
                 context: &context_for,
@@ -2394,6 +2400,7 @@ fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
                 quality: None,
                 gpu: false,
                 preview_edge: 0,
+                strict: false,
             },
             &Desktop {
                 context: &context_for,
@@ -2515,6 +2522,7 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
                 quality: None,
                 gpu: false,
                 preview_edge: 0,
+                strict: false,
             },
             &Desktop {
                 context: &context_for,
@@ -2663,6 +2671,7 @@ fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
                     quality: None,
                     gpu: false,
                     preview_edge,
+                    strict: false,
                 },
                 &Desktop {
                     context: &ctx_factory,
@@ -2688,5 +2697,348 @@ fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
     assert_eq!(
         ai_full, ai_with_preview,
         "AI Denoise jobs under --preview-edge must render identically to full-res"
+    );
+}
+
+/// `--sidecar` skips unsupported spots (`heal_patchmatch`) and AI masks with
+/// warnings while rendering the rest of the edit identically to the same
+/// sidecar without them (matching `--catalog` import), whereas `--strict`
+/// refuses them.
+#[test]
+fn render_sidecar_skips_unsupported_spots_and_masks_with_warnings() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let settings = dir.path().join("settings");
+    std::fs::create_dir_all(&settings).unwrap();
+
+    let clean_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7" crs:ProcessVersion="15.4"
+    crs:Exposure2012="+0.40" crs:HasSettings="True">
+   <crs:RetouchAreas><rdf:Seq>
+    <rdf:li><rdf:Description crs:SpotType="heal" crs:SourceX="0.2" crs:OffsetY="0.2" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.5" crs:Y="0.5" crs:SizeX="0.03" crs:SizeY="0.03"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:RetouchAreas>
+   <crs:MaskGroupBasedCorrections><rdf:Seq>
+    <rdf:li><rdf:Description crs:What="Correction" crs:CorrectionName="Grad" crs:CorrectionAmount="1" crs:LocalExposure2012="-0.25">
+     <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="0" crs:ZeroX="0.5" crs:ZeroY="0.8" crs:FullX="0.5" crs:FullY="0.2"/></rdf:Seq></crs:CorrectionMasks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:MaskGroupBasedCorrections>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    let with_ai_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7" crs:ProcessVersion="15.4"
+    crs:Exposure2012="+0.40" crs:HasSettings="True">
+   <crs:RetouchAreas><rdf:Seq>
+    <rdf:li><rdf:Description crs:SpotType="heal_patchmatch" crs:SourceState="sourceAutoComputed" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.04" crs:SizeY="0.04"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+    <rdf:li><rdf:Description crs:SpotType="heal" crs:SourceX="0.2" crs:OffsetY="0.2" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.5" crs:Y="0.5" crs:SizeX="0.03" crs:SizeY="0.03"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:RetouchAreas>
+   <crs:MaskGroupBasedCorrections><rdf:Seq>
+    <rdf:li><rdf:Description crs:What="Correction" crs:CorrectionName="Grad" crs:CorrectionAmount="1" crs:LocalExposure2012="-0.25">
+     <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Gradient" crs:MaskBlendMode="0" crs:ZeroX="0.5" crs:ZeroY="0.8" crs:FullX="0.5" crs:FullY="0.2"/></rdf:Seq></crs:CorrectionMasks>
+    </rdf:Description></rdf:li>
+    <rdf:li><rdf:Description crs:What="Correction" crs:CorrectionName="Subject" crs:LocalExposure2012="0.5">
+     <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Image" crs:MaskSubType="1"/></rdf:Seq></crs:CorrectionMasks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:MaskGroupBasedCorrections>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    let clean_path = settings.join("clean.xmp");
+    let ai_path = settings.join("ai.xmp");
+    std::fs::write(&clean_path, clean_xmp).unwrap();
+    std::fs::write(&ai_path, with_ai_xmp).unwrap();
+
+    let out_clean = dir.path().join("clean.tif");
+    let out_ai = dir.path().join("ai.tif");
+    let out_strict = dir.path().join("strict.tif");
+    let run_sidecar = |sidecar: &Path, output: &Path, strict: bool| {
+        run(|console| {
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: output.to_path_buf(),
+                    sidecar: Some(sidecar.to_path_buf()),
+                    strict,
+                    max_edge: 64,
+                    ..Default::default()
+                },
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        })
+    };
+
+    let clean = run_sidecar(&clean_path, &out_clean, false);
+    assert!(clean.result.is_ok(), "{:?}: {}", clean.result, clean.err);
+    assert!(clean.err.is_empty(), "unexpected warnings: {}", clean.err);
+
+    let ai = run_sidecar(&ai_path, &out_ai, false);
+    assert!(ai.result.is_ok(), "{:?}: {}", ai.result, ai.err);
+    assert!(
+        ai.err
+            .contains("Spot 1: heal_patchmatch spots need AI (not supported)"),
+        "expected heal_patchmatch warning, got: {}",
+        ai.err
+    );
+    assert!(
+        ai.err
+            .contains("Subject: Select Subject masks need AI (not supported)"),
+        "expected Select Subject warning, got: {}",
+        ai.err
+    );
+    assert_eq!(
+        std::fs::read(&out_clean).unwrap(),
+        std::fs::read(&out_ai).unwrap(),
+        "lenient --sidecar must render identically to the same sidecar without unsupported spots/masks"
+    );
+
+    // `--strict` refuses the same sidecar and writes nothing.
+    let strict_res = run_sidecar(&ai_path, &out_strict, true);
+    let err = strict_res.result.unwrap_err();
+    assert!(err.to_string().contains("heal_patchmatch"), "{err:#}");
+    assert!(!out_strict.exists());
+
+    // Programmatic guard: `--strict` without `--sidecar` is refused.
+    let no_sidecar_strict = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: dir.path().join("nope.tif"),
+                strict: true,
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(
+        no_sidecar_strict
+            .result
+            .unwrap_err()
+            .to_string()
+            .contains("--strict requires --sidecar")
+    );
+
+    // `render-batch`: default skips unsupported spots/masks on `"sidecar"` jobs
+    // with warnings and matches the clean render; `--strict` refuses them.
+    let batch_clean = dir.path().join("batch-clean.tif");
+    let batch_ai = dir.path().join("batch-ai.tif");
+    let batch_strict = dir.path().join("batch-strict.tif");
+    let jobs_lenient = dir.path().join("jobs-lenient.json");
+    std::fs::write(
+        &jobs_lenient,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": clean_path, "output": batch_clean, "max_edge": 64 },
+            { "sidecar": ai_path, "output": batch_ai, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let lenient_batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo.clone(),
+                jobs: jobs_lenient,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+                strict: false,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(lenient_batch.result.is_ok(), "{:?}", lenient_batch.result);
+    assert!(
+        lenient_batch
+            .err
+            .contains("Spot 1: heal_patchmatch spots need AI (not supported)"),
+        "expected heal_patchmatch warning, got: {}",
+        lenient_batch.err
+    );
+    assert!(
+        lenient_batch
+            .err
+            .contains("Subject: Select Subject masks need AI (not supported)"),
+        "expected Select Subject warning, got: {}",
+        lenient_batch.err
+    );
+    assert_eq!(
+        std::fs::read(&batch_clean).unwrap(),
+        std::fs::read(&batch_ai).unwrap(),
+        "render-batch sidecar must match clean sidecar after skipping unsupported local edits"
+    );
+
+    let jobs_strict = dir.path().join("jobs-strict.json");
+    std::fs::write(
+        &jobs_strict,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": ai_path, "output": batch_strict, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let strict_batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo,
+                jobs: jobs_strict,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+                strict: true,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(strict_batch.result.is_ok(), "{:?}", strict_batch.result);
+    assert!(
+        strict_batch.err.contains("heal_patchmatch"),
+        "expected strict refusal, got: {}",
+        strict_batch.err
+    );
+    assert!(
+        !batch_strict.exists(),
+        "strict render-batch must not write output for refused sidecar"
+    );
+}
+
+/// A pre-2012 sidecar with pending Auto Tone (`Exposure="-999999"`) and a
+/// dormant `Exposure2012="0"` must measure Auto Tone in single-image
+/// `render --sidecar` just as `render-batch` does.
+#[test]
+fn render_sidecar_measures_legacy_pending_auto_tone_like_render_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let sidecar = dir.path().join("legacy-auto.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="6.6"
+   crs:ProcessVersion="5.7"
+   crs:AutoTone="True"
+   crs:Exposure="-999999"
+   crs:Exposure2012="0"
+   crs:HasSettings="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )
+    .unwrap();
+    let out_single = dir.path().join("single.tif");
+    let out_batch = dir.path().join("batch.tif");
+    let jobs = dir.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([
+            { "sidecar": sidecar, "output": out_batch, "max_edge": 64 },
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let single = run(|console| {
+        render(
+            &Render {
+                input: photo.clone(),
+                output: out_single.clone(),
+                sidecar: Some(sidecar.clone()),
+                max_edge: 64,
+                ..Default::default()
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(single.result.is_ok(), "{:?}: {}", single.result, single.err);
+
+    let batch = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo,
+                jobs,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+                strict: false,
+            },
+            &Desktop {
+                context: &context_for,
+                libraries: &Default::default(),
+                raw_defaults: &RawDefaults::default,
+                catalog_edit: None,
+                legacy_sidecar: None,
+                filter_resolver: None,
+            },
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(batch.result.is_ok(), "{:?}: {}", batch.result, batch.err);
+
+    assert_eq!(
+        std::fs::read(&out_single).unwrap(),
+        std::fs::read(&out_batch).unwrap(),
+        "single-image render --sidecar and render-batch must both measure legacy pending Auto Tone"
     );
 }

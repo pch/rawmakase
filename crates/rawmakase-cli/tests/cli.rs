@@ -237,6 +237,169 @@ fn sidecar_in_another_folder_works_across_render_batch_and_worker() -> Result<()
     Ok(())
 }
 
+/// `render --sidecar` and `render-batch` `"sidecar"` skip unsupported AI heal
+/// spots (`heal_patchmatch`) with stderr warnings by default and refuse them
+/// with `--strict`; `worker` `"sidecar"` remains strict.
+#[test]
+fn sidecar_with_heal_patchmatch_warns_by_default_and_refuses_under_strict() -> Result<()> {
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photos = temp.path().join("photos");
+    let settings = temp.path().join("settings");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::create_dir_all(&settings)?;
+    std::fs::create_dir_all(&out_dir)?;
+
+    let photo = photos.join("DSC_0002.dng");
+    std::fs::copy(chart_path(), &photo)?;
+
+    let sidecar = settings.join("DSC_0002.xmp");
+    std::fs::write(
+        &sidecar,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7" crs:ProcessVersion="15.4"
+    crs:Exposure2012="+0.30" crs:HasSettings="True">
+   <crs:RetouchAreas><rdf:Seq>
+    <rdf:li><rdf:Description crs:SpotType="heal_patchmatch" crs:SourceState="sourceAutoComputed" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.5" crs:Y="0.5" crs:SizeX="0.04" crs:SizeY="0.04"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:RetouchAreas>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )?;
+
+    // 1. Default `render --sidecar`: succeeds and prints warning to stderr.
+    let render_out = out_dir.join("lenient.tif");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            photo.to_str().unwrap(),
+            render_out.to_str().unwrap(),
+            "--sidecar",
+            sidecar.to_str().unwrap(),
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render --sidecar should succeed leniently:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Spot 1: heal_patchmatch spots need AI (not supported)")
+    );
+    assert!(render_out.is_file());
+
+    // 2. `render --sidecar --strict`: refuses and writes no output.
+    let strict_out = out_dir.join("strict.tif");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            photo.to_str().unwrap(),
+            strict_out.to_str().unwrap(),
+            "--sidecar",
+            sidecar.to_str().unwrap(),
+            "--strict",
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("heal_patchmatch"));
+    assert!(!strict_out.exists());
+
+    // 3. `render-batch` default vs `--strict`.
+    let batch_lenient = out_dir.join("batch-lenient.tif");
+    let jobs = temp.path().join("jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([{
+            "sidecar": sidecar,
+            "output": batch_lenient,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            photo.to_str().unwrap(),
+            jobs.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("Spot 1: heal_patchmatch spots need AI (not supported)")
+    );
+    assert!(batch_lenient.is_file());
+
+    let batch_strict = out_dir.join("batch-strict.tif");
+    let jobs_strict = temp.path().join("jobs-strict.json");
+    std::fs::write(
+        &jobs_strict,
+        serde_json::to_string(&serde_json::json!([{
+            "sidecar": sidecar,
+            "output": batch_strict,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            photo.to_str().unwrap(),
+            jobs_strict.to_str().unwrap(),
+            "--strict",
+        ])
+        .output()?;
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("heal_patchmatch"));
+    assert!(!batch_strict.exists());
+
+    // 4. `worker` `"sidecar"` stays strict and fails the job.
+    let mut child = cli(&data, &cache, &local)
+        .arg("worker")
+        .arg("--allow-root")
+        .arg(temp.path())
+        .arg("--allow-output-root")
+        .arg(&out_dir)
+        .arg("--staging-dir")
+        .arg(temp.path().join("staging"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    let job = serde_json::json!({
+        "id": "patchmatch-job",
+        "source": {"kind": "local", "path": "photos/DSC_0002.dng"},
+        "destination": {"kind": "local", "path": "worker-strict.tif"},
+        "sidecar": {"path": "settings/DSC_0002.xmp"},
+        "max_edge": 64,
+    });
+    writeln!(child.stdin.take().expect("stdin"), "{job}")?;
+    let out = child.wait_with_output()?;
+    assert!(out.status.success(), "{out:?}");
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(report["status"], "render_failed", "{report}");
+    assert!(
+        report["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("heal_patchmatch")),
+        "{report}"
+    );
+    assert!(!out_dir.join("worker-strict.tif").exists());
+    Ok(())
+}
+
 #[test]
 fn inspect_prints_decoder_version_and_json_metadata() -> Result<()> {
     let temp = tempfile::tempdir()?;
