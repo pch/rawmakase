@@ -648,12 +648,12 @@ mod tests {
         assert!((corner[0] - 20.).abs() < 1e-5 && (corner[1] - 15.).abs() < 1e-5);
 
         // Manual Distortion still warps the frame independently of profile distortion.
+        let baseline = Geometry::new(&im, &r, im.width.max(im.height)).source(0.2, 0.3);
         r.lens_manual_distortion = 0.5;
-        let geom = Geometry::new(&im, &r, im.width.max(im.height));
-        let manual = geom.source(20., 15.);
+        let manual = Geometry::new(&im, &r, im.width.max(im.height)).source(0.2, 0.3);
         assert!(
-            (manual[0] - 20.).abs() > 0.5 || (manual[1] - 15.).abs() > 0.5,
-            "manual distortion must remain active: {manual:?}"
+            (manual[0] - baseline[0]).abs() > 0.5 || (manual[1] - baseline[1]).abs() > 0.5,
+            "manual distortion must remain active: baseline={baseline:?}, manual={manual:?}"
         );
     }
 }

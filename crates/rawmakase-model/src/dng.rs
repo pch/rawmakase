@@ -670,9 +670,24 @@ fn xmp_distortion_correction_already_applied(packet: &[u8]) -> bool {
     }) else {
         return false;
     };
-    let descriptions: Vec<_> = rdf
+    let all_descriptions: Vec<_> = rdf
         .children()
         .filter(|n| n.has_tag_name((RDF, "Description")))
+        .collect();
+    let about = if all_descriptions
+        .iter()
+        .any(|d| d.attribute((RDF, "about")).unwrap_or("").is_empty())
+    {
+        ""
+    } else {
+        all_descriptions
+            .first()
+            .and_then(|d| d.attribute((RDF, "about")))
+            .unwrap_or("")
+    };
+    let descriptions: Vec<_> = all_descriptions
+        .into_iter()
+        .filter(|d| d.attribute((RDF, "about")).unwrap_or("") == about)
         .collect();
     let mut value: Option<&str> = None;
     for &d in &descriptions {
@@ -1180,6 +1195,24 @@ mod tests {
 </rdf:RDF>"#;
         assert!(with_xmp(bare).distortion_correction_already_applied);
 
+        // Multiple `rdf:about=""` descriptions for the same subject combine, and a
+        // sole non-empty `rdf:about` subject (e.g. a UUID) is still read.
+        let split = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="test"/>
+  <rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert!(with_xmp(split).distortion_correction_already_applied);
+        let uuid = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="uuid:1234" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert!(with_xmp(uuid).distortion_correction_already_applied);
+
         // Child element overrides attribute (`False` beats `True`).
         let overridden = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -1199,6 +1232,9 @@ mod tests {
             br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="False"/></rdf:RDF></x:xmpmeta>"#,
             br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:aux="http://example.com/other/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
             br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"><xmpMM:History><rdf:Seq><rdf:li><rdf:Description aux:DistortionCorrectionAlreadyApplied="True"/></rdf:li></rdf:Seq></xmpMM:History></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            // A different RDF subject must not override the image's own `rdf:about=""` subject.
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="False"/><rdf:Description rdf:about="other" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="test"/><rdf:Description rdf:about="other" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
         ] {
             assert!(
                 !with_xmp(negative).distortion_correction_already_applied,
