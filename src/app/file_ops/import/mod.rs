@@ -1119,6 +1119,7 @@ impl Editor {
                         source.fields.decimal = d.decimal;
                         let path = source.file.path.clone();
                         d.reading_listed.remove(&path);
+                        d.unreadable.retain(|(p, _)| p != &path);
                         if let Some(row) = d.rows.iter_mut().find(|r| r.path == path) {
                             row.source = Some(*source);
                             updated = true;
@@ -1132,7 +1133,9 @@ impl Editor {
                             row.checked = false;
                             updated = true;
                         }
-                        if !d.unreadable.iter().any(|(p, _)| p == &path) {
+                        if let Some((_, prev)) = d.unreadable.iter_mut().find(|(p, _)| p == &path) {
+                            *prev = why;
+                        } else {
                             d.unreadable.push((path, why));
                         }
                     }
@@ -1293,6 +1296,13 @@ impl Editor {
                             row.checked = false;
                         }
                     }
+                }
+                if d.selected_only.is_some() && d.open_single_in_develop.is_some() {
+                    d.open_single_in_develop = d
+                        .rows
+                        .iter()
+                        .find(|r| r.source.is_some() && r.in_catalog.is_none())
+                        .map(|r| r.path.clone());
                 }
                 d.preserve_checked = None;
                 d.unreadable.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2012,7 +2022,16 @@ impl Editor {
         let cancel: Arc<AtomicBool> = Default::default();
         let photos = plan.add_count();
         let location = d.catalog.clone();
-        let open_single_in_develop = d.open_single_in_develop.clone();
+        let open_single_in_develop = d
+            .open_single_in_develop
+            .as_ref()
+            .filter(|target| {
+                request.files.len() == 1
+                    && plan.photos.len() == 1
+                    && plan.photos[0].will_add
+                    && plan.photos[0].source == **target
+            })
+            .cloned();
         drop(d);
         self.file_ops.state = State::AddImportRunning(Box::new(RunningAddImport {
             run,

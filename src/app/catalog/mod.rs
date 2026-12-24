@@ -686,9 +686,16 @@ impl Editor {
             let mut rest = paths;
             let catalog = rest.remove(idx);
             let is_rawmakase = catalog.extension().is_some_and(|e| e == "rawmakase");
+            let was_busy = self.core.activity.is_busy();
             self.open(catalog);
-            if is_rawmakase && !rest.is_empty() && self.core.activity.is_dialog() {
-                self.waiting.open_once_ready_paths(rest);
+            if is_rawmakase && !rest.is_empty() {
+                if was_busy {
+                    self.core
+                        .messages
+                        .warn("Finish the current operation before opening another catalog");
+                } else if self.core.activity.is_dialog() {
+                    self.waiting.open_once_ready_paths(rest);
+                }
             }
             return;
         }

@@ -2463,3 +2463,122 @@ fn panic_while_reading_checked_listed_sibling_clears_busy_state() -> anyhow::Res
     assert_eq!(plan.add_count(), 1);
     Ok(())
 }
+
+/// Retrying a previously unreadable `Found::Listed` sibling after the error
+/// clears removes the stale entry from `unreadable`.
+#[test]
+fn retrying_unreadable_listed_sibling_clears_previous_error() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir(&shoot)?;
+    let good = shoot.join("good.ARW");
+    let flaky = shoot.join("flaky.ARW");
+    std::fs::write(&good, b"good raw")?;
+    std::fs::write(&flaky, b"flaky raw")?;
+
+    let fail_once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let flag = Arc::clone(&fail_once);
+    e.file_ops.import_reader = Some(Arc::new(move |path: &Path| {
+        if path.ends_with("flaky.ARW") && flag.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err("transient read error".into());
+        }
+        Ok(NameFields {
+            captured: Some("2026-05-01T12:00:00.000".into()),
+            ..Default::default()
+        })
+    }));
+    e.open(good);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    // First check fails and reports `flaky.ARW` as unreadable.
+    e.file_ops.import_check("flaky.ARW", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(
+        e.file_ops
+            .import_unreadable()
+            .iter()
+            .any(|(p, _)| p == &flaky),
+        "initial failure should list flaky.ARW as unreadable"
+    );
+
+    // Second check succeeds and clears the stale unreadable entry.
+    e.file_ops.import_check("flaky.ARW", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(
+        !e.file_ops
+            .import_unreadable()
+            .iter()
+            .any(|(p, _)| p == &flaky),
+        "successful retry must clear the previous unreadable entry"
+    );
+    let plan = e
+        .file_ops
+        .import_add_plan()
+        .expect("Add plan ready")
+        .expect("ok");
+    assert_eq!(plan.add_count(), 2);
+    Ok(())
+}
+
+/// Opening uncataloged file A, unchecking A, and importing sibling B alone
+/// must navigate to Library Grid -> Previous Import rather than opening B in
+/// Develop.
+#[test]
+fn importing_different_sibling_after_single_file_open_stays_in_library() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir(&shoot)?;
+    let a = shoot.join("opened_a.ARW");
+    let b = shoot.join("sibling_b.ARW");
+    std::fs::write(&a, b"raw a")?;
+    std::fs::write(&b, b"raw b")?;
+
+    e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+    e.open(a);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    // Uncheck A and check sibling B instead.
+    e.file_ops.import_check("opened_a.ARW", false);
+    e.file_ops.import_check("sibling_b.ARW", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    e.press_import();
+    settle(&mut e);
+
+    assert_eq!(
+        e.core.module,
+        crate::app::Module::Library,
+        "importing a different sibling must stay in Library Grid, not open Develop"
+    );
+    let photos = e.core.library.as_ref().unwrap().session.photos();
+    assert!(photos.iter().any(|p| p.filename == "sibling_b.ARW"));
+    assert!(!photos.iter().any(|p| p.filename == "opened_a.ARW"));
+    Ok(())
+}
+
+/// Opening a `.rawmakase` catalog together with photo paths while a foreground
+/// dialog is already active must refuse cleanly without deferring the photos
+/// onto a later unrelated catalog open.
+#[test]
+fn open_paths_with_catalog_while_busy_does_not_defer_photos() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let other_catalog = d.path().join("other.rawmakase");
+    crate::catalog::Catalog::create(&other_catalog)?;
+    let photo = d.path().join("outside.ARW");
+    std::fs::write(&photo, b"raw")?;
+
+    assert!(e.core.activity.begin_dialog());
+    e.open_paths(vec![other_catalog, photo]);
+    e.core.activity.finish_dialog();
+
+    assert!(
+        !e.waiting.photo_waits(),
+        "refused catalog open must not queue companion photo paths for a later catalog"
+    );
+    Ok(())
+}
