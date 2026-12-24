@@ -548,6 +548,7 @@ pub fn render(
         }
         Ok(decoded.get().expect("decoded"))
     };
+    let mut printed_skipped = Vec::new();
     if let Some(preset) = sidecar {
         let measured = if preset.measures_photo() {
             Some(image()?)
@@ -559,8 +560,11 @@ pub fn render(
         } else {
             photo.apply_settings_lenient(&edit, &preset, measured)?
         };
-        for warning in &applied.skipped {
-            writeln!(console.err, "{warning}")?;
+        for warning in applied.skipped {
+            if !printed_skipped.contains(&warning) {
+                writeln!(console.err, "{}: {warning}", output.display())?;
+                printed_skipped.push(warning);
+            }
         }
         if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
             writeln!(console.err, "{}: {why}", output.display())?;
@@ -594,6 +598,12 @@ pub fn render(
             None
         };
         let applied = photo.apply_settings(&edit, &preset, measured)?;
+        for warning in applied.skipped {
+            if !printed_skipped.contains(&warning) {
+                writeln!(console.err, "{}: {warning}", output.display())?;
+                printed_skipped.push(warning);
+            }
+        }
         // Guides corrected only as nearly as they allow say why here, once;
         // the export measures guides that corrected nothing and notes them.
         if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
@@ -1256,6 +1266,11 @@ pub fn render_batch(
                     ctx.load_preset(xmp)?
                 };
                 let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                for warning in applied.skipped {
+                    if !warnings.contains(&warning) {
+                        warnings.push(warning);
+                    }
+                }
                 // As `render` says it: guides that corrected nothing are noted by
                 // the export, which measures them again.
                 if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {

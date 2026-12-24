@@ -2070,6 +2070,11 @@ fn render_to_staged_file(
                 &job.assets.lensfun,
             )
             .map_err(map_err)?;
+        if let Some(note) = captured_sidecar.preset.ignored_white_balance(&metadata)
+            && !notices.contains(&note)
+        {
+            notices.push(note);
+        }
     }
     if let Some(e) = job.edit.exposure {
         recipe.exposure = e;
@@ -2098,6 +2103,11 @@ fn render_to_staged_file(
                 &job.assets.lensfun,
             )
             .map_err(map_err)?;
+        if let Some(note) = captured_xmp.preset.ignored_white_balance(&metadata)
+            && !notices.contains(&note)
+        {
+            notices.push(note);
+        }
         if let Some(e) = job.edit.exposure {
             recipe.exposure = e;
         }

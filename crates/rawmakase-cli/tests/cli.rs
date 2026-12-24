@@ -296,8 +296,12 @@ fn sidecar_with_heal_patchmatch_warns_by_default_and_refuses_under_strict() -> R
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
+        String::from_utf8_lossy(&out.stderr).contains(&format!(
+            "{}: Spot 1: heal_patchmatch spots need AI (not supported)",
+            render_out.display()
+        )),
+        "expected output-prefixed warning on stderr, got: {}",
         String::from_utf8_lossy(&out.stderr)
-            .contains("Spot 1: heal_patchmatch spots need AI (not supported)")
     );
     assert!(render_out.is_file());
 
@@ -397,6 +401,216 @@ fn sidecar_with_heal_patchmatch_warns_by_default_and_refuses_under_strict() -> R
         "{report}"
     );
     assert!(!out_dir.join("worker-strict.tif").exists());
+    Ok(())
+}
+
+/// Ignored Kelvin white balance on a rendered file (`Applied::skipped`) is
+/// reported across `render --xmp`, `render-batch` (`"xmp"`), and `worker`
+/// (`"sidecar"` and `"xmp"` in `rendered.notices`).
+#[test]
+fn kelvin_white_balance_on_rendered_file_is_reported_across_render_batch_and_worker() -> Result<()>
+{
+    use std::io::Write;
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photos = temp.path().join("photos");
+    let settings = temp.path().join("settings");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&photos)?;
+    std::fs::create_dir_all(&settings)?;
+    std::fs::create_dir_all(&out_dir)?;
+
+    // Produce a small rendered JPEG input from the synthetic chart.
+    let rendered_jpg = photos.join("rendered.jpg");
+    let prep = cli(&data, &cache, &local)
+        .args([
+            "render",
+            chart_path().to_str().unwrap(),
+            rendered_jpg.to_str().unwrap(),
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(
+        prep.status.success(),
+        "prep render failed:\n{}",
+        String::from_utf8_lossy(&prep.stderr)
+    );
+
+    let kelvin_xmp = settings.join("kelvin.xmp");
+    std::fs::write(
+        &kelvin_xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Version="15.4" crs:ProcessVersion="15.4"
+   crs:WhiteBalance="Custom" crs:Temperature="6350" crs:Tint="+10"
+   crs:Exposure2012="+0.25" crs:HasSettings="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    )?;
+    let expected = "Temperature in Kelvin applies to RAW files only";
+
+    // 1. `rawmakase-cli render --xmp`
+    let render_out = out_dir.join("xmp.tif");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            rendered_jpg.to_str().unwrap(),
+            render_out.to_str().unwrap(),
+            "--xmp",
+            kelvin_xmp.to_str().unwrap(),
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render --xmp failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("{}: {expected}", render_out.display())),
+        "expected Kelvin WB notice on stderr, got: {stderr}"
+    );
+
+    // 2. `rawmakase-cli render-batch` with `"xmp"`
+    let batch_out = out_dir.join("batch-xmp.tif");
+    let jobs = temp.path().join("kelvin_jobs.json");
+    std::fs::write(
+        &jobs,
+        serde_json::to_string(&serde_json::json!([{
+            "xmp": kelvin_xmp,
+            "output": batch_out,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            rendered_jpg.to_str().unwrap(),
+            jobs.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render-batch xmp failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!("{}: {expected}", batch_out.display())),
+        "expected Kelvin WB notice on stderr, got: {stderr}"
+    );
+
+    // 3. `rawmakase-cli worker` with `"sidecar"`, `"xmp"`, and both combined
+    // (combined `sidecar` + `xmp` must emit the notice only once).
+    for (id, set_sidecar, set_xmp, dest) in [
+        ("worker-sidecar-kelvin", true, false, "worker-sidecar.tif"),
+        ("worker-xmp-kelvin", false, true, "worker-xmp.tif"),
+        ("worker-both-kelvin", true, true, "worker-both.tif"),
+    ] {
+        let mut child = cli(&data, &cache, &local)
+            .arg("worker")
+            .arg("--allow-root")
+            .arg(temp.path())
+            .arg("--allow-output-root")
+            .arg(&out_dir)
+            .arg("--staging-dir")
+            .arg(temp.path().join("staging"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()?;
+        let mut job = serde_json::json!({
+            "id": id,
+            "source": {"kind": "local", "path": "photos/rendered.jpg"},
+            "destination": {"kind": "local", "path": dest},
+            "max_edge": 64,
+        });
+        if set_sidecar {
+            job["sidecar"] = serde_json::json!({"path": "settings/kelvin.xmp"});
+        }
+        if set_xmp {
+            job["xmp"] = serde_json::json!({"path": "settings/kelvin.xmp"});
+        }
+        writeln!(child.stdin.take().expect("stdin"), "{job}")?;
+        let out = child.wait_with_output()?;
+        assert!(out.status.success(), "{out:?}");
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+        assert_eq!(report["status"], "completed", "{report}");
+        let notices = report["rendered"]["notices"]
+            .as_array()
+            .expect("rendered.notices array");
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|n| n.as_str() == Some(expected))
+                .count(),
+            1,
+            "expected exactly one Kelvin WB notice for {id}, got: {report}"
+        );
+    }
+
+    // 4. Combined `--sidecar` + `--xmp` on `render` and `render-batch` emit
+    // the ignored-Kelvin notice once per output rather than twice.
+    let both_out = out_dir.join("both.tif");
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render",
+            rendered_jpg.to_str().unwrap(),
+            both_out.to_str().unwrap(),
+            "--sidecar",
+            kelvin_xmp.to_str().unwrap(),
+            "--xmp",
+            kelvin_xmp.to_str().unwrap(),
+            "--max-edge",
+            "64",
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render --sidecar --xmp failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches(expected).count(),
+        1,
+        "expected one Kelvin WB notice on stderr, got: {stderr}"
+    );
+
+    let batch_both_out = out_dir.join("batch-both.tif");
+    let both_jobs = temp.path().join("kelvin_both_jobs.json");
+    std::fs::write(
+        &both_jobs,
+        serde_json::to_string(&serde_json::json!([{
+            "sidecar": kelvin_xmp,
+            "xmp": kelvin_xmp,
+            "output": batch_both_out,
+            "max_edge": 64
+        }]))?,
+    )?;
+    let out = cli(&data, &cache, &local)
+        .args([
+            "render-batch",
+            rendered_jpg.to_str().unwrap(),
+            both_jobs.to_str().unwrap(),
+        ])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "render-batch sidecar+xmp failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches(expected).count(),
+        1,
+        "expected one Kelvin WB notice on stderr, got: {stderr}"
+    );
     Ok(())
 }
 
