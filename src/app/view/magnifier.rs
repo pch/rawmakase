@@ -1123,8 +1123,10 @@ impl Magnifier {
             .reduce(|a, b| a.union(b))
             .expect("the body has parts");
         // The faces tab, as last drawn, is part of the body too: it stands
-        // half clear of the rest.
-        let tab = (self.mode() == Mode::Eyes)
+        // half clear of the rest. Over no photo, no tab is drawn, so none
+        // takes the pointer.
+        let tabbed = self.mode() == Mode::Eyes && photo.is_positive();
+        let tab = tabbed
             .then(|| ui.ctx().read_response(id.with("faces")))
             .flatten();
         let body = match tab {
@@ -1160,9 +1162,7 @@ impl Magnifier {
         egui::Popup::menu(&badge).show(|ui| {
             self.menu(ui, scale, eyes.offered());
         });
-        // Over no photo, no tab is drawn, so none takes the pointer.
-        let faces = (self.mode() == Mode::Eyes && photo.is_positive())
-            .then(|| self.faces_tab(ui, id, centre, radius, view, eyes));
+        let faces = tabbed.then(|| self.faces_tab(ui, id, centre, radius, view, eyes));
         let cursor = if grip.hovered() || grip.dragged() {
             Some(egui::CursorIcon::ResizeNwSe)
         } else if body.dragged() {
@@ -5593,7 +5593,8 @@ mod tests {
             frame(&mut m, at, vec![wheel(-1.)]);
             assert_eq!(m.level(1.), level, "{x}");
         }
-        // Dragged by the words, the loupe moves and the photo doesn't.
+        // Dragged by the words, the loupe moves with the pointer, in the same
+        // frame, and the photo doesn't.
         let at = Pos2::new(tab.center().x, tab.top() + 4.);
         let press = egui::Event::PointerButton {
             pos: at,
@@ -5602,10 +5603,39 @@ mod tests {
             modifiers: Default::default(),
         };
         frame(&mut m, at, vec![press]);
-        let (_, photo, _) = frame(&mut m, at - Vec2::new(40., 0.), vec![]);
+        let (moved, photo, _) = frame(&mut m, at - Vec2::new(40., 0.), vec![]);
         assert!(!photo);
-        let (moved, ..) = frame(&mut m, at - Vec2::new(40., 0.), vec![]);
         assert!((moved.center().x - tab.center().x + 40.).abs() < 0.5);
+        // The tab goes with the photo: a wheel in the first frame without
+        // either is not the loupe's.
+        let at = at - Vec2::new(40., 0.);
+        let release = egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        };
+        frame(&mut m, at, vec![release]);
+        frame(&mut m, at, vec![]);
+        let level = m.level(1.);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(view),
+                events: vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0., 1.),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Default::default(),
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                m.empty(ui, view, Corner::default(), true);
+            },
+        )
+        .textures_delta
+        .clear();
+        assert_eq!(m.level(1.), level);
     }
 
     /// Over no photo the parked loupe draws no faces tab, so none takes the

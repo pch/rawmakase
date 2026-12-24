@@ -21,7 +21,7 @@
 //! rendered in a lane of the renderer of its own, so it never holds up the edit
 //! and shows while Before does.
 use crate::app::Editor;
-use crate::app::develop::before_after::{Axis, FitKey, Pane, Side, best_axis};
+use crate::app::develop::before_after::{Axis, Compare, FitKey, Pane, Side, best_axis};
 use crate::app::develop::sample_points::Shown;
 use crate::app::develop::state::Tool;
 use crate::app::ui::design::{Tone, text};
@@ -912,11 +912,14 @@ impl Editor {
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
         // Where the magnifier's lens shows here (`Editor::magnifier_ui`): not
         // over a half-size decode (`Editor::reference_pane_info`), nor while the
-        // edit's zoom eases, which the viewport ends only after this.
+        // edit's zoom eases. The viewport ends that ease only after this, when
+        // its time is up or the camera's thumbnail is shown in the edit's place.
+        let at_rest = self.view.compare == Compare::CameraThumbnail
+            || self.view.zoom_eased(ui.input(|i| i.time)) >= 1.;
         let under_lens = side.full
             && self.view.magnifier.on
             && self.view.magnifier.follows()
-            && self.view.zoom_eased(ui.input(|i| i.time)) >= 1.
+            && at_rest
             && self.view.is(Tool::None)
             && response.hover_pos().is_some_and(|p| pane.clip.contains(p));
         let scrolled = scroll_pan(ui, response, under_lens);
@@ -988,7 +991,6 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::develop::before_after::Compare;
     use crate::app::worker::Event;
     use eframe::egui;
     use std::path::Path;
@@ -2299,8 +2301,9 @@ mod tests {
     }
 
     /// The lens is back in the very frame the edit's zoom has eased to its end,
-    /// which the reference is drawn before: the wheel then steps the lens's
-    /// level and leaves the reference in place.
+    /// or the camera's thumbnail takes its place as it eases, which the
+    /// reference is drawn before: the wheel then steps the lens's level and
+    /// leaves the reference in place.
     #[test]
     fn the_wheel_as_the_zoom_s_ease_ends_leaves_the_reference_under_the_lens() {
         let ctx = egui::Context::default();
@@ -2325,20 +2328,27 @@ mod tests {
         }
         assert!(e.view.zoom_anim.is_none());
         let shown = e.view.shown_rect.expect("shown");
-        e.view.zoom_anim = Some((now - 1., shown));
-        let (pan, level) = (e.reference.zoom.pan, e.view.magnifier.level(2.));
-        let notch = egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: Vec2::new(0., 1.),
-            phase: egui::TouchPhase::Move,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(&mut e, vec![notch]);
-        for _ in 0..60 {
-            frame(&mut e, vec![]);
+        for thumbnail in [false, true] {
+            if thumbnail {
+                e.view.zoom_anim = Some((now, shown));
+                e.set_compare(Compare::CameraThumbnail);
+            } else {
+                e.view.zoom_anim = Some((now - 1., shown));
+            }
+            let (pan, level) = (e.reference.zoom.pan, e.view.magnifier.level(2.));
+            let notch = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: Vec2::new(0., if thumbnail { -1. } else { 1. }),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut e, vec![notch]);
+            for _ in 0..60 {
+                now = frame(&mut e, vec![]);
+            }
+            assert_ne!(e.view.magnifier.level(2.), level, "{thumbnail}");
+            assert_eq!(e.reference.zoom.pan, pan, "{thumbnail}");
         }
-        assert_ne!(e.view.magnifier.level(2.), level);
-        assert_eq!(e.reference.zoom.pan, pan);
     }
 
     /// A trackpad scroll begun with Shift held steps the lens's level to its
