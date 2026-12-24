@@ -54,9 +54,9 @@ Status: step 1 built; steps 2 to 4 planned.
   `lightroom/history.rs`).
 - `backfill_once`, the five backfills and their `meta` keys, and their calls in
   `catalog_session/mod.rs` and `export_catalog.rs`.
-- The Adobe paths and layout: `shared_camera_raw`, `user_camera_raw`,
-  `lightroom_folder`, `lightroom_catalogs` and the folder scan in
-  `app/catalog/onboarding.rs`; `camera_profiles::adobe_installed`
+- The Adobe paths and layout: `user_camera_raw`, `lightroom_folder`,
+  `lightroom_catalogs` and the folder scan in `app/catalog/onboarding.rs`;
+  `camera_profiles::adobe_folder` and `ProfileLibrary::adobe_installed`
   (`crates/rawmakase-model/src/camera_profiles/library.rs`); the Adobe path in
   the Lens Corrections import tooltip, which becomes generic text.
 

@@ -102,7 +102,7 @@ impl ProfileLibrary {
     /// them. Nothing is read from those folders otherwise; rendering only sees
     /// imported profiles.
     pub fn adobe_installed(&self, m: &Metadata) -> Vec<PathBuf> {
-        adobe_installed_beside(m, self.destination())
+        adobe_installed_beside(m, adobe_folder(), self.destination())
     }
 }
 
@@ -1309,15 +1309,73 @@ fn module_of_camera(name: &str, m: &Metadata) -> bool {
     })
 }
 
-/// [`ProfileLibrary::adobe_installed`], skipping what is in `installed`.
-fn adobe_installed_beside(m: &Metadata, installed: Option<&Path>) -> Vec<std::path::PathBuf> {
-    let root = Path::new(if cfg!(target_os = "macos") {
-        "/Library/Application Support/Adobe/CameraRaw/CameraProfiles"
+/// Camera Raw's folder for all users, which holds Adobe's camera profiles, looks
+/// and lens profiles, from a local Lightroom or Camera Raw installation.
+pub fn adobe_folder() -> Option<PathBuf> {
+    adobe_folders().into_iter().next()
+}
+/// Every such folder there is, [`adobe_folder`] first. An older installation's
+/// folder may still have lens profiles where a newer one has the camera profiles.
+///
+/// Lists directories, so it should not run on each frame.
+pub fn adobe_folders() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        adobe_folders_among(mac_adobe_folders(Path::new("/")))
     } else if cfg!(windows) {
-        "C:\\ProgramData\\Adobe\\CameraRaw\\CameraProfiles"
+        adobe_folders_among(vec![PathBuf::from("C:\\ProgramData\\Adobe\\CameraRaw")])
     } else {
+        Vec::new()
+    }
+}
+/// Where macOS installations keep [`adobe_folders`], on the disk at `root`.
+fn mac_adobe_folders(root: &Path) -> Vec<PathBuf> {
+    vec![
+        root.join("Library/Application Support/Adobe/CameraRaw"),
+        // Lightroom Classic 15 has them inside its app instead.
+        root.join(
+            "Applications/Adobe Lightroom Classic/Adobe Lightroom Classic.app/Contents/Resources",
+        ),
+    ]
+}
+/// Those of `folders` that exist, the first with Adobe's camera profiles moved to
+/// the front.
+fn adobe_folders_among(mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    folders.retain(|f| f.is_dir());
+    if folders.len() < 2 {
+        return folders;
+    }
+    // An older installation may have left its folders empty.
+    let has_dcp = |dir: &Path| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                let path = e.path();
+                path.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("dcp"))
+            })
+        })
+    };
+    let has_profiles = |folder: &Path| {
+        let profiles = folder.join("CameraProfiles");
+        has_dcp(&profiles.join("Adobe Standard"))
+            || std::fs::read_dir(profiles.join("Camera"))
+                .is_ok_and(|cameras| cameras.flatten().any(|camera| has_dcp(&camera.path())))
+    };
+    if let Some(at) = folders.iter().position(|f| has_profiles(f)) {
+        folders[..=at].rotate_right(1);
+    }
+    folders
+}
+
+/// [`ProfileLibrary::adobe_installed`], from the Camera Raw folder `adobe`,
+/// skipping what is in `installed`.
+fn adobe_installed_beside(
+    m: &Metadata,
+    adobe: Option<PathBuf>,
+    installed: Option<&Path>,
+) -> Vec<std::path::PathBuf> {
+    let Some(root) = adobe.map(|folder| folder.join("CameraProfiles")) else {
         return Vec::new();
-    });
+    };
     // Every Adobe Standard whose camera fits the photo, under the names Adobe
     // uses for it (see `CameraProfile::ensure_camera`), every module's for a phone
     // so photos from its other cameras fit too, and its Camera Matching folder.
@@ -1419,6 +1477,62 @@ pub(super) mod tests {
         b.extend(0u32.to_le_bytes());
         b.extend(data);
         b
+    }
+    /// Lightroom Classic 15 on macOS installs Adobe's profiles inside its own
+    /// app and makes no shared Camera Raw folder.
+    #[test]
+    fn adobe_profiles_inside_lightroom_classic_are_offered() -> anyhow::Result<()> {
+        let disk = tempfile::tempdir()?;
+        let app = disk.path().join(
+            "Applications/Adobe Lightroom Classic/Adobe Lightroom Classic.app/Contents/Resources",
+        );
+        let standard = app.join("CameraProfiles/Adobe Standard");
+        let matching = app.join("CameraProfiles/Camera/Sony ILCE-7M2");
+        std::fs::create_dir_all(&standard)?;
+        std::fs::create_dir_all(&matching)?;
+        let expected = [
+            standard.join("Sony ILCE-7M2 Adobe Standard.dcp"),
+            matching.join("Sony ILCE-7M2 Camera ST.dcp"),
+        ];
+        for path in &expected {
+            std::fs::write(path, "")?;
+        }
+        std::fs::write(standard.join("Sony ILCE-7M3 Adobe Standard.dcp"), "")?;
+        let offered = || {
+            let folders = adobe_folders_among(mac_adobe_folders(disk.path()));
+            adobe_installed_beside(&camera("ILCE-7M2"), folders.into_iter().next(), None)
+        };
+        assert_eq!(offered(), expected);
+
+        // A shared folder without camera profiles doesn't hide Lightroom's.
+        let shared = disk
+            .path()
+            .join("Library/Application Support/Adobe/CameraRaw");
+        std::fs::create_dir_all(shared.join("LensProfiles"))?;
+        assert_eq!(offered(), expected);
+        // It is still listed, for its lens profiles.
+        assert_eq!(
+            adobe_folders_among(mac_adobe_folders(disk.path())),
+            [app, shared.clone()]
+        );
+
+        // Nor does one left with an empty folder for them.
+        let standard = shared.join("CameraProfiles/Adobe Standard");
+        std::fs::create_dir_all(&standard)?;
+        assert_eq!(offered(), expected);
+
+        // One with them is used, as before: Camera Matching profiles alone…
+        let matching = shared.join("CameraProfiles/Camera/Sony ILCE-7M2");
+        std::fs::create_dir_all(&matching)?;
+        let shared_matching = matching.join("Sony ILCE-7M2 Camera VV.dcp");
+        std::fs::write(&shared_matching, "")?;
+        assert_eq!(offered(), std::slice::from_ref(&shared_matching));
+
+        // …or with Adobe Standard.
+        let shared_profile = standard.join("Sony ILCE-7M2 Adobe Standard.dcp");
+        std::fs::write(&shared_profile, "")?;
+        assert_eq!(offered(), [shared_profile, shared_matching]);
+        Ok(())
     }
     fn camera(model: &str) -> Metadata {
         Metadata {

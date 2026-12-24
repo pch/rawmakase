@@ -86,6 +86,9 @@ pub struct Synced {
 /// What the setup view found on disk, refreshed when it opens.
 #[derive(Default)]
 pub struct OnboardingFound {
+    /// Adobe's folders for all users, the one its camera profiles are taken from
+    /// first.
+    pub adobe_folders: Vec<PathBuf>,
     /// The catalog's cameras as Adobe names them ("Sony ILCE-7CR").
     pub cameras: BTreeSet<String>,
     /// Adobe base and Camera Matching profiles for those cameras, then looks.
@@ -96,11 +99,9 @@ pub struct OnboardingFound {
     /// Adobe lens profiles for the catalog's camera makers and common
     /// third-party lens brands, plus your own lens profiles.
     pub lens_profiles: Vec<PathBuf>,
-    /// Models the catalog records that Adobe has no profiles for, to match
-    /// your own profiles by.
+    /// The cameras by the models the catalog records, to match your own profiles
+    /// by where Adobe names the camera otherwise or has no profiles for it.
     pub models: Vec<String>,
-    /// Makers of the catalog's cameras, e.g. "Sony".
-    pub makers: BTreeSet<String>,
     /// The folders presets are imported from: Camera Raw's, where Lightroom
     /// Classic keeps them, then each Adobe account's in Lightroom's library.
     pub preset_folders: Vec<PathBuf>,
