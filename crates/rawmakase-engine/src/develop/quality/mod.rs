@@ -287,9 +287,10 @@ mod render;
 mod samples;
 pub(crate) use detail::*;
 pub use hdr::{
-    check_hdr_master, render_hdr, render_hdr_preview, render_hdr_preview_with_filters,
-    render_hdr_region, render_hdr_region_with_filters, render_hdr_with_filters, threshold_master,
-    threshold_master_with_filters,
+    CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_with_filters, render_hdr,
+    render_hdr_and_camera_raw_sdr_with_filters, render_hdr_preview,
+    render_hdr_preview_with_filters, render_hdr_region, render_hdr_region_with_filters,
+    render_hdr_with_filters, threshold_master, threshold_master_with_filters,
 };
 pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene};
 pub use highlights::*;

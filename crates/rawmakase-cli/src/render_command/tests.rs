@@ -3042,3 +3042,228 @@ fn render_sidecar_measures_legacy_pending_auto_tone_like_render_batch() {
         "single-image render --sidecar and render-batch must both measure legacy pending Auto Tone"
     );
 }
+
+/// `--sdr-rendition camera-raw` tone-maps an HDR edit from its pre-limit HDR master
+/// (for both plain SDR exports and gain-map JPEG bases), falls back cleanly with a
+/// stderr notice when the HDR master is refused, and rejects non-gain-map HDR exports.
+#[test]
+fn sdr_rendition_camera_raw_exports_and_falls_back() {
+    use rawmakase_model::model::negative::{FilmType, NegativeConversion};
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "chart.dng");
+    let metadata = photo::open(&photo, &photo::LensProfiles::none())
+        .unwrap()
+        .metadata;
+
+    let mut hdr = Recipe::for_metadata(&metadata);
+    hdr.hdr.enabled = true;
+    let hdr_recipe = dir.path().join("hdr.json");
+    presets::save_preset(&hdr_recipe, &hdr, &metadata).unwrap();
+
+    let run_render = |options: Render| {
+        run(|console| {
+            render(
+                &options,
+                &Desktop {
+                    context: &context_for,
+                    libraries: &Default::default(),
+                    raw_defaults: &RawDefaults::default,
+                    catalog_edit: None,
+                    legacy_sidecar: None,
+                    filter_resolver: None,
+                },
+                Cancel::NEVER,
+                console,
+            )
+        })
+    };
+
+    // 1. Plain SDR export: camera-raw differs from hdr-off and writes a valid TIFF.
+    let out_off = dir.path().join("off.tif");
+    let out_cr = dir.path().join("cr.tif");
+    let r_off = run_render(Render {
+        input: photo.clone(),
+        output: out_off.clone(),
+        recipe: Some(hdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::HdrOff,
+        ..Default::default()
+    });
+    assert!(r_off.result.is_ok(), "{:?}: {}", r_off.result, r_off.err);
+
+    let r_cr = run_render(Render {
+        input: photo.clone(),
+        output: out_cr.clone(),
+        recipe: Some(hdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(r_cr.result.is_ok(), "{:?}: {}", r_cr.result, r_cr.err);
+    assert!(r_cr.err.is_empty(), "unexpected fallback: {}", r_cr.err);
+
+    let px_off = image::open(&out_off).unwrap().into_rgb16().into_raw();
+    let px_cr = image::open(&out_cr).unwrap().into_rgb16().into_raw();
+    assert_eq!(px_off.len(), px_cr.len());
+    assert_ne!(px_off, px_cr);
+
+    // 2. Gain-map JPEG base with camera-raw matches plain camera-raw JPEG.
+    let out_cr_jpg = dir.path().join("cr.jpg");
+    let out_gm_jpg = dir.path().join("gm-cr.jpg");
+    let r_cr_jpg = run_render(Render {
+        input: photo.clone(),
+        output: out_cr_jpg.clone(),
+        recipe: Some(hdr_recipe.clone()),
+        max_edge: 128,
+        quality: Some(95),
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_cr_jpg.result.is_ok(),
+        "{:?}: {}",
+        r_cr_jpg.result,
+        r_cr_jpg.err
+    );
+
+    let r_gm = run_render(Render {
+        input: photo.clone(),
+        output: out_gm_jpg.clone(),
+        recipe: Some(hdr_recipe.clone()),
+        max_edge: 128,
+        quality: Some(95),
+        hdr_export: Some(HdrTransferArg::GainMap),
+        hdr_gamut: HdrGamutArg::Rec709,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(r_gm.result.is_ok(), "{:?}: {}", r_gm.result, r_gm.err);
+    assert!(r_gm.out.contains("HDR export, peak"), "{}", r_gm.out);
+    let base_plain = image::open(&out_cr_jpg).unwrap().into_rgb8().into_raw();
+    let base_gm = image::open(&out_gm_jpg).unwrap().into_rgb8().into_raw();
+    assert_eq!(base_plain, base_gm);
+
+    // 3. Master-refused HDR edit falls back to bit-identical HDR-off with stderr notice.
+    let mut refused = hdr;
+    refused.negative = Some(NegativeConversion {
+        base: [0.8; 3],
+        ..NegativeConversion::new(FilmType::BlackWhite)
+    });
+    let refused_recipe = dir.path().join("refused.json");
+    presets::save_preset(&refused_recipe, &refused, &metadata).unwrap();
+
+    let out_ref_off = dir.path().join("refused-off.tif");
+    let out_ref_cr = dir.path().join("refused-cr.tif");
+    let r_ref_off = run_render(Render {
+        input: photo.clone(),
+        output: out_ref_off.clone(),
+        recipe: Some(refused_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::HdrOff,
+        ..Default::default()
+    });
+    assert!(
+        r_ref_off.result.is_ok(),
+        "{:?}: {}",
+        r_ref_off.result,
+        r_ref_off.err
+    );
+
+    let r_ref_cr = run_render(Render {
+        input: photo.clone(),
+        output: out_ref_cr.clone(),
+        recipe: Some(refused_recipe),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_ref_cr.result.is_ok(),
+        "{:?}: {}",
+        r_ref_cr.result,
+        r_ref_cr.err
+    );
+    assert!(
+        r_ref_cr.err.contains("fell back to HDR-off"),
+        "expected fallback notice, got: {}",
+        r_ref_cr.err
+    );
+    assert_eq!(
+        image::open(&out_ref_off).unwrap().into_rgb16().into_raw(),
+        image::open(&out_ref_cr).unwrap().into_rgb16().into_raw()
+    );
+
+    // 4. HDR-off edit with --sdr-rendition camera-raw takes the normal photo.export
+    // path (matches hdr-off bit-identically, no fallback notice, refuses existing output).
+    let mut sdr_only = Recipe::for_metadata(&metadata);
+    sdr_only.hdr.enabled = false;
+    let sdr_recipe = dir.path().join("sdr.json");
+    presets::save_preset(&sdr_recipe, &sdr_only, &metadata).unwrap();
+    let out_sdr_off = dir.path().join("sdr-off.tif");
+    let out_sdr_cr = dir.path().join("sdr-cr.tif");
+    let r_sdr_off = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_off.clone(),
+        recipe: Some(sdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::HdrOff,
+        ..Default::default()
+    });
+    assert!(
+        r_sdr_off.result.is_ok(),
+        "{:?}: {}",
+        r_sdr_off.result,
+        r_sdr_off.err
+    );
+    let r_sdr_cr = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_cr.clone(),
+        recipe: Some(sdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_sdr_cr.result.is_ok(),
+        "{:?}: {}",
+        r_sdr_cr.result,
+        r_sdr_cr.err
+    );
+    assert!(
+        r_sdr_cr.err.is_empty(),
+        "unexpected notice: {}",
+        r_sdr_cr.err
+    );
+    assert_eq!(
+        image::open(&out_sdr_off).unwrap().into_rgb16().into_raw(),
+        image::open(&out_sdr_cr).unwrap().into_rgb16().into_raw()
+    );
+    let r_existing = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_cr,
+        recipe: Some(sdr_recipe),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_existing.result.is_err(),
+        "existing output without --overwrite must be refused"
+    );
+
+    // 5. Non-gain-map HDR export rejects --sdr-rendition camera-raw cleanly.
+    let r_pq = run_render(Render {
+        input: photo,
+        output: dir.path().join("pq.tif"),
+        recipe: Some(hdr_recipe),
+        max_edge: 128,
+        hdr_export: Some(HdrTransferArg::Pq),
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    let err = r_pq.result.unwrap_err().to_string();
+    assert!(
+        err.contains("--sdr-rendition camera-raw"),
+        "unexpected error: {err}"
+    );
+}

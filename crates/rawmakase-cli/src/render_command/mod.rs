@@ -78,6 +78,18 @@ pub enum HdrGamutArg {
     Rec709,
 }
 
+/// `render --sdr-rendition`: how an HDR edit renders SDR outputs (plain SDR exports
+/// and gain-map bases).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SdrRenditionArg {
+    /// Render as the edit with HDR off plus any measured `crs:SDR*` curves (default).
+    #[default]
+    HdrOff,
+    /// Tone-map from the pre-limit HDR master using Camera Raw–style SDR tone mapping
+    /// (falling back to HDR-off if the HDR master is refused).
+    CameraRaw,
+}
+
 /// `render --negative`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum NegativeArg {
@@ -175,6 +187,16 @@ pub struct Render {
     /// The HDR export's gamut: rec2020, display-p3 or rec709.
     #[arg(long, value_enum, default_value = "rec2020", requires = "hdr_export")]
     pub hdr_gamut: HdrGamutArg,
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases):
+    /// hdr-off (default) or camera-raw (tone-mapped from the pre-limit HDR master,
+    /// falling back to hdr-off when the HDR master is refused).
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = SdrRenditionArg::HdrOff,
+        conflicts_with_all = ["tap", "hdr"]
+    )]
+    pub sdr_rendition: SdrRenditionArg,
     /// Write a .jxl output lossy at this quality (1–100, as the Export dialog's;
     /// 90 is libjxl's distance 1) instead of lossless.
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100), conflicts_with_all = ["tap", "hdr"])]
@@ -503,6 +525,11 @@ pub fn render(
         })?;
         Format::check_hdr(format, encoding)?;
     }
+    ensure!(
+        o.sdr_rendition == SdrRenditionArg::HdrOff
+            || o.hdr_export.is_none_or(|t| t == HdrTransferArg::GainMap),
+        "--sdr-rendition camera-raw applies only to SDR exports and --hdr-export gain-map"
+    );
     if o.tap.is_none() && !o.hdr && o.hdr_export.is_none() {
         check_output(output, o.color_space)?;
     }
@@ -681,7 +708,13 @@ pub fn render(
     }
     let raw_edit = model::saved_format::from_text(&edit.to_json())?;
     let has_filters = raw_edit.has_active_filters();
-    if o.tap.is_some() || o.hdr || o.fast || (has_filters && desktop.filter_resolver.is_some()) {
+    let camera_raw_sdr = o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr();
+    if o.tap.is_some()
+        || o.hdr
+        || o.fast
+        || camera_raw_sdr
+        || (has_filters && desktop.filter_resolver.is_some())
+    {
         // Let go of the library's decode first, to hold one image at a time:
         // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
@@ -1055,14 +1088,25 @@ fn developer_output(
         // `--fast --hdr-export` or filtered HDR export.
         let checked = edit.checked()?;
         let (width, height, peak, pixels, notices) = if encoding.gain_map {
-            let (master, base, notices) = backend.render_hdr_and_sdr_with_filters(
-                &im,
-                &checked,
-                ai.as_ref(),
-                o.max_edge,
-                &resolved_filters,
-                cancel,
-            )?;
+            let (master, base, notices) = if o.sdr_rendition == SdrRenditionArg::CameraRaw {
+                develop::render_hdr_and_camera_raw_sdr_with_filters(
+                    &im,
+                    &checked,
+                    ai.as_ref(),
+                    o.max_edge,
+                    &resolved_filters,
+                    cancel,
+                )?
+            } else {
+                backend.render_hdr_and_sdr_with_filters(
+                    &im,
+                    &checked,
+                    ai.as_ref(),
+                    o.max_edge,
+                    &resolved_filters,
+                    cancel,
+                )?
+            };
             let (w, h, peak) = (master.width, master.height, master.peak);
             let pixels = export::Pixels::GainMap(export::GainMapPixels::new(base, &master)?);
             (w, h, peak, pixels, notices)
@@ -1108,18 +1152,38 @@ fn developer_output(
         )?;
         return Ok(());
     }
-    let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
-    let pixel_format = export::job::pixel_format_for(target_format, false);
-    let (out, notices) = backend.render_export_with_filters(
-        &im,
-        &edit.checked()?,
-        ai.as_ref(),
-        o.max_edge,
-        o.color_space,
-        pixel_format,
-        &resolved_filters,
-        cancel,
-    )?;
+    let (out, notices) = if o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr.is_active() {
+        let rendered = develop::render_camera_raw_sdr_with_filters(
+            &im,
+            &edit.checked()?,
+            ai.as_ref(),
+            o.max_edge,
+            o.color_space,
+            &resolved_filters,
+            cancel,
+        )?;
+        if let Some(why) = rendered.fallback_reason {
+            writeln!(
+                console.err,
+                "{}: Camera Raw SDR rendition unavailable ({why}); fell back to HDR-off",
+                output.display()
+            )?;
+        }
+        (rendered.image, rendered.notices)
+    } else {
+        let target_format = Format::from_path(output).unwrap_or(Format::Jpeg);
+        let pixel_format = export::job::pixel_format_for(target_format, false);
+        backend.render_export_with_filters(
+            &im,
+            &edit.checked()?,
+            ai.as_ref(),
+            o.max_edge,
+            o.color_space,
+            pixel_format,
+            &resolved_filters,
+            cancel,
+        )?
+    };
     for notice in &notices {
         writeln!(console.err, "{}: {}", output.display(), notice.message)?;
     }
