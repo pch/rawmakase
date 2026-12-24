@@ -124,6 +124,24 @@ impl Scan {
         }
     }
 
+    /// A scan still under way that reads nothing, for the tests: an older backlog
+    /// being scanned.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn running(generation: u64) -> Self {
+        let (tx, rx) = channel();
+        // Kept open, so the scan never reads as ended.
+        std::mem::forget(tx);
+        Self {
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thread: None,
+            total: 1,
+            done: 0,
+            generation,
+            deletions: None,
+        }
+    }
+
     /// What was read since the last call, and whether the thread is done (finished,
     /// failed, stopped or gone after a panic).
     pub(crate) fn poll(&mut self) -> (Vec<Read>, bool) {

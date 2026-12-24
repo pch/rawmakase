@@ -1165,6 +1165,88 @@ fn the_people_view_shows_everyone_again_however_it_is_left() -> Result<()> {
     Ok(())
 }
 
+/// An offer comes once the import's own photos are scanned and grouped, while a
+/// scan of older photos goes on.
+#[test]
+fn an_offer_doesnt_wait_for_older_photos_being_scanned() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    let generation = library.session.generation();
+    library.people.scan_running_for_tests(generation);
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(
+        library.people.scanning_for_tests(),
+        "the older scan goes on"
+    );
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
+/// An offer waits while grouping can't write its answer, rather than take the
+/// import's faces, not grouped yet, for faces with nothing to name.
+#[test]
+fn an_offer_waits_while_grouping_fails() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    // The import's faces as a scan just found them: not grouped yet.
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute(
+            "UPDATE faces SET cluster=NULL WHERE photo IN (?, ?, ?)",
+            [ids[3].0, ids[4].0, ids[5].0],
+        )?;
+    library.people.forget_data_for_tests();
+    library.people.fail_grouping_writes = true;
+    library.reload_grouping_for_tests();
+    library.people_imported(&ids[3..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(library.people.reloads_for_tests() > 0, "grouping failed");
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped while grouping failed"
+    );
+    Ok(())
+}
+
+/// An offer waits while the catalog can't give the import's faces, rather than
+/// take a failed read for none.
+#[test]
+fn an_offer_waits_while_the_faces_cant_be_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people.forget_data_for_tests();
+    library.people.fail_face_reads = true;
+    library.people_imported(&ids[..2]);
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped on a failed read"
+    );
+    library.people.fail_face_reads = false;
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
 /// The newest import's photos are scanned first, so their faces are offered soon.
 #[test]
 fn the_newest_import_is_scanned_first() -> Result<()> {
