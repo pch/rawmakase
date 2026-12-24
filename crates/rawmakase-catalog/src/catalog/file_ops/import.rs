@@ -720,6 +720,39 @@ fn duplicates(
         .collect()
 }
 
+/// Suspected duplicates for an arbitrary list of `(path, captured, size)` files
+/// (used by in-place Add import, where files may not have been fully scanned for
+/// copying). A file without a known size is never flagged as a duplicate.
+pub(in crate::catalog) fn suspected_duplicates_for_files(
+    db: &impl Reads,
+    files: &[(PathBuf, Option<String>, Option<u64>)],
+) -> Result<Vec<Option<Duplicate>>> {
+    let known = known_signatures(db)?;
+    let mut seen: HashSet<Signature> = HashSet::new();
+    Ok(files
+        .iter()
+        .map(|(path, captured, size)| {
+            let size = (*size)?;
+            let name = caseless(path.file_name().unwrap_or_default());
+            let signature = (name.clone(), captured.clone(), Some(size));
+            let found = known.get(&name).and_then(|rows| {
+                let sized = rows.iter().filter(|r| r.2 == Some(size));
+                let mut by_name = false;
+                for r in sized {
+                    match (&r.1, captured) {
+                        (Some(a), Some(b)) if same_time(a, b) => return Some(Duplicate::InCatalog),
+                        (Some(_), Some(_)) => {}
+                        _ => by_name = true,
+                    }
+                }
+                by_name.then_some(Duplicate::NameAndSize)
+            });
+            let again = !seen.insert(signature);
+            found.or(again.then_some(Duplicate::InImport))
+        })
+        .collect())
+}
+
 /// Whether two capture times are the same to the second, whatever
 /// separates date and time.
 fn same_time(a: &str, b: &str) -> bool {
@@ -737,7 +770,7 @@ fn renamed(source: &Path, stem: &str, case: ExtensionCase) -> OsString {
 
 /// Why `keywords` (paths, top first) can't be given to a photo: a path or a
 /// name in it empty, as the catalog's keyword lookup refuses them.
-fn keyword_problem(keywords: &[Vec<String>]) -> Option<String> {
+pub(in crate::catalog) fn keyword_problem(keywords: &[Vec<String>]) -> Option<String> {
     keywords
         .iter()
         .any(|path| {

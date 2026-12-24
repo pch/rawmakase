@@ -26,12 +26,13 @@
 //! Thumbnails are the photos' embedded previews, as the Library makes them,
 //! carried with the scan's generation too. These workers only read files,
 //! so at exit they are left to end with the process.
-use crate::app::file_ops::types::{Drive, Found, FoundSome, Scanned, Thumbnail};
+use crate::app::file_ops::types::{Drive, Found, FoundSome, ScanSummary, Scanned, Thumbnail};
 use crate::app::image_buffer::RgbBuffer;
 use crate::app::worker::Event;
-use crate::catalog::CatalogLocation;
-use crate::catalog::file_ops::{self, Duplicate, ImportSource, ScannedFile};
+use crate::catalog::file_ops::{self, ImportSource, ScannedFile};
+use crate::catalog::{CatalogLocation, PhotoId};
 use crate::export_settings::NameFields;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc::Sender};
@@ -90,9 +91,17 @@ pub fn list_volumes(
 /// What a scan reads from.
 pub struct Source {
     pub generation: u64,
-    pub folder: PathBuf,
+    /// Folders to list (one when browsing a folder or card; several when
+    /// files from multiple folders were opened or dropped together).
+    pub folders: Vec<PathBuf>,
     pub subfolders: bool,
-    /// The catalog suspected duplicates are looked for in.
+    /// When set (files opened from the file manager or dropped onto the
+    /// window), only these files are read on disk and thumbnailed; top-level
+    /// siblings in [`Self::folders`] are listed from `read_dir` as
+    /// [`Found::Listed`] without reading their file bytes (avoiding stalls on
+    /// network shares).
+    pub selected_only: Option<Vec<PathBuf>>,
+    /// The catalog suspected duplicates and exact paths are looked for in.
     pub catalog: CatalogLocation,
     pub reader: FileReader,
     pub cancel: Arc<AtomicBool>,
@@ -112,6 +121,9 @@ pub fn start(source: Source, events: Sender<Event>, wake: crate::app::shell::hos
         wake,
         move |events| {
             let listed = |files: &[PathBuf]| {
+                if files.is_empty() {
+                    return;
+                }
                 let photos = files.to_vec();
                 let cancel = source.thumbnails.clone();
                 thumbnails(generation, photos, cancel, events.clone(), repaint.clone());
@@ -140,34 +152,78 @@ pub fn start(source: Source, events: Sender<Event>, wake: crate::app::shell::hos
     );
 }
 
-/// The scan itself: `listed` is given the photo files found, in path
+/// The scan itself: `listed` is given the photo files to thumbnail, in path
 /// order, before any is read; `sent` is given what was found, in that
 /// order, as it is read. `None` once cancelled.
 fn scan(
     source: &Source,
     listed: impl FnOnce(&[PathBuf]),
     mut sent: impl FnMut(Vec<Found>),
-) -> Option<Result<Vec<Option<Duplicate>>, String>> {
+) -> Option<Result<ScanSummary, String>> {
     let cancelled = || source.cancel.load(Ordering::Relaxed);
+    if let Some(selected) = &source.selected_only
+        && !selected.is_empty()
+        && selected.iter().all(|p| p.is_dir())
+    {
+        return Some(Ok(ScanSummary {
+            duplicates: Vec::new(),
+            in_catalog: HashMap::new(),
+            all_directories: true,
+        }));
+    }
     let mut files = Vec::new();
     let mut folders = Vec::new();
-    if let Err(e) = std::fs::read_dir(&source.folder) {
+    if source.folders.len() == 1
+        && source.selected_only.is_none()
+        && let Err(e) = std::fs::read_dir(&source.folders[0])
+    {
         return Some(Err(format!(
             "{} can't be read: {e}",
-            source.folder.display()
+            source.folders[0].display()
         )));
     }
-    walk(
-        &source.folder,
-        source.subfolders,
-        &cancelled,
-        &mut files,
-        &mut folders,
-    );
+    let mut seen_canon_folders: HashSet<PathBuf> = HashSet::new();
+    let mut canon_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for folder in &source.folders {
+        if cancelled() {
+            return None;
+        }
+        let dir = if folder.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            folder.clone()
+        };
+        let canon = canon_folders
+            .entry(dir.clone())
+            .or_insert_with(|| dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+            .clone();
+        if !seen_canon_folders.insert(canon) {
+            continue;
+        }
+        walk(
+            &dir,
+            source.subfolders,
+            &cancelled,
+            &mut files,
+            &mut folders,
+        );
+    }
     if cancelled() {
         return None;
     }
+    if let Some(selected) = &source.selected_only {
+        return scan_selected_only(
+            source,
+            selected,
+            canon_folders,
+            files,
+            folders,
+            listed,
+            sent,
+        );
+    }
     files.sort();
+    files.dedup();
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
     let _ = source.progress.listed.set(files.clone());
     listed(&files);
@@ -182,7 +238,7 @@ fn scan(
             .fetch_add(found.len(), Ordering::Relaxed);
         sources.extend(found.iter().filter_map(|f| match f {
             Found::Photo(s) => Some((**s).clone()),
-            Found::Unreadable { .. } => None,
+            Found::Listed(_) | Found::Unreadable { .. } => None,
         }));
         sent(found);
     };
@@ -192,7 +248,11 @@ fn scan(
     // starting together would each load at once. With 1,610 profiles
     // that put the first photo on screen after 2.6 s instead of 0.6 s.
     let Some((first, rest)) = files.split_first() else {
-        return Some(Ok(Vec::new()));
+        return Some(Ok(ScanSummary {
+            duplicates: Vec::new(),
+            in_catalog: HashMap::new(),
+            all_directories: false,
+        }));
     };
     if cancelled() {
         return None;
@@ -204,17 +264,194 @@ fn scan(
     // Asking the volume can wait on a stalled mount: not for nothing.
     let readers = match rest.is_empty() {
         true => 1,
-        false => readers(&source.folder),
+        false => source.folders.first().map_or(1, |f| readers(f)),
     };
     let all_read = in_order(rest, readers, &cancelled, read, give);
     if !all_read || cancelled() {
         return None;
     }
-    let duplicates = crate::catalog_environment::catalogs()
-        .open(&source.catalog)
-        .and_then(|catalog| file_ops::suspected_duplicates(&catalog, &sources))
-        .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"));
-    Some(duplicates)
+    let all_paths: Vec<PathBuf> = sources.iter().map(|s| s.file.path.clone()).collect();
+    let summary = summarize_catalog(&source.catalog, &sources, &all_paths, &[]);
+    Some(summary)
+}
+
+/// Fast path when explicit files were opened from the file manager or dropped
+/// onto the window: reads only the explicitly selected files on disk while
+/// listing top-level siblings from `read_dir` as [`Found::Listed`] and
+/// checking all paths against the catalog in one SQLite snapshot.
+fn scan_selected_only(
+    source: &Source,
+    selected: &[PathBuf],
+    canon_folders: HashMap<PathBuf, PathBuf>,
+    mut files: Vec<PathBuf>,
+    mut folders: Vec<Found>,
+    listed: impl FnOnce(&[PathBuf]),
+    mut sent: impl FnMut(Vec<Found>),
+) -> Option<Result<ScanSummary, String>> {
+    let cancelled = || source.cancel.load(Ordering::Relaxed);
+    // Reuse the per-folder canonical map built in `scan()` so we can match
+    // symlinked ancestor paths against walked siblings purely in memory with
+    // zero per-sibling syscalls (preserving the read_dir-only SMB guarantee).
+    let canon_sibling = |p: &Path| -> Option<PathBuf> {
+        let parent = rawmakase_model::storage::parent_dir(p);
+        let name = p.file_name()?;
+        canon_folders.get(parent).map(|cd| cd.join(name))
+    };
+    let mut selected_exact: HashSet<PathBuf> = HashSet::new();
+    let mut selected_canon: HashSet<PathBuf> = HashSet::new();
+    let mut alias_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut resolved_selected: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(selected.len());
+    for path in selected {
+        selected_exact.insert(path.clone());
+        let is_file_symlink = path
+            .symlink_metadata()
+            .ok()
+            .is_some_and(|m| m.file_type().is_symlink());
+        let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if canon != *path {
+            alias_pairs.push((path.clone(), canon.clone()));
+        }
+        selected_canon.insert(canon.clone());
+        resolved_selected.push((path.clone(), canon, is_file_symlink));
+    }
+    // Deduplicate listed files by path, and ensure any explicitly selected file
+    // is represented even if its parent directory couldn't be listed or it was a
+    // direct file symlink skipped by `walk`.
+    files.sort();
+    files.dedup();
+    let listed_set: HashSet<PathBuf> = files.iter().cloned().collect();
+    let listed_canon_set: HashSet<PathBuf> = if alias_pairs.is_empty() {
+        HashSet::new()
+    } else {
+        files.iter().filter_map(|p| canon_sibling(p)).collect()
+    };
+    for (orig, canon, is_file_symlink) in &resolved_selected {
+        if !listed_set.contains(orig)
+            && !listed_set.contains(canon)
+            && !listed_canon_set.contains(canon)
+        {
+            // `file_ops::scan_file` rejects direct file symlinks (`lstat`), so
+            // read and display the canonical target file when it exists.
+            if *is_file_symlink && canon.is_file() {
+                files.push(canon.clone());
+            } else {
+                files.push(orig.clone());
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
+    let is_selected = |p: &PathBuf| {
+        selected_exact.contains(p)
+            || selected_canon.contains(p)
+            || (!alias_pairs.is_empty()
+                && canon_sibling(p).is_some_and(|c| selected_canon.contains(&c)))
+    };
+    let to_read: Vec<PathBuf> = files.iter().filter(|p| is_selected(p)).cloned().collect();
+    let _ = source.progress.listed.set(to_read.clone());
+    listed(&to_read);
+    if !folders.is_empty() {
+        sent(folders);
+    }
+    if cancelled() {
+        return None;
+    }
+    // Read only the selected files on disk; siblings stay lightweight `Found::Listed`.
+    let mut read_results: HashMap<PathBuf, Found> = HashMap::new();
+    let mut sources: Vec<ImportSource> = Vec::new();
+    if let Some((first, rest)) = to_read.split_first() {
+        let r = read_photo(first, &source.reader);
+        source.progress.read.fetch_add(1, Ordering::Relaxed);
+        read_results.insert(first.clone(), r);
+        if cancelled() {
+            return None;
+        }
+        if !rest.is_empty() {
+            let n_readers = first.parent().map_or(1, readers);
+            let read = |path: &PathBuf| (path.clone(), read_photo(path, &source.reader));
+            let all_read = in_order(rest, n_readers, &cancelled, read, |batch| {
+                source
+                    .progress
+                    .read
+                    .fetch_add(batch.len(), Ordering::Relaxed);
+                for (p, f) in batch {
+                    read_results.insert(p, f);
+                }
+            });
+            if !all_read || cancelled() {
+                return None;
+            }
+        }
+    }
+    let mut ordered_found = Vec::with_capacity(files.len());
+    let mut all_row_paths = Vec::with_capacity(files.len());
+    for path in files {
+        if let Some(found) = read_results.remove(&path) {
+            if let Found::Photo(ref s) = found {
+                sources.push((**s).clone());
+                all_row_paths.push(s.file.path.clone());
+            }
+            ordered_found.push(found);
+        } else {
+            all_row_paths.push(path.clone());
+            ordered_found.push(Found::Listed(path));
+        }
+    }
+    if !ordered_found.is_empty() {
+        sent(ordered_found);
+    }
+    if cancelled() {
+        return None;
+    }
+    let summary = summarize_catalog(&source.catalog, &sources, &all_row_paths, &alias_pairs);
+    Some(summary)
+}
+
+/// Opens the catalog once to check suspected duplicates for `sources` and
+/// exact-path catalog membership for `all_paths` (also recording any original
+/// symlink `alias_pairs` whose canonical target is known).
+fn summarize_catalog(
+    location: &CatalogLocation,
+    sources: &[ImportSource],
+    all_paths: &[PathBuf],
+    alias_pairs: &[(PathBuf, PathBuf)],
+) -> Result<ScanSummary, String> {
+    let catalog = crate::catalog_environment::catalogs()
+        .open(location)
+        .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"))?;
+    let duplicates = file_ops::suspected_duplicates(&catalog, sources)
+        .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"))?;
+    let mut query_paths: Vec<PathBuf> = all_paths.to_vec();
+    if !alias_pairs.is_empty() {
+        let present: HashSet<&PathBuf> = all_paths.iter().collect();
+        for (_, canon) in alias_pairs {
+            if !present.contains(canon) {
+                query_paths.push(canon.clone());
+            }
+        }
+    }
+    let known = catalog
+        .known_paths(&query_paths)
+        .map_err(|e| format!("The catalog could not be checked for existing photos: {e:#}"))?;
+    let mut in_catalog: HashMap<PathBuf, PhotoId> = HashMap::new();
+    for (path, id) in query_paths.into_iter().zip(known) {
+        if let Some(id) = id {
+            in_catalog.insert(path, id);
+        }
+    }
+    for (orig, canon) in alias_pairs {
+        if let Some(&id) = in_catalog.get(canon) {
+            in_catalog.insert(orig.clone(), id);
+        } else if let Some(&id) = in_catalog.get(orig) {
+            in_catalog.insert(canon.clone(), id);
+        }
+    }
+    Ok(ScanSummary {
+        duplicates,
+        in_catalog,
+        all_directories: false,
+    })
 }
 
 /// Threads that read the card's photos side by side. Most of a photo's
@@ -323,6 +560,7 @@ fn in_order<T: Sync, R: Send>(
 pub fn path_of(found: &Found) -> &Path {
     match found {
         Found::Photo(s) => &s.file.path,
+        Found::Listed(path) => path,
         Found::Unreadable { path, .. } => path,
     }
 }
@@ -471,6 +709,73 @@ pub fn thumbnails(
         },
         // A thumbnail that can't be read is left blank.
         |_, _| {},
+    );
+}
+
+/// Reads metadata ([`ImportSource`]) for newly checked top-level siblings that
+/// were initially listed via `read_dir` without opening their bytes on disk.
+/// Sends [`Event::ImportFound`] batches for `generation` until `cancel` is set.
+pub fn read_listed(
+    generation: u64,
+    photos: Vec<PathBuf>,
+    reader: FileReader,
+    cancel: Arc<AtomicBool>,
+    events: Sender<Event>,
+    wake: crate::app::shell::host::Wake,
+) {
+    let remaining: Arc<std::sync::Mutex<Vec<PathBuf>>> =
+        Arc::new(std::sync::Mutex::new(photos.clone()));
+    let remaining_ok = remaining.clone();
+    let repaint = wake.clone();
+    let failed_wake = wake.clone();
+    crate::app::task::spawn(
+        events,
+        wake,
+        move |events| {
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let n_readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
+            let read = |path: &PathBuf| read_photo(path, &reader);
+            in_order(&photos, n_readers, &cancelled, read, |found| {
+                {
+                    let mut left = remaining_ok
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let sent_paths: HashSet<&Path> = found.iter().map(path_of).collect();
+                    left.retain(|p| !sent_paths.contains(p.as_path()));
+                }
+                if events
+                    .send(Event::ImportFound(Box::new(FoundSome {
+                        generation,
+                        found,
+                    })))
+                    .is_err()
+                {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                repaint();
+            });
+        },
+        move |events, message| {
+            let left = std::mem::take(
+                &mut *remaining
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            if !left.is_empty() {
+                let found = left
+                    .into_iter()
+                    .map(|path| Found::Unreadable {
+                        path,
+                        why: message.clone(),
+                    })
+                    .collect();
+                let _ = events.send(Event::ImportFound(Box::new(FoundSome {
+                    generation,
+                    found,
+                })));
+                failed_wake();
+            }
+        },
     );
 }
 

@@ -2,7 +2,7 @@
 Type=Application
 Name=RAWmakase
 Comment=Develop RAW photographs
-Exec=rawmakase %f
+Exec=rawmakase %F
 Icon=rawmakase
 Terminal=false
 Categories=Graphics;Photography;

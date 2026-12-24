@@ -56,6 +56,8 @@ use folders::ChoosingParent;
 mod merge;
 use merge::Merged;
 mod import;
+#[cfg(test)]
+pub(in crate::app) use import::ImportMode;
 
 /// A Trash that takes nothing, for tests whose operations have no file to
 /// trash.
@@ -351,8 +353,10 @@ enum State {
     },
     /// Import Photos…, open. Holds nothing.
     Importing(Box<import::Importing>),
-    /// Import Photos running on a worker; holds the catalog.
+    /// Import Photos (Copy) running on a worker; holds the catalog.
     ImportRunning(Box<import::RunningImport>),
+    /// Import Photos (Add) running on a worker; holds the catalog.
+    AddImportRunning(Box<import::RunningAddImport>),
     /// What a crash left unfinished, decided on a worker as the catalog
     /// opens.
     Recovering { catalog: CatalogLocation },
@@ -419,7 +423,14 @@ impl FileOps {
                 cancel.store(true, Ordering::Relaxed);
             }
             State::ImportRunning(running) => running.stop(),
+            State::AddImportRunning(running) => running.stop(),
             _ => {}
+        }
+    }
+    /// Closes an open Import Photos dialog when switching to another catalog.
+    pub(in crate::app) fn cancel_importing(&mut self) {
+        if matches!(self.state, State::Importing(_)) {
+            self.state = State::Idle;
         }
     }
     /// The operation's state by name, with its verb where it has one, for the
@@ -443,6 +454,7 @@ impl FileOps {
             State::Resolving { .. } => "Resolving".into(),
             State::Importing(_) => "Importing".into(),
             State::ImportRunning(_) => "ImportRunning".into(),
+            State::AddImportRunning(_) => "AddImportRunning".into(),
         }
     }
     /// Whether a dialog of a file operation with a field or a list is

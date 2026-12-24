@@ -65,11 +65,13 @@ mod tree_trash;
 
 pub use execute::execute;
 pub use folder::folder_name_problem;
-pub(in crate::catalog) use import::reserved as reserved_for_import;
 pub use import::{
     DateFolders, Duplicate, ExtensionCase, ImportMetadata, ImportOutcome, ImportPlan,
     ImportRequest, ImportSource, ImportStep, Organize, PlannedPhoto, ScannedFile, execute_import,
     import_companions, plan_import, scan_file, suspected_duplicates,
+};
+pub(in crate::catalog) use import::{
+    keyword_problem, reserved as reserved_for_import, suspected_duplicates_for_files,
 };
 pub use journal::OperationId;
 pub(in crate::catalog) use lock::{OperationLock, opening, try_acquire_for_sidecar};

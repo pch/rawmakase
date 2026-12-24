@@ -6,9 +6,20 @@ use crate::export_settings::{LaterFields, RenameSettings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Whether Import Photos copies originals to a destination or adds them in place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImportMode {
+    #[default]
+    Copy,
+    Add,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImportCopySettings {
+    /// Whether Import Photos copies photos to a destination or adds them in place.
+    #[serde(deserialize_with = "mode_or_default")]
+    pub mode: ImportMode,
     /// The folder last imported from, offered when no card is attached.
     pub source: Option<PathBuf>,
     /// The source's subfolders are read too.
@@ -44,6 +55,7 @@ pub struct ImportCopySettings {
 impl Default for ImportCopySettings {
     fn default() -> Self {
         Self {
+            mode: ImportMode::Copy,
             source: None,
             subfolders: true,
             destination: None,
@@ -64,6 +76,14 @@ impl Default for ImportCopySettings {
             later_fields: LaterFields::default(),
         }
     }
+}
+
+fn mode_or_default<'de, D>(d: D) -> Result<ImportMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 fn organize_or_default<'de, D>(d: D) -> Result<Organize, D::Error>
@@ -147,12 +167,26 @@ mod tests {
     #[test]
     fn an_organize_choice_of_a_later_release_reads_as_the_default() {
         let read: ImportCopySettings = serde_json::from_str(
-            r#"{"organize": {"ByPattern": "{year}/{camera}"}, "rename": true,
+            r#"{"mode": "Move", "organize": {"ByPattern": "{year}/{camera}"}, "rename": true,
                 "extensions": "TitleCase"}"#,
         )
         .unwrap();
+        assert_eq!(read.mode, ImportMode::Copy);
         assert_eq!(read.organize, ImportCopySettings::default().organize);
         assert_eq!(read.extensions, ExtensionCase::LeaveAsIs);
         assert!(read.rename, "the rest is kept");
+    }
+
+    #[test]
+    fn mode_add_round_trips_in_settings() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("import-copy.json");
+        let settings = ImportCopySettings {
+            mode: ImportMode::Add,
+            ..Default::default()
+        };
+        settings.save_to(&file)?;
+        assert_eq!(ImportCopySettings::load_from(&file).mode, ImportMode::Add);
+        Ok(())
     }
 }
