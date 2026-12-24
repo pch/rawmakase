@@ -268,7 +268,7 @@ impl PostCropVignette {
         linear.map(|v| space.encode(v.clamp(0., 1.)))
     }
     /// An HDR master's linear pixel (1 = graphics white, not negative, unclipped) with
-    /// the vignette applied at `(q, mask)`, as Camera Raw 18.7 renders it
+    /// the vignette applied at `mask`, as Camera Raw 18.7 renders it
     /// (docs/hdr.md#vignette-and-grain). The mask and the amounts' gains and opacities
     /// are SDR's; on linear light, unclipped, the styles apply them as Camera Raw's HDR
     /// renders were measured, which is not always as SDR does (Color Priority):
@@ -281,12 +281,13 @@ impl PostCropVignette {
     ///
     /// Highlights' protection is not rendered: an HDR edit that uses it refuses its
     /// master (`model::hdr::check_recipe`).
-    pub(crate) fn apply_hdr(&self, p: [f32; 3], q: f32, mask: f32, tone: &HdrResponse) -> [f32; 3] {
+    pub(crate) fn apply_hdr(&self, p: [f32; 3], mask: f32, tone: &HdrResponse) -> [f32; 3] {
         let x = self.amount.abs();
         let out = match (self.style, self.amount > 0.) {
             (VignetteStyle::PaintOverlay, false) => self.paint_darken(p, x, mask),
             (_, false) => {
-                let gain = self.darkening_gain(q, mask);
+                let shape = 1.7625 + 0.6875 * x * x;
+                let gain = 1. - 0.97 * darkening(x) * (1. - (1. - mask).powf(shape));
                 if self.style == VignetteStyle::HighlightPriority {
                     // As the gain the response gives the pixel's scene, so that a value
                     // the response doesn't reach (above a flat shoulder of the curve,
@@ -355,8 +356,8 @@ mod tests {
         let tone = HdrResponse::identity();
         for style in [PaintOverlay, HighlightPriority, ColorPriority] {
             let v = vignette(style, -0.5, |_| ());
-            let (q, mask) = v.radial(0.85, 0.85);
-            let gain = |x: f32| v.apply_hdr([x; 3], q, mask, &tone)[1] / x;
+            let mask = v.mask(0.85, 0.85);
+            let gain = |x: f32| v.apply_hdr([x; 3], mask, &tone)[1] / x;
             let g = gain(0.1);
             assert!(g < 0.8, "{style:?} {g}");
             for x in [0.5, 1., 2., 8.] {
@@ -367,11 +368,29 @@ mod tests {
                 );
             }
         }
+        // HDR Highlight/Color Priority darkening preserves the Camera Raw 18.7 HDR gain
+        // operator (corner limit approaches 0.03 at Amount -1, default Midpoint/Feather).
+        for style in [HighlightPriority, ColorPriority] {
+            let v = vignette(style, -1., |_| ());
+            let corner_mask = v.mask(1., 1.);
+            let corner_gain = v.apply_hdr([1.; 3], corner_mask, &tone)[1];
+            assert!(
+                (corner_gain - 0.03).abs() < 1e-3,
+                "{style:?} corner gain={corner_gain}"
+            );
+            let edge_mask = v.mask(1., 0.);
+            let expected_edge = 1. - 0.97 * (1. - (1. - edge_mask).powf(2.45));
+            let edge_gain = v.apply_hdr([1.; 3], edge_mask, &tone)[1];
+            assert!(
+                (edge_gain - expected_edge).abs() < 1e-5,
+                "{style:?} edge gain={edge_gain} expected={expected_edge}"
+            );
+        }
         for style in [PaintOverlay, ColorPriority] {
             let v = vignette(style, 0.5, |_| ());
             // The mask whose opacity takes 0.025 to 0.139.
-            let mask = (0.1..1.).step_by_mask(|m| v.apply_hdr([0.025; 3], 0.5, m, &tone)[1], 0.139);
-            let at = |x: f32| v.apply_hdr([x; 3], 0.5, mask, &tone)[1];
+            let mask = (0.1..1.).step_by_mask(|m| v.apply_hdr([0.025; 3], m, &tone)[1], 0.139);
+            let at = |x: f32| v.apply_hdr([x; 3], mask, &tone)[1];
             assert!((at(1.) - 1.).abs() < 1e-5);
             assert!((at(8.) - 7.18).abs() < 0.05, "{}", at(8.));
             assert!(at(0.5) > 0.55);
@@ -379,7 +398,7 @@ mod tests {
         let v = vignette(HighlightPriority, 0.5, |_| ());
         let opacity = 1.1 * srgb_decode(0.5) * srgb_decode(0.6);
         for x in [0.1, 1., 4.] {
-            let out = v.apply_hdr([x; 3], 0.5, 0.6, &tone)[1];
+            let out = v.apply_hdr([x; 3], 0.6, &tone)[1];
             let white = (out - x) / opacity + x;
             assert!((white - 14.4).abs() < 0.05, "{x}: {white}");
         }
@@ -387,16 +406,16 @@ mod tests {
         // not of the output.
         let curved = HdrResponse::new(|x| x.sqrt());
         let v = vignette(HighlightPriority, -0.5, |_| ());
-        let (q, mask) = v.radial(0.85, 0.85);
-        let out = v.apply_hdr([1.; 3], q, mask, &curved)[1];
-        let flat = v.apply_hdr([1.; 3], q, mask, &tone)[1];
+        let mask = v.mask(0.85, 0.85);
+        let out = v.apply_hdr([1.; 3], mask, &curved)[1];
+        let flat = v.apply_hdr([1.; 3], mask, &tone)[1];
         assert!((out - flat.sqrt()).abs() < 1e-3, "{out} {flat}");
         // A response with a flat shoulder: a value above it, which it doesn't reach,
         // keeps its light under a vignette that changes nothing there.
         let shoulder = HdrResponse::new(|x| x.min(16.));
         for amount in [-0.5, 0.5] {
             let v = vignette(HighlightPriority, amount, |_| ());
-            let out = v.apply_hdr([22.; 3], 1e-6, 1e-12, &shoulder)[1];
+            let out = v.apply_hdr([22.; 3], 1e-12, &shoulder)[1];
             assert!((out - 22.).abs() < 1e-3, "{amount}: {out}");
         }
         // The response inverts.

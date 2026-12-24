@@ -1,8 +1,8 @@
 // Export finishing after the develop stage, per horizontal band: OutputSpace-aware
-// sharpening, Post-Crop Vignette (all three styles), Film Grain, separable Lanczos3
-// resizing, and direct rgb8 / rgb16 packing. Ports of `quality::sharpen_with_radius`,
-// `effects::spatial_finish_scaled`, `quality::resize`, and `Rendered::rgb8`/`rgb16`;
-// the CPU versions are the reference.
+// sharpening, Post-Crop Vignette (Paint Overlay; Highlight and Color Priority run in
+// `develop.wgsl`), Film Grain, separable Lanczos3 resizing, and direct rgb8 / rgb16
+// packing. Ports of `quality::sharpen_with_radius`, `effects::spatial_finish_scaled`,
+// `quality::resize`, and `Rendered::rgb8`/`rgb16`; the CPU versions are the reference.
 struct Params {
     // Full-res band buffer dimensions and valid vertical window.
     width: u32, height: u32, crop_y: u32, crop_h: u32,

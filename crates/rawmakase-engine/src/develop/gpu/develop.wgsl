@@ -2338,13 +2338,13 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
             if V_LOCAL && p(P_LOCAL) != 0.0 {
                 tone_gain = local_gain(pos, clarity_lum, clarity_lum * g_hp);
             }
-            let total = g_hp * tone_gain;
-            var pro = pro_in * total;
+            var pro = pro_in * tone_gain;
             if dehaze > 0.0 {
-                pro = dehaze_positive(pro, dehaze, pos, total);
+                pro = dehaze_positive(pro, dehaze, pos, tone_gain);
             } else if dehaze < 0.0 {
-                pro = dehaze_negative(pro, dehaze, pos, total);
+                pro = dehaze_negative(pro, dehaze, pos, tone_gain);
             }
+            pro *= g_hp;
             let toned = scene_global(pro);
             if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
                 return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);

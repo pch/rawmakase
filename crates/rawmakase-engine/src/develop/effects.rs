@@ -146,8 +146,7 @@ pub(crate) fn hdr_spatial_finish(
         if let Some(v) = &vignette {
             let nx = ((x as f32 + 0.5) / full[0] as f32 - 0.5) * 2.;
             let ny = ((y as f32 + 0.5) / full[1] as f32 - 0.5) * 2.;
-            let (q, mask) = v.radial(nx, ny);
-            *p = v.apply_hdr(*p, q, mask, tone);
+            *p = v.apply_hdr(*p, v.mask(nx, ny), tone);
         }
         if e.grain == 0. {
             return;

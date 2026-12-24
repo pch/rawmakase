@@ -7369,7 +7369,7 @@ fn gpu_resident_vignette_pipeline_matches_cpu() -> Result<()> {
         camera_data::{CameraImage, Metadata},
         camera_profiles::CameraProfile,
         color::curve::ToneCurve,
-        develop::{PreviewRenderer, render, render_region},
+        develop::{PreviewRenderer, quality::Output},
         model::{effects::VignetteStyle, recipe::Recipe},
     };
     let (w, h) = (160u32, 120u32);
@@ -7416,6 +7416,7 @@ fn gpu_resident_vignette_pipeline_matches_cpu() -> Result<()> {
         )),
         ..Default::default()
     };
+    let mut cpu_renderer = PreviewRenderer::default();
     let mut renderer = PreviewRenderer::with_gpu(&Default::default());
     assert!(renderer.gpu().is_some(), "{:?}", renderer.fallback_reason());
 
@@ -7485,40 +7486,83 @@ fn gpu_resident_vignette_pipeline_matches_cpu() -> Result<()> {
     for (name, edit) in &cases {
         let mut r = base.clone();
         edit(&mut r);
-        let valid = r.checked().unwrap();
-        let cpu = render(&im, &valid, 0, Cancel::NEVER)?;
-        let gpu = renderer.render(&im, &r, 0, None, Cancel::NEVER)?;
-        assert_eq!((gpu.width, gpu.height), (cpu.width, cpu.height), "{name}");
-        let mut max_diff = 0f32;
-        for (a, b) in gpu.pixels.iter().zip(&cpu.pixels) {
-            for c in 0..3 {
-                max_diff = max_diff.max((a[c] - b[c]).abs());
-            }
-        }
-        assert!(
-            max_diff < 3e-3,
-            "{name}: GPU resident full render drifted from CPU (max_diff={max_diff})"
-        );
 
-        // Also check a 100% region crop in the bottom-right corner where the vignette is strong.
-        let reg = [cpu.width / 2, cpu.height / 2, cpu.width / 2, cpu.height / 2];
-        let cpu_reg = render_region(&im, &valid, reg)?;
-        let gpu_reg = renderer.render(&im, &r, 0, Some(reg), Cancel::NEVER)?;
-        assert_eq!(
-            (gpu_reg.width, gpu_reg.height),
-            (cpu_reg.width, cpu_reg.height),
-            "{name} region"
-        );
-        let mut reg_max = 0f32;
-        for (a, b) in gpu_reg.pixels.iter().zip(&cpu_reg.pixels) {
-            for c in 0..3 {
-                reg_max = reg_max.max((a[c] - b[c]).abs());
+        // Exercise resident GPU presentation (`develop.wgsl` + `present.wgsl`) via
+        // `render_to` with a `Display` for full view, Fit pyramid, and a bottom-right
+        // 100% region crop where the vignette is strong.
+        let Output::Pixels(full_ref, _) =
+            cpu_renderer.render_to(&im, &r, 0, None, Cancel::NEVER, None)?
+        else {
+            panic!("{name}: CPU must render pixels");
+        };
+        let reg = [
+            full_ref.width / 2,
+            full_ref.height / 2,
+            full_ref.width / 2,
+            full_ref.height / 2,
+        ];
+        for (view, max_edge, region) in [
+            ("full", 0u32, None),
+            ("fit", 80u32, None),
+            ("region", 0u32, Some(reg)),
+        ] {
+            let Output::Pixels(expected, _) =
+                cpu_renderer.render_to(&im, &r, max_edge, region, Cancel::NEVER, None)?
+            else {
+                panic!("{name}/{view}: CPU must render pixels");
+            };
+            let display = super::Display {
+                slot: if region.is_some() {
+                    super::Slot::Region
+                } else {
+                    super::Slot::Whole
+                },
+                clipping: crate::rendered::ClipOverlay::NONE,
+                monitor: None,
+                navigator: None,
+                thumbnail: None,
+                scope: None,
+                samples: false,
+                pixels: true,
+            };
+            let Output::Frame(frame) =
+                renderer.render_to(&im, &r, max_edge, region, Cancel::NEVER, Some(&display))?
+            else {
+                panic!(
+                    "{name}/{view}: expected GPU resident Output::Frame, fallback={:?}",
+                    renderer.fallback_reason()
+                );
+            };
+            assert_eq!(
+                (frame.width, frame.height),
+                (expected.width, expected.height),
+                "{name}/{view}"
+            );
+            let processor = renderer.gpu().unwrap();
+            assert!(
+                !processor.resident.as_ref().unwrap().samples.is_empty(),
+                "{name}/{view}: expected resident GPU samples"
+            );
+            let (fw, fh, rgba) = frame.pixels.as_ref().expect("pixels requested");
+            assert_eq!((*fw, *fh), (frame.width, frame.height), "{name}/{view}");
+            let expected_rgb = expected.rgb8();
+            let mut max_lsb = 0u8;
+            for (gpu_px, cpu_px) in rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected_rgb.as_chunks::<3>().0)
+            {
+                assert_eq!(gpu_px[3], 255, "{name}/{view}: alpha");
+                for c in 0..3 {
+                    max_lsb = max_lsb.max(gpu_px[c].abs_diff(cpu_px[c]));
+                }
             }
+            assert!(
+                max_lsb <= 2,
+                "{name}/{view}: GPU resident presentation drifted from CPU (max_lsb={max_lsb})"
+            );
         }
-        assert!(
-            reg_max < 3e-3,
-            "{name}: GPU resident region render drifted from CPU (reg_max={reg_max})"
-        );
     }
     Ok(())
 }

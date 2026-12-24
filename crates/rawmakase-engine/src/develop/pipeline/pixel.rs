@@ -215,14 +215,14 @@ pub(super) fn scene_stage(
                 },
                 None => 1.,
             };
-            // Dehazing is degree-1 homogeneous in `(p, tone_gain)` away from the dark
-            // floor, so scaling `(pro, tone_gain)` by `g_hp * gain` keeps Dehaze invariant
-            // to HP darkening while remaining bit-identical to `vignette == 0` at the
-            // unvignetted centre (`g_hp == 1`).
-            let total = g_hp * gain;
-            return lut
+            // Run Dehaze before applying `g_hp` so Dehaze's dark-floor ramp evaluates the
+            // unvignetted luminance (strictly matching Dehaze-before-HP) and the unvignetted
+            // centre (`g_hp == 1`) stays bit-identical to `vignette == 0`.
+            let dehazed = lut
                 .scene
-                .apply(pro.map(|c| c * total), pos, total, local_delta);
+                .apply_dehaze(pro.map(|c| c * gain), pos, gain, local_delta);
+            let hp = dehazed.map(|c| c * g_hp);
+            return lut.scene.apply_global(hp, local_delta);
         }
         let opacity = v.lightening_opacity(mask);
         let lum_hp = clarity_lum + (lut.vignette_white - clarity_lum) * opacity;

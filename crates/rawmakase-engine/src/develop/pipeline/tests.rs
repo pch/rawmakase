@@ -5341,4 +5341,68 @@ fn vignette_edge_cases_dehaze_center_auto_basis_and_negative_print() {
     assert_eq!(CurveSet::vignette_white_for(&r_print, 12.0, true), 1.0);
     r_print.effects.vignette = -0.50;
     assert_eq!(CurveSet::vignette_white_for(&r_print, 12.0, true), 1.0);
+
+    // 4. Positive Dehaze dark-floor boundary under strong HP darkening: a corner pixel
+    // right at Dehaze's dark-floor top (y ≈ 0.003) keeps its full pre-vignette haze
+    // removal instead of being pushed below DARK_FLOOR_LO (0.0005) by `g_hp`.
+    let hazy_shadow = vignette_test_image(64, 48, |x, y| {
+        if x < 8 && y < 8 {
+            // Hazy dark corner: linear luminance ~0.003 with slight color cast so Dehaze
+            // removes airlight cleanly when dark_weight(y) == 1.
+            [0.0035, 0.0030, 0.0032]
+        } else {
+            // Bright hazy interior sets a non-trivial airlight (~0.5).
+            [0.50, 0.50, 0.50]
+        }
+    });
+    let mut r_dehaze = linear_vignette_recipe(&hazy_shadow);
+    r_dehaze.effects.dehaze = 0.80;
+    let out_dehaze = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_dehaze,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let mut r_dehaze_hp = r_dehaze;
+    r_dehaze_hp.effects.vignette = -1.0;
+    r_dehaze_hp.effects.vignette_style = VignetteStyle::HighlightPriority;
+    let out_dehaze_hp = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_dehaze_hp,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let mut r_plain_hp = linear_vignette_recipe(&hazy_shadow);
+    r_plain_hp.effects.vignette = -1.0;
+    r_plain_hp.effects.vignette_style = VignetteStyle::HighlightPriority;
+    let out_plain_hp = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_plain_hp,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    // At corner (0, 0) with no local tone or global whites/blacks, SceneOutput under
+    // Dehaze + HP must equal `SceneOutput(Dehaze) * g_hp` (and differ noticeably from
+    // HP without Dehaze, proving Dehaze was not suppressed by HP darkening).
+    let v = crate::develop::effects::PostCropVignette::new(&r_dehaze_hp.effects, [64, 48]).unwrap();
+    let nx = (0.5 / 64. - 0.5) * 2.;
+    let ny = (0.5 / 48. - 0.5) * 2.;
+    let (q, mask) = v.radial(nx, ny);
+    let g_hp = v.darkening_gain(q, mask);
+    let expected = out_dehaze.pixels[0].map(|c| c * g_hp);
+    let actual = out_dehaze_hp.pixels[0];
+    let plain = out_plain_hp.pixels[0];
+    assert!(
+        (plain[1] - expected[1]).abs() > 1e-5,
+        "test setup must have active Dehaze at corner: plain={plain:?}, expected={expected:?}"
+    );
+    for ch in 0..3 {
+        assert!(
+            (actual[ch] - expected[ch]).abs() < 1e-6,
+            "channel {ch}: Dehaze dark-floor drifted under HP darkening: actual={actual:?}, expected={expected:?}, plain_hp={plain:?}"
+        );
+    }
 }
