@@ -900,6 +900,39 @@ fn gpu_develop_matches_cpu_pixel_stage() -> Result<()> {
     recipes.push(measured.clone());
     measured.saturation = -0.5;
     measured.vibrance = 0.5;
+    recipes.push(measured.clone());
+    // RAW SDR pre-tone-curve HSL: negative Green Saturation only (no PosSat/Lum tables),
+    // pure Hue rotation, and multi-band Edit A / Edit B combinations with Vibrance & Saturation.
+    measured.saturation = 0.;
+    measured.vibrance = 0.;
+    measured.hsl = [[0.; 3]; 8];
+    measured.hsl[3][1] = -0.74;
+    recipes.push(measured.clone());
+    measured.hsl[3] = [0.65, 0., 0.];
+    recipes.push(measured.clone());
+    measured.hsl = [
+        [0., -0.59, 0.],
+        [0., 0.31, 0.],
+        [0., 0.36, 0.],
+        [0., -0.74, 0.],
+        [0., 0.25, -0.09],
+        [-0.07, 0.04, -0.30],
+        [0., 0., 0.],
+        [0., 0., 0.],
+    ];
+    measured.vibrance = 0.22;
+    measured.saturation = 0.07;
+    recipes.push(measured.clone());
+    measured.hsl = [
+        [0., 0., 0.],
+        [0., 0., 0.],
+        [0., 0.20, 0.],
+        [0.18, -0.63, 0.45],
+        [-0.04, 0.03, 0.],
+        [-0.09, -0.11, -0.55],
+        [0.35, 0.80, 0.60],
+        [-0.50, -0.40, 0.25],
+    ];
     recipes.push(measured);
     // Black & white from the chart tables, with a mix between measured positions.
     let mut mono = r.clone();
@@ -1901,6 +1934,7 @@ fn shaders_are_valid_wgsl() {
         enh: false,
         enh_curve: false,
         raw_vibrance: false,
+        raw_hsl: false,
         rendered_tone: false,
         tex_lut: false,
         tone_uniform: true,

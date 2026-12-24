@@ -5,8 +5,8 @@
 //!
 //! - Tone Curve: the parametric region the pixel's curve input falls in, or a
 //!   control point on the active point curve (RGB, Red, Green or Blue).
-//! - Color Mixer: each band's measured change to that color (the size of its ±100
-//!   tables there, which the slider scales).
+//! - Color Mixer: each band's smoothstep hue weight (`hsl_band_weights`) at that
+//!   color's linear ProPhoto HSV hue (zero for neutrals).
 //! - The black & white mix: the two bands either side of the color's Oklab hue, as
 //!   the render interpolates them.
 //!

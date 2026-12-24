@@ -12,8 +12,8 @@ pub(crate) struct CurveSet {
     pub(super) basic: Option<crate::develop::tone_lut::ToneLut>,
     /// The Shadows/Highlights base level, built per image by `for_image`.
     pub(super) local: Option<crate::develop::local_tone::LocalToneMap>,
-    /// The measured color mixer (HSL on RAW SDR; HSL, Saturation and Vibrance on
-    /// rendered SDR and HDR masters).
+    /// The measured post-curve color mixer (rendered SDR and HDR masters; `None` on
+    /// RAW SDR, where Saturation, Vibrance and HSL run before `ProfileToneCurve`).
     pub(super) mixer: Option<crate::develop::color_mixer::ColorMixer>,
     /// RAW SDR Saturation amount applied in linear ProPhoto RGB before the profile's
     /// look tables and tone curve (`color_mixer::apply_raw_saturation`); 0 for rendered
@@ -23,6 +23,10 @@ pub(crate) struct CurveSet {
     /// tables and before its tone curve (`color_mixer::RawVibrance`); `None` for
     /// rendered files, HDR masters and Vibrance 0.
     pub(super) raw_vibrance: Option<crate::develop::color_mixer::RawVibrance>,
+    /// RAW SDR Color Mixer (HSL) applied in C¹-smooth linear ProPhoto HSL after
+    /// [`Self::raw_vibrance`] and before the profile's tone curve
+    /// (`color_mixer::RawHsl`); `None` for rendered files, HDR masters and zero HSL.
+    pub(super) raw_hsl: Option<crate::develop::color_mixer::RawHsl>,
     /// The black & white mix's grid (`black_white::gray_grid`), for black & white
     /// renders.
     pub(crate) gray_grid: Option<Vec<[f32; 3]>>,
@@ -832,6 +836,7 @@ impl CurveSet {
             mixer: None,
             raw_saturation: 0.,
             raw_vibrance: None,
+            raw_hsl: None,
             gray_grid: None,
             point_colors: None,
             grade: None,
@@ -931,6 +936,9 @@ impl CurveSet {
             raw_saturation: if raw_sdr { r.saturation } else { 0. },
             raw_vibrance: raw_sdr
                 .then(|| crate::develop::color_mixer::RawVibrance::new(r.vibrance))
+                .flatten(),
+            raw_hsl: raw_sdr
+                .then(|| crate::develop::color_mixer::RawHsl::new(r.hsl))
                 .flatten(),
             gray_grid: r
                 .effects
@@ -1973,7 +1981,7 @@ pub(super) fn contrast_pivot(
     let copy = MeasuredCopy::for_recipe(im, &mr);
     let small = &copy.image;
     // Measured on the SDR rendering, HDR or not, as Camera Raw measures it.
-    // Saturation and Vibrance apply inside `profile_stage`, so clear them here
+    // Saturation, Vibrance and HSL apply inside `profile_stage`, so clear them here
     // to match the cached pivot key (`MeasuresKey` + Dehaze).
     let mut default = Recipe {
         exposure: 0.,
@@ -1981,6 +1989,7 @@ pub(super) fn contrast_pivot(
         blacks: 0.,
         saturation: 0.,
         vibrance: 0.,
+        hsl: [[0.; 3]; 8],
         ..r.clone()
     };
     default.hdr.enabled = false;
@@ -2482,23 +2491,27 @@ mod tests {
         let rendered = rendered_fixture(&[[180, 90, 50]; 64]);
         let mut raw = rendered.clone();
         raw.metadata.source = rawmakase_model::camera_data::Source::Raw;
-        let r = Recipe {
+        let mut r = Recipe {
             saturation: 0.75,
             vibrance: -0.5,
             ..Recipe::for_rendered(&rendered.metadata)
         };
+        r.hsl[3][1] = -0.74;
+        r.hsl[2][1] = 0.36;
+        r.hsl[5][2] = -0.3;
         let cam_ren = camera_stage(&rendered.metadata, &r);
         let cam_raw = camera_stage(&raw.metadata, &r);
         let lut_ren = CurveSet::for_image(Source::new(&rendered), &r, cam_ren, false);
         let lut_raw = CurveSet::for_image(Source::new(&raw), &r, cam_raw, false);
 
-        // Rendered SDR puts Saturation and Vibrance in ColorMixer (rendered_sat_vib.bin).
+        // Rendered SDR puts Saturation, Vibrance and HSL in ColorMixer.
         let expected_ren = crate::develop::color_mixer::ColorMixer::for_source(&r, true).unwrap();
         assert_eq!(lut_ren.mixer.as_ref().unwrap().delta, expected_ren.delta);
         assert_eq!(lut_ren.raw_saturation, 0.);
         assert!(lut_ren.raw_vibrance.is_none());
+        assert!(lut_ren.raw_hsl.is_none());
 
-        // RAW SDR puts Saturation and Vibrance in profile_stage, leaving ColorMixer for HSL only.
+        // RAW SDR puts Saturation, Vibrance and HSL in profile_stage, leaving ColorMixer empty.
         assert!(lut_raw.mixer.is_none());
         assert_eq!(lut_raw.raw_saturation, 0.75);
         let expected_vib = crate::develop::color_mixer::RawVibrance::new(-0.5).unwrap();
@@ -2506,6 +2519,7 @@ mod tests {
             lut_raw.raw_vibrance.as_ref().unwrap().factors,
             expected_vib.factors
         );
+        assert_eq!(lut_raw.raw_hsl.as_ref().unwrap().hsl, r.hsl);
 
         // GPU pixel_params mirrors the exact CPU routing for both rendered and RAW SDR.
         let gpu_ren = super::pixel_params::pixel_params(Source::new(&rendered), &r).unwrap();
@@ -2517,6 +2531,10 @@ mod tests {
             0.
         );
         assert_eq!(gpu_ren.get(super::pixel_params::slot::RAW_VIBRANCE)[0], -1.);
+        assert_eq!(
+            gpu_ren.get(super::pixel_params::slot::RAW_HSL),
+            &[-1., -1., -1.]
+        );
 
         let gpu_raw = super::pixel_params::pixel_params(Source::new(&raw), &r).unwrap();
         assert_eq!(gpu_raw.get(super::pixel_params::slot::MIXER)[0], -1.);
@@ -2527,18 +2545,23 @@ mod tests {
         let vib_at = gpu_raw.get(super::pixel_params::slot::RAW_VIBRANCE)[0] as usize;
         let uploaded_vib = gpu_raw.table_slice(vib_at, expected_vib.factors.len() * 2);
         assert_eq!(uploaded_vib, expected_vib.factors.as_flattened());
+        let hsl_slots = gpu_raw.get(super::pixel_params::slot::RAW_HSL);
+        assert!(hsl_slots[0] >= 0. && hsl_slots[1] >= 0. && hsl_slots[2] >= 0.);
+        let uploaded_hsl = gpu_raw.table_slice(hsl_slots[0] as usize, 24);
+        assert_eq!(uploaded_hsl, r.hsl.as_flattened());
 
-        // Contrast pivot stays invariant to RAW SDR Saturation and Vibrance so its cache key
-        // (`MeasuresKey` + Dehaze) cannot serve a different pivot on cached vs uncached renders.
+        // Contrast pivot stays invariant to RAW SDR Saturation, Vibrance and HSL so its
+        // cache key (`MeasuresKey` + Dehaze) cannot serve a different pivot.
         let base_r = Recipe {
             contrast: 0.5,
             ..Recipe::for_rendered(&raw.metadata)
         };
-        let sat_r = Recipe {
+        let mut sat_r = Recipe {
             saturation: 1.,
             vibrance: 1.,
             ..base_r.clone()
         };
+        sat_r.hsl[3] = [0.5, -0.74, -0.5];
         let p_base = CurveSet::with_photo_measures(Source::new(&raw), &base_r, cam_raw)
             .photo
             .contrast_pivot;

@@ -3588,6 +3588,75 @@ fn raw_sdr_saturation_precedes_profile_look_and_vibrance_follows_it() {
     );
 }
 
+/// Camera Raw 19.0.1 runs RAW SDR HSL between RAW SDR Vibrance and
+/// `ProfileToneCurve` (after `ProfileLookTable`), and `PixelOutput::MixerInput`
+/// taps the linear ProPhoto RGB entering `RawHsl` so Targeted Adjustment keeps
+/// seeing the pre-HSL color even after a strong HSL hue or saturation edit.
+#[test]
+fn raw_sdr_hsl_runs_after_vibrance_before_profile_tone_and_mixer_input_precedes_it() {
+    let m = Metadata {
+        make: "Test".into(),
+        model: "Camera".into(),
+        cam_xyz: [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.05, 0.15, 0.6]],
+        ..Default::default()
+    };
+    let profile = Arc::new(
+        crate::camera_profiles::CameraProfile::camera_matrix_default(&m)
+            .unwrap()
+            .with_test_tables(),
+    );
+    let pro = [0.16, 0.40, 0.12];
+    let mut r = Recipe {
+        profile: Some(profile.clone()),
+        saturation: 0.25,
+        vibrance: 0.4,
+        ..Default::default()
+    };
+    r.hsl[3] = [0.6, -0.74, -0.2];
+    let lut = CurveSet::new(&r);
+    assert!(lut.raw_hsl.is_some());
+    assert!(lut.mixer.is_none());
+
+    let actual = profile_stage(pro, &r, &lut, None);
+    let sat = crate::develop::color_mixer::apply_raw_saturation(pro, 0.25);
+    let vib = crate::develop::color_mixer::RawVibrance::new(0.4).unwrap();
+    let hsl = crate::develop::color_mixer::RawHsl::new(r.hsl).unwrap();
+    let expected = profile.finish_with(sat, |p| hsl.apply(vib.apply(p)));
+    assert_eq!(actual, expected);
+
+    // Swapping Vibrance and HSL order produces a measurably different result.
+    let swapped = profile.finish_with(sat, |p| vib.apply(hsl.apply(p)));
+    let diff: f32 = actual
+        .iter()
+        .zip(&swapped)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max);
+    assert!(
+        diff > 1e-3,
+        "expected Vibrance->HSL ordering diff, got {diff}"
+    );
+
+    // `PixelOutput::MixerInput` stays invariant to HSL edits on RAW SDR.
+    let mut r_gray_green = r.clone();
+    r_gray_green.hsl[3] = [1.0, -1.0, -0.5];
+    let cam = camera_stage(&m, &r);
+    let r_no_hsl = Recipe {
+        hsl: [[0.; 3]; 8],
+        ..r
+    };
+    let mut lut_no_hsl = CurveSet::new(&r_no_hsl);
+    lut_no_hsl.output = PixelOutput::MixerInput;
+    let mut lut_with_hsl = CurveSet::new(&r_gray_green);
+    lut_with_hsl.output = PixelOutput::MixerInput;
+    let in_without = process_pixel(pro, &r_no_hsl, &lut_no_hsl, cam, [0., 0.], None);
+    let in_with = process_pixel(pro, &r_gray_green, &lut_with_hsl, cam, [0., 0.], None);
+    assert_eq!(in_without, in_with);
+    assert!(
+        in_with[1] > in_with[0] && in_with[1] > in_with[2],
+        "MixerInput should still see the green input before HSL: {in_with:?}"
+    );
+}
+
 /// A positive photo of scene exposures within the synthetic film's range: smooth
 /// gradients across about 1.9 decades, some saturated, and a grey patch.
 fn film_scene() -> CameraImage {
