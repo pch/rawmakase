@@ -615,10 +615,16 @@ impl MaskKey {
             masks: super::masks::active_masks(&r.masks, filters)
                 .map(|(_, m)| (m.components.clone(), m.invert))
                 .collect(),
-            recipe: ranges.then(|| Recipe {
-                masks: Vec::new(),
-                filters: Vec::new(),
-                ..r.clone()
+            recipe: ranges.then(|| {
+                let mut key_r = Recipe {
+                    masks: Vec::new(),
+                    filters: Vec::new(),
+                    ..r.clone()
+                };
+                // Range masks evaluate pre-vignette and pre-grain colors, so changing
+                // post-crop vignette or grain never invalidates cached mask weights.
+                key_r.effects.reset_post_crop();
+                key_r
             }),
             measure_crop: (ranges && r.negative.is_some())
                 .then_some(toned.measure_crop)

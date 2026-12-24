@@ -223,6 +223,62 @@ impl Image {
         rawmakase_engine::develop::masks::overlay_weights_at(&self.image, &checked, index, max_edge)
             .map_err(crate::Error::of)
     }
+
+    fn view_mapping(&self, recipe: &Recipe) -> rawmakase_engine::develop::ViewMapping<'_> {
+        let resolved = recipe.0.resolved(&self.image.metadata);
+        rawmakase_engine::develop::ViewMapping::new(&self.image, &resolved)
+    }
+
+    /// Image-space position (unclamped, `[0, 1]²` over the camera-oriented default crop)
+    /// shown at rendered view position `(u, v)`.
+    ///
+    /// Resolves `recipe` for this image using the same panel policy as rendering.
+    pub fn view_to_image(&self, recipe: &Recipe, u: f32, v: f32) -> [f32; 2] {
+        self.view_mapping(recipe).to_image(u, v)
+    }
+
+    /// Rendered view position (`[0, 1]²`, unclamped) where image-space position `[x, y]` is shown.
+    ///
+    /// Resolves `recipe` for this image using the same panel policy as rendering.
+    pub fn image_to_view(&self, recipe: &Recipe, x: f32, y: f32) -> [f32; 2] {
+        self.view_mapping(recipe).to_view([x, y])
+    }
+
+    /// View-space radii `[rx, ry]` (as fractions of rendered view width and height) for a
+    /// long-edge-normalized `radius` at image-space position `[x, y]`.
+    ///
+    /// Resolves `recipe` for this image using the same panel policy as rendering.
+    pub fn view_radius(&self, recipe: &Recipe, x: f32, y: f32, radius: f32) -> [f32; 2] {
+        self.view_mapping(recipe).view_radius([x, y], radius)
+    }
+
+    /// Batch version of [`Image::view_to_image`] reusing a single view mapping.
+    ///
+    /// `points_uv` contains packed `[u0, v0, u1, v1, ...]` coordinate pairs; any trailing
+    /// unpaired element in an odd-length slice is ignored.
+    pub fn view_points_to_image(&self, recipe: &Recipe, points_uv: &[f32]) -> Vec<f32> {
+        let mapping = self.view_mapping(recipe);
+        let (pairs, _) = points_uv.as_chunks::<2>();
+        let mut out = Vec::with_capacity(pairs.len() * 2);
+        for &[u, v] in pairs {
+            let p = mapping.to_image(u, v);
+            out.push(p[0]);
+            out.push(p[1]);
+        }
+        out
+    }
+
+    /// Width over height of the camera-oriented image frame, used for long-edge-normalized units.
+    pub fn image_aspect(&self) -> f32 {
+        rawmakase_model::model::image_frame::ImageFrame::new(&self.image).aspect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_lens(&self, lens: Option<rawmakase_model::optics::LensCorrection>) -> Self {
+        let mut cloned = self.clone();
+        Arc::make_mut(&mut cloned.image).metadata.lens = lens;
+        cloned
+    }
 }
 
 impl std::fmt::Debug for Image {

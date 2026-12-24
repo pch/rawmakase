@@ -157,7 +157,7 @@ fn maker(s: &str) -> String {
 }
 /// The photo's crop factor, when its 35mm-equivalent focal length is recorded.
 fn crop_factor(m: &Metadata) -> Option<f32> {
-    (m.focal > 0. && m.focal_35mm > 0.).then(|| m.focal_35mm / m.focal)
+    (m.focal > 0. && m.focal_35mm > 0.).then_some(m.focal_35mm / m.focal)
 }
 /// How well the profile fits the photo's camera: 0 made on the same make, 1 on a
 /// make sharing a lens mount, 2 on any other; None when the profile was made on a

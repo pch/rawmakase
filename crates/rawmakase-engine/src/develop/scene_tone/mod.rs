@@ -124,12 +124,10 @@ impl SceneTone {
             hdr: false,
         }
     }
-    /// S3's Dehaze and global curves on one pixel of linear ProPhoto RGB at camera-image
-    /// sample position `pos`, with a mask's Dehaze added to the recipe's and its Whites
-    /// and Blacks as their own curves after the global ones, as Camera Raw renders them.
-    /// `tone_gain` has already been applied to `pro`; positive Dehaze applies it to
-    /// its airlight too, along with a mask's Exposure from S2.
-    pub(crate) fn apply(
+    /// S3's Dehaze alone on one pixel of linear ProPhoto RGB at camera-image sample
+    /// position `pos`. `tone_gain` has already been applied to `pro` and scales the
+    /// airlight alongside a mask's Exposure from S2.
+    pub(crate) fn apply_dehaze(
         &self,
         pro: [f32; 3],
         pos: [f32; 2],
@@ -143,7 +141,7 @@ impl SceneTone {
             } else {
                 mask
             };
-        let pro = if dehaze > 0. {
+        if dehaze > 0. {
             // The photo's haze, removed in proportion to the amount.
             self.haze.as_ref().map_or(pro, |haze| {
                 debug_assert!(
@@ -184,7 +182,11 @@ impl SceneTone {
             })
         } else {
             pro
-        };
+        }
+    }
+    /// S3's global white/black curves (plus a mask's Whites, Blacks and Shadows black
+    /// shift) after local tone and Dehaze.
+    pub(crate) fn apply_global(&self, pro: [f32; 3], local: Option<&LocalDelta>) -> [f32; 3] {
         match local.filter(|d| uses(d, &SCENE_SLOTS) || d[slot::SHADOWS] != 0.) {
             Some(d) => {
                 self.global
@@ -192,6 +194,21 @@ impl SceneTone {
             }
             None => self.global.apply(pro),
         }
+    }
+    /// S3's Dehaze and global curves on one pixel of linear ProPhoto RGB at camera-image
+    /// sample position `pos`, with a mask's Dehaze added to the recipe's and its Whites
+    /// and Blacks as their own curves after the global ones, as Camera Raw renders them.
+    /// `tone_gain` has already been applied to `pro`; positive Dehaze applies it to
+    /// its airlight too, along with a mask's Exposure from S2.
+    pub(crate) fn apply(
+        &self,
+        pro: [f32; 3],
+        pos: [f32; 2],
+        tone_gain: f32,
+        local: Option<&LocalDelta>,
+    ) -> [f32; 3] {
+        let pro = self.apply_dehaze(pro, pos, tone_gain, local);
+        self.apply_global(pro, local)
     }
 }
 

@@ -45,7 +45,7 @@ const MAX_PIXELS: u64 = 150_000_000;
 /// Bumped when highlight recovery or the decode cache payload changes its
 /// output. Changes to RAW decoding or demosaicing bump [`crate::raw::developed`],
 /// which is also included in [`decode_version`].
-pub const DECODE_VERSION: u32 = 1;
+pub const DECODE_VERSION: u32 = 2;
 /// Cache scope shared by release builds of the desktop app and CLI.
 pub const RELEASE_BUILD: &str = "release";
 /// Prefix of cache scopes used by debug/development builds, so dev and release
@@ -236,6 +236,7 @@ impl CachedMetadata {
             dng_neutral_calibration: _,
             dng_analog_balance: _,
             dng_matrix_profile_signature: _,
+            distortion_correction_already_applied: _,
             source: _,
             hdr_source: _,
             linear_scan: _,
@@ -1560,6 +1561,7 @@ mod tests {
         a.metadata.matrix_source = MatrixSource::AdobeDng;
         a.metadata.camera_look = Some("Standard".into());
         a.metadata.embedded_profile_status = EmbeddedProfileStatus::Usable;
+        a.metadata.distortion_correction_already_applied = true;
         a.metadata.levels = Some([512, 15360, 16383]);
         a.metadata.embedded_dcp = Some(Arc::from(vec![1u8, 2, 3, 4, 5]));
         a.metadata.coverage = Some(Arc::new(Coverage::new(8, 6, vec![255; 48]).unwrap()));
@@ -1578,6 +1580,7 @@ mod tests {
         assert_eq!(m.matrix_source, MatrixSource::AdobeDng);
         assert_eq!(m.camera_look.as_deref(), Some("Standard"));
         assert_eq!(m.embedded_profile_status, EmbeddedProfileStatus::Usable);
+        assert!(m.distortion_correction_already_applied);
         assert_eq!(m.levels, Some([512, 15360, 16383]));
         assert_eq!(m.embedded_dcp.as_deref(), Some(&[1u8, 2, 3, 4, 5][..]));
         let cov = m.coverage.as_ref().expect("coverage restored");

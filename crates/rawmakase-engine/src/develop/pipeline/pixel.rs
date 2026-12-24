@@ -16,6 +16,17 @@ pub(super) fn process_pixel(
     pos: [f32; 2],
     local: Option<Local>,
 ) -> [f32; 3] {
+    process_pixel_at(p, r, lut, camera, pos, local, None)
+}
+pub(super) fn process_pixel_at(
+    p: [f32; 3],
+    r: &Recipe,
+    lut: &CurveSet,
+    camera: Camera,
+    pos: [f32; 2],
+    local: Option<Local>,
+    vignette_pos: Option<[f32; 2]>,
+) -> [f32; 3] {
     let (scene, clarity_lum) = scene_input(p, r, lut, camera, local);
     if lut.output == PixelOutput::SceneInput {
         return scene;
@@ -23,7 +34,7 @@ pub(super) fn process_pixel(
     let scene = if lut.output == PixelOutput::AutoBasis {
         auto_basis(scene, r, lut)
     } else {
-        scene_stage(scene, clarity_lum, r, lut, pos, local)
+        scene_stage(scene, clarity_lum, r, lut, pos, local, vignette_pos)
     };
     if lut.output == PixelOutput::SceneOutput {
         return scene;
@@ -31,7 +42,7 @@ pub(super) fn process_pixel(
     if let Some(hdr) = &lut.hdr {
         return hdr.finish(scene, r, lut, local.map(|l| l.delta));
     }
-    let rgb = profile_stage(scene, r, lut);
+    let rgb = profile_stage(scene, r, lut, vignette_pos);
     color_stage(rgb, r, lut, local.map(|l| l.delta))
 }
 /// Point-wise per-pixel development for 3D `.cube` LUT baking: runs S1–S4 and the
@@ -46,7 +57,7 @@ pub(crate) fn process_pixel_pointwise(
     let (scene, lum) = scene_input(p, r, lut, camera, None);
     let gain = lut.local.as_ref().map_or(1., |map| map.point_gain(lum));
     let scene = lut.scene.global.apply(scene.map(|v| v * gain));
-    let rgb = profile_stage(scene, r, lut);
+    let rgb = profile_stage(scene, r, lut, None);
     color_stage(rgb, r, lut, None)
 }
 /// Camera sample to linear display RGB after the camera profile's look and tone curve,
@@ -60,7 +71,12 @@ pub(super) fn tone_stage(
     local: Option<Local>,
 ) -> [f32; 3] {
     let (scene, clarity_lum) = scene_input(p, r, lut, camera, local);
-    profile_stage(scene_stage(scene, clarity_lum, r, lut, pos, local), r, lut)
+    profile_stage(
+        scene_stage(scene, clarity_lum, r, lut, pos, local, None),
+        r,
+        lut,
+        None,
+    )
 }
 /// S1/S2 output and the fine luminance on the measurement map's pre-mask basis.
 /// Mask color and Exposure change the rendered pixel, but must not become detail
@@ -154,8 +170,9 @@ pub(super) fn exposure_stage(color: [f32; 3], lut: &CurveSet, local: Option<Loca
 }
 /// S3: the scene tone stage, on linear ProPhoto RGB, unclamped: Shadows, Highlights and
 /// Clarity as a gain from the photo's map at sample position `pos`, then Dehaze (with the
-/// photo's haze at `pos`) and the
-/// global curves.
+/// photo's haze at `pos`) and the global curves. When SDR Highlight Priority post-crop
+/// vignette is active, Dehaze runs before Highlight Priority, which then feeds Shadows,
+/// Highlights, Clarity and the global white/black curves (matching Camera Raw 19.0.1).
 pub(super) fn scene_stage(
     pro: [f32; 3],
     clarity_lum: f32,
@@ -163,27 +180,77 @@ pub(super) fn scene_stage(
     lut: &CurveSet,
     pos: [f32; 2],
     local: Option<Local>,
+    vignette_pos: Option<[f32; 2]>,
 ) -> [f32; 3] {
-    let gain = match &lut.local {
-        Some(map) => {
-            let sliders = local
-                .filter(|l| local::uses(l.delta, &[slot::SHADOWS, slot::HIGHLIGHTS, slot::CLARITY]))
-                .map(|l| {
-                    [
-                        r.shadows + l.delta[slot::SHADOWS],
-                        r.highlights + l.delta[slot::HIGHLIGHTS],
-                        r.effects.clarity + l.delta[slot::CLARITY],
-                    ]
-                });
-            match sliders {
-                Some(sliders) => map.gain_with(pos[0], pos[1], clarity_lum, sliders),
-                None => map.gain(pos[0], pos[1], clarity_lum),
-            }
+    let hp_vignette = lut
+        .vignette
+        .filter(|v| v.style == crate::model::effects::VignetteStyle::HighlightPriority)
+        .zip(vignette_pos);
+    let local_delta = local.map(|l| l.delta);
+    let sliders = local
+        .filter(|l| local::uses(l.delta, &[slot::SHADOWS, slot::HIGHLIGHTS, slot::CLARITY]))
+        .map(|l| {
+            [
+                r.shadows + l.delta[slot::SHADOWS],
+                r.highlights + l.delta[slot::HIGHLIGHTS],
+                r.effects.clarity + l.delta[slot::CLARITY],
+            ]
+        });
+    if let Some((v, [nx, ny])) = hp_vignette {
+        let (q, mask) = v.radial(nx, ny);
+        if v.amount < 0. {
+            let g_hp = if v.highlights > 0. {
+                let dehazed = lut.scene.apply_dehaze(pro, pos, 1., local_delta);
+                v.darkening_gain_for(dehazed, q, mask, lut.vignette_white)
+            } else {
+                v.darkening_gain(q, mask)
+            };
+            let lum_hp = clarity_lum * g_hp;
+            let gain = match &lut.local {
+                Some(map) => match sliders {
+                    Some(sliders) => {
+                        map.gain_with_vignetted(pos[0], pos[1], clarity_lum, lum_hp, sliders)
+                    }
+                    None => map.gain_vignetted(pos[0], pos[1], clarity_lum, lum_hp),
+                },
+                None => 1.,
+            };
+            // Run Dehaze before applying `g_hp` so Dehaze's dark-floor ramp evaluates the
+            // unvignetted luminance (strictly matching Dehaze-before-HP) and the unvignetted
+            // centre (`g_hp == 1`) stays bit-identical to `vignette == 0`.
+            let dehazed = lut
+                .scene
+                .apply_dehaze(pro.map(|c| c * gain), pos, gain, local_delta);
+            let hp = dehazed.map(|c| c * g_hp);
+            return lut.scene.apply_global(hp, local_delta);
         }
+        let opacity = v.lightening_opacity(mask);
+        let lum_hp = clarity_lum + (lut.vignette_white - clarity_lum) * opacity;
+        let gain = match &lut.local {
+            Some(map) => match sliders {
+                Some(sliders) => {
+                    map.gain_with_vignetted(pos[0], pos[1], clarity_lum, lum_hp, sliders)
+                }
+                None => map.gain_vignetted(pos[0], pos[1], clarity_lum, lum_hp),
+            },
+            None => 1.,
+        };
+        let dehazed = lut
+            .scene
+            .apply_dehaze(pro.map(|c| c * gain), pos, gain, local_delta);
+        let white = lut.vignette_white * gain;
+        let hp = dehazed.map(|c| c + (white - c) * opacity);
+        return lut.scene.apply_global(hp, local_delta);
+    }
+    let gain = match &lut.local {
+        Some(map) => match sliders {
+            Some(sliders) => map.gain_with(pos[0], pos[1], clarity_lum, sliders),
+            None => map.gain(pos[0], pos[1], clarity_lum),
+        },
         None => 1.,
     };
     lut.scene
-        .apply(pro.map(|v| v * gain), pos, gain, local.map(|l| l.delta))
+        .apply(pro.map(|v| v * gain), pos, gain, local_delta)
 }
 /// In place of S3 for Auto tone's measurement (`PixelOutput::AutoBasis`): the DNG SDK's
 /// exposure ramp at its default Shadows, with its black at 0.0015 × 2^exposure (none
@@ -215,25 +282,44 @@ fn auto_basis(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
     });
     mul(crate::camera_profiles::RGB_TO_PRO, mul(FROM_2020, wide))
 }
-/// S4: RAW SDR Saturation, the profile's look tables, RAW SDR Vibrance and the
-/// profile's tone curve, from linear ProPhoto RGB to linear sRGB-primaries display
-/// RGB. Without a profile, a scene-referred shoulder anchored at 18% middle gray,
-/// on luminance. A print ([`CurveSet::print`]) gets neither curve.
-pub(super) fn profile_stage(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
+/// S4: RAW SDR Saturation, the profile's look tables, RAW SDR Vibrance, Color Priority
+/// post-crop vignette (when active) and the profile's tone curve, from linear ProPhoto RGB
+/// to linear sRGB-primaries display RGB. Without a profile, a scene-referred shoulder
+/// anchored at 18% middle gray, on luminance. A print ([`CurveSet::print`]) gets neither
+/// curve.
+pub(super) fn profile_stage(
+    pro: [f32; 3],
+    r: &Recipe,
+    lut: &CurveSet,
+    vignette_pos: Option<[f32; 2]>,
+) -> [f32; 3] {
     let pro = crate::develop::color_mixer::apply_raw_saturation(pro, lut.raw_saturation);
-    let vibrance = |p: [f32; 3]| lut.raw_vibrance.as_ref().map_or(p, |v| v.apply(p));
+    let cp_vignette = lut
+        .vignette
+        .filter(|v| v.style == crate::model::effects::VignetteStyle::ColorPriority)
+        .zip(vignette_pos);
+    let between = |p: [f32; 3]| {
+        let p = lut.raw_vibrance.as_ref().map_or(p, |v| v.apply(p));
+        match cp_vignette {
+            Some((v, [nx, ny])) => {
+                let (q, mask) = v.radial(nx, ny);
+                v.apply_linear(p, q, mask, 1.0)
+            }
+            None => p,
+        }
+    };
     match &r.profile {
-        Some(profile) if lut.print => profile.finish_without_tone(pro, vibrance),
-        Some(profile) if lut.rendered_tone => profile.finish_rendered(pro),
-        Some(profile) => profile.finish_with(pro, vibrance),
+        Some(profile) if lut.print => profile.finish_without_tone(pro, between),
+        Some(profile) if lut.rendered_tone => profile.finish_rendered_with(pro, between),
+        Some(profile) => profile.finish_with(pro, between),
         // Held to 0–1 as `finish_without_tone` holds it, so a print renders as through
         // the camera matrix's profile.
         None if lut.print => mul(
             crate::camera_profiles::PRO_TO_RGB,
-            vibrance(pro).map(|v| v.clamp(0., 1.)),
+            between(pro).map(|v| v.clamp(0., 1.)),
         ),
         None => {
-            let rgb = mul(crate::camera_profiles::PRO_TO_RGB, vibrance(pro));
+            let rgb = mul(crate::camera_profiles::PRO_TO_RGB, between(pro));
             let y = crate::color::luminance(rgb).max(1e-8);
             let x = y.max(0.);
             rgb.map(|v| v * (x / (x + 0.82)) / y)

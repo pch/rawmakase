@@ -119,7 +119,10 @@ fn contents(ui: &mut egui::Ui, r: &mut Recipe, m: &Metadata, view: &View) -> Opt
             chromatic: a.chromatic || b.chromatic,
             vignetting: a.vignetting || b.vignetting,
         });
-    if builtin.distortion && builtin.chromatic && builtin.vignetting {
+    if (builtin.distortion || m.distortion_correction_already_applied)
+        && builtin.chromatic
+        && builtin.vignetting
+    {
         return None;
     }
     let Some(db) = &view.db else {
@@ -215,14 +218,19 @@ fn lens_name(lens: &Lens, m: &Metadata) -> String {
     }
 }
 
-/// The corrections `lens` gives photo `m`.
+/// The corrections `lens` gives photo `m`, omitting distortion when the file's
+/// embedded XMP already declares distortion correction applied (#1391).
 fn given(lens: &Lens, db: &Installed, m: &Metadata) -> Components {
-    LensfunChoice::of(lens, &db.db, camera_for(&db.db, m))
+    let mut components = LensfunChoice::of(lens, &db.db, camera_for(&db.db, m))
         .apply(m)
         .correction
         .as_ref()
         .map(Components::of)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if m.distortion_correction_already_applied {
+        components.distortion = false;
+    }
+    components
 }
 
 /// Before Lensfun is installed: the download, its progress, and its terms.
@@ -512,4 +520,87 @@ pub(super) fn small(ui: &mut egui::Ui, text: &str) {
             .size(text::SMALL)
             .color(theme::palette(ui.ctx()).tone(Tone::SOFT)),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lens::lensfun::Database;
+    use crate::lens::lensfun::installed::Manifest;
+
+    fn installed(xml: &str) -> Installed {
+        let db = Database::from_texts([("test.xml", xml)]).unwrap();
+        Installed {
+            manifest: Manifest {
+                version: 1,
+                url: String::new(),
+                bytes: 0,
+                sha256: String::new(),
+                downloaded: String::new(),
+                lenses: db.lenses.len(),
+                cameras: db.cameras.len(),
+            },
+            db,
+        }
+    }
+
+    /// When a DNG declares `aux:DistortionCorrectionAlreadyApplied="True"`,
+    /// `given` omits distortion so the Lensfun suggestion card neither offers
+    /// distortion-only profiles nor claims to correct distortion (#1391).
+    #[test]
+    fn given_omits_distortion_when_already_applied() {
+        let xml = r#"<lensdatabase version="2">
+            <camera>
+                <maker>SONY</maker>
+                <model>ILCE-7M3</model>
+                <mount>Sony E</mount>
+                <cropfactor>1.0</cropfactor>
+            </camera>
+            <lens>
+                <maker>Sony</maker>
+                <model>FE 55mm F1.8 ZA</model>
+                <mount>Sony E</mount>
+                <cropfactor>1.0</cropfactor>
+                <calibration>
+                    <distortion model="ptlens" focal="55" a="0" b="-0.05" c="0"/>
+                </calibration>
+            </lens>
+            <lens>
+                <maker>Sony</maker>
+                <model>FE 28mm F2</model>
+                <mount>Sony E</mount>
+                <cropfactor>1.0</cropfactor>
+                <calibration>
+                    <distortion model="ptlens" focal="28" a="0" b="-0.08" c="0"/>
+                    <vignetting model="pa" focal="28" aperture="2" distance="1000" k1="-0.5" k2="0" k3="0"/>
+                </calibration>
+            </lens>
+        </lensdatabase>"#;
+        let db = installed(xml);
+        let mut m = Metadata {
+            make: "SONY".into(),
+            model: "ILCE-7M3".into(),
+            exif_make: "SONY".into(),
+            exif_model: "ILCE-7M3".into(),
+            focal: 55.,
+            aperture: 2.,
+            width: 6000,
+            height: 4000,
+            ..Default::default()
+        };
+        let dist_only = &db.db.lenses[0];
+        let dist_and_vig = &db.db.lenses[1];
+
+        let normal = given(dist_only, &db, &m);
+        assert!(normal.distortion && !normal.vignetting && normal.any());
+
+        m.distortion_correction_already_applied = true;
+        let skipped = given(dist_only, &db, &m);
+        assert!(!skipped.any());
+
+        m.focal = 28.;
+        let vig_only = given(dist_and_vig, &db, &m);
+        assert!(!vig_only.distortion && vig_only.vignetting);
+        assert_eq!(vig_only.describe(), "vignetting");
+    }
 }

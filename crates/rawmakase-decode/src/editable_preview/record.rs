@@ -39,8 +39,8 @@ use serde::{Deserialize, Serialize};
 
 /// What every record starts with.
 pub const MAGIC: &[u8; 10] = b"RAWmakase\0";
-/// The format version this release writes and the only one it reads.
-pub const VERSION: u16 = 1;
+/// The format version this release writes and the highest one it reads.
+pub const VERSION: u16 = 2;
 /// The largest record read: well beyond what is written (a DNG's embedded
 /// profile and a fitted Camera Look are the large parts, together about
 /// 2 MB at most), yet small enough that a damaged count can't ask for a huge
@@ -110,6 +110,9 @@ pub struct Record {
     pub dng_neutral_calibration: Option<Calibration>,
     pub dng_analog_balance: Option<[f32; 3]>,
     pub dng_matrix_profile_signature: Option<String>,
+    /// Whether the original DNG's embedded XMP declared
+    /// `aux:DistortionCorrectionAlreadyApplied="True"`.
+    pub distortion_correction_already_applied: bool,
     /// Black, white and maximum of the sensor data.
     pub levels: Option<[u32; 3]>,
     /// Auto CA as measured on the original's full-size decode. Missing: not
@@ -391,6 +394,7 @@ impl Record {
             ),
             dng_analog_balance: self.dng_analog_balance,
             dng_matrix_profile_signature: self.dng_matrix_profile_signature.clone(),
+            distortion_correction_already_applied: self.distortion_correction_already_applied,
             source: Source::Raw,
             hdr_source: None,
             // A copy is of a RAW, never of a rendered file.

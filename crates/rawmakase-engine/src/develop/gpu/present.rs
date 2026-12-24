@@ -579,7 +579,7 @@ impl Presenter {
                 cache: None,
             })
         };
-        let present = PostCropVignette::wgsl_tone() + include_str!("present.wgsl");
+        let present = include_str!("present.wgsl");
         let histogram = |label, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -618,7 +618,7 @@ impl Presenter {
                 "judge_only",
                 "spatial_only",
             ]
-            .map(|entry| pipeline(&present, &layout, entry)),
+            .map(|entry| pipeline(present, &layout, entry)),
             reduce: pipeline(include_str!("reduce.wgsl"), &reduce_layout, "reduce"),
             reduce_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("Reduce linear sampler"),
@@ -1778,9 +1778,9 @@ impl Processor {
             None => None,
         };
         let e = &recipe.effects;
-        let effects = e.grain != 0. || e.vignette != 0.;
+        let effects = e.grain != 0. || PostCropVignette::is_paint_overlay_active(e);
         let [cx, cy, cw, ch] = finish.crop;
-        let vignette = PostCropVignette::new(e, finish.full);
+        let vignette = PostCropVignette::paint_overlay(e, finish.full);
         let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
         // `judging` finishes the judged render, in ProPhoto, rather than `pixels`.
         let overlays = display.clipping.any() || display.monitor.is_some();
@@ -2493,9 +2493,9 @@ impl Processor {
             usage: wgpu::BufferUsages::STORAGE,
         });
         let e = &recipe.effects;
-        let effects = e.grain != 0. || e.vignette != 0.;
+        let effects = e.grain != 0. || PostCropVignette::is_paint_overlay_active(e);
         let [cx, cy, cw, ch] = finish.crop;
-        let vignette = PostCropVignette::new(e, finish.full);
+        let vignette = PostCropVignette::paint_overlay(e, finish.full);
         let grain = GrainField::new(e, finish.full[0].max(finish.full[1]) as f32 / finish.scale);
         let values = PresentParams {
             width,

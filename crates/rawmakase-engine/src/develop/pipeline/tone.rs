@@ -60,6 +60,14 @@ pub(crate) struct CurveSet {
     /// default shoulder), and Auto tone's ramp its black. The scene tone stage's part
     /// is in [`Self::scene`].
     pub(super) print: bool,
+    /// SDR Highlight Priority (S3) or Color Priority (S4) post-crop vignette when active
+    /// for a spatial output frame (`None` for HDR masters, Paint Overlay, or non-spatial
+    /// renders such as `.cube` LUT baking).
+    pub(super) vignette: Option<crate::develop::effects::PostCropVignette>,
+    /// Scene-linear white ceiling for Highlight Priority: `2^(sensor_white + exposure)`
+    /// when lightening (`Amount > 0`) and `2^(exposure + camera_exposure)` when protecting
+    /// highlights (`Amount < 0`).
+    pub(super) vignette_white: f32,
 }
 /// How an HDR render finishes after the scene tone stage: the profile's tables and
 /// curve, and its look's, unclipped ([`crate::camera_profiles::CameraProfile::finish_hdr`]),
@@ -776,6 +784,33 @@ impl CurveSet {
         self.measures = measures;
         self.scene = crate::develop::scene_tone::SceneTone::new(r, &measures, haze);
     }
+    /// Scene-linear white ceiling for Highlight Priority: lightening (`Amount > 0`) blends
+    /// toward sensor clip `2^(sensor_white + exposure)`, while darkening's Highlights
+    /// protection keys on `2^(exposure + camera_exposure)` (nominal diffuse white). On a
+    /// converted negative print (`print`), paper white is pinned at `1.0`.
+    pub(super) fn vignette_white_for(r: &Recipe, sensor_white: f32, print: bool) -> f32 {
+        if print {
+            return 1.0;
+        }
+        let ev = if r.effects.vignette > 0. {
+            sensor_white + r.exposure
+        } else {
+            r.exposure + r.camera_exposure
+        };
+        ev.exp2().max(1e-4)
+    }
+    /// Enables SDR Highlight Priority or Color Priority post-crop vignette for `frame`.
+    pub(super) fn set_vignette(
+        &mut self,
+        r: &Recipe,
+        frame: crate::develop::effects::VignetteFrame,
+    ) {
+        self.vignette_white = Self::vignette_white_for(r, self.measures.sensor_white, self.print);
+        self.vignette = (self.hdr.is_none()
+            && crate::develop::effects::PostCropVignette::is_pipeline_active(&r.effects))
+        .then(|| crate::develop::effects::PostCropVignette::new(&r.effects, frame.full))
+        .flatten();
+    }
     #[cfg(test)]
     pub(super) fn new(r: &Recipe) -> Self {
         Self::new_for(r, false)
@@ -815,6 +850,8 @@ impl CurveSet {
             sdr_rendition: None,
             rendered_tone: false,
             print: false,
+            vignette: None,
+            vignette_white: 2f32.powf(r.exposure + r.camera_exposure).max(1e-4),
         }
     }
     pub(super) fn new_for(r: &Recipe, is_rendered: bool) -> Self {
@@ -931,6 +968,12 @@ impl CurveSet {
                 .flatten(),
             rendered_tone,
             print: crate::develop::negative::renders_as_print(r),
+            vignette: None,
+            vignette_white: Self::vignette_white_for(
+                r,
+                0.,
+                crate::develop::negative::renders_as_print(r),
+            ),
         }
     }
 }

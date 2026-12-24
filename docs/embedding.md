@@ -806,3 +806,8 @@ change to the listing comes with a line here.
   returns `Ok(None)`), validates bitmap mask assets, and renders the pre-mask
   developed pixels through the full preview path when the mask contains color
   or luminance range components.
+- **View-mapping coordinate helpers**: `Image::view_to_image`,
+  `Image::image_to_view`, `Image::view_radius`, `Image::view_points_to_image`,
+  and `Image::image_aspect` map coordinates and long-edge-normalized radii
+  between rendered view space and camera-oriented image space across crop,
+  straighten, rotation, flips, Transform/Upright, and resolved lens distortion.

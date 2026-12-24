@@ -142,7 +142,7 @@ fn project(ra: &M3, rb: &M3, f: f64, u: [f64; 2]) -> Option<[f64; 2]> {
     let ray = [u[0] / f, u[1] / f, 1.];
     let world = crate::linalg::apply(&transpose(ra), ray);
     let [x, y, z] = crate::linalg::apply(rb, world);
-    (z > 1e-9).then(|| [f * x / z, f * y / z])
+    (z > 1e-9).then_some([f * x / z, f * y / z])
 }
 
 /// The residual of one match where `b` observed it, or a large one where

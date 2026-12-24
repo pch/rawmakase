@@ -541,12 +541,17 @@ pub fn rawmakase_core::GpuOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 pub struct rawmakase_core::Image
 impl rawmakase_core::Image
 pub fn rawmakase_core::Image::can_export(&self, &rawmakase_core::Recipe) -> bool
+pub fn rawmakase_core::Image::image_aspect(&self) -> f32
+pub fn rawmakase_core::Image::image_to_view(&self, &rawmakase_core::Recipe, f32, f32) -> [f32; 2]
 pub fn rawmakase_core::Image::mask_overlay_weights(&self, &rawmakase_core::Recipe, usize, u32) -> rawmakase_core::Result<core::option::Option<(u32, u32, alloc::vec::Vec<u8>)>>
 pub fn rawmakase_core::Image::output_size(&self, &rawmakase_core::Recipe) -> rawmakase_core::Result<(u32, u32)>
 pub fn rawmakase_core::Image::preview(&self, u32, rawmakase_cancel::Cancel<'_>) -> rawmakase_core::Result<Self>
 pub fn rawmakase_core::Image::size_in(&self, &rawmakase_core::Recipe, rawmakase_core::View) -> rawmakase_core::Result<(u32, u32)>
 pub fn rawmakase_core::Image::source(&self) -> &std::path::Path
 pub fn rawmakase_core::Image::stats(&self) -> rawmakase_core::DecodeStats
+pub fn rawmakase_core::Image::view_points_to_image(&self, &rawmakase_core::Recipe, &[f32]) -> alloc::vec::Vec<f32>
+pub fn rawmakase_core::Image::view_radius(&self, &rawmakase_core::Recipe, f32, f32, f32) -> [f32; 2]
+pub fn rawmakase_core::Image::view_to_image(&self, &rawmakase_core::Recipe, f32, f32) -> [f32; 2]
 impl core::clone::Clone for rawmakase_core::Image
 pub fn rawmakase_core::Image::clone(&self) -> Self
 impl core::fmt::Debug for rawmakase_core::Image

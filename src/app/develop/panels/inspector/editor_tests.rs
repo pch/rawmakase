@@ -658,6 +658,26 @@ fn shots_of_lens_corrections_stored_in_the_file() {
         true,
         false,
     );
+    // A merged panorama DNG whose embedded XMP sets
+    // `aux:DistortionCorrectionAlreadyApplied="True"` (#1391): the note says
+    // profile distortion is skipped, and the profile Distortion amount slider
+    // is disabled while Vignetting and manual Distortion stay enabled.
+    let mut pano = Metadata {
+        make: "SONY".into(),
+        model: "ILCE-7M3".into(),
+        lens_model: "FE 55mm F1.8 ZA".into(),
+        focal: 35.,
+        aperture: 2.,
+        width: 12000,
+        height: 4000,
+        distortion_correction_already_applied: true,
+        ..Default::default()
+    };
+    lens_corrections_shot("lens-corrections-pano-off", pano.clone(), false, true);
+    lens_corrections_shot("lens-corrections-pano-on-no-lcp", pano.clone(), true, true);
+    pano.lens_profiles =
+        crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())]).for_photo(&pano);
+    lens_corrections_shot("lens-corrections-pano-on-lcp", pano, true, true);
 }
 
 /// A Sony photo whose lateral CA always applies and whose fuller tables stand in
@@ -750,6 +770,96 @@ fn the_files_lens_correction_switch_turns_it_off_and_on() {
     assert!(
         sony.state().lens_file_correction,
         "disabled while the stand-in renders"
+    );
+}
+
+/// On a DNG with `aux:DistortionCorrectionAlreadyApplied="True"` and Enable
+/// Profile Corrections on, the Profile › Amount › Distortion slider is disabled
+/// while Profile › Vignetting and manual Distortion stay enabled (#1391).
+#[test]
+fn profile_distortion_slider_is_disabled_when_already_applied() {
+    use crate::model::recipe::{ProfileCorrections, Recipe};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut pano = Metadata {
+        make: "SONY".into(),
+        model: "ILCE-7M3".into(),
+        lens_model: "FE 55mm F1.8 ZA".into(),
+        focal: 35.,
+        aperture: 2.,
+        width: 12000,
+        height: 4000,
+        distortion_correction_already_applied: true,
+        ..Default::default()
+    };
+    let lcp = crate::lens::lcp::test_profile(
+        "SONY",
+        "FE 55mm F1.8 ZA",
+        "Adobe (Sony FE 55mm F1.8 ZA)",
+        -0.05,
+        -0.5,
+    );
+    pano.lens_profiles =
+        crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())]).for_photo(&pano);
+    let mut recipe = Recipe::for_metadata(&pano);
+    recipe.set_profile_corrections(&pano, ProfileCorrections::On);
+    let mut step = crate::app::develop::step_name::StepName::default();
+    let mut view = crate::app::develop::state::ViewState::default();
+    let lensfun = super::lensfun::View {
+        db: None,
+        matched: None,
+        running: None,
+        progress: None,
+        failure: None,
+        suggest: false,
+    };
+    let mut harness = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(360., 760.))
+        .build_ui_state(
+            move |ui, r: &mut Recipe| {
+                let palette = crate::app::ui::theme::palette(ui.ctx());
+                super::panels::lens_corrections::show(
+                    ui,
+                    &mut step,
+                    r,
+                    &mut view,
+                    Some(&pano),
+                    &lensfun,
+                    &palette,
+                );
+            },
+            recipe,
+        );
+    harness.run();
+
+    let sliders: Vec<_> = harness
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .collect();
+    let find_slider = |label: &str| {
+        sliders
+            .iter()
+            .find(|n| n.accesskit_node().label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("missing slider {label}"))
+            .accesskit_node()
+    };
+    assert!(
+        find_slider("Distortion").is_disabled(),
+        "profile Distortion slider must be disabled"
+    );
+    assert!(
+        !find_slider("Vignetting").is_disabled(),
+        "profile Vignetting slider must remain enabled"
+    );
+    assert!(
+        !find_slider("Amount").is_disabled(),
+        "manual Distortion slider must remain enabled"
+    );
+    assert!(
+        harness
+            .query_by_label(
+                "Distortion correction is already applied to this file, so profile distortion is skipped."
+            )
+            .is_some()
     );
 }
 

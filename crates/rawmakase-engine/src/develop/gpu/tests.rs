@@ -667,15 +667,7 @@ fn a_region_beyond_the_gpu_limits_renders_on_the_cpu_and_keeps_the_gpu() {
     let mut p = PreviewRenderer::with_gpu(&Default::default());
     assert!(p.gpu().is_some(), "{:?}", p.fallback_reason());
     let cancel = AtomicBool::new(false);
-    let params = PixelParams {
-        params: Vec::new(),
-        static_tables: None,
-        tables: Vec::new(),
-        weights: std::sync::Arc::default(),
-        grid: None,
-        color: None,
-        space: crate::color::OutputSpace::Srgb,
-    };
+    let params = PixelParams::with(&[]);
     // Over the develop memory budget, then over the device's buffer limits; their
     // size alone, as the region is refused before its pixels are read.
     for edge in [5_000, 40_000] {
@@ -1914,6 +1906,7 @@ fn shaders_are_valid_wgsl() {
         tone_uniform: true,
         curves: false,
         clarity: false,
+        vignette: false,
     };
     let dual = super::develop::Variant {
         judged: true,
@@ -1970,7 +1963,7 @@ fn shaders_are_valid_wgsl() {
         ),
         (
             "present.wgsl",
-            crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl"),
+            include_str!("present.wgsl").into(),
             &[
                 "blur_horizontal",
                 "sharpen",
@@ -7361,6 +7354,215 @@ fn gpu_local_laplacian_matches_cpu_for_base_and_sym_and_buffer_growth() -> Resul
             max_diff < 1e-4,
             "GPU local_laplacian drifted for {w}x{h} levels={levels} sym={sym}: max_diff={max_diff}"
         );
+    }
+    Ok(())
+}
+
+/// GPU resident preview (`develop.wgsl` + `present.wgsl`) matches the CPU reference
+/// across all three post-crop vignette styles (Highlight Priority in S3, Color Priority
+/// in S4, Paint Overlay in finish), including Clarity +37/-37, Whites/Blacks, Highlights
+/// protection, Edit D geometry, cropped/straightened framing, and 100% region crops.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_resident_vignette_pipeline_matches_cpu() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        color::curve::ToneCurve,
+        develop::{PreviewRenderer, quality::Output},
+        model::{effects::VignetteStyle, recipe::Recipe},
+    };
+    let (w, h) = (160u32, 120u32);
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let fy = y as f32 / h as f32;
+        for x in 0..w {
+            let fx = x as f32 / w as f32;
+            let bar = if ((x / 9) + (y / 7)) % 2 == 0 {
+                0.05
+            } else {
+                0.0
+            };
+            pixels.push([
+                (0.05 + 0.65 * fx + bar).min(0.95),
+                (0.06 + 0.55 * fy + bar).min(0.95),
+                (0.04 + 0.50 * (1. - fx) + bar).min(0.95),
+            ]);
+        }
+    }
+    let im = CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata: Metadata {
+            width: w,
+            height: h,
+            wb: [1.05, 1.0, 0.96],
+            daylight_wb: [1.05, 1.0, 0.96],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        },
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let base = Recipe {
+        profile: Some(std::sync::Arc::new(
+            CameraProfile::camera_matrix_default(&im.metadata).unwrap(),
+        )),
+        ..Default::default()
+    };
+    let mut cpu_renderer = PreviewRenderer::default();
+    let mut renderer = PreviewRenderer::with_gpu(&Default::default());
+    assert!(renderer.gpu().is_some(), "{:?}", renderer.fallback_reason());
+
+    type Case = (&'static str, fn(&mut Recipe));
+    let cases: [Case; 8] = [
+        ("hp_full_stack", |r| {
+            r.exposure = 0.4;
+            r.contrast = 0.15;
+            r.highlights = -0.60;
+            r.shadows = 0.50;
+            r.whites = 0.26;
+            r.blacks = -0.18;
+            r.effects.clarity = 0.37;
+            r.effects.dehaze = 0.15;
+            r.effects.vignette = -0.34;
+            r.effects.vignette_style = VignetteStyle::HighlightPriority;
+            r.effects.vignette_highlights = 0.5;
+            r.sharpening = 0.6;
+        }),
+        ("hp_neg_clarity", |r| {
+            r.effects.clarity = -0.37;
+            r.effects.vignette = -0.50;
+            r.effects.vignette_style = VignetteStyle::HighlightPriority;
+        }),
+        ("hp_edit_d_cropped", |r| {
+            r.crop = [0.15, 0.10, 0.85, 0.90];
+            r.straighten = 10.0;
+            r.effects.clarity = 0.37;
+            r.effects.vignette = -0.16;
+            r.effects.vignette_midpoint = 0.22;
+            r.effects.vignette_feather = 0.76;
+            r.effects.vignette_roundness = 0.45;
+            r.effects.vignette_style = VignetteStyle::HighlightPriority;
+        }),
+        ("hp_lighten", |r| {
+            r.effects.vignette = 0.60;
+            r.effects.vignette_style = VignetteStyle::HighlightPriority;
+        }),
+        ("cp_darken_scurve", |r| {
+            r.contrast = 0.30;
+            r.effects.clarity = 0.37;
+            r.curve = ToneCurve {
+                points: vec![[0., 0.], [0.25, 0.14], [0.75, 0.86], [1., 1.]],
+                ..Default::default()
+            };
+            r.effects.vignette = -0.60;
+            r.effects.vignette_highlights = 0.80;
+            r.effects.vignette_style = VignetteStyle::ColorPriority;
+        }),
+        ("cp_lighten", |r| {
+            r.contrast = 0.25;
+            r.effects.vignette = 0.60;
+            r.effects.vignette_style = VignetteStyle::ColorPriority;
+        }),
+        ("po_darken", |r| {
+            r.contrast = 0.30;
+            r.effects.clarity = 0.37;
+            r.effects.vignette = -0.45;
+            r.effects.vignette_style = VignetteStyle::PaintOverlay;
+        }),
+        ("po_lighten", |r| {
+            r.effects.vignette = 0.50;
+            r.effects.vignette_style = VignetteStyle::PaintOverlay;
+        }),
+    ];
+
+    for (name, edit) in &cases {
+        let mut r = base.clone();
+        edit(&mut r);
+
+        // Exercise resident GPU presentation (`develop.wgsl` + `present.wgsl`) via
+        // `render_to` with a `Display` for full view, Fit pyramid, and a bottom-right
+        // 100% region crop where the vignette is strong.
+        let Output::Pixels(full_ref, _) =
+            cpu_renderer.render_to(&im, &r, 0, None, Cancel::NEVER, None)?
+        else {
+            panic!("{name}: CPU must render pixels");
+        };
+        let reg = [
+            full_ref.width / 2,
+            full_ref.height / 2,
+            full_ref.width / 2,
+            full_ref.height / 2,
+        ];
+        for (view, max_edge, region) in [
+            ("full", 0u32, None),
+            ("fit", 80u32, None),
+            ("region", 0u32, Some(reg)),
+        ] {
+            let Output::Pixels(expected, _) =
+                cpu_renderer.render_to(&im, &r, max_edge, region, Cancel::NEVER, None)?
+            else {
+                panic!("{name}/{view}: CPU must render pixels");
+            };
+            let display = super::Display {
+                slot: if region.is_some() {
+                    super::Slot::Region
+                } else {
+                    super::Slot::Whole
+                },
+                clipping: crate::rendered::ClipOverlay::NONE,
+                monitor: None,
+                navigator: None,
+                thumbnail: None,
+                scope: None,
+                samples: false,
+                pixels: true,
+            };
+            let Output::Frame(frame) =
+                renderer.render_to(&im, &r, max_edge, region, Cancel::NEVER, Some(&display))?
+            else {
+                panic!(
+                    "{name}/{view}: expected GPU resident Output::Frame, fallback={:?}",
+                    renderer.fallback_reason()
+                );
+            };
+            assert_eq!(
+                (frame.width, frame.height),
+                (expected.width, expected.height),
+                "{name}/{view}"
+            );
+            let processor = renderer.gpu().unwrap();
+            assert!(
+                !processor.resident.as_ref().unwrap().samples.is_empty(),
+                "{name}/{view}: expected resident GPU samples"
+            );
+            let (fw, fh, rgba) = frame.pixels.as_ref().expect("pixels requested");
+            assert_eq!((*fw, *fh), (frame.width, frame.height), "{name}/{view}");
+            let expected_rgb = expected.rgb8();
+            let mut max_lsb = 0u8;
+            for (gpu_px, cpu_px) in rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(expected_rgb.as_chunks::<3>().0)
+            {
+                assert_eq!(gpu_px[3], 255, "{name}/{view}: alpha");
+                for c in 0..3 {
+                    max_lsb = max_lsb.max(gpu_px[c].abs_diff(cpu_px[c]));
+                }
+            }
+            assert!(
+                max_lsb <= 2,
+                "{name}/{view}: GPU resident presentation drifted from CPU (max_lsb={max_lsb})"
+            );
+        }
     }
     Ok(())
 }
