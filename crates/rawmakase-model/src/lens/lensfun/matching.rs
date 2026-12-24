@@ -133,7 +133,7 @@ pub fn frame_crop(crop: f32, aspect: Option<f32>, frame: [f32; 2]) -> f32 {
 /// doesn't know.
 pub fn exif_crop(photo: &Photo) -> Option<f32> {
     (photo.focal > 0. && photo.focal_35mm > 0.)
-        .then(|| photo.focal_35mm / photo.focal)
+        .then_some(photo.focal_35mm / photo.focal)
         .filter(|c| (0.1..=20.).contains(c))
 }
 
