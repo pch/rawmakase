@@ -2665,10 +2665,12 @@ fn build_pass_plan<'a>(
     };
 
     let effects = match target {
-        ExportTarget::Sdr { .. } => recipe.effects.grain != 0. || recipe.effects.vignette != 0.,
+        ExportTarget::Sdr { .. } => {
+            recipe.effects.grain != 0. || PostCropVignette::is_paint_overlay_active(&recipe.effects)
+        }
         ExportTarget::Hdr { .. } => false,
     };
-    let vignette = PostCropVignette::new(&recipe.effects, [full_w, full_h]);
+    let vignette = PostCropVignette::paint_overlay(&recipe.effects, [full_w, full_h]);
     let grain = GrainField::new(&recipe.effects, full_w.max(full_h) as f32 / scale);
     let has_masks = mask_groups > 0;
 
@@ -3333,6 +3335,15 @@ fn run_banded_pass(
         ));
     };
     params.color = None;
+    params.set_vignette(
+        &plan.base_no_tex,
+        crate::develop::effects::VignetteFrame {
+            buf_width: full_w,
+            origin: [0, 0],
+            full: [full_w, full_h],
+        },
+    );
+    let per_band_vignette = params.has_pipeline_vignette();
 
     let tables_bytes = (params.tables_len() as u64 * 4).max(16);
     let grid_bytes = params
@@ -3514,8 +3525,9 @@ fn run_banded_pass(
     };
 
     // Upload params/tables now if unmasked; otherwise band 0 installs mask headers via `set_masks`.
+    // When pipeline vignette is active, `origin_y = band.y_comp0` updates per band below.
     let mut masks_initialized = false;
-    let mut params_buf = if !plan.has_masks {
+    let mut params_buf = if !plan.has_masks && !per_band_vignette {
         Some(GpuExportContext::upload_storage(
             &ctx.device,
             &ctx.queue,
@@ -3617,6 +3629,9 @@ fn run_banded_pass(
                         "Mask tables exceed GPU storage buffer limit".into(),
                     ));
                 }
+                if per_band_vignette {
+                    params.set_vignette_origin([0, band.y_comp0]);
+                }
                 params_buf = Some(GpuExportContext::upload_storage(
                     &ctx.device,
                     &ctx.queue,
@@ -3635,9 +3650,29 @@ fn run_banded_pass(
                 masks_initialized = true;
             } else {
                 params.update_mask_weights(&weights);
+                if per_band_vignette {
+                    params.set_vignette_origin([0, band.y_comp0]);
+                    params_buf = Some(GpuExportContext::upload_storage(
+                        &ctx.device,
+                        &ctx.queue,
+                        &mut ctx.buffers.params,
+                        "Export develop params",
+                        bytemuck::cast_slice(&params.params),
+                    ));
+                }
             }
             Some(weights)
         } else {
+            if per_band_vignette {
+                params.set_vignette_origin([0, band.y_comp0]);
+                params_buf = Some(GpuExportContext::upload_storage(
+                    &ctx.device,
+                    &ctx.queue,
+                    &mut ctx.buffers.params,
+                    "Export develop params",
+                    bytemuck::cast_slice(&params.params),
+                ));
+            }
             None
         };
 
@@ -4372,7 +4407,7 @@ fn create_export_finish_pipelines(
             storage(5, false),
         ],
     });
-    let source = PostCropVignette::wgsl_tone() + include_str!("export_finish.wgsl");
+    let source = include_str!("export_finish.wgsl");
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("export_finish.wgsl"),
         source: wgpu::ShaderSource::Wgsl(source.into()),

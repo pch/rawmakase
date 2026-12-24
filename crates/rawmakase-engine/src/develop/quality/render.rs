@@ -228,6 +228,14 @@ fn render_resident(
     // The samples stay on the device, so their camera color may too.
     params.color = Some(develop::stage_cache::color_recipe(&base));
     params.space = stages.space();
+    params.set_vignette(
+        &base,
+        develop::effects::VignetteFrame {
+            buf_width: region[2],
+            origin: finish.origin,
+            full: finish.full,
+        },
+    );
     let weights = develop::pipeline::mask_weights_for_key(
         image_key.clone(),
         &toned,
@@ -1041,8 +1049,10 @@ pub(crate) fn render_preview(
     let local_finish = weights
         .as_ref()
         .is_some_and(|w| w.uses(&[slot::SHARPNESS, slot::NOISE]));
-    let spatial =
-        r.effects.grain != 0. || r.effects.vignette != 0. || local_finish || filters.has_finish();
+    let spatial = r.effects.grain != 0.
+        || crate::develop::effects::PostCropVignette::is_paint_overlay_active(&r.effects)
+        || local_finish
+        || filters.has_finish();
     let mut gpu_sharpened = false;
     let edge = if region.is_some() { 0 } else { max_edge };
     // The GPU's finish sharpens sRGB luminance; another space finishes on the CPU.

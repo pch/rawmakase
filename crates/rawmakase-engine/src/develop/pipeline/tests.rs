@@ -898,7 +898,7 @@ fn the_display_render_replays_the_stages_after_the_scene_stage() {
         let scene = process_pixel(*p, &r, &tap, camera, pos, None);
         assert_eq!(
             shown,
-            color_stage(profile_stage(scene, &r, &lut), &r, &lut, None)
+            color_stage(profile_stage(scene, &r, &lut, None), &r, &lut, None)
         );
     }
 }
@@ -913,7 +913,7 @@ fn a_camera_without_colour_data_renders_through_no_profile() {
     assert!(!super::pixel_params::supported(&r));
     let pro = mul(crate::camera_profiles::RGB_TO_PRO, [0.4, 0.2, 0.1]);
     let lut = CurveSet::new(&r);
-    let out = profile_stage(pro, &r, &lut);
+    let out = profile_stage(pro, &r, &lut, None);
     let y = crate::color::luminance([0.4, 0.2, 0.1]);
     let k = 1. / (y + 0.82);
     for (got, want) in out.iter().zip([0.4 * k, 0.2 * k, 0.1 * k]) {
@@ -967,7 +967,7 @@ fn settings_after_the_scene_stage_leave_it_unchanged() -> anyhow::Result<()> {
     };
     let base = scene_stage_recipe();
     let expected = scene(&base)?.pixels;
-    let edits: [&dyn Fn(&mut Recipe); 9] = [
+    let edits: [&dyn Fn(&mut Recipe); 10] = [
         &|r| r.contrast = -0.6,
         &|r| r.curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]],
         &|r| r.effects.parametric = [0.3, -0.2, 0.1, 0.],
@@ -975,7 +975,14 @@ fn settings_after_the_scene_stage_leave_it_unchanged() -> anyhow::Result<()> {
         &|r| r.vibrance = 0.6,
         &|r| r.hsl[2] = [0.2, -0.4, 0.3],
         &|r| r.grading[0] = [0.3, 0.4, 0.],
-        &|r| r.effects.vignette = -0.5,
+        &|r| {
+            r.effects.vignette = -0.5;
+            r.effects.vignette_style = crate::model::effects::VignetteStyle::ColorPriority;
+        },
+        &|r| {
+            r.effects.vignette = -0.5;
+            r.effects.vignette_style = crate::model::effects::VignetteStyle::PaintOverlay;
+        },
         &|r| r.effects.monochrome = true,
     ];
     for (i, edit) in edits.iter().enumerate() {
@@ -983,6 +990,11 @@ fn settings_after_the_scene_stage_leave_it_unchanged() -> anyhow::Result<()> {
         edit(&mut r);
         assert_eq!(scene(&r)?.pixels, expected, "edit {i}");
     }
+    // Highlight Priority runs inside S3 and therefore changes SceneOutput.
+    let mut hp = base;
+    hp.effects.vignette = -0.5;
+    hp.effects.vignette_style = crate::model::effects::VignetteStyle::HighlightPriority;
+    assert_ne!(scene(&hp)?.pixels, expected);
     Ok(())
 }
 #[test]
@@ -2042,7 +2054,7 @@ fn rgb_tables_follow_the_colour_controls() {
     };
     let spread = |r: &Recipe| {
         let lut = CurveSet::new(r);
-        let rgb = profile_stage([0.05, 0.2, 0.1], r, &lut);
+        let rgb = profile_stage([0.05, 0.2, 0.1], r, &lut, None);
         let out = color_stage(rgb, r, &lut, None);
         out.iter().fold(0f32, |a, v| a.max(*v)) - out.iter().fold(1f32, |a, v| a.min(*v))
     };
@@ -3556,7 +3568,7 @@ fn raw_sdr_saturation_precedes_profile_look_and_vibrance_follows_it() {
         ..Default::default()
     };
     let lut = CurveSet::new(&r);
-    let actual = profile_stage(pro, &r, &lut);
+    let actual = profile_stage(pro, &r, &lut, None);
     let sat = crate::develop::color_mixer::apply_raw_saturation(pro, 0.6);
     let vib = crate::develop::color_mixer::RawVibrance::new(-0.5).unwrap();
     let expected = profile.finish_with(sat, |p| vib.apply(p));
@@ -4231,8 +4243,8 @@ fn a_print_without_a_profile_finishes_as_one_with_the_matrix_profile() {
         [0.5; 3],
     ] {
         let (x, y) = (
-            profile_stage(pro, &bare, &a),
-            profile_stage(pro, &profiled, &b),
+            profile_stage(pro, &bare, &a, None),
+            profile_stage(pro, &profiled, &b, None),
         );
         assert!(
             (0..3).all(|c| (x[c] - y[c]).abs() < 1e-5),
@@ -4731,4 +4743,666 @@ fn preview_clamps_extreme_aspect_ratios_to_at_least_one_pixel() {
     let landscape = preview(&make(40, 10), 1);
     assert_eq!((landscape.width, landscape.height), (1, 1));
     assert_eq!(landscape.pixels.len(), 1);
+}
+
+fn vignette_test_image(w: u32, h: u32, fill: impl Fn(u32, u32) -> [f32; 3]) -> CameraImage {
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            pixels.push(fill(x, y));
+        }
+    }
+    CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata: Metadata {
+            width: w,
+            height: h,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        },
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    }
+}
+
+fn linear_vignette_recipe(im: &CameraImage) -> Recipe {
+    let profile = crate::camera_profiles::CameraProfile::embedded(&im.metadata).for_hdr_light();
+    Recipe {
+        profile: Some(std::sync::Arc::new(profile)),
+        ..Default::default()
+    }
+}
+
+fn srgb_luminance(rgb: [f32; 3]) -> f32 {
+    let [r, g, b] = rgb.map(srgb_decode);
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Issue #1732: Highlight Priority (`Style=1`) runs in S3 after Exposure & Dehaze and
+/// before Shadows/Highlights, Clarity, Whites/Blacks, Contrast, Point Curve and Look,
+/// so positive Clarity, Whites/Blacks, Contrast and S-curves strongly amplify darkening
+/// while negative Clarity weakens it and Dehaze leaves the darkening ratio unchanged.
+#[test]
+fn vignette_highlight_priority_interacts_with_scene_tone_and_curves() {
+    use crate::model::effects::VignetteStyle;
+    let flat = vignette_test_image(128, 96, |_, _| [0.18; 3]);
+    let base_r = linear_vignette_recipe(&flat);
+    let corner_ev = |edit: &dyn Fn(&mut Recipe)| -> (f32, f32) {
+        let mut r0 = base_r.clone();
+        edit(&mut r0);
+        let mut r1 = r0.clone();
+        r1.effects.vignette = -0.34;
+        r1.effects.vignette_style = VignetteStyle::HighlightPriority;
+        let out0 = render(&flat, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let out1 = render(&flat, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let c = (out0.height / 2 * out0.width + out0.width / 2) as usize;
+        let centre_diff = (out1.pixels[c][1] - out0.pixels[c][1]).abs();
+        let ev = (srgb_luminance(out1.pixels[0]).max(1e-6)
+            / srgb_luminance(out0.pixels[0]).max(1e-6))
+        .log2();
+        (centre_diff, ev)
+    };
+
+    let (c_neut, ev_neut) = corner_ev(&|_| {});
+    assert!(c_neut < 1e-4, "centre drifted: {c_neut}");
+
+    let (c_cl_pos, ev_cl_pos) = corner_ev(&|r| r.effects.clarity = 0.37);
+    assert!(
+        c_cl_pos < 1e-4,
+        "centre drifted under Clarity +37: {c_cl_pos}"
+    );
+    assert!(
+        ev_cl_pos / ev_neut > 1.5,
+        "Clarity +37 must amplify HP darkening: neut={ev_neut:.3} EV, cl+37={ev_cl_pos:.3} EV"
+    );
+
+    let (c_cl_neg, ev_cl_neg) = corner_ev(&|r| r.effects.clarity = -0.37);
+    assert!(
+        c_cl_neg < 1e-4,
+        "centre drifted under Clarity -37: {c_cl_neg}"
+    );
+    assert!(
+        ev_cl_neg / ev_neut < 0.85,
+        "Clarity -37 must weaken HP darkening: neut={ev_neut:.3} EV, cl-37={ev_cl_neg:.3} EV"
+    );
+
+    let (_, ev_wb) = corner_ev(&|r| {
+        r.whites = 0.26;
+        r.blacks = -0.18;
+    });
+    assert!(
+        ev_wb / ev_neut > 1.10,
+        "Whites/Blacks must amplify HP darkening: neut={ev_neut:.3} EV, wb={ev_wb:.3} EV"
+    );
+
+    let (_, ev_con) = corner_ev(&|r| r.contrast = 0.40);
+    assert!(
+        ev_con / ev_neut > 1.20,
+        "Contrast +40 must amplify HP darkening: neut={ev_neut:.3} EV, con={ev_con:.3} EV"
+    );
+
+    let (_, ev_scurve) = corner_ev(&|r| {
+        r.curve = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.12], [0.75, 0.88], [1., 1.]],
+            ..Default::default()
+        };
+    });
+    assert!(
+        ev_scurve / ev_neut > 1.30,
+        "Point S-curve must amplify HP darkening: neut={ev_neut:.3} EV, scurve={ev_scurve:.3} EV"
+    );
+
+    // Multi-tone textured scene: Highlights -90 / Shadows +82 and Clarity +37 amplify HP
+    // darkening without drifting the unvignetted centre, and Dehaze +50 leaves HP darkening
+    // EV invariant (Dehaze runs before Highlight Priority).
+    let tex = vignette_test_image(128, 96, |x, y| {
+        let fx = x as f32 / 127.;
+        let base = (0.015f32 * (0.45 / 0.015f32).powf(fx)).clamp(0.01, 0.50);
+        let mod_v = if ((x / 8) + (y / 8)) % 2 == 0 {
+            1.1
+        } else {
+            0.9
+        };
+        [base * mod_v; 3]
+    });
+    let tex_r = linear_vignette_recipe(&tex);
+    let corner_r_ev = |base_r: &Recipe, edit: &dyn Fn(&mut Recipe)| -> (f32, f32) {
+        let mut r0 = base_r.clone();
+        edit(&mut r0);
+        let mut r1 = r0.clone();
+        r1.effects.vignette = -0.60;
+        r1.effects.vignette_style = VignetteStyle::HighlightPriority;
+        let out0 = render(&tex, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let out1 = render(&tex, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let c = (out0.height / 2 * out0.width + out0.width / 2) as usize;
+        let centre_diff = (out1.pixels[c][1] - out0.pixels[c][1]).abs();
+        let tr = (out0.width - 1) as usize;
+        let ev = (srgb_luminance(out1.pixels[tr]).max(1e-6)
+            / srgb_luminance(out0.pixels[tr]).max(1e-6))
+        .log2();
+        (centre_diff, ev)
+    };
+    let (_, tex_neut) = corner_r_ev(&tex_r, &|_| {});
+    let (c_tcl, tex_cl) = corner_r_ev(&tex_r, &|r| r.effects.clarity = 0.37);
+    assert!(c_tcl < 1e-3, "centre drifted under Clarity +37: {c_tcl}");
+    assert!(
+        tex_cl / tex_neut > 1.15,
+        "Textured Clarity +37 must amplify HP darkening: neut={tex_neut:.3}, cl={tex_cl:.3}"
+    );
+    let (c_dh, tex_dh) = corner_r_ev(&tex_r, &|r| r.effects.dehaze = 0.50);
+    assert!(c_dh < 1e-3, "centre drifted under Dehaze +50: {c_dh}");
+    assert!(
+        (tex_dh - tex_neut).abs() < 0.05,
+        "Dehaze +50 must not distort HP darkening EV: neut={tex_neut:.3}, dh={tex_dh:.3}"
+    );
+    // Through a filmic profile tone curve, Highlights -90 / Shadows +82 pulls the bright
+    // corner off the shoulder onto the steeper midtone slope, amplifying HP darkening.
+    let filmic_r = Recipe {
+        profile: Some(std::sync::Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&tex.metadata).unwrap(),
+        )),
+        ..Default::default()
+    };
+    let (_, filmic_neut) = corner_r_ev(&filmic_r, &|_| {});
+    let (c_hlsh, filmic_hlsh) = corner_r_ev(&filmic_r, &|r| {
+        r.highlights = -0.90;
+        r.shadows = 0.82;
+    });
+    assert!(
+        c_hlsh < 1e-3,
+        "centre drifted under Highlights -90 / Shadows +82: {c_hlsh}"
+    );
+    assert!(
+        filmic_hlsh / filmic_neut > 1.03,
+        "Highlights -90 / Shadows +82 must amplify bright-corner HP darkening: neut={filmic_neut:.3}, hlsh={filmic_hlsh:.3}"
+    );
+}
+
+/// Issue #1732: Color Priority (`Style=2`) sits after S3 (Shadows/Highlights, Clarity,
+/// Whites/Blacks) and before Contrast, Point Curves and Look, while Paint Overlay
+/// (`Style=3`) runs at the end of the pipeline and stays invariant under all tone controls.
+#[test]
+fn vignette_color_priority_and_paint_overlay_stage_placement() {
+    use crate::model::effects::VignetteStyle;
+    let flat = vignette_test_image(128, 96, |_, _| [0.18; 3]);
+    let base_r = linear_vignette_recipe(&flat);
+    let corner_ev = |style: VignetteStyle, amount: f32, edit: &dyn Fn(&mut Recipe)| -> f32 {
+        let mut r0 = base_r.clone();
+        edit(&mut r0);
+        let mut r1 = r0.clone();
+        r1.effects.vignette = amount;
+        r1.effects.vignette_style = style;
+        let out0 = render(&flat, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let out1 = render(&flat, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        (srgb_luminance(out1.pixels[0]).max(1e-6) / srgb_luminance(out0.pixels[0]).max(1e-6)).log2()
+    };
+
+    // Color Priority darkening (-60): invariant under Clarity and Whites/Blacks,
+    // amplified by Contrast and Point S-curve.
+    let cp_neut = corner_ev(VignetteStyle::ColorPriority, -0.60, &|_| {});
+    let cp_cl = corner_ev(VignetteStyle::ColorPriority, -0.60, &|r| {
+        r.effects.clarity = 0.37;
+    });
+    let cp_wb = corner_ev(VignetteStyle::ColorPriority, -0.60, &|r| {
+        r.whites = 0.26;
+        r.blacks = -0.18;
+    });
+    let cp_con = corner_ev(VignetteStyle::ColorPriority, -0.60, &|r| r.contrast = 0.40);
+    let cp_scurve = corner_ev(VignetteStyle::ColorPriority, -0.60, &|r| {
+        r.curve = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.12], [0.75, 0.88], [1., 1.]],
+            ..Default::default()
+        };
+    });
+    assert!(
+        (cp_cl - cp_neut).abs() < 0.02,
+        "Color Priority must be invariant to Clarity: neut={cp_neut:.3}, cl={cp_cl:.3}"
+    );
+    assert!(
+        (cp_wb - cp_neut).abs() < 0.02,
+        "Color Priority must be invariant to Whites/Blacks: neut={cp_neut:.3}, wb={cp_wb:.3}"
+    );
+    assert!(
+        cp_con / cp_neut > 1.15,
+        "Color Priority must be amplified by Contrast: neut={cp_neut:.3}, con={cp_con:.3}"
+    );
+    assert!(
+        cp_scurve / cp_neut > 1.25,
+        "Color Priority must be amplified by Point S-curve: neut={cp_neut:.3}, scurve={cp_scurve:.3}"
+    );
+
+    // Color Priority lightening (+60) is also amplified by Point S-curve (runs before curves).
+    let cp_pos_neut = corner_ev(VignetteStyle::ColorPriority, 0.60, &|_| {});
+    let cp_pos_scurve = corner_ev(VignetteStyle::ColorPriority, 0.60, &|r| {
+        r.curve = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.12], [0.75, 0.88], [1., 1.]],
+            ..Default::default()
+        };
+    });
+    assert!(
+        cp_pos_scurve / cp_pos_neut > 1.15,
+        "Color Priority lightening must pass through Point S-curve: neut={cp_pos_neut:.3}, scurve={cp_pos_scurve:.3}"
+    );
+
+    // Paint Overlay darkening (-34): invariant under Clarity, Whites/Blacks, Contrast and S-curve.
+    let po_neut = corner_ev(VignetteStyle::PaintOverlay, -0.34, &|_| {});
+    let po_full = corner_ev(VignetteStyle::PaintOverlay, -0.34, &|r| {
+        r.effects.clarity = 0.37;
+        r.whites = 0.26;
+        r.blacks = -0.18;
+        r.contrast = 0.40;
+        r.curve = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.12], [0.75, 0.88], [1., 1.]],
+            ..Default::default()
+        };
+    });
+    assert!(
+        (po_full - po_neut).abs() < 0.02,
+        "Paint Overlay must stay invariant under full tone stack: neut={po_neut:.3}, full={po_full:.3}"
+    );
+}
+
+/// Issue #1732 secondary finding (Edit D: Amount=-16, Midpoint=22, Feather=76, Roundness=45):
+/// exact radial gain profile matches Camera Raw 19.0.1 on linear-profile flat gray.
+#[test]
+fn vignette_edit_d_radial_shape_matches_camera_raw() {
+    use crate::model::effects::VignetteStyle;
+    let flat = vignette_test_image(256, 192, |_, _| [0.18; 3]);
+    let mut r = linear_vignette_recipe(&flat);
+    r.effects.vignette = -0.16;
+    r.effects.vignette_midpoint = 0.22;
+    r.effects.vignette_feather = 0.76;
+    r.effects.vignette_roundness = 0.45;
+    r.effects.vignette_style = VignetteStyle::HighlightPriority;
+    let out = render(&flat, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let gain_at = |nx: f32, ny: f32| -> f32 {
+        let x = (((nx * 0.5 + 0.5) * out.width as f32) as u32).min(out.width - 1);
+        let y = (((ny * 0.5 + 0.5) * out.height as f32) as u32).min(out.height - 1);
+        let p = out.pixels[(y * out.width + x) as usize];
+        srgb_decode(p[1]) / 0.18
+    };
+    // Camera Raw 19.0.1 measured linear gains on flat_lin = 0.18 (512×384, corner = 0.6225):
+    let expected = [
+        ("centre", 0.0, 0.0, 1.000),
+        ("r=0.3", 0.3, 0.0, 0.983),
+        ("r=0.5", 0.5, 0.0, 0.936),
+        ("edge_x", 0.99, 0.0, 0.751),
+        ("r=0.875", 0.875, 0.875, 0.683),
+        ("corner", 0.995, 0.995, 0.622),
+    ];
+    for (name, nx, ny, exp_g) in expected {
+        let got = gain_at(nx, ny);
+        assert!(
+            (got - exp_g).abs() < 0.015,
+            "Edit D {name} ({nx},{ny}): got gain {got:.4}, expected {exp_g:.4}"
+        );
+    }
+}
+
+/// Highlights protection (`PostCropVignetteHighlightContrast`) keys on `max(R, G, B)` as
+/// a uniform scalar gain normalized by `2^(exposure + camera_exposure)` (HP) or `1.0` (CP).
+#[test]
+fn vignette_highlights_protection_uses_max_rgb_and_white_ceiling() {
+    use crate::model::effects::VignetteStyle;
+    // Bright saturated pixel whose linear ProPhoto peak is ~0.90; render to ProPhoto so
+    // sRGB gamut clipping does not hide the red channel's ratio.
+    let col = vignette_test_image(64, 48, |_, _| [0.90, 0.30, 0.05]);
+    let mut r0 = linear_vignette_recipe(&col);
+    let render_pro = |r: &Recipe| {
+        render_export(
+            &col,
+            &r.checked().unwrap(),
+            None,
+            0,
+            crate::color::OutputSpace::ProPhoto,
+            Cancel::NEVER,
+        )
+        .unwrap()
+    };
+    let out0 = render_pro(&r0);
+    let base_rgb = out0.pixels()[0].map(|v| crate::color::OutputSpace::ProPhoto.decode(v));
+    for style in [
+        VignetteStyle::HighlightPriority,
+        VignetteStyle::ColorPriority,
+    ] {
+        r0.effects.vignette = -0.60;
+        r0.effects.vignette_style = style;
+        r0.effects.vignette_highlights = 1.0;
+        let out = render_pro(&r0);
+        let got_rgb = out.pixels()[0].map(|v| crate::color::OutputSpace::ProPhoto.decode(v));
+        let r_ratio = got_rgb[0] / base_rgb[0];
+        let g_ratio = got_rgb[1] / base_rgb[1];
+        // Camera Raw 19.0.1 measured: uniform scalar gain ~0.894 on all channels (not ~0.44 from Y).
+        assert!(
+            (r_ratio - 0.894).abs() < 0.02 && (g_ratio - r_ratio).abs() < 0.01,
+            "{style:?}: expected uniform max-RGB protection ~0.894, got R={r_ratio:.4}, G={g_ratio:.4}"
+        );
+    }
+}
+
+/// Cropped & straightened output framing, 100% region parity (with sharpening halo),
+/// Fit pyramid parity, and range-mask invariance under pipeline vignette.
+#[test]
+fn vignette_pipeline_crop_region_fit_and_range_mask_invariance() {
+    use crate::model::effects::VignetteStyle;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    let im = vignette_test_image(160, 120, |x, y| {
+        let fx = x as f32 / 160.;
+        let fy = y as f32 / 120.;
+        let stripe = if ((x / 9) + (y / 7)) % 2 == 0 {
+            0.04
+        } else {
+            0.0
+        };
+        [
+            0.12 + 0.25 * fx + stripe,
+            0.14 + 0.20 * fy + stripe,
+            0.10 + 0.22 * (1. - fx),
+        ]
+    });
+    let mut r = Recipe {
+        profile: Some(std::sync::Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&im.metadata).unwrap(),
+        )),
+        crop: [0.15, 0.10, 0.85, 0.90],
+        straighten: 10.0,
+        sharpening: 0.5,
+        ..Default::default()
+    };
+    r.effects.clarity = 0.37;
+    r.effects.vignette = -0.34;
+    r.effects.vignette_style = VignetteStyle::HighlightPriority;
+
+    // 1. 100% region render must match the corresponding slice of the full render.
+    let valid = r.checked().unwrap();
+    let full = render(&im, &valid, 0, Cancel::NEVER).unwrap();
+    let region = [12, 10, 48, 36];
+    let sub = render_region(&im, &valid, region).unwrap();
+    let mut max_diff = 0f32;
+    for y in 0..region[3] {
+        for x in 0..region[2] {
+            let a = sub.pixels[(y * region[2] + x) as usize];
+            let b = full.pixels[((region[1] + y) * full.width + (region[0] + x)) as usize];
+            for c in 0..3 {
+                max_diff = max_diff.max((a[c] - b[c]).abs());
+            }
+        }
+    }
+    assert!(
+        max_diff < 1e-5,
+        "100% region must match full render under HP vignette + Clarity + sharpening: {max_diff}"
+    );
+
+    // 2. Fit pyramid render via PreviewRenderer matches full render resized closely.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let fit = crate::develop::PreviewRenderer::default()
+        .render(&im, &r, 64, None, Cancel::new(&cancel))
+        .unwrap();
+    let full_resized = crate::develop::quality::resize(full, 64);
+    assert_eq!(
+        (fit.width, fit.height),
+        (full_resized.width, full_resized.height)
+    );
+    let mean_diff = fit
+        .pixels
+        .iter()
+        .zip(&full_resized.pixels)
+        .flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs()))
+        .sum::<f32>()
+        / (fit.pixels.len() * 3) as f32;
+    assert!(
+        mean_diff < 0.02,
+        "Fit pyramid render must match full render resized: mean_diff={mean_diff}"
+    );
+
+    // 3. Range mask weights stay invariant to changing Highlight/Color Priority vignette.
+    let mut masked = linear_vignette_recipe(&im);
+    masked.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+            low: 0.25,
+            high: 0.75,
+            falloff: [0.1, 0.1],
+        })],
+        adjust: LocalAdjust {
+            exposure: 0.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let g = Geometry::new(&im, &masked, 0);
+    let reg = [0, 0, g.width, g.height];
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let toned = Toned {
+        image: std::sync::Arc::new(im),
+        scale: 1.,
+        untextured: None,
+        measured: None,
+        unretouched: None,
+        signed_measured: None,
+        measures: None,
+        measure_crop: None,
+    };
+    let samples = std::sync::Arc::new(
+        sample_region(toned.source(), &masked, &g, reg, 0., Cancel::NEVER).unwrap(),
+    );
+    let w0 = mask_weights(
+        &toned,
+        &masked,
+        &empty,
+        &g,
+        reg,
+        0.,
+        Some(&samples),
+        None,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .unwrap();
+    for style in [
+        VignetteStyle::HighlightPriority,
+        VignetteStyle::ColorPriority,
+    ] {
+        let mut mv = masked.clone();
+        mv.effects.vignette = -0.80;
+        mv.effects.vignette_style = style;
+        let w1 = mask_weights(
+            &toned,
+            &mv,
+            &empty,
+            &g,
+            reg,
+            0.,
+            Some(&samples),
+            None,
+            Cancel::NEVER,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            w0.data, w1.data,
+            "range mask weights must stay invariant to {style:?} vignette"
+        );
+    }
+}
+
+/// Regression tests for review edge cases:
+/// 1. Dark unvignetted centre stays invariant under `Dehaze != 0` + `Shadows +100` + HP.
+/// 2. `Stage::AutoBasis` fast and slow paths agree with active Color Priority vignette.
+/// 3. Converted negative prints pin Highlight Priority white ceiling to paper white `1.0`.
+#[test]
+fn vignette_edge_cases_dehaze_center_auto_basis_and_negative_print() {
+    use crate::model::effects::VignetteStyle;
+
+    // 1. Dark-shadow unvignetted centre invariance under Dehaze ±50 + Shadows +100 + HP.
+    let dark = vignette_test_image(64, 48, |x, y| {
+        // Dark centre (0.001) surrounded by brighter mid-tones so Dehaze airlight is non-trivial.
+        if (x as i32 - 32).abs() <= 6 && (y as i32 - 24).abs() <= 6 {
+            [0.001; 3]
+        } else {
+            [0.18; 3]
+        }
+    });
+    let mut base_r = linear_vignette_recipe(&dark);
+    base_r.shadows = 1.0;
+    for dehaze in [0.5, -0.5] {
+        base_r.effects.dehaze = dehaze;
+        let out0 = render(&dark, &base_r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let c = (out0.height / 2 * out0.width + out0.width / 2) as usize;
+        for amount in [-0.01, -0.50, 0.50] {
+            let mut rv = base_r.clone();
+            rv.effects.vignette = amount;
+            rv.effects.vignette_style = VignetteStyle::HighlightPriority;
+            let out1 = render(&dark, &rv.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+            let diff = (0..3)
+                .map(|ch| (out1.pixels[c][ch] - out0.pixels[c][ch]).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                diff < 1e-4,
+                "centre drifted under Dehaze={dehaze}, Shadows=+100, HP={amount}: diff={diff} ({:?} vs {:?})",
+                out0.pixels[c],
+                out1.pixels[c]
+            );
+        }
+    }
+
+    // 2. Stage::AutoBasis agrees between fast path (no masks) and slow path (empty mask)
+    // and ignores Color Priority vignette in both.
+    let im = vignette_test_image(48, 36, |x, y| {
+        [
+            0.08 + 0.25 * (x as f32 / 48.),
+            0.10 + 0.20 * (y as f32 / 36.),
+            0.09,
+        ]
+    });
+    let r_plain = Recipe {
+        profile: Some(std::sync::Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&im.metadata).unwrap(),
+        )),
+        ..Default::default()
+    };
+    let mut r_cp = r_plain.clone();
+    r_cp.effects.vignette = -0.7;
+    r_cp.effects.vignette_style = VignetteStyle::ColorPriority;
+    let plain = crate::develop::quality::render_stage(
+        &im,
+        &r_plain,
+        crate::develop::quality::Stage::AutoBasis,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let fast = crate::develop::quality::render_stage(
+        &im,
+        &r_cp,
+        crate::develop::quality::Stage::AutoBasis,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    // Adding a zero-adjustment mask forces `render_stage_sized` off the fast path onto
+    // `stage_samples` without changing any pixel's adjustments.
+    let mut r_slow = r_cp;
+    r_slow.masks.push(crate::model::masks::MaskGroup {
+        components: vec![crate::model::masks::MaskComponent::new(
+            crate::model::masks::MaskShape::Linear {
+                from: [0., 0.],
+                to: [1., 1.],
+            },
+        )],
+        ..Default::default()
+    });
+    let slow = crate::develop::quality::render_stage(
+        &im,
+        &r_slow,
+        crate::develop::quality::Stage::AutoBasis,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    assert_eq!(
+        fast.pixels, plain.pixels,
+        "Stage::AutoBasis fast path must ignore Color Priority vignette"
+    );
+    assert_eq!(
+        slow.pixels, plain.pixels,
+        "Stage::AutoBasis slow path must agree with fast path under Color Priority vignette"
+    );
+
+    // 3. Converted negative print pins HP white ceiling to 1.0 even when sensor_white is huge.
+    let mut r_print = Recipe::default();
+    r_print.effects.vignette = 0.20;
+    r_print.effects.vignette_style = VignetteStyle::HighlightPriority;
+    assert_eq!(CurveSet::vignette_white_for(&r_print, 12.0, true), 1.0);
+    r_print.effects.vignette = -0.50;
+    assert_eq!(CurveSet::vignette_white_for(&r_print, 12.0, true), 1.0);
+
+    // 4. Positive Dehaze dark-floor boundary under strong HP darkening: a corner pixel
+    // right at Dehaze's dark-floor top (y ≈ 0.003) keeps its full pre-vignette haze
+    // removal instead of being pushed below DARK_FLOOR_LO (0.0005) by `g_hp`.
+    let hazy_shadow = vignette_test_image(64, 48, |x, y| {
+        if x < 8 && y < 8 {
+            // Hazy dark corner: linear luminance ~0.003 with slight color cast so Dehaze
+            // removes airlight cleanly when dark_weight(y) == 1.
+            [0.0035, 0.0030, 0.0032]
+        } else {
+            // Bright hazy interior sets a non-trivial airlight (~0.5).
+            [0.50, 0.50, 0.50]
+        }
+    });
+    let mut r_dehaze = linear_vignette_recipe(&hazy_shadow);
+    r_dehaze.effects.dehaze = 0.80;
+    let out_dehaze = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_dehaze,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let mut r_dehaze_hp = r_dehaze;
+    r_dehaze_hp.effects.vignette = -1.0;
+    r_dehaze_hp.effects.vignette_style = VignetteStyle::HighlightPriority;
+    let out_dehaze_hp = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_dehaze_hp,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let mut r_plain_hp = linear_vignette_recipe(&hazy_shadow);
+    r_plain_hp.effects.vignette = -1.0;
+    r_plain_hp.effects.vignette_style = VignetteStyle::HighlightPriority;
+    let out_plain_hp = crate::develop::quality::render_stage(
+        &hazy_shadow,
+        &r_plain_hp,
+        crate::develop::quality::Stage::SceneOutput,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    // At corner (0, 0) with no local tone or global whites/blacks, SceneOutput under
+    // Dehaze + HP must equal `SceneOutput(Dehaze) * g_hp` (and differ noticeably from
+    // HP without Dehaze, proving Dehaze was not suppressed by HP darkening).
+    let v = crate::develop::effects::PostCropVignette::new(&r_dehaze_hp.effects, [64, 48]).unwrap();
+    let nx = (0.5 / 64. - 0.5) * 2.;
+    let ny = (0.5 / 48. - 0.5) * 2.;
+    let (q, mask) = v.radial(nx, ny);
+    let g_hp = v.darkening_gain(q, mask);
+    let expected = out_dehaze.pixels[0].map(|c| c * g_hp);
+    let actual = out_dehaze_hp.pixels[0];
+    let plain = out_plain_hp.pixels[0];
+    assert!(
+        (plain[1] - expected[1]).abs() > 1e-5,
+        "test setup must have active Dehaze at corner: plain={plain:?}, expected={expected:?}"
+    );
+    for ch in 0..3 {
+        assert!(
+            (actual[ch] - expected[ch]).abs() < 1e-6,
+            "channel {ch}: Dehaze dark-floor drifted under HP darkening: actual={actual:?}, expected={expected:?}, plain_hp={plain:?}"
+        );
+    }
 }

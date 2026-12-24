@@ -276,33 +276,6 @@ fn threshold_view(romm: vec3<f32>, side: u32, cutoff: f32, outside: bool) -> vec
     }
     return select(select(vec3(1.0), vec3(0.0), romm <= vec3(cutoff)), vec3(1.0), outside);
 }
-// `vignette::tone` and `tone_ev`: Camera Raw's neutral tone response and its inverse.
-fn tone(ev: f32) -> f32 {
-    let last = 24u;
-    let at = (ev - TONE_START_EV) / TONE_STEP_EV;
-    var log2v = 0.0;
-    if at <= 0.0 {
-        log2v = TONE_LOG2[0] + ev - TONE_START_EV;
-    } else if at < f32(last) {
-        let i = u32(at);
-        log2v = TONE_LOG2[i] + (TONE_LOG2[i + 1u] - TONE_LOG2[i]) * (at - f32(i));
-    }
-    return exp2(log2v);
-}
-fn tone_ev(y: f32) -> f32 {
-    let log2v = log2(y);
-    let last = 24u;
-    if log2v <= TONE_LOG2[0] { return TONE_START_EV + log2v - TONE_LOG2[0]; }
-    if log2v >= TONE_LOG2[last] { return TONE_START_EV + f32(last) * TONE_STEP_EV; }
-    var lo = 0u;
-    var hi = last;
-    while hi - lo > 1u {
-        let mid = (lo + hi) / 2u;
-        if TONE_LOG2[mid] <= log2v { lo = mid; } else { hi = mid; }
-    }
-    let t = (log2v - TONE_LOG2[lo]) / (TONE_LOG2[hi] - TONE_LOG2[lo]);
-    return TONE_START_EV + (f32(lo) + t) * TONE_STEP_EV;
-}
 // `PostCropVignette::mask`.
 fn vignette_mask(nx: f32, ny: f32) -> f32 {
     let q = clamp(
@@ -317,48 +290,18 @@ fn vignette_mask(nx: f32, ny: f32) -> f32 {
 fn paint_darken(b: vec3<f32>, amount: f32, mask: f32) -> vec3<f32> {
     return b * (1.0 - (1.0 - decode(1.0 - amount)) * (1.0 - decode(1.0 - mask)));
 }
-// `PostCropVignette::apply`; styles use Lightroom's codes: 1 Highlight Priority,
-// 2 Color Priority, 3 Paint Overlay.
+// `PostCropVignette::apply_paint_overlay`; Highlight Priority and Color Priority run
+// earlier in `develop.wgsl`.
 fn vignette(encoded: vec3<f32>, mask: f32, space: u32) -> vec3<f32> {
     let e = clamp(encoded, vec3(0.0), vec3(1.0));
     // The sliders and the mask are in the sRGB curve in every space, as in `vignette.rs`.
     let b = vec3(decode_space(e.r, space), decode_space(e.g, space), decode_space(e.b, space));
     let x = abs(p.vignette);
     var out = b;
-    if p.vignette_style == 3u {
-        if p.vignette < 0.0 {
-            out = paint_darken(b, x, mask);
-        } else {
-            out = b + (vec3(1.0) - b) * (decode(x) * decode(mask));
-        }
-    } else if p.vignette > 0.0 {
-        var strength = 1.1;
-        if p.vignette_style == 2u { strength = 0.61; }
-        let opacity = strength * decode(x) * decode(mask);
-        let white = exp2(SCENE_WHITE_EV);
-        for (var c = 0u; c < 3u; c++) {
-            let scene = exp2(tone_ev(max(b[c], 1e-12)));
-            out[c] = tone(log2(scene + (white - scene) * opacity));
-        }
+    if p.vignette < 0.0 {
+        out = paint_darken(b, x, mask);
     } else {
-        let shape = 1.7625 + 0.6875 * x * x;
-        let gain = 1.0 - 0.97 * (1.0 - decode(1.0 - x)) * (1.0 - power(1.0 - mask, shape));
-        let y = luminance(b, space);
-        var protect = 1.0;
-        if p.vignette_highlights > 0.0 {
-            protect = power(1.0 - smoothstep(0.198, 1.108, y), pow(p.vignette_highlights, 1.43));
-        }
-        let ev = log2(gain) * protect;
-        for (var c = 0u; c < 3u; c++) {
-            if b[c] > 0.0 { out[c] = tone(tone_ev(b[c]) + ev); } else { out[c] = 0.0; }
-        }
-        if p.vignette_style == 2u {
-            let painted = paint_darken(b, x, mask);
-            let w = 0.13 + 0.19 * x;
-            for (var c = 0u; c < 3u; c++) {
-                out[c] = power(out[c], 1.0 - w) * power(painted[c], w);
-            }
-        }
+        out = b + (vec3(1.0) - b) * (decode(x) * decode(mask));
     }
     let o = clamp(out, vec3(0.0), vec3(1.0));
     return vec3(encode_space(o.r, space), encode_space(o.g, space), encode_space(o.b, space));

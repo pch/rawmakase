@@ -157,7 +157,7 @@ impl WebGpuPresenter {
                 },
             ],
         });
-        let source = PostCropVignette::wgsl_tone() + include_str!("present.wgsl");
+        let source = include_str!("present.wgsl");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("WebGPU present shader"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -512,6 +512,10 @@ impl WebGpuProcessor {
             return Ok(None);
         };
         params.space = OutputSpace::Srgb;
+        params.set_vignette(
+            &base,
+            crate::develop::effects::VignetteFrame::whole(size.0, size.1),
+        );
         if !params.set_masks(im, &base, None) {
             return Ok(None);
         }
@@ -653,8 +657,8 @@ impl WebGpuProcessor {
                 });
         let scratch = self.presenter.ensure_scratch(&self.device, n);
         let e = &recipe.effects;
-        let has_effects = e.grain != 0. || e.vignette != 0.;
-        let vignette = PostCropVignette::new(e, [width, height]);
+        let has_effects = e.grain != 0. || PostCropVignette::is_paint_overlay_active(e);
+        let vignette = PostCropVignette::paint_overlay(e, [width, height]);
         let grain = GrainField::new(e, width.max(height) as f32 / scale.max(1e-4));
         let make_present_uniform = |output_space: OutputSpace, count: bool, judge: bool| {
             let values = PresentParams {

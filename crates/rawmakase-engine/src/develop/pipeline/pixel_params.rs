@@ -172,6 +172,15 @@ pub(crate) mod slot {
         // then band Luminance's whole changes (three floats a cell), or -1 each; its grids are `MIXER`'s and `GRAY_SOURCE`'s, and black
         // & white's `GRAY_GRID`.
         HDR_MIXER: 4,
+        // Global measured Clarity slider (`-1..=1`), for Highlight Priority's interaction
+        // with negative Clarity and flat-image positive Clarity.
+        CLARITY_SLIDER: 1,
+        // SDR Highlight Priority (S3) or Color Priority (S4) post-crop vignette:
+        // [amount, style (0=off, 1=HP, 2=CP), highlights, scale_x, scale_y, power,
+        //  midpoint, feather, soft_power, feather_blend, white_ceiling].
+        VIGNETTE: 11,
+        // Output framing for pipeline vignette: [buf_width, origin_x, origin_y, full_w, full_h].
+        VIGNETTE_FRAME: 5,
     }
 }
 pub(crate) fn wgsl_prelude() -> String {
@@ -387,6 +396,10 @@ pub(crate) struct PixelParams {
     /// The space the develop pass encodes its output in: sRGB but for a preview's
     /// threshold view, which renders in ProPhoto ([`crate::develop::threshold`]).
     pub(crate) space: crate::color::OutputSpace,
+    /// Measured log2 `sensor_white` for Highlight Priority lightening's white ceiling.
+    vignette_sensor_white: f32,
+    /// Whether this render is a converted negative print (paper white pinned at `1.0`).
+    vignette_print: bool,
 }
 impl PixelParams {
     /// Parameters of zeros but for `values`, without tables.
@@ -400,6 +413,8 @@ impl PixelParams {
             grid: None,
             color: None,
             space: crate::color::OutputSpace::Srgb,
+            vignette_sensor_white: 0.,
+            vignette_print: false,
         };
         for (at, v) in values {
             p.set(at.clone(), v);
@@ -755,6 +770,8 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         grid: None,
         color: None,
         space: crate::color::OutputSpace::Srgb,
+        vignette_sensor_white: lut.measures.sensor_white,
+        vignette_print: lut.print,
     };
     p.set(slot::CAMERA, camera.matrix.as_flattened());
     p.set(slot::CAMERA_CLIP, &camera.clip);
@@ -921,9 +938,80 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::HDR_CURVES, &[0.; 6]);
     p.set(slot::HDR_CHANNELS, &[0.; 12]);
     p.set(slot::HDR_MIXER, &[-1.; 4]);
+    p.set(
+        slot::CLARITY_SLIDER,
+        &[crate::develop::clarity::measured(r)],
+    );
+    p.set(slot::VIGNETTE, &[0.; 11]);
+    p.set(slot::VIGNETTE_FRAME, &[1., 0., 0., 1., 1.]);
     Some(p)
 }
 impl PixelParams {
+    /// Installs SDR Highlight Priority or Color Priority post-crop vignette parameters
+    /// for `frame` (`develop.wgsl`). HDR masters and Paint Overlay stay disabled here.
+    pub(crate) fn set_vignette(
+        &mut self,
+        r: &Recipe,
+        frame: crate::develop::effects::VignetteFrame,
+    ) {
+        use crate::develop::effects::PostCropVignette;
+        use crate::model::effects::VignetteStyle;
+        if self.get(slot::HDR)[0] >= 0. {
+            self.set(slot::VIGNETTE, &[0.; 11]);
+            return;
+        }
+        let Some(v) = PostCropVignette::is_pipeline_active(&r.effects)
+            .then(|| PostCropVignette::new(&r.effects, frame.full))
+            .flatten()
+        else {
+            self.set(slot::VIGNETTE, &[0.; 11]);
+            return;
+        };
+        let white = match v.style {
+            VignetteStyle::HighlightPriority => {
+                CurveSet::vignette_white_for(r, self.vignette_sensor_white, self.vignette_print)
+            }
+            VignetteStyle::ColorPriority => 1.0,
+            VignetteStyle::PaintOverlay => return,
+        };
+        self.set(
+            slot::VIGNETTE,
+            &[
+                v.amount,
+                v.style.code() as f32,
+                v.highlights,
+                v.scale[0],
+                v.scale[1],
+                v.power,
+                v.midpoint,
+                v.feather,
+                v.soft_power,
+                v.feather_blend,
+                white,
+            ],
+        );
+        self.set(
+            slot::VIGNETTE_FRAME,
+            &[
+                frame.buf_width.max(1) as f32,
+                frame.origin[0] as f32,
+                frame.origin[1] as f32,
+                frame.full[0].max(1) as f32,
+                frame.full[1].max(1) as f32,
+            ],
+        );
+    }
+    /// Updates only the output-frame origin `[x0, y0]` for a new export band while
+    /// keeping the installed pipeline vignette parameters intact.
+    pub(crate) fn set_vignette_origin(&mut self, origin: [u32; 2]) {
+        self.params[slot::VIGNETTE_FRAME.start + 1] = origin[0] as f32;
+        self.params[slot::VIGNETTE_FRAME.start + 2] = origin[1] as f32;
+    }
+    /// Whether this parameter block enables SDR Highlight Priority or Color Priority
+    /// post-crop vignette inside `develop.wgsl`.
+    pub(crate) fn has_pipeline_vignette(&self) -> bool {
+        self.get(slot::VIGNETTE)[1] != 0.
+    }
     /// Adds the masks' weights and adjustments. `false` when the port cannot render
     /// them: Texture, Clarity, Sharpness and Noise are applied around this stage on
     /// the CPU, and more masks than the parameters hold.

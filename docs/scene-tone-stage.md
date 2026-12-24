@@ -13,9 +13,9 @@ gates a change to it must pass. Tracking issue: #374 (from #354).
 | S0 | Decode, demosaic, highlight recovery of sensor-clipped channels (none for rendered files) | camera RGB |
 | S1 | White balance (a rendered file's: a clip and a matrix), the profile's matrix and HueSatMap, Camera Calibration | linear, sRGB primaries |
 | S2 | Exposure and the DNG exposure ramp (black point) | linear Rec.2020 |
-| S3 | **Scene tone**: Highlights, Shadows, Clarity, Dehaze, the white point and Whites, Blacks | linear ProPhoto, unclamped |
-| S4 | RAW SDR Saturation (linear ProPhoto, before look tables), Profile LookTable, enhanced look's HSV table, RAW SDR Vibrance (linear ProPhoto HSV, before tone curve), ProfileToneCurve, look curve | linear ProPhoto → linear display RGB |
-| S5 | Contrast, Levels, parametric and point curves, color mixer (HSL on RAW SDR; HSL, Saturation and Vibrance on rendered SDR and HDR masters), Point Color, RGB-table looks, grading, gamut, output | as before |
+| S3 | **Scene tone**: Dehaze, post-crop vignette (Highlight Priority, SDR), Highlights, Shadows, Clarity, the white point and Whites, Blacks | linear ProPhoto, unclamped |
+| S4 | RAW SDR Saturation (linear ProPhoto, before look tables), Profile LookTable, enhanced look's HSV table, RAW SDR Vibrance (linear ProPhoto HSV, before tone curve), post-crop vignette (Color Priority, SDR), ProfileToneCurve, look curve | linear ProPhoto → linear display RGB |
+| S5 | Contrast, Levels, parametric and point curves, color mixer (HSL on RAW SDR; HSL, Saturation and Vibrance on rendered SDR and HDR masters), Point Color, RGB-table looks, grading, gamut, output, post-crop vignette (Paint Overlay) | as before |
 
 Each stage boundary has a `PixelOutput` tap, so tests can read a render between
 stages through the same sampling, masks and caches as the display.
@@ -64,6 +64,9 @@ XMP RGB-table look.
 | Highlights, Shadows | S3 | before | before | luminance gain |
 | Clarity | S3 | before | before | luminance gain |
 | Dehaze | S3 | before | before | per channel (from/toward the airlight) |
+| Post-crop vignette (Highlight Priority, SDR) | S3, after Exposure & Dehaze and before local tone, Whites, Blacks | before | before | uniform linear gain (darkening) or blend toward `2^(sensor_white + exposure)` (lightening); Highlights protection keys on `max(R, G, B) / 2^(exposure + camera_exposure)` |
+| Post-crop vignette (Color Priority, SDR) | S4, after RAW Vibrance and before ProfileToneCurve | after LookTable / HSV look, before tone curve | before | uniform linear gain (darkening) or blend toward `1.0` (lightening); Highlights protection keys on `max(R, G, B)` |
+| Post-crop vignette (Paint Overlay) | finish, after S5 | after | after | output-space linear blend |
 | Texture | before the profile curve (full-resolution detail) | before | before | per channel |
 | Contrast | S5, after the profile curve and looks | after | — | PV2012 C1-smooth secant (SDR), RGBTone (HDR) |
 

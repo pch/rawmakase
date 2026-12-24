@@ -142,10 +142,24 @@ pub(crate) fn render_base(
     let masked = crate::develop::masks::active_masks(&base.masks, filters)
         .next()
         .is_some();
+    let vignette_frame = crate::develop::effects::VignetteFrame {
+        buf_width: region[2],
+        origin: filter_frame.0,
+        full: filter_frame.1,
+    };
     let Some(stages) = stages else {
         if !masked && !run_sdr_display_filters {
             return Ok((
-                render_region_inner(im, &base, g, region, spread, cancel, space)?,
+                render_region_inner_framed(
+                    im,
+                    &base,
+                    g,
+                    region,
+                    vignette_frame,
+                    spread,
+                    cancel,
+                    space,
+                )?,
                 None,
             ));
         }
@@ -179,6 +193,7 @@ pub(crate) fn render_base(
             weights.as_deref(),
             output_kind,
             space,
+            Some(vignette_frame),
         )?;
         if run_sdr_display_filters {
             filters.apply_cpu_display_sdr(
@@ -231,6 +246,7 @@ pub(crate) fn render_base(
             };
             pixel_params::pixel_params_with(im, &base, Some(&mut gpu_laplacian)).map(|mut p| {
                 p.space = space;
+                p.set_vignette(&base, vignette_frame);
                 p
             })
         }
@@ -247,6 +263,7 @@ pub(crate) fn render_base(
         weights.as_deref(),
         output_kind,
         space,
+        Some(vignette_frame),
     )?;
     if run_sdr_display_filters {
         filters.apply_cpu_display_sdr(
@@ -319,6 +336,14 @@ pub(crate) fn render_display(
         return Ok(None);
     };
     params.space = stages.space();
+    params.set_vignette(
+        &base,
+        crate::develop::effects::VignetteFrame {
+            buf_width: region[2],
+            origin: finish.origin,
+            full: finish.full,
+        },
+    );
     let key = crate::develop::stage_cache::SampleKey::new(toned, &base, g, region, spread);
     let samples = stages.cache.samples.get_or_try(key, Samples::bytes, || {
         sample_region(im, &base, g, region, spread, cancel)
@@ -484,9 +509,11 @@ pub(crate) fn mask_weights_for_key(
         let mut plain = r.clone();
         plain.masks.clear();
         plain.filters.clear();
-        // Range masks select from the photo as it renders, never as Visualize Range
-        // grays it, and always in sRGB, whatever space an export is in: a mask
-        // selects the same pixels in every space.
+        // Range masks select from the pre-vignette, pre-grain photo as it renders,
+        // never as Visualize Range grays it, and always in sRGB, whatever space an
+        // export is in: a mask selects the same pixels in every space.
+        plain.effects.vignette = 0.;
+        plain.effects.grain = 0.;
         crate::model::point_color::without_visualization(&mut plain.point_colors);
         // An HDR master's range masks select from its SDR rendition, as the mask
         // overlay shows them: the selection is the edit's, whichever rendering shows it.
@@ -647,7 +674,16 @@ pub(crate) fn develop_samples_in(
     weights: Option<&MaskWeights>,
     space: crate::color::OutputSpace,
 ) -> Result<Rendered> {
-    develop_samples_to(im, r, samples, cancel, weights, PixelOutput::Display, space)
+    develop_samples_to(
+        im,
+        r,
+        samples,
+        cancel,
+        weights,
+        PixelOutput::Display,
+        space,
+        None,
+    )
 }
 /// `region` of the output at [`PixelOutput::AutoBasis`] without masks, texture or
 /// photo measurements: samples and processes each pixel in one pass, matching
@@ -729,6 +765,13 @@ pub(crate) fn stage_samples(
         cancel,
     )?;
     let samples = detail(toned, r, samples, weights.as_deref(), None, None, cancel)?;
+    let frame = (!matches!(output, PixelOutput::AutoBasis | PixelOutput::SceneInput)).then_some(
+        crate::develop::effects::VignetteFrame {
+            buf_width: region[2],
+            origin: [region[0], region[1]],
+            full: [g.width, g.height],
+        },
+    );
     develop_samples_to(
         im,
         r,
@@ -737,6 +780,7 @@ pub(crate) fn stage_samples(
         weights.as_deref(),
         output,
         crate::color::OutputSpace::Srgb,
+        frame,
     )
 }
 /// The camera's own samples of `region`, before highlight reconstruction, noise
@@ -822,12 +866,17 @@ fn develop_samples_to(
     weights: Option<&MaskWeights>,
     output: PixelOutput,
     space: crate::color::OutputSpace,
+    vignette_frame: Option<crate::develop::effects::VignetteFrame>,
 ) -> Result<Rendered> {
     let camera = camera_stage(&im.metadata, r);
     let local_tone = weights.is_some_and(|w| w.uses(&[slot::SHADOWS, slot::HIGHLIGHTS]));
     let mut lut = CurveSet::for_image(im, r, camera, local_tone);
     lut.output = output;
     lut.space = space;
+    if let Some(frame) = vignette_frame {
+        lut.set_vignette(r, frame);
+    }
+    let vignette_frame = lut.vignette.and(vignette_frame);
     let math = weights.map(|_| LocalMath::new(&im.metadata, r));
     let mut pixels = vec![[0.; 3]; samples.pixels.len()];
     pixels.par_iter_mut().enumerate().for_each(|(i, out)| {
@@ -843,7 +892,8 @@ fn develop_samples_to(
         *out = if pos[0].is_nan() {
             [1.; 3]
         } else {
-            process_pixel(samples.pixels[i], r, &lut, camera, pos, local)
+            let vpos = vignette_frame.map(|f| f.normalized(i));
+            process_pixel_at(samples.pixels[i], r, &lut, camera, pos, local, vpos)
         };
     });
     cancel.check("Render superseded")?;
@@ -864,10 +914,29 @@ pub(crate) fn render_region_inner(
     cancel: Cancel<'_>,
     space: crate::color::OutputSpace,
 ) -> Result<Rendered> {
+    let frame = crate::develop::effects::VignetteFrame {
+        buf_width: region[2],
+        origin: [region[0], region[1]],
+        full: [g.width, g.height],
+    };
+    render_region_inner_framed(im, r, g, region, frame, spread, cancel, space)
+}
+#[allow(clippy::too_many_arguments)]
+fn render_region_inner_framed(
+    im: Source,
+    r: &Recipe,
+    g: &Geometry,
+    region: [u32; 4],
+    vignette_frame: crate::develop::effects::VignetteFrame,
+    spread: f32,
+    cancel: Cancel<'_>,
+    space: crate::color::OutputSpace,
+) -> Result<Rendered> {
     r.validate()?;
     let camera = camera_stage(&im.metadata, r);
     let mut lut = CurveSet::for_image(im, r, camera, false);
     lut.space = space;
+    lut.set_vignette(r, vignette_frame);
     let [x0, y0, w, h] = region;
     ensure!(
         w > 0
@@ -878,6 +947,7 @@ pub(crate) fn render_region_inner(
     );
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
     let warp = LensWarp::new(&im, r);
+    let has_vignette = lut.vignette.is_some();
     let at = |x: u32, y: u32| {
         let Some(([sx, sy], pos)) = photo_position(
             &im,
@@ -892,7 +962,12 @@ pub(crate) fn render_region_inner(
             Some(w) => w.sample(im, sx, sy, spread),
             None => footprint_sample(im, sx, sy, spread),
         };
-        process_pixel(p, r, &lut, camera, pos, None)
+        let vpos = has_vignette.then(|| {
+            let vx = vignette_frame.origin[0] + x.saturating_sub(x0);
+            let vy = vignette_frame.origin[1] + y.saturating_sub(y0);
+            vignette_frame.normalized_xy(vx, vy)
+        });
+        process_pixel_at(p, r, &lut, camera, pos, None, vpos)
     };
     pixels.par_iter_mut().enumerate().for_each(|(i, p)| {
         if cancel.is_cancelled() {

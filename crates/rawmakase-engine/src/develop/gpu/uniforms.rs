@@ -329,9 +329,7 @@ mod tests {
 
     #[test]
     fn present_params_match_the_shader() {
-        let source =
-            crate::develop::effects::PostCropVignette::wgsl_tone() + include_str!("present.wgsl");
-        let (members, size) = shader_params(&source);
+        let (members, size) = shader_params(include_str!("present.wgsl"));
         assert_eq!(members, rust_fields(PresentParams::FIELDS));
         assert_eq!(size, std::mem::size_of::<PresentParams>());
     }
@@ -367,9 +365,7 @@ mod tests {
 
     #[test]
     fn export_finish_params_match_the_shader() {
-        let source = crate::develop::effects::PostCropVignette::wgsl_tone()
-            + include_str!("export_finish.wgsl");
-        let (members, size) = shader_params(&source);
+        let (members, size) = shader_params(include_str!("export_finish.wgsl"));
         assert_eq!(members, rust_fields(ExportFinishParams::FIELDS));
         assert_eq!(size, std::mem::size_of::<ExportFinishParams>());
         assert_eq!(size % 16, 0);

@@ -879,7 +879,59 @@ fn table_apply_sdr(t: Table, rgb_in: vec3<f32>, is_enh: bool) -> vec3<f32> {
     }
     return table_shifted(h, sat, v, delta, encoded);
 }
-fn profile_finish(pro: vec3<f32>) -> vec3<f32> {
+// `effects::PostCropVignette::apply_linear`: Highlight Priority (S3) or Color Priority (S4).
+fn vignette_radial_at(i: u32) -> vec2<f32> {
+    let bw = max(u32(p(P_VIGNETTE_FRAME)), 1u);
+    let ox = p(P_VIGNETTE_FRAME + 1u);
+    let oy = p(P_VIGNETTE_FRAME + 2u);
+    let fw = max(p(P_VIGNETTE_FRAME + 3u), 1.0);
+    let fh = max(p(P_VIGNETTE_FRAME + 4u), 1.0);
+    let x = ox + f32(i % bw);
+    let y = oy + f32(i / bw);
+    let nx = ((x + 0.5) / fw - 0.5) * 2.0;
+    let ny = ((y + 0.5) / fh - 0.5) * 2.0;
+    let power = p(P_VIGNETTE + 5u);
+    let q = clamp(
+        (powf(abs(nx * p(P_VIGNETTE + 3u)), power) + powf(abs(ny * p(P_VIGNETTE + 4u)), power))
+            * 0.5,
+        1e-6,
+        1.0 - 1e-6,
+    );
+    let z = clamp(
+        (log(q / (1.0 - q)) - p(P_VIGNETTE + 6u)) / p(P_VIGNETTE + 7u),
+        -40.0,
+        40.0,
+    );
+    return vec2(q, 1.0 / (1.0 + exp(-z)));
+}
+fn vignette_darkening_gain(q: f32, mask: f32) -> f32 {
+    let ax = abs(p(P_VIGNETTE));
+    let g_po = 1.0 - (1.0 - srgb_decode(1.0 - ax)) * (1.0 - srgb_decode(1.0 - mask));
+    let g_soft = 1.0 / (1.0 + (exp2(5.0 * ax) - 1.0) * powf(q, p(P_VIGNETTE + 8u)));
+    let fb = p(P_VIGNETTE + 9u);
+    return g_po * (1.0 - fb) + g_soft * fb;
+}
+fn vignette_darkening_gain_for(rgb: vec3<f32>, q: f32, mask: f32, white: f32) -> f32 {
+    var gain = vignette_darkening_gain(q, mask);
+    let hl = p(P_VIGNETTE + 2u);
+    if hl > 0.0 {
+        let peak = max(rgb.x, max(rgb.y, rgb.z));
+        let y_rel = peak / max(white, 1e-4);
+        let recover = hl * clamp((y_rel - 0.18) / 0.82, 0.0, 1.0);
+        gain += (1.0 - gain) * recover;
+    }
+    return gain;
+}
+fn vignette_apply_at(rgb: vec3<f32>, i: u32, white: f32) -> vec3<f32> {
+    let r = vignette_radial_at(i);
+    let amount = p(P_VIGNETTE);
+    if amount > 0.0 {
+        let opacity = srgb_decode(amount) * srgb_decode(r.y);
+        return rgb + (vec3(white) - rgb) * opacity;
+    }
+    return rgb * vignette_darkening_gain_for(rgb, r.x, r.y, white);
+}
+fn profile_finish(pro: vec3<f32>, i: u32) -> vec3<f32> {
     var q = raw_saturation(pro, p(P_RAW_SATURATION));
     if V_LOOK && offset(P_LOOK) >= 0 {
         q = table_apply_sdr(table_at(P_LOOK), q, false);
@@ -892,6 +944,9 @@ fn profile_finish(pro: vec3<f32>) -> vec3<f32> {
         if vib >= 0 {
             q = raw_vibrance(q, vib);
         }
+    }
+    if V_VIGNETTE && p(P_VIGNETTE + 1u) == 2.0 {
+        q = vignette_apply_at(q, i, 1.0);
     }
     q = clamp(q, vec3(0.0), vec3(1.0));
     // A print has no tone curve (`CameraProfile::finish_without_tone`).
@@ -1345,7 +1400,7 @@ fn hdr_highlights(own: f32, s_in: f32, unit: f32) -> f32 {
     let raised = max(hdr_highlights_lift(own, s, unit, w), held);
     return held + w * (raised - held) - rule;
 }
-fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
+fn local_gain(pos: vec2<f32>, clarity_lum: f32, clarity_lum_hp: f32) -> f32 {
     let w = u32(p(P_LOCAL_SIZE));
     let h = u32(p(P_LOCAL_SIZE + 1u));
     let fx = clamp((pos.x + 0.5) * p(P_LOCAL_SCALE) - 0.5, 0.0, f32(w - 1u));
@@ -1361,8 +1416,12 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
     // weight on the same pre-mask basis as the map.
     let logs_base = u32(offset(P_LOCAL_A));
     let guided_off = offset(P_LOCAL_A + 1u);
-    let own = log2(min(max(clarity_lum, LOCAL_FLOOR), 1e12));
-    var base = own;
+    let own_unvig = log2(min(max(clarity_lum, LOCAL_FLOOR), 1e12));
+    var own = own_unvig;
+    if V_VIGNETTE && clarity_lum_hp != clarity_lum {
+        own = log2(min(max(clarity_lum_hp, LOCAL_FLOOR), 1e12));
+    }
+    var base = own_unvig;
     if guided_off >= 0 {
         let g_base = u32(guided_off);
         let b_indices = vec4(iy * w + ix, iy * w + jx, jy * w + ix, jy * w + jx);
@@ -1370,9 +1429,9 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
         var sum = 0.0;
         for (var k = 0u; k < 4u; k++) {
             let off4 = g_base + b_indices[k] * 4u;
-            let lap_hat = grid[off4] * own + grid[off4 + 1u];
-            let off = grid[off4 + 2u] * own + grid[off4 + 3u];
-            sum += b_spatial[k] * (own + exp(-0.5 * off * off) * (lap_hat - own));
+            let lap_hat = grid[off4] * own_unvig + grid[off4 + 1u];
+            let off = grid[off4 + 2u] * own_unvig + grid[off4 + 3u];
+            sum += b_spatial[k] * (own_unvig + exp(-0.5 * off * off) * (lap_hat - own_unvig));
         }
         base = sum;
     }
@@ -1384,7 +1443,7 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
         if c >= 0 {
             let indices = vec4(iy * w + ix, iy * w + jx, jy * w + ix, jy * w + jx);
             let spatial = vec4((1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty);
-            let log_lum = log2(min(max(clarity_lum, LOCAL_FLOOR), 1e12));
+            let log_lum = own_unvig;
             var gains = vec4(0.0);
             var weights = vec4(0.0);
             for (var k = 0u; k < 4u; k++) {
@@ -1404,14 +1463,29 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32) -> f32 {
             let l_top = grid[logs_base + iy * w + ix] * (1.0 - tx) + grid[logs_base + iy * w + jx] * tx;
             let l_bot = grid[logs_base + jy * w + ix] * (1.0 - tx) + grid[logs_base + jy * w + jx] * tx;
             let b_logs = l_top * (1.0 - ty) + l_bot * ty;
-            let c_off = (own - b_logs) / LAPLACIAN_SIGMA;
+            let c_off = (own_unvig - b_logs) / LAPLACIAN_SIGMA;
             let g = u32(cm);
             let c_top = grid[g + iy * w + ix] * (1.0 - tx) + grid[g + iy * w + jx] * tx;
             let c_bot = grid[g + jy * w + ix] * (1.0 - tx) + grid[g + jy * w + jx] * tx;
             let clap = c_top * (1.0 - ty) + c_bot * ty;
-            cbase = own + exp(-0.5 * c_off * c_off) * (clap - own);
+            cbase = own_unvig + exp(-0.5 * c_off * c_off) * (clap - own_unvig);
         }
         clarity += local_curve(P_CLARITY_BASE, cbase) + local_curve(P_CLARITY_PIX, own);
+        if V_VIGNETTE {
+            let dvig = own - own_unvig;
+            let cl = p(P_CLARITY_SLIDER);
+            if dvig != 0.0 && cl != 0.0 {
+                if cl < 0.0 {
+                    let d = dvig / 2.1;
+                    clarity += 0.89 * clamp(cl, -1.0, 0.0) * dvig * exp(-0.5 * d * d);
+                } else {
+                    let cp_off = offset(P_CLARITY_PIX);
+                    if cp_off >= 0 && table(cp_off) == 0.0 && table(cp_off + 47) == 0.0 {
+                        clarity += 2.0 * clamp(cl, 0.0, 1.0) * dvig;
+                    }
+                }
+            }
+        }
     }
     if (V_MASKS && masked) && (delta[L_SHADOWS] != 0.0 || delta[L_HIGHLIGHTS] != 0.0) {
         let s = p(P_GLOBAL_SH) + delta[L_SHADOWS];
@@ -2235,19 +2309,72 @@ fn exposure_stage(color: vec3<f32>, apply_local: bool) -> vec3<f32> {
     return RGB_TO_PRO * (FROM_2020 * wide);
 }
 // S3: scene_stage.
-fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32) -> vec3<f32> {
-    var pro = pro_in;
-    var tone_gain = 1.0;
-    if V_LOCAL && p(P_LOCAL) != 0.0 {
-        tone_gain = local_gain(pos, clarity_lum);
-        pro *= tone_gain;
-    }
+fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> vec3<f32> {
     var dehaze = p(P_DEHAZE);
     if (V_MASKS && masked) {
         dehaze += delta[L_DEHAZE];
     }
     if !V_DEHAZE {
         dehaze = 0.0;
+    }
+    if V_VIGNETTE && p(P_VIGNETTE + 1u) == 1.0 {
+        let rv = vignette_radial_at(i);
+        let amount = p(P_VIGNETTE);
+        let white = p(P_VIGNETTE + 10u);
+        if amount < 0.0 {
+            var g_hp: f32;
+            if p(P_VIGNETTE + 2u) > 0.0 {
+                var dehazed = pro_in;
+                if dehaze > 0.0 {
+                    dehazed = dehaze_positive(dehazed, dehaze, pos, 1.0);
+                } else if dehaze < 0.0 {
+                    dehazed = dehaze_negative(dehazed, dehaze, pos, 1.0);
+                }
+                g_hp = vignette_darkening_gain_for(dehazed, rv.x, rv.y, white);
+            } else {
+                g_hp = vignette_darkening_gain(rv.x, rv.y);
+            }
+            var tone_gain = 1.0;
+            if V_LOCAL && p(P_LOCAL) != 0.0 {
+                tone_gain = local_gain(pos, clarity_lum, clarity_lum * g_hp);
+            }
+            var pro = pro_in * tone_gain;
+            if dehaze > 0.0 {
+                pro = dehaze_positive(pro, dehaze, pos, tone_gain);
+            } else if dehaze < 0.0 {
+                pro = dehaze_negative(pro, dehaze, pos, tone_gain);
+            }
+            pro *= g_hp;
+            let toned = scene_global(pro);
+            if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
+                return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);
+            }
+            return toned;
+        }
+        let opacity = srgb_decode(amount) * srgb_decode(rv.y);
+        var tone_gain = 1.0;
+        if V_LOCAL && p(P_LOCAL) != 0.0 {
+            let lum_hp = clarity_lum + (white - clarity_lum) * opacity;
+            tone_gain = local_gain(pos, clarity_lum, lum_hp);
+        }
+        var dehazed = pro_in * tone_gain;
+        if dehaze > 0.0 {
+            dehazed = dehaze_positive(dehazed, dehaze, pos, tone_gain);
+        } else if dehaze < 0.0 {
+            dehazed = dehaze_negative(dehazed, dehaze, pos, tone_gain);
+        }
+        let hp = dehazed + (vec3(white * tone_gain) - dehazed) * opacity;
+        let toned = scene_global(hp);
+        if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
+            return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);
+        }
+        return toned;
+    }
+    var pro = pro_in;
+    var tone_gain = 1.0;
+    if V_LOCAL && p(P_LOCAL) != 0.0 {
+        tone_gain = local_gain(pos, clarity_lum, clarity_lum);
+        pro *= tone_gain;
     }
     if dehaze > 0.0 {
         pro = dehaze_positive(pro, dehaze, pos, tone_gain);
@@ -2288,13 +2415,13 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
         }
     }
     let clarity_lum = dot(clarity_scene, vec3(0.2880402, 0.7118741, 0.0000857));
-    let scene = scene_stage(scene_in, pos, clarity_lum);
+    let scene = scene_stage(scene_in, pos, clarity_lum, i);
     // An HDR master is written as it is after the profile, unclipped.
     if V_HDR {
         return hdr_finish(scene);
     }
     // S4: profile_stage.
-    var rgb = profile_finish(scene);
+    var rgb = profile_finish(scene, i);
     // color_stage
     rgb = reference_curves(rgb);
     if V_COLOR && offset(P_MIXER) >= 0 {
