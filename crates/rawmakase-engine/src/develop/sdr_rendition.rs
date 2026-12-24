@@ -50,15 +50,30 @@ impl SdrRenditionTone {
         Some(Self { gain })
     }
 
+    /// [`Self::new`] for the Camera Raw SDR tone-map path, which renders
+    /// [`SdrRendition::blend`] natively in ProPhoto RGB rather than refusing it.
+    pub(crate) fn new_ignoring_blend(sdr: &SdrRendition) -> Option<Self> {
+        let mut without_blend = *sdr;
+        without_blend.blend = 0.;
+        Self::new(&without_blend)
+    }
+
+    /// Linear luminance multiplier for a pixel of relative luminance `y`; black and
+    /// non-positive values return `1.0`.
+    pub(crate) fn scale(&self, y: f32) -> f32 {
+        if y.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) {
+            return 1.;
+        }
+        sample(&self.gain, y.log2()).exp2()
+    }
+
     /// Linear display RGB (sRGB primaries) with its luminance changed as the sliders
     /// change it; black stays black.
     pub(crate) fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
-        let y = crate::color::luminance(rgb);
-        // Not above 0 (or NaN): nothing to scale.
-        if y.partial_cmp(&0.) != Some(std::cmp::Ordering::Greater) {
+        let scale = self.scale(crate::color::luminance(rgb));
+        if scale == 1. {
             return rgb;
         }
-        let scale = sample(&self.gain, y.log2()).exp2();
         rgb.map(|v| v * scale)
     }
 }

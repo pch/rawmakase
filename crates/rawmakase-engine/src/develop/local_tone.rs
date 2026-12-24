@@ -827,6 +827,50 @@ fn laplacian_filter(logs: &[f32], w: usize, h: usize, levels: usize, sym: bool) 
     cur
 }
 
+/// Local linear guided-upsampling coefficients (`a`, `b`) mapping a `w` × `h` local
+/// Laplacian base `lap` back to render resolution via `base_hat = a·log_y + b`, using
+/// the same 3×3 window and regularization ([`UPSAMPLE_EPSILON`]) as [`MapBase::guided`].
+pub(crate) fn guided_upsample_ab(
+    logs: &[f32],
+    lap: &[f32],
+    w: usize,
+    h: usize,
+) -> (Vec<f32>, Vec<f32>) {
+    let n = logs.len();
+    if w == 0 || h == 0 || n == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let mean = |x: &[f32]| {
+        if UPSAMPLE_RADIUS == 1 {
+            blur_r1(x, w, h)
+        } else {
+            blur(x, w, h, UPSAMPLE_RADIUS)
+        }
+    };
+    let gg: Vec<f32> = logs.iter().map(|v| v * v).collect();
+    let gl: Vec<f32> = logs.iter().zip(lap).map(|(g, lp)| g * lp).collect();
+    let ((mg, ml), (mgg, mgl)) = rayon::join(
+        || rayon::join(|| mean(logs), || mean(lap)),
+        || rayon::join(|| mean(&gg), || mean(&gl)),
+    );
+    let mut a = Vec::with_capacity(n);
+    let mut b = Vec::with_capacity(n);
+    for i in 0..n {
+        let var = (mgg[i] - mg[i] * mg[i]).max(0.);
+        let cov = mgl[i] - mg[i] * ml[i];
+        let ai = (cov / (var + UPSAMPLE_EPSILON)).clamp(0., 1.);
+        a.push(ai);
+        b.push(ml[i] - ai * mg[i]);
+    }
+    (a, b)
+}
+
+/// The local Laplacian base level of `logs` (`w` × `h` log2 luminance) on the CPU,
+/// reusing the same [`LAPLACIAN_SIGMA`] pyramid depth as [`LocalToneMap`].
+pub(crate) fn laplacian_base_cpu(logs: &[f32], w: usize, h: usize) -> Vec<f32> {
+    laplacian_base_with(logs, w, h, None)
+}
+
 /// The local Laplacian base level of `logs` (`w` × `h` log2 luminance): see
 /// [`LAPLACIAN_SIGMA`]. Each coefficient of the output's Laplacian pyramid is that of
 /// the map remapped about the Gaussian pyramid's value there, interpolated between the
