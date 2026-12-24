@@ -83,10 +83,6 @@ struct Row {
     /// Suspected duplicate against the catalog (or full-scan Copy-mode
     /// `InImport`).
     duplicate: Option<Duplicate>,
-    /// Selection-dependent `Duplicate::InImport` from the latest Add plan;
-    /// cleared whenever checks change so unchecking an earlier match restores
-    /// eligibility for the remaining file.
-    add_in_import: bool,
     checked: bool,
 }
 
@@ -340,8 +336,10 @@ impl Row {
             if self.in_catalog.is_some() {
                 return false;
             }
-            // In Add mode, selection-dependent `Duplicate::InImport` is tracked
-            // separately in `add_in_import` and recomputed from checked rows.
+            // In Add mode, selection-dependent `Duplicate::InImport` is derived
+            // from the active Add plan (`add_current`) rather than stored on
+            // the row, so unchecking an earlier match restores the remaining
+            // photo.
             return !(skip_duplicates && self.duplicate.is_some_and(|d| d != Duplicate::InImport));
         }
         !(skip_duplicates && self.duplicate.is_some())
@@ -545,30 +543,22 @@ impl Importing {
         }
     }
 
-    /// Clears selection-dependent `Duplicate::InImport` badges when the user's
-    /// checked set changes in Add mode.
-    fn clear_add_in_import(&mut self) {
-        for row in &mut self.rows {
-            row.add_in_import = false;
-        }
-    }
-
-    /// Marks suspected duplicates and already-in-catalog photos found during
-    /// Add planning, keeping selection-dependent `InImport` flags separate from
-    /// catalog-derived duplicates so unchecking an earlier match restores the
-    /// remaining photo. Only applies `InImport` when the plan still matches
-    /// the current selection (`is_current`).
-    fn mark_add_duplicates(&mut self, plan: &AddImportPlan, is_current: bool) {
-        if is_current {
-            self.clear_add_in_import();
-        }
+    /// Marks catalog-derived suspected duplicates and already-in-catalog
+    /// photos found during Add planning. Selection-dependent
+    /// `Duplicate::InImport` is derived live from [`Self::add_current`] so
+    /// grid cells, preview, and footer always share one source of truth.
+    fn mark_add_duplicates(&mut self, plan: &AddImportPlan) {
         for photo in &plan.photos {
             if let Some(row) = self.rows.iter_mut().find(|r| r.path == photo.source) {
                 match photo.duplicate {
-                    Some(Duplicate::InImport) if is_current => row.add_in_import = true,
-                    Some(Duplicate::InImport) => {}
-                    Some(found) if row.duplicate.is_none() => row.duplicate = Some(found),
-                    _ => {}
+                    Some(Duplicate::InImport) | None => {}
+                    Some(found)
+                        if row.duplicate.is_none()
+                            || row.duplicate == Some(Duplicate::InImport) =>
+                    {
+                        row.duplicate = Some(found);
+                    }
+                    Some(_) => {}
                 }
                 if photo.already_in_catalog && row.in_catalog.is_none() {
                     row.in_catalog = Some(PhotoId(0));
@@ -1180,7 +1170,6 @@ impl Editor {
                         source: Some(*source),
                         in_catalog: None,
                         duplicate: None,
-                        add_in_import: false,
                         checked,
                     });
                 }
@@ -1190,7 +1179,6 @@ impl Editor {
                         source: None,
                         in_catalog: None,
                         duplicate: None,
-                        add_in_import: false,
                         checked: false,
                     });
                 }
@@ -1295,7 +1283,7 @@ impl Editor {
                 for row in &mut d.rows {
                     if row.source.is_some() {
                         match dup_iter.next().flatten() {
-                            Some(Duplicate::InImport) if is_add => row.add_in_import = true,
+                            Some(Duplicate::InImport) if is_add => {}
                             other => row.duplicate = other,
                         }
                     }
@@ -1533,8 +1521,7 @@ impl Editor {
         if let Ok(plan) = &done.plan
             && inputs.scan == d.generation
         {
-            let is_current = d.add_inputs().as_ref() == Some(&inputs);
-            d.mark_add_duplicates(plan, is_current);
+            d.mark_add_duplicates(plan);
         }
         let took = now.saturating_duration_since(asked);
         let again = done.plan.as_ref().ok().and_then(|plan| {
@@ -2720,10 +2707,8 @@ fn source_section(
             let skip = d.settings.skip_duplicates;
             if ui.small_button("Uncheck All").clicked() {
                 d.rows.iter_mut().for_each(|r| r.checked = false);
-                d.clear_add_in_import();
             }
             if ui.small_button("Check All").clicked() {
-                d.clear_add_in_import();
                 for r in &mut d.rows {
                     if r.importable(mode, skip) {
                         if !r.checked && !d.textures.contains_key(&r.path) {
@@ -2820,19 +2805,28 @@ fn photos_section(
                     ui.horizontal_wrapped(|ui| {
                         let mode = d.settings.mode;
                         let skip = d.settings.skip_duplicates;
-                        let mut any_toggled = false;
+                        let add_in_import: HashSet<PathBuf> = if mode == ImportMode::Add && skip {
+                            d.add_current()
+                                .and_then(|p| p.plan.as_ref().ok())
+                                .map(|plan| {
+                                    plan.photos
+                                        .iter()
+                                        .filter(|p| p.duplicate == Some(Duplicate::InImport))
+                                        .map(|p| p.source.clone())
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            HashSet::new()
+                        };
                         for row in &mut d.rows {
-                            let before = row.checked;
                             let texture = d.textures.get(&row.path);
-                            if cell(ui, palette, row, texture, mode, skip) && texture.is_none() {
+                            let add_dup_twice = add_in_import.contains(&row.path);
+                            if cell(ui, palette, row, texture, mode, skip, add_dup_twice)
+                                && texture.is_none()
+                            {
                                 shown.need_thumbnails.push(row.path.clone());
                             }
-                            if row.checked != before {
-                                any_toggled = true;
-                            }
-                        }
-                        if any_toggled {
-                            d.clear_add_in_import();
                         }
                         for path in d.waiting() {
                             waiting_cell(ui, palette, path, d.textures.get(path));
@@ -2940,6 +2934,7 @@ fn cell(
     texture: Option<&egui::TextureHandle>,
     mode: ImportMode,
     skip_duplicates: bool,
+    add_dup_twice: bool,
 ) -> bool {
     let was_checked = row.checked;
     let (thumb, below) = cell_room(ui);
@@ -2971,7 +2966,6 @@ fn cell(
             .color(palette.tone(tone))
     };
     let in_catalog = mode == ImportMode::Add && row.in_catalog.is_some();
-    let add_dup_twice = mode == ImportMode::Add && skip_duplicates && row.add_in_import;
     let undated_copy =
         mode == ImportMode::Copy && row.source.as_ref().is_some_and(|s| s.captured.is_none());
     let mark = if in_catalog {
@@ -3803,7 +3797,6 @@ impl super::FileOps {
             .find(|r| r.path.file_name() == Some(std::ffi::OsStr::new(name)))
             .expect("no such photo");
         row.checked = checked;
-        d.clear_add_in_import();
     }
     /// Checks or unchecks the photo at `path`.
     pub(in crate::app) fn import_check_path(&mut self, path: &Path, checked: bool) {
@@ -3812,7 +3805,6 @@ impl super::FileOps {
             .find(|r| r.path == path)
             .expect("no such photo path");
         row.checked = checked;
-        d.clear_add_in_import();
     }
     /// The photos listed, by name: checked to be imported (not greyed
     /// out), suspected duplicate, dated.
@@ -3972,7 +3964,6 @@ mod layout_tests {
                 source: None,
                 in_catalog: Some(existing_id),
                 duplicate: None,
-                add_in_import: false,
                 checked: false,
             }];
         }
@@ -4158,7 +4149,6 @@ mod shots_tests {
                 }),
                 in_catalog: None,
                 duplicate: (done && i >= 10).then_some(Duplicate::InCatalog),
-                add_in_import: false,
                 checked: true,
             });
             // A thumbnail in the card's shape, lighter by its place.
@@ -4257,7 +4247,6 @@ mod shots_tests {
                 }),
                 in_catalog,
                 duplicate,
-                add_in_import: false,
                 checked: checked && in_catalog.is_none(),
             });
             if scanned {
