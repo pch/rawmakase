@@ -102,8 +102,6 @@ pub struct OnboardingFound {
     /// The cameras by the models the catalog records, to match your own profiles
     /// by where Adobe names the camera otherwise or has no profiles for it.
     pub models: Vec<String>,
-    /// Makers of the catalog's cameras, e.g. "Sony".
-    pub makers: BTreeSet<String>,
     /// The folders presets are imported from: Camera Raw's, where Lightroom
     /// Classic keeps them, then each Adobe account's in Lightroom's library.
     pub preset_folders: Vec<PathBuf>,
