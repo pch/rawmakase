@@ -1221,3 +1221,45 @@ fn shots_of_the_read_metadata_left_out_list() {
         );
     }
 }
+
+/// Opening an already-cataloged photo by its un-canonicalized path (for
+/// example with `./`, macOS `/var` vs `/private/var`, or Windows plain drive /
+/// 8.3 short paths) opens straight into Develop without flashing Import Photos.
+#[test]
+fn opening_cataloged_photo_via_uncanonicalized_path_opens_develop_immediately() -> anyhow::Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos/trip");
+    std::fs::create_dir_all(&photos)?;
+    let photo = photos.join("a.RAF");
+    std::fs::write(&photo, b"fixture")?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, Some(catalog), Default::default(), None);
+    settle_catalog(&mut editor, &ctx);
+
+    let spelled = dir.path().join("photos/./trip/a.RAF");
+    editor.open(spelled);
+    assert_eq!(
+        editor.core.module,
+        Module::Develop,
+        "already-cataloged photo must open immediately in Develop"
+    );
+    assert!(
+        !editor.file_ops.import_open(),
+        "already-cataloged photo must not open the Import Photos dialog"
+    );
+    // `.` and empty paths must never match an unlocated catalog photo (`p.path == ""`).
+    assert_eq!(
+        editor.exact_catalog_photo_at(std::path::Path::new(".")),
+        None
+    );
+    assert_eq!(
+        editor.exact_catalog_photo_at(std::path::Path::new("")),
+        None
+    );
+    editor.exit_within(std::time::Duration::from_secs(5));
+    Ok(())
+}

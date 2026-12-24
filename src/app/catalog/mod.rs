@@ -954,18 +954,62 @@ impl Editor {
             },
         );
     }
-    /// In-memory exact-path lookup with zero filesystem I/O (prefers master
-    /// over virtual copy).
+    /// In-memory exact-path lookup with zero network I/O (prefers master over
+    /// virtual copy). Normalizes Windows `\\?\` prefixes, separators, case,
+    /// and macOS `/private/{var,tmp,etc}` lexically; on Windows, resolves a
+    /// local 8.3 short path (`~` component, such as `RUNNER~1` in `%TEMP%`)
+    /// only when the drive is local (`GetDriveTypeW`) and its filename already
+    /// exists in the catalog.
     fn exact_catalog_photo_at(&self, path: &std::path::Path) -> Option<PhotoId> {
-        self.core
-            .library
-            .as_ref()?
-            .session
-            .photos()
-            .iter()
-            .filter(|p| p.path == path)
-            .min_by_key(|p| p.master.is_some())
-            .map(|p| p.id)
+        let photos = self.core.library.as_ref()?.session.photos();
+        let lookup = |candidate: &std::path::Path| {
+            let target = lexical_path_key(candidate);
+            if target.is_empty() {
+                return None;
+            }
+            photos
+                .iter()
+                .filter(|p| {
+                    !p.path.as_os_str().is_empty()
+                        && (p.path == candidate || lexical_path_key(&p.path) == target)
+                })
+                .min_by_key(|p| p.master.is_some())
+                .map(|p| p.id)
+        };
+        if let Some(id) = lookup(path) {
+            return Some(id);
+        }
+        #[cfg(windows)]
+        {
+            let drive_letter = match path.components().next() {
+                Some(std::path::Component::Prefix(p)) => match p.kind() {
+                    std::path::Prefix::Disk(letter) | std::path::Prefix::VerbatimDisk(letter) => {
+                        Some(letter)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            };
+            let has_short_component = path.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::Normal(s) if s.to_string_lossy().contains('~')
+                )
+            });
+            if let Some(letter) = drive_letter
+                && has_short_component
+                && windows_drive_is_local(letter)
+            {
+                let same_name = path.file_name().is_some_and(|name| {
+                    let want = name.to_string_lossy().to_lowercase();
+                    photos.iter().any(|p| p.filename.to_lowercase() == want)
+                });
+                if same_name && let Ok(canon) = path.canonicalize() {
+                    return lookup(&canon);
+                }
+            }
+        }
+        None
     }
     /// The catalog photo stored at `path`, if any: its master rather than
     /// a virtual copy.
@@ -1619,6 +1663,69 @@ fn catalog_imported(mut event: Event, name: &str, added: &crate::catalog::Catalo
     }
     event
 }
+/// Whether Windows drive `letter` is a local fixed, removable, or RAM disk
+/// rather than a mapped network share (`DRIVE_REMOTE`). `GetDriveTypeW`
+/// queries the OS drive table without touching the network.
+#[cfg(windows)]
+fn windows_drive_is_local(letter: u8) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    use windows_sys::Win32::System::WindowsProgramming::{
+        DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOVABLE,
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: `root` is a valid NUL-terminated UTF-16 drive root string.
+    let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
+    matches!(kind, DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_RAMDISK)
+}
+
+/// Normalizes `path` purely lexically (no filesystem I/O) so exact-path
+/// catalog lookups match across Windows `\\?\` verbatim prefixes, mixed path
+/// separators, Windows case differences, and macOS `/private/{var,tmp,etc}`
+/// root symlinks.
+fn lexical_path_key(path: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let plain = crate::platform::volume::plain(path);
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut parts: Vec<std::path::Component<'_>> = plain
+        .components()
+        .filter(|c| !matches!(c, std::path::Component::CurDir))
+        .collect();
+    #[cfg(target_os = "macos")]
+    if parts.len() >= 3
+        && parts[0] == std::path::Component::RootDir
+        && parts[1] == std::path::Component::Normal(std::ffi::OsStr::new("private"))
+        && matches!(
+            parts[2],
+            std::path::Component::Normal(s) if s == "var" || s == "tmp" || s == "etc"
+        )
+    {
+        parts.remove(1);
+    }
+    parts
+        .into_iter()
+        .map(|c| {
+            #[cfg(windows)]
+            {
+                let text = match c {
+                    std::path::Component::Prefix(p) => match p.kind() {
+                        std::path::Prefix::UNC(server, share) => format!(
+                            "\\\\{}\\{}",
+                            server.to_string_lossy(),
+                            share.to_string_lossy()
+                        ),
+                        _ => c.as_os_str().to_string_lossy().into_owned(),
+                    },
+                    _ => c.as_os_str().to_string_lossy().into_owned(),
+                };
+                std::ffi::OsString::from(text.to_lowercase())
+            }
+            #[cfg(not(windows))]
+            {
+                c.as_os_str().to_os_string()
+            }
+        })
+        .collect()
+}
+
 /// A Lightroom catalog just imported and opened: says how many of its smart
 /// collections have rules RAWmakase can't evaluate.
 fn imported(mut event: Event) -> Event {
