@@ -2365,3 +2365,99 @@ fn mask_overlay_weights_handles_full_size_panels_range_and_errors() {
         .expect_err("missing bitmap raster must fail");
     assert_eq!(err.kind(), ErrorKind::Missing(Missing::Raster), "{err:#}");
 }
+
+#[test]
+fn view_mapping_helpers_round_trip_and_follow_resolved_lens_policy() {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    use rawmakase_model::optics::{LensCorrection, Radial};
+
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let image = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
+    let base = photo.starting_recipe(&adobe()).unwrap().recipe;
+
+    // image_aspect matches the camera-oriented frame dimensions.
+    let (w, h) = image.output_size(&base).unwrap();
+    let expected_aspect = w as f32 / h as f32;
+    assert!((image.image_aspect() - expected_aspect).abs() < 1e-3);
+
+    // Round-trip under crop, straighten, rotation, and transform.
+    let mut edited = base.clone();
+    edited.0.crop = [0.1, 0.15, 0.85, 0.9];
+    edited.0.straighten = 7.5;
+    edited.0.rotation = 1;
+    edited.0.transform.vertical = 0.25;
+    edited.0.transform.horizontal = -0.15;
+
+    for (u, v) in [(0.2, 0.3), (0.5, 0.5), (0.8, 0.7)] {
+        let [x, y] = image.view_to_image(&edited, u, v);
+        let [u2, v2] = image.image_to_view(&edited, x, y);
+        assert!(
+            (u2 - u).abs() < 1e-3 && (v2 - v).abs() < 1e-3,
+            "round-trip failed for ({u}, {v}) -> [{x}, {y}] -> [{u2}, {v2}]"
+        );
+    }
+
+    // view_radius returns positive finite radii that grow with input radius
+    // (and scale linearly when no perspective warp is applied).
+    let [bx1, by1] = image.view_radius(&base, 0.5, 0.5, 0.1);
+    let [bx2, by2] = image.view_radius(&base, 0.5, 0.5, 0.2);
+    assert!((bx2 / bx1 - 2.0).abs() < 1e-4 && (by2 / by1 - 2.0).abs() < 1e-4);
+    let [rx1, ry1] = image.view_radius(&edited, 0.5, 0.5, 0.1);
+    let [rx2, ry2] = image.view_radius(&edited, 0.5, 0.5, 0.2);
+    assert!(rx1 > 0.0 && ry1 > 0.0 && rx1.is_finite() && ry1.is_finite());
+    assert!(rx2 > rx1 && ry2 > ry1);
+
+    // view_points_to_image matches view_to_image and ignores a trailing odd element.
+    let packed = [0.2, 0.3, 0.75, 0.6, 0.99];
+    let batch = image.view_points_to_image(&edited, &packed);
+    assert_eq!(batch.len(), 4);
+    let p0 = image.view_to_image(&edited, 0.2, 0.3);
+    let p1 = image.view_to_image(&edited, 0.75, 0.6);
+    assert_eq!(&batch[0..2], &p0);
+    assert_eq!(&batch[2..4], &p1);
+
+    // Switched-off LensCorrections panel disables optional built-in distortion (default_on == false),
+    // matching Recipe::resolved(&image.metadata), while preserving always-on (default_on == true).
+    let optional_lens_image = image.with_lens(Some(LensCorrection {
+        source: "Optional built-in".into(),
+        default_on: false,
+        distortion: Radial::new(vec![0.0, 1.0], vec![1.0, 1.15]),
+        ..Default::default()
+    }));
+    let mut lens_on = base.clone();
+    lens_on.0.lens_builtin = true;
+    lens_on.0.panels.set(Panel::LensCorrections, PanelState::On);
+    let mut lens_off = lens_on.clone();
+    lens_off
+        .0
+        .panels
+        .set(Panel::LensCorrections, PanelState::Off);
+    let mut no_lens = base;
+    no_lens.0.lens_builtin = false;
+
+    let with_on = optional_lens_image.view_to_image(&lens_on, 0.1, 0.1);
+    let with_off = optional_lens_image.view_to_image(&lens_off, 0.1, 0.1);
+    let without = optional_lens_image.view_to_image(&no_lens, 0.1, 0.1);
+    assert!(
+        (with_on[0] - without[0]).abs() > 1e-3,
+        "optional built-in distortion should shift coordinates when panel is on"
+    );
+    assert!(
+        (with_off[0] - without[0]).abs() < 1e-6 && (with_off[1] - without[1]).abs() < 1e-6,
+        "optional built-in distortion must be bypassed when LensCorrections panel is off"
+    );
+
+    let fixed_lens_image = image.with_lens(Some(LensCorrection {
+        source: "Always-on built-in".into(),
+        default_on: true,
+        distortion: Radial::new(vec![0.0, 1.0], vec![1.0, 1.15]),
+        ..Default::default()
+    }));
+    let fixed_on = fixed_lens_image.view_to_image(&lens_on, 0.1, 0.1);
+    let fixed_off = fixed_lens_image.view_to_image(&lens_off, 0.1, 0.1);
+    assert!(
+        (fixed_off[0] - fixed_on[0]).abs() < 1e-6 && (fixed_off[1] - fixed_on[1]).abs() < 1e-6,
+        "always-on camera distortion must be preserved when LensCorrections panel is off"
+    );
+}
