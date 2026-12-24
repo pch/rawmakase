@@ -32,10 +32,25 @@ fn entry() -> &'static Entry {
 /// the shipped profile's notice: no third-party bytes. `gain` sets its matrix, so
 /// two profiles can share a name and camera and still differ.
 fn dcp(name: &str, gain: i32) -> Vec<u8> {
+    dcp_toned(name, gain, false)
+}
+
+/// [`dcp`], with a straight-line tone curve when `flat`, as RawTherapee's and
+/// ART's profiles have.
+fn dcp_toned(name: &str, gain: i32, flat: bool) -> Vec<u8> {
     let text = |s: &str| format!("{s}\0").into_bytes();
-    let entries = [
+    let mut entries = vec![
         (50708u16, 2u16, text(&entry().profile.camera)),
         (50936, 2, text(name)),
+    ];
+    if flat {
+        let curve = [0f32, 0., 1., 1.]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        entries.push((50940, 11, curve));
+    }
+    entries.extend([
         (50942, 2, text(&entry().profile.notice)),
         (
             50964,
@@ -45,15 +60,20 @@ fn dcp(name: &str, gain: i32) -> Vec<u8> {
                 .flat_map(i32::to_le_bytes)
                 .collect(),
         ),
-    ];
+    ]);
     let mut at = 8 + 2 + entries.len() * 12 + 4;
     let mut bytes = b"IIRC".to_vec();
     bytes.extend(8u32.to_le_bytes());
     bytes.extend((entries.len() as u16).to_le_bytes());
     for (tag, kind, data) in &entries {
+        let count = match kind {
+            10 => 9,
+            11 => data.len() as u32 / 4,
+            _ => data.len() as u32,
+        };
         bytes.extend(tag.to_le_bytes());
         bytes.extend(kind.to_le_bytes());
-        bytes.extend((if *kind == 10 { 9 } else { data.len() as u32 }).to_le_bytes());
+        bytes.extend(count.to_le_bytes());
         bytes.extend((at as u32).to_le_bytes());
         at += data.len();
     }
@@ -90,6 +110,8 @@ pub(in crate::app) fn synthetic(source: &str, name: &str, bytes: &[u8]) -> &'sta
             terms: entry().profile.terms,
             size: bytes.len() as u64,
             sha256,
+            own_curve: crate::camera_profiles::from_bytes(bytes)
+                .is_ok_and(|p| community::has_own_curve(&p)),
         },
         source: from.source.clone(),
     }))
@@ -315,6 +337,241 @@ fn a_profile_file_replaced_after_installation_is_not_applied() {
     assert!(e.core.profile_download.failure.is_none());
 }
 
+/// A profile with a straight-line curve, as RawTherapee's and ART's are, applies
+/// as its Color, from a download and from the offer's Apply alike, and the photo
+/// then uses it: the offer stays quiet, for Standard and Flat too.
+#[test]
+fn a_flat_community_profile_applies_as_its_color() {
+    use crate::app::testing::{click, community_editor, controls_frame, labelled};
+    let bytes = dcp_toned("Flat X-T20", 1, true);
+    let flat = synthetic("rawtherapee", "Flat X-T20", &bytes);
+    // Downloaded.
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = editor();
+    open(&mut e, x_t20(), dir.path());
+    let job = ask(&mut e, flat);
+    let path = write(dir.path(), "Flat X-T20.dcp", &bytes);
+    e.profile_downloaded(job, Ok(path.clone()));
+    let used = e.core.document.edit.recipe().profile.clone().unwrap();
+    assert_eq!(used.name, "Flat X-T20 Color");
+    assert!(used.enhanced.is_some());
+    e.assume_catalogue_profiles(vec![(flat, Status::Installed(path.clone()))]);
+    assert!(e.profile_offer().is_none(), "Color counts as in use");
+    for name in ["Flat X-T20 Standard", "Flat X-T20"] {
+        let installed = flat.read_installed(&path, &x_t20()).unwrap();
+        let other = community::variations(&installed, flat)
+            .into_iter()
+            .chain([installed])
+            .find(|p| p.name == name)
+            .unwrap();
+        e.change_edit(None, |r| r.profile = Some(Arc::new(other)));
+        assert!(e.profile_offer().is_none(), "{name} counts as in use");
+    }
+    // Applied from the offer, installed already.
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    e.assume_catalogue_profiles(vec![(flat, Status::Installed(path))]);
+    let tree = controls_frame(&ctx, &mut e, vec![]);
+    let apply = labelled(&tree, "Apply").expect("Apply").clone();
+    click(&ctx, &mut e, &apply);
+    controls_frame(&ctx, &mut e, vec![]);
+    let r = e.core.document.edit.recipe();
+    assert_eq!(*r.profile.as_ref().unwrap(), used);
+    let names: Vec<_> = e
+        .core
+        .document
+        .edit
+        .history()
+        .steps()
+        .0
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert_eq!(names, ["Profile"]);
+}
+
+/// Lists `profile` for the open photo, as the library lists an installed one.
+fn list(e: &mut Editor, profile: CameraProfile) -> Arc<CameraProfile> {
+    let profile = Arc::new(profile);
+    e.core.document.profiles.push(profile.clone());
+    profile
+}
+
+/// A photo on a flat community profile's Color, just applied from the offer.
+fn just_applied(ctx: &egui::Context, dir: &Path) -> Editor {
+    use crate::app::testing::{click, community_editor, controls_frame, labelled};
+    let bytes = dcp_toned("Flat X-T20", 1, true);
+    let flat = synthetic("rawtherapee", "Flat X-T20", &bytes);
+    let path = write(dir, "Flat X-T20.dcp", &bytes);
+    let mut e = community_editor(ctx, "X-T20", false);
+    let file = crate::camera_profiles::from_bytes(&bytes).unwrap();
+    list(&mut e, community::preferred(file, flat));
+    e.assume_catalogue_profiles(vec![(flat, Status::Installed(path))]);
+    assert!(e.camera_default_offer().is_none(), "nothing applied yet");
+    let tree = controls_frame(ctx, &mut e, vec![]);
+    assert!(labelled(&tree, "Use for This Camera").is_none());
+    let apply = labelled(&tree, "Apply").expect("Apply").clone();
+    click(ctx, &mut e, &apply);
+    e
+}
+
+/// After Apply the card asks about the camera's other photos. Agreeing makes the
+/// profile the camera's raw default, touches neither the photo's edit nor its
+/// History, and ends the question.
+#[test]
+fn an_applied_profile_can_become_its_cameras_default() {
+    use crate::app::testing::{click, controls_frame, labelled};
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = just_applied(&ctx, dir.path());
+    assert!(e.core.raw_defaults().settings().cameras.is_empty());
+    let tree = controls_frame(&ctx, &mut e, vec![]);
+    let button = labelled(&tree, "Use for This Camera")
+        .expect("asked")
+        .clone();
+    let (recipe, before) = (e.core.document.edit.recipe().clone(), steps(&e));
+    click(&ctx, &mut e, &button);
+    let settings = e.core.raw_defaults().settings().clone();
+    let color = recipe.profile.as_ref().unwrap();
+    assert_eq!(
+        settings.choice_for(&x_t20()),
+        &DefaultChoice::profile(color).unwrap()
+    );
+    let other = Metadata {
+        model: "X-T2".into(),
+        ..x_t20()
+    };
+    assert_eq!(settings.choice_for(&other), &DefaultChoice::Adobe);
+    assert_eq!(*e.core.document.edit.recipe(), recipe);
+    assert_eq!(steps(&e), before);
+    let tree = controls_frame(&ctx, &mut e, vec![]);
+    assert!(labelled(&tree, "Use for This Camera").is_none());
+}
+
+/// Not Now, another profile, another photo, asking for the offer again, dismissing it
+/// and removing the profile from the library each end the question and leave the raw
+/// defaults alone.
+#[test]
+fn declining_or_moving_on_leaves_the_camera_default_alone() {
+    use crate::app::testing::{click, controls_frame, labelled};
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    type Ends = fn(&mut Editor, &egui::Context);
+    let ends: [(&str, Ends); 6] = [
+        ("Not Now", |e, ctx| {
+            let tree = controls_frame(ctx, e, vec![]);
+            let not_now = labelled(&tree, "Not Now").expect("Not Now").clone();
+            click(ctx, e, &not_now);
+        }),
+        ("another profile", |e, _| {
+            e.change_edit(None, |r| r.profile = None);
+        }),
+        ("another photo", |e, _| {
+            e.core.document.start_load();
+        }),
+        ("the offer asked for", |e, _| {
+            e.core.profile_download.request(&x_t20());
+        }),
+        ("the offer dismissed", |e, ctx| {
+            e.profile_offer_action(OfferAction::Dismiss, ctx);
+        }),
+        // The photo keeps the profile, which no other photo could find.
+        ("the profile removed", |e, _| {
+            e.core.document.profiles.clear();
+        }),
+    ];
+    for (how, end) in ends {
+        let mut e = just_applied(&ctx, dir.path());
+        assert!(e.camera_default_offer().is_some(), "{how}");
+        end(&mut e, &ctx);
+        assert!(e.camera_default_offer().is_none(), "{how}");
+        e.profile_offer_action(OfferAction::UseForCamera, &ctx);
+        assert!(
+            e.core.raw_defaults().settings().cameras.is_empty(),
+            "{how}: a late click changes nothing"
+        );
+    }
+}
+
+/// The offer card in each state people meet, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_the_community_offer() {
+    use crate::app::ui::shots::{panel, shot};
+    type Setup = fn(&mut Editor);
+    fn photo(e: &mut Editor, make: &str, model: &str) {
+        e.core.document.metadata = Some(Metadata {
+            make: make.into(),
+            model: model.into(),
+            ..Default::default()
+        });
+        e.core
+            .adobe_profiles_mut()
+            .insert((make.into(), model.into()), Vec::new());
+    }
+    fn offered(e: &mut Editor, ids: &[&str], status: Status) {
+        let profiles = ids
+            .iter()
+            .map(|id| (catalogue().get(id).unwrap(), status.clone()))
+            .collect();
+        e.assume_catalogue_profiles(profiles);
+    }
+    fn applied(e: &mut Editor, name: &str) {
+        let mut profile = crate::camera_profiles::from_bytes(&dcp(name, 1)).unwrap();
+        profile.camera = camera_name(e.core.document.metadata.as_ref().unwrap());
+        let profile = list(e, profile);
+        e.change_edit(None, |r| r.profile = Some(profile.clone()));
+        e.core.profile_download.applied = Some((e.core.document.load_id(), profile));
+        assert!(
+            e.camera_default_offer().is_some(),
+            "{name}: the question shows"
+        );
+    }
+    let states: [(&str, Setup); 7] = [
+        ("available", |e| {
+            photo(e, "NIKON", "Z f");
+            offered(e, &["rawtherapee/nikon-z-f"], Status::Available);
+        }),
+        ("installed", |e| {
+            photo(e, "NIKON", "Z f");
+            let installed = Status::Installed("NIKON Z F.dcp".into());
+            offered(e, &["rawtherapee/nikon-z-f"], installed);
+        }),
+        ("two-sources", |e| {
+            photo(e, "Canon", "Canon EOS RP");
+            let ids = ["rawtherapee/canon-eos-rp", "art/canon-eos-rp"];
+            offered(e, &ids, Status::Available);
+        }),
+        ("failed", |e| {
+            photo(e, "NIKON", "Z f");
+            offered(e, &["rawtherapee/nikon-z-f"], Status::Available);
+            let id = &catalogue().get("rawtherapee/nikon-z-f").unwrap().profile.id;
+            e.core.profile_download.failure = Some((id, "the connection timed out".into()));
+        }),
+        ("conflict", |e| {
+            photo(e, "NIKON", "Z f");
+            offered(e, &["rawtherapee/nikon-z-f"], Status::Conflict);
+        }),
+        ("applied", |e| {
+            photo(e, "NIKON", "Z f");
+            offered(e, &["rawtherapee/nikon-z-f"], Status::Available);
+            applied(e, "NIKON Z F Color");
+        }),
+        ("applied-long-name", |e| {
+            photo(e, "Canon", "Canon EOS-1D X Mark III");
+            offered(e, &[], Status::Available);
+            applied(e, "Canon EOS-1D X Mark III Color");
+        }),
+    ];
+    for (name, setup) in states {
+        shot(
+            &format!("community-offer-{name}"),
+            egui::vec2(340., 460.),
+            |e, _| setup(e),
+            |e, ctx| panel(ctx, 324., |ui| e.controls(ui)),
+        );
+    }
+}
+
 /// Apply in the offer, clicked in Develop's own edit frame: one History step, as
 /// choosing the profile in the menu is, that Undo and Redo take back and remake.
 #[test]
@@ -410,12 +667,28 @@ fn a_profile_sharing_another_sources_name_and_camera_is_not_taken_for_it() {
         let used = e.core.document.edit.recipe().profile.clone().unwrap();
         assert_eq!(*used, crate::camera_profiles::from_bytes(&b).unwrap());
         assert_eq!(steps(&e), 1);
+        // A raw default finds a profile by its name, so the camera's question waits
+        // until that name finds this one, not the first source's.
+        let own = e.core.document.profiles.clone();
+        list(&mut e, crate::camera_profiles::from_bytes(&a).unwrap());
+        list(&mut e, (*used).clone());
+        assert!(
+            e.camera_default_offer().is_none(),
+            "finds the first source's"
+        );
+        e.core.document.profiles = own;
+        list(&mut e, (*used).clone());
+        // The list asked for stays, with the question in the used one's row.
         let tree = controls_frame(&ctx, &mut e, vec![]);
-        assert_eq!(count(&tree, "This photo uses it."), 1);
+        assert!(labelled(&tree, "Use for This Camera").is_some());
+        assert!(labelled(&tree, "Not Now").is_none());
         assert!(
             labelled(&tree, "Apply").is_some(),
             "the first source's, now"
         );
+        e.profile_offer_action(OfferAction::UseForCamera, &ctx);
+        let tree = controls_frame(&ctx, &mut e, vec![]);
+        assert_eq!(count(&tree, "This photo uses it."), 1);
     }
 }
 

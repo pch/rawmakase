@@ -7,7 +7,7 @@ use super::super::{
 use super::Action;
 use crate::app::develop::clipping;
 use crate::app::develop::panels::basic_keys;
-use crate::app::develop::profile_download::Offer;
+use crate::app::develop::profile_download::{CameraDefault, Offer};
 use crate::app::develop::state::{AltView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::presets::profile_manager::MenuChoices;
@@ -41,6 +41,7 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     /// Whether the catalogue has community profiles for this camera.
     pub community_profiles: bool,
     pub community_offer: Option<&'a Offer>,
+    pub camera_default: Option<&'a CameraDefault>,
     /// A conversion to black & white waiting for the photo to decode.
     pub pending_treatment: Option<Treatment>,
     /// Auto needs the decoded photo, and runs one estimate at a time.
@@ -73,6 +74,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         adobe,
         community_profiles,
         community_offer,
+        camera_default,
         pending_treatment,
         auto_ready,
         auto_in_effect,
@@ -253,9 +255,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 actions.push(Action::BrowseLooks);
             }
         });
-        if let Some(offer) = community_offer
-            && let Some(action) = profile_offer::card(ui, offer)
-        {
+        // The offer goes quiet once its profile is applied, unless it was asked for.
+        let clicked = match (camera_default, community_offer) {
+            (applied, Some(offer)) => profile_offer::card(ui, offer, applied),
+            (Some(applied), None) => profile_offer::follow_up(ui, applied),
+            (None, None) => None,
+        };
+        if let Some(action) = clicked {
             actions.push(Action::Offer(action));
         }
         // Lightroom's Profile Amount, under the profile. It shows only for a profile

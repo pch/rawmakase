@@ -23,15 +23,15 @@ const COLOR_UUID: &str = "4BDC01C1BFEE4C4F9B18CEBC8B5ADBAD";
 /// A smooth adjustment around one hue. Hues are in degrees of linear ProPhoto RGB,
 /// the space the look table works in: red ≈ 10, skin ≈ 30, yellow ≈ 57,
 /// foliage ≈ 90, aqua ≈ 200, sky ≈ 235, purple ≈ 260, magenta ≈ 320.
-struct Band {
-    hue: f32,
+pub(super) struct Band {
+    pub(super) hue: f32,
     /// Half-width of the raised-cosine window, in degrees.
-    width: f32,
+    pub(super) width: f32,
     /// Hue rotation in degrees at the band's centre.
-    shift: f32,
+    pub(super) shift: f32,
     /// Saturation and brightness multipliers at the band's centre.
-    saturation: f32,
-    value: f32,
+    pub(super) saturation: f32,
+    pub(super) value: f32,
 }
 
 const COLOR_BANDS: &[Band] = &[
@@ -123,10 +123,17 @@ pub fn color(m: &Metadata) -> Option<CameraProfile> {
     let base = standard(m)?;
     let mut p = base.clone();
     p.name = COLOR.into();
-    p.enhanced = Some(Enhanced {
+    p.enhanced = Some(color_look(base.name));
+    p.validate().ok()?;
+    Some(p)
+}
+
+/// RAWmakase Color's look over the profile named `base_name`, with Color's UUID.
+fn color_look(base_name: String) -> Enhanced {
+    Enhanced {
         camera_look: None,
         uuid: COLOR_UUID.into(),
-        base_name: base.name,
+        base_name,
         highlights: 0.,
         shadows: 0.,
         clarity: 0.,
@@ -142,9 +149,7 @@ pub fn color(m: &Metadata) -> Option<CameraProfile> {
             points: COLOR_CURVE.to_vec(),
             ..Default::default()
         })),
-    });
-    p.validate().ok()?;
-    Some(p)
+    }
 }
 
 /// The RAWmakase Standard that `color`, a RAWmakase Color, is built on: the same
@@ -191,17 +196,42 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 /// The Color look's hue/saturation/value table (DNG HueSatMap layout: hue shift in
 /// degrees, saturation and value scales), indexed by encoded value.
 fn color_table() -> Table {
+    hsv_table(1., COLOR_BANDS, (0.7, COLOR_HIGHLIGHT_ROLLOFF), (0., 0.))
+}
+
+/// Builds a smooth hue/saturation/value table (DNG HueSatMap layout) indexed by
+/// encoded value: `base_saturation` for every hue, times the `bands`, with
+/// `highlight_rolloff = (start, strength)` desaturating toward
+/// white and `shadow_rolloff = (end, strength)` desaturating toward black.
+pub(super) fn hsv_table(
+    base_saturation: f32,
+    bands: &[Band],
+    highlight_rolloff: (f32, f32),
+    shadow_rolloff: (f32, f32),
+) -> Table {
     let [nh, ns, nv] = DIMS;
     let mut data = vec![[0., 1., 1.]; nh * ns * nv];
+    let (hi_start, hi_strength) = highlight_rolloff;
+    let (lo_end, lo_strength) = shadow_rolloff;
     for iz in 0..nv {
         let value = iz as f32 / (nv - 1) as f32;
-        let rolloff = 1. - COLOR_HIGHLIGHT_ROLLOFF * smoothstep(0.7, 1., value);
+        let hi = if hi_strength > 0. {
+            1. - hi_strength * smoothstep(hi_start, 1., value)
+        } else {
+            1.
+        };
+        let lo = if lo_strength > 0. && lo_end > 0. {
+            1. - lo_strength * (1. - smoothstep(0., lo_end, value))
+        } else {
+            1.
+        };
+        let rolloff = hi * lo;
         for ix in 0..nh {
             let hue = ix as f32 * 360. / nh as f32;
             let mut shift = 0.;
-            let mut saturation = 1.;
+            let mut saturation = base_saturation;
             let mut brightness = 1.;
-            for band in COLOR_BANDS {
+            for band in bands {
                 let d = (hue - band.hue + 180.).rem_euclid(360.) - 180.;
                 if d.abs() >= band.width {
                     continue;

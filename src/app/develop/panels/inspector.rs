@@ -796,6 +796,7 @@ impl Editor {
         // Community profiles from the catalogue: matched here, measured once per camera.
         let community_profiles = self.has_catalogue_profiles();
         let community_offer = self.profile_offer();
+        let camera_default = self.camera_default_offer();
         let profiles = self.core.document.profiles.clone();
         let profile_errors = self.core.document.profile_errors.clone();
         let profile_groups = self.core.document.profile_groups.clone();
@@ -839,6 +840,7 @@ impl Editor {
             adobe: &adobe,
             community_profiles,
             community_offer: community_offer.as_ref(),
+            camera_default: camera_default.as_ref(),
             pending_treatment,
             auto_ready,
             auto_in_effect,

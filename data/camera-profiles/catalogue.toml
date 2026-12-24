@@ -5,6 +5,8 @@
 #         rawtherapee=<checkout>/rtdata/dcpprofiles art=<checkout>/data/dcpprofiles
 #
 # terms come from each DCP's own notice (its ProfileCopyright, verbatim here).
+# own_curve marks a DCP whose tone curve is not a straight line: it is used as it is,
+# with no Color or Standard built over it.
 schema = 1
 
 [[profile]]
@@ -138,6 +140,7 @@ notice = "RawTherapee CC0"
 terms = "CC0-1.0"
 size = 65342
 sha256 = "488f264aa090b2a1a2bd636e0361f4e00fd4a86c1d151dbed89fafec7e419bc0"
+own_curve = true
 
 [[profile]]
 id = "rawtherapee/canon-eos-rp"
@@ -150,6 +153,7 @@ notice = "RawTherapee CC0"
 terms = "CC0-1.0"
 size = 1045590
 sha256 = "27e08c7e3c62a5c698fca41402b004a8d076ea0db66ab3516fc0098ecca7027f"
+own_curve = true
 
 [[profile]]
 id = "rawtherapee/canon-eos-1d-x-mark-iii"

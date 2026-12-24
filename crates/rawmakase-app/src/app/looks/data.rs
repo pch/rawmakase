@@ -132,7 +132,9 @@ pub fn sections(
         items
             .into_iter()
             .map(|(title, p)| Tile {
-                key: tile_key(Some(p), &title),
+                // By the profile's full title, the one Favorites shows too, not the
+                // short one its submenu's name completes: one tile key per profile.
+                key: tile_key(Some(p), &groups.entry(p).title),
                 title,
                 profile: Some(p.clone()),
             })
@@ -176,9 +178,13 @@ pub fn sections(
     let query = filter.trim().to_lowercase();
     for section in &mut out {
         if !query.is_empty() && !section.name.to_lowercase().contains(&query) {
-            section
-                .tiles
-                .retain(|t| t.title.to_lowercase().contains(&query));
+            section.tiles.retain(|t| {
+                // The full title too: a tile in a submenu may show a short one.
+                t.title.to_lowercase().contains(&query)
+                    || t.profile
+                        .as_ref()
+                        .is_some_and(|p| groups.entry(p).title.to_lowercase().contains(&query))
+            });
         }
     }
     out.retain(|s| !s.tiles.is_empty());

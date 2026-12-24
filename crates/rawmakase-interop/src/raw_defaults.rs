@@ -99,6 +99,19 @@ impl DefaultChoice {
             uuid,
         })
     }
+    /// Whether this choice gives photo `m` exactly `profile` out of `profiles`, its
+    /// camera's: not when that one is gone, or when another found first by the same
+    /// name would be used instead.
+    pub fn gives(
+        &self,
+        profile: &CameraProfile,
+        m: &Metadata,
+        profiles: &[Arc<CameraProfile>],
+    ) -> bool {
+        matches!(self, DefaultChoice::Profile { name, uuid }
+            if resolve_default_profile(name, uuid.as_deref(), m, profiles)
+                .is_some_and(|found| *found == *profile))
+    }
     pub fn preset(preset: &Preset) -> Self {
         DefaultChoice::Preset {
             id: preset.id.clone(),
@@ -149,6 +162,27 @@ impl RawDefaults {
     pub fn choice_for(&self, m: &Metadata) -> &DefaultChoice {
         self.style_for(m)
             .map_or_else(|| self.non_style_choice_for(m), |s| &s.choice)
+    }
+    /// These defaults with `choice` as the default of `m`'s camera, for a one-click
+    /// "use for this camera". `None` where that would do more or less than it says:
+    /// the camera has a choice of its own, or starts from a preset whose other
+    /// settings would be lost; overrides are off while other cameras have choices,
+    /// which turning them on would bring back; or a picture-style rule decides for
+    /// `m`, or it starts from `choice` already.
+    pub fn with_camera_default(&self, m: &Metadata, choice: DefaultChoice) -> Option<Self> {
+        let current = self.choice_for(m);
+        if *current == choice
+            || matches!(current, DefaultChoice::Preset { .. })
+            || self.style_for(m).is_some()
+            || self.cameras.iter().any(|c| same_camera(&c.camera, m))
+            || !(self.camera_overrides || self.cameras.is_empty())
+        {
+            return None;
+        }
+        let mut changed = self.clone();
+        changed.camera_overrides = true;
+        changed.set_camera(&camera_name(m), choice);
+        Some(changed)
     }
     /// Sets `camera`'s own choice, replacing any it had under this name or
     /// another for the same camera ("ILCE-7CR" and "Sony ILCE-7CR").
@@ -604,6 +638,54 @@ pub fn brighter_defaults() -> DevelopDefaults {
 mod tests {
     use super::*;
     use crate::camera_profiles::open;
+
+    /// "Use for This Camera" changes that camera alone, and is refused where it would
+    /// replace a choice of the user's or change another camera's photos.
+    #[test]
+    fn a_camera_default_is_given_only_where_nothing_else_changes() {
+        let camera = |model: &str| Metadata {
+            make: "NIKON".into(),
+            model: model.into(),
+            camera_look: Some("Standard".into()),
+            ..Default::default()
+        };
+        let (zf, z8) = (camera("Z f"), camera("Z 8"));
+        let color = DefaultChoice::Profile {
+            name: "NIKON Z F Color".into(),
+            uuid: Some("A".into()),
+        };
+        let given = RawDefaults::default()
+            .with_camera_default(&zf, color.clone())
+            .expect("nothing chosen yet");
+        assert_eq!(*given.choice_for(&zf), color);
+        assert_eq!(*given.choice_for(&z8), DefaultChoice::Adobe);
+        assert_eq!(given.with_camera_default(&zf, color.clone()), None, "set");
+
+        // Another camera's choice in use stays; one switched off is not revived.
+        let mut others = RawDefaults::default();
+        others.set_camera("NIKON Z 8", DefaultChoice::Rawmakase);
+        assert_eq!(others.with_camera_default(&zf, color.clone()), None);
+        others.camera_overrides = true;
+        let given = others.with_camera_default(&zf, color.clone()).unwrap();
+        assert_eq!(*given.choice_for(&zf), color);
+        assert_eq!(*given.choice_for(&z8), DefaultChoice::Rawmakase);
+
+        // The camera's own choice, a preset and a picture-style rule are the user's.
+        let mut own = others.clone();
+        own.set_camera("NIKON Z f", DefaultChoice::CameraSettings);
+        assert_eq!(own.with_camera_default(&zf, color.clone()), None);
+        let preset = RawDefaults {
+            master: DefaultChoice::Preset {
+                id: "p".into(),
+                name: "Mine".into(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(preset.with_camera_default(&zf, color.clone()), None);
+        let mut style = RawDefaults::default();
+        style.set_style("NIKON Z f", "Standard", DefaultChoice::Rawmakase);
+        assert_eq!(style.with_camera_default(&zf, color), None);
+    }
 
     /// The Library's previews of photos on their defaults are identified by
     /// the defaults' `Debug` text, so the Lensfun database they are given and

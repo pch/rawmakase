@@ -1114,11 +1114,16 @@ fn choice_combo(
                             let mut top: Vec<(String, DefaultChoice)> = Vec::new();
                             let mut groups: Vec<(String, Vec<(String, DefaultChoice)>)> =
                                 Vec::new();
-                            for p in &cp.profiles {
+                            let mut entries: Vec<_> = cp
+                                .profiles
+                                .iter()
+                                .map(|p| (cp.groups.entry(p), p))
+                                .collect();
+                            entries.sort_by_key(|(entry, _)| entry.rank);
+                            for (entry, p) in entries {
                                 let Some(value) = DefaultChoice::profile(p) else {
                                     continue;
                                 };
-                                let entry = cp.groups.entry(p);
                                 match entry.group {
                                     None => top.push((entry.title, value)),
                                     Some(g) => match groups.iter_mut().find(|(n, _)| *n == g) {

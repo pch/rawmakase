@@ -4,25 +4,78 @@
 //! terms, who made it and where from, then what it is to this photo and its one
 //! action: Download & Apply, or Apply when it is installed already. Nothing is
 //! fetched or changed until that is clicked; the editor (`app::develop::profile_download`)
-//! does it.
+//! does it. Once a profile is applied, the card asks whether the camera's other photos
+//! should start from it.
 use super::lensfun::{band, note, warning};
-use crate::app::develop::profile_download::{Offer, OfferAction, Offered};
+use crate::app::develop::profile_download::{CameraDefault, Offer, OfferAction, Offered};
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::camera_profiles::catalogue::Status;
 use eframe::egui;
 
-/// What the offer says when a profile can be downloaded: that one is available.
-pub(super) const AVAILABLE: &str = "A free profile made for this camera is available.";
+/// What the offer says of a profile that can be downloaded: what it is and what comes
+/// with it.
+pub(super) const AVAILABLE: &str =
+    "A free color profile made for this camera, in three versions: Color, Standard and Flat.";
+/// [`AVAILABLE`] for a profile with a tone curve of its own, which comes as it is.
+const AVAILABLE_ALONE: &str = "A free color profile made for this camera.";
 
-/// The offer on its band, labelled "Community". Returns what was clicked.
-pub(super) fn card(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
+/// The offer on its band, labelled "Community", with `applied`'s question in the row of
+/// the profile the photo uses. Returns what was clicked.
+pub(super) fn card(
+    ui: &mut egui::Ui,
+    offer: &Offer,
+    applied: Option<&CameraDefault>,
+) -> Option<OfferAction> {
     let mut action = None;
-    band(ui, "Community", |ui| action = contents(ui, offer));
+    band(ui, "Community", |ui| action = contents(ui, offer, applied));
     action
 }
 
-fn contents(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
+/// What stays of the card once a profile is applied and the offer has gone quiet:
+/// whether the camera's other photos should start from it. Returns what was clicked.
+pub(super) fn follow_up(ui: &mut egui::Ui, applied: &CameraDefault) -> Option<OfferAction> {
+    let mut action = None;
+    band(ui, "Community", |ui| {
+        heading(ui, &applied.profile);
+        ui.add_space(space::S);
+        action = use_for_camera(ui, applied);
+        ui.add_space(space::XXS);
+        if ui
+            .vertical_centered(|ui| quiet(ui, "Not Now"))
+            .inner
+            .on_hover_text("Use it for this photo only")
+            .clicked()
+        {
+            action = Some(OfferAction::NotNow);
+        }
+    });
+    action
+}
+
+/// Asks whether the camera's other photos should start from the profile just applied.
+fn use_for_camera(ui: &mut egui::Ui, applied: &CameraDefault) -> Option<OfferAction> {
+    note(
+        ui,
+        &format!(
+            "Applied to this photo. Start all unedited {} photos with it too?",
+            applied.camera
+        ),
+    );
+    ui.add_space(space::S);
+    primary(ui, "Use for This Camera", true)
+        .on_hover_text(
+            "Makes it this camera’s default in Preferences › Raw Defaults, for new photos too. Photos with edits stay as they are.",
+        )
+        .clicked()
+        .then_some(OfferAction::UseForCamera)
+}
+
+fn contents(
+    ui: &mut egui::Ui,
+    offer: &Offer,
+    applied: Option<&CameraDefault>,
+) -> Option<OfferAction> {
     let mut action = None;
     for (i, offered) in offer.profiles.iter().enumerate() {
         if i > 0 {
@@ -31,7 +84,7 @@ fn contents(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
             ui.add_space(space::S);
         }
         ui.push_id(i, |ui| {
-            if let Some(clicked) = profile(ui, offered, offer) {
+            if let Some(clicked) = profile(ui, offered, offer, applied) {
                 action = Some(clicked);
             }
         });
@@ -48,13 +101,18 @@ fn contents(ui: &mut egui::Ui, offer: &Offer) -> Option<OfferAction> {
     action
 }
 
-fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferAction> {
+fn profile(
+    ui: &mut egui::Ui,
+    offered: &Offered,
+    offer: &Offer,
+    applied: Option<&CameraDefault>,
+) -> Option<OfferAction> {
     let p = &offered.entry.profile;
     // Name, credit and terms as one tight group: rows as tall as their text.
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = space::XXS;
         ui.spacing_mut().interact_size.y = 0.;
-        heading(ui, offered);
+        heading(ui, &p.name);
         credit(ui, offered);
     });
     ui.add_space(space::S);
@@ -71,6 +129,9 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
         return None;
     }
     if offered.in_use {
+        if let Some(applied) = applied {
+            return use_for_camera(ui, applied);
+        }
         note(ui, "This photo uses it.");
         return None;
     }
@@ -80,10 +141,21 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
     let another = offer.running.is_some();
     match &offered.status {
         Status::Installed(_) => {
-            note(ui, "It is in your profile library.");
+            note(
+                ui,
+                if p.own_curve {
+                    "In your profile library."
+                } else {
+                    "In your profile library, in three versions: Color, Standard and Flat."
+                },
+            );
             ui.add_space(space::S);
             primary(ui, "Apply", true)
-                .on_hover_text("Use this installed profile for this photo")
+                .on_hover_text(if p.own_curve {
+                    "Use this installed profile for this photo"
+                } else {
+                    "Use its Color for this photo. Standard and Flat are in the Profile menu."
+                })
                 .clicked()
                 .then_some(OfferAction::Apply(p.id.as_str()))
         }
@@ -102,6 +174,8 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
                 ui,
                 if another {
                     "Another profile is downloading; this one can follow when it finishes."
+                } else if p.own_curve {
+                    AVAILABLE_ALONE
                 } else {
                     AVAILABLE
                 },
@@ -113,9 +187,11 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
                 "Download & Apply".to_string()
             };
             primary(ui, &label, !another)
-                .on_hover_text(
-                    "Downloads this exact file, checks it, adds it to your profile library and uses it for this photo",
-                )
+                .on_hover_text(if p.own_curve {
+                    "Downloads this exact file, checks it, adds it to your profile library and uses it for this photo"
+                } else {
+                    "Downloads this exact file, checks it, adds it to your profile library and uses its Color for this photo. Standard and Flat are in the Profile menu."
+                })
                 .clicked()
                 .then_some(OfferAction::Download(p.id.as_str()))
         }
@@ -124,11 +200,11 @@ fn profile(ui: &mut egui::Ui, offered: &Offered, offer: &Offer) -> Option<OfferA
 
 /// The profile's name. The band's label is drawn at this line's top in the same
 /// size, so the two read as one line.
-fn heading(ui: &mut egui::Ui, offered: &Offered) {
+fn heading(ui: &mut egui::Ui, name: &str) {
     let palette = theme::palette(ui.ctx());
     ui.add(
         egui::Label::new(
-            egui::RichText::new(&offered.entry.profile.name)
+            egui::RichText::new(name)
                 .size(text::SMALL)
                 .strong()
                 .color(palette.tone(Tone::STRONG)),
