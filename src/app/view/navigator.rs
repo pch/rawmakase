@@ -25,6 +25,54 @@ pub(in crate::app) fn rect_from_plain(rect: Rect2) -> Rect {
     )
 }
 
+/// How far this frame's two-finger trackpad scroll, or mouse wheel, pans the
+/// zoomed-in photo in the view of `response`, in points, as a hand drag would.
+/// Every view that zooms a photo pans by it. It is zero while the pointer is
+/// off the view or a button is held.
+///
+/// `under_lens` says that the pointer is under a magnifier lens that follows
+/// it. The vertical scroll, and the horizontal scroll with Shift, then step
+/// the lens's level
+/// ([`Magnifier::read_wheel`](super::magnifier::Magnifier::read_wheel)), and
+/// only a plain horizontal scroll pans.
+pub(in crate::app) fn scroll_pan(
+    ui: &egui::Ui,
+    response: &egui::Response,
+    under_lens: bool,
+) -> Vec2 {
+    if !response.hovered() {
+        return Vec2::ZERO;
+    }
+    let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    ui.input(|i| {
+        let scroll = i.smooth_scroll_delta;
+        if i.pointer.any_down() {
+            Vec2::ZERO
+        } else if !under_lens {
+            scroll
+        } else if scroll.x == 0. {
+            Vec2::ZERO
+        } else {
+            // egui turns a scroll begun with Shift sideways to its end, though
+            // Shift is let go: what the wheel itself sent says which it is.
+            let sideways = i.events.iter().filter_map(|event| match event {
+                egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    phase: egui::TouchPhase::Move,
+                    modifiers,
+                } if !modifiers.shift && !modifiers.command => Some(match unit {
+                    egui::MouseWheelUnit::Point => delta.x,
+                    egui::MouseWheelUnit::Line => delta.x * line,
+                    egui::MouseWheelUnit::Page => delta.x * response.rect.width(),
+                }),
+                _ => None,
+            });
+            Vec2::new(sideways.sum(), 0.)
+        }
+    })
+}
+
 /// A photo's texture as the minimap draws it.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::app) struct Photo {

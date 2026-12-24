@@ -13,7 +13,7 @@ use crate::app::ui::design::text;
 use crate::app::ui::theme;
 use crate::app::view::backdrop::Backdrop;
 use crate::app::view::magnifier::StandInAt;
-use crate::app::view::navigator::Zoom;
+use crate::app::view::navigator::{Zoom, scroll_pan};
 use crate::app::worker::Latest;
 use crate::catalog::{Photo, PhotoId};
 use crate::model::orientation::Orientation;
@@ -104,6 +104,9 @@ pub(super) struct Loupe {
     /// The size of the image shown, and of the view in pixels, for its Fit.
     full: Option<(u32, u32)>,
     pub(super) view: Vec2,
+    /// The photo zoomed in when the view was last drawn, and the part of it in
+    /// view (`Zoom::shown`), for the minimap; none when all of it shows.
+    in_view: Option<(PhotoId, [f32; 4])>,
     /// The zoom before the last click toggled it, and when, for a
     /// double-click to undo.
     before_click: Option<(Zoom, f64, Option<PhotoId>)>,
@@ -200,6 +203,7 @@ impl Loupe {
         let regions = super::zoom::Regions::new(wake.clone());
         Self {
             regions,
+            in_view: None,
             worker: worker(tx.clone(), wake.clone(), previews.clone()),
             ahead: worker(tx, wake, previews),
             ahead_cancel: Default::default(),
@@ -519,6 +523,12 @@ pub(super) fn zoomed_size(
 ) -> Option<[u32; 2]> {
     regions.or_else(|| preview.filter(|_| available).map(|(w, h)| [w, h]))
 }
+/// Whether a view zoomed in waits for its region with none to draw yet, as when
+/// the photo's full decode is first read. It is false while a pan or a zoom
+/// waits for the next region, because the last one is still drawn.
+pub(super) fn loading(regions: &super::zoom::Regions) -> bool {
+    regions.pending() && regions.region.is_none()
+}
 /// Where a photo `full` pixels in size is drawn in `view` at `zoom`, once a
 /// drag of `drag` points has panned it: `zoom.level` screen pixels per image
 /// pixel, covering the view where it is larger and centred where it is
@@ -807,9 +817,10 @@ impl<
         let fit = texture
             .as_ref()
             .map(|t| super::stage::fitted_rect(inset, t.size_vec2(), ppp));
-        // A click zooms in at the point clicked, and back; a drag pans. The
-        // second click of a double-click is not another toggle, and zooming
-        // in starts on the photo, not in the margin around it.
+        // A click zooms in at the point clicked, and back; a drag or a
+        // two-finger scroll pans. The second click of a double-click is not
+        // another toggle, and zooming in starts on the photo, not in the
+        // margin around it.
         let on_photo = response
             .interact_pointer_pos()
             .zip(fit)
@@ -953,12 +964,24 @@ impl<
                 && !(own_region && regions.error.is_some())
         }))
         .filter(|_| zoom.on && can_zoom_here);
+        let source = super::zoom::Source::stored_or_file(stored.as_deref(), photo.orientation);
+        let lens_unreadable = regions.lens_unreadable(photo.id, &photo.path, &source);
+        // The lens waits while a stored render hasn't replaced an unedited
+        // fallback yet.
+        let lens_waits =
+            stored.is_some() && !stored_preview_ready && !read_failed && !lens_unreadable;
         let shown = match full {
             Some(full) => {
                 let drag = if response.dragged() {
                     response.drag_delta()
                 } else {
-                    Vec2::ZERO
+                    // The lens that follows the pointer shows anywhere over the
+                    // view once the photo's size is known, as it is here, unless
+                    // it waits or can't be read.
+                    let under_lens = !lens_waits
+                        && !lens_unreadable
+                        && magnifier.as_ref().is_some_and(|m| m.follows());
+                    scroll_pan(ui, &response, under_lens)
                 };
                 Some(zoomed_rect(rect, full, ppp, zoom, drag))
             }
@@ -976,13 +999,15 @@ impl<
             }
             None => fit,
         };
+        lib_ui.loupe.in_view = full.and_then(|[w, h]| {
+            let view = [rect.width() * ppp, rect.height() * ppp];
+            Some((photo.id, zoom.shown(view, [w as f32, h as f32])?))
+        });
         if zoom.on && zoomable && !reads_suspended {
             if can_zoom_here {
                 // The image pixels that fill the view at this level.
                 let size = [rect.width(), rect.height()]
                     .map(|side| (side * ppp / zoom.level).ceil() as u32);
-                let source =
-                    super::zoom::Source::stored_or_file(stored.as_deref(), photo.orientation);
                 regions.request(photo.id, &photo.path, &source, zoom.pan, size, zoom.level);
             } else {
                 ui.ctx().request_repaint();
@@ -1031,8 +1056,6 @@ impl<
             .as_deref_mut()
             .filter(|m| can_zoom_here && !strip_other && !(m.follows() && response.dragged()))
         {
-            let source = super::zoom::Source::stored_or_file(stored.as_deref(), photo.orientation);
-            let lens_unreadable = regions.lens_unreadable(photo.id, &photo.path, &source);
             let size = regions
                 .full
                 .filter(|_| regions.reads(photo.id, &photo.path, &source) && !lens_unreadable)
@@ -1048,14 +1071,12 @@ impl<
                     .full
                     .filter(|_| own && from_file)
                     .map(|(w, h)| [w, h]));
-            // The wheel over the lens sets its level, at any zoom: the Loupe pans
-            // by drag alone. Until the photo shows and its size is known (or while
-            // Track Eyes is still computing edited geometry, or a stored render
-            // hasn't replaced an unedited fallback yet), the parked loupe stays
-            // where it was and only its glass waits.
-            if eyes == crate::app::view::magnifier::Eyes::Placing
-                || (stored.is_some() && !stored_preview_ready && !read_failed && !lens_unreadable)
-            {
+            // The wheel over the lens sets its level, at any zoom; only a
+            // sideways scroll pans under it. Until the photo shows and its size
+            // is known (or while Track Eyes is still computing edited geometry,
+            // or a stored render hasn't replaced an unedited fallback yet), the
+            // parked loupe stays where it was and only its glass waits.
+            if eyes == crate::app::view::magnifier::Eyes::Placing || lens_waits {
                 magnifier.wait(ui, rect, minimap, people);
             } else {
                 match shown.zip(size) {
@@ -1153,7 +1174,7 @@ impl<
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && !available && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
-                None if self.ui.loupe.regions.pending() || full.is_none() => "Loading…".into(),
+                None if loading(&self.ui.loupe.regions) || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
             },
             (_, false, true) => {
@@ -1166,9 +1187,13 @@ impl<
             ),
             _ if zoom.on
                 && can_zoom_here
-                && (self.ui.loupe.regions.pending() || full.is_none()) =>
+                && (loading(&self.ui.loupe.regions) || full.is_none()) =>
             {
                 "Loading…".into()
+            }
+            // Its pixels can come in before the preview under them.
+            _ if full.is_some() && own_region && self.ui.loupe.regions.region.is_some() => {
+                String::new()
             }
             (State::Loading, ..) => "Loading…".into(),
             // A failure is said in the top bar.
@@ -1318,12 +1343,9 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
         let shown = self
             .ui
             .loupe
-            .regions
-            .region
-            .as_ref()
-            .filter(|_| self.ui.loupe.regions.photo == Some(photo.id))
-            .map(|(_, rect)| *rect)
-            .filter(|[_, _, w, h]| *w < 1. || *h < 1.);
+            .in_view
+            .filter(|(id, _)| *id == photo.id)
+            .map(|(_, part)| part);
         let photo =
             crate::app::view::navigator::Photo::turned(texture.id(), texture.size_vec2(), 0);
         Some((photo, shown))

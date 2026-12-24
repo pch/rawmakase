@@ -393,6 +393,9 @@ pub(in crate::app) struct RenderModes {
     pub(in crate::app) visualized: Option<usize>,
 }
 
+/// How long a new zoom level takes to ease in, in seconds.
+const ZOOM_EASE: f64 = 0.22;
+
 pub(in crate::app) struct ViewState {
     /// Fit or a zoom level, and where; Develop's and the Library's.
     pub(in crate::app) zoom: crate::app::view::navigator::Zoom,
@@ -526,6 +529,8 @@ pub(in crate::app) struct ViewState {
     /// The last level the photo fitted at, which the zoom slider keeps while the
     /// next photo's size is not yet known.
     pub(in crate::app) last_fit: Option<f32>,
+    /// When the zoom began to ease to its new level (egui's time, in seconds),
+    /// and where the photo was drawn then ([`Self::zoom_eased`]).
     pub(in crate::app) zoom_anim: Option<(f64, egui::Rect)>,
     /// While a pinch goes on, the time (egui's, in seconds) the render for the
     /// level it reached is due. Until then the photo already drawn is scaled:
@@ -928,6 +933,13 @@ impl ViewState {
             self.aspect_read = false;
             self.aspect_carried = true;
         }
+    }
+    /// How far the zoom has eased to its level at `now` (egui's time, in
+    /// seconds), from 0 to 1, where it is at rest.
+    pub(in crate::app) fn zoom_eased(&self, now: f64) -> f32 {
+        self.zoom_anim.map_or(1., |(start, _)| {
+            ((now - start) / ZOOM_EASE).clamp(0., 1.) as f32
+        })
     }
     pub(crate) fn clear_document(&mut self) {
         self.zoom.fit();
