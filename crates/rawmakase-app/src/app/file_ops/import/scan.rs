@@ -172,22 +172,45 @@ fn scan(
             source.folders[0].display()
         )));
     }
+    let mut seen_canon_folders: HashSet<PathBuf> = HashSet::new();
+    let mut canon_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
     for folder in &source.folders {
         if cancelled() {
             return None;
         }
         let dir = if folder.as_os_str().is_empty() {
-            Path::new(".")
+            PathBuf::from(".")
         } else {
-            folder.as_path()
+            folder.clone()
         };
-        walk(dir, source.subfolders, &cancelled, &mut files, &mut folders);
+        let canon = canon_folders
+            .entry(dir.clone())
+            .or_insert_with(|| dir.canonicalize().unwrap_or_else(|_| dir.clone()))
+            .clone();
+        if !seen_canon_folders.insert(canon) {
+            continue;
+        }
+        walk(
+            &dir,
+            source.subfolders,
+            &cancelled,
+            &mut files,
+            &mut folders,
+        );
     }
     if cancelled() {
         return None;
     }
     if let Some(selected) = &source.selected_only {
-        return scan_selected_only(source, selected, files, folders, listed, sent);
+        return scan_selected_only(
+            source,
+            selected,
+            canon_folders,
+            files,
+            folders,
+            listed,
+            sent,
+        );
     }
     files.sort();
     files.dedup();
@@ -248,26 +271,16 @@ fn scan(
 fn scan_selected_only(
     source: &Source,
     selected: &[PathBuf],
+    canon_folders: HashMap<PathBuf, PathBuf>,
     mut files: Vec<PathBuf>,
     mut folders: Vec<Found>,
     listed: impl FnOnce(&[PathBuf]),
     mut sent: impl FnMut(Vec<Found>),
 ) -> Option<Result<ScanSummary, String>> {
     let cancelled = || source.cancel.load(Ordering::Relaxed);
-    // Canonicalize each unique source folder at most once so we can match
+    // Reuse the per-folder canonical map built in `scan()` so we can match
     // symlinked ancestor paths against walked siblings purely in memory with
     // zero per-sibling syscalls (preserving the read_dir-only SMB guarantee).
-    let mut canon_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
-    for folder in &source.folders {
-        let dir = if folder.as_os_str().is_empty() {
-            PathBuf::from(".")
-        } else {
-            folder.clone()
-        };
-        canon_folders
-            .entry(dir.clone())
-            .or_insert_with(|| dir.canonicalize().unwrap_or(dir));
-    }
     let canon_sibling = |p: &Path| -> Option<PathBuf> {
         let parent = rawmakase_model::storage::parent_dir(p);
         let name = p.file_name()?;

@@ -2100,3 +2100,134 @@ fn mixed_drop_warns_and_does_not_open_single_in_develop() -> anyhow::Result<()> 
     );
     Ok(())
 }
+
+/// Rescanning after opening a single uncataloged file in a folder that also
+/// contains an already-cataloged sibling must never close Import Photos or
+/// jump to Develop on that unrelated cataloged sibling.
+#[test]
+fn rescan_after_single_file_open_never_jumps_to_unrelated_cataloged_sibling() -> anyhow::Result<()>
+{
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let photos = d.path().join("photos");
+    let uncat = photos.join("b.RAF");
+    std::fs::write(&uncat, b"uncataloged sibling")?;
+    let dest = d.path().join("dest");
+    std::fs::create_dir(&dest)?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.file_ops.import_settings.destination = Some(dest);
+    e.open(uncat);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(e.file_ops.import_open());
+
+    // Click "Include Subfolders" on and back off via AccessKit so two rescans
+    // run with `selected_only = None` and `preserve_checked = None` while
+    // `a.RAF` (already in catalog) is the first row.
+    let ctx = e.context.clone();
+    ctx.enable_accesskit();
+    for _ in 0..2 {
+        let mut sub_pos = None;
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(
+                eframe::egui::RawInput {
+                    screen_rect: Some(eframe::egui::Rect::from_min_size(
+                        eframe::egui::Pos2::ZERO,
+                        eframe::egui::vec2(1200., 820.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| e.draw(ui),
+            );
+            out.textures_delta.clear();
+            if let Some(update) = out.platform_output.accesskit_update {
+                for (_, node) in update.nodes {
+                    if node.label() == Some("Include Subfolders")
+                        && let Some(bounds) = node.bounds()
+                    {
+                        sub_pos = Some(eframe::egui::pos2(
+                            ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                            ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                        ));
+                    }
+                }
+            }
+            if sub_pos.is_some() {
+                break;
+            }
+        }
+        let pos = sub_pos.expect("Include Subfolders checkbox");
+        frame(
+            &mut e,
+            vec![
+                eframe::egui::Event::PointerMoved(pos),
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                },
+                eframe::egui::Event::PointerButton {
+                    pos,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                },
+            ],
+        );
+        settle(&mut e);
+        assert!(
+            e.file_ops.import_open(),
+            "rescan must not close Import Photos"
+        );
+        assert!(
+            e.core.module == crate::app::Module::Library,
+            "rescan must not jump to Develop on unrelated cataloged sibling a.RAF"
+        );
+    }
+    Ok(())
+}
+
+/// Opening multiple files from the same folder under different spellings
+/// (`dir/a.ARW` and `dir/./b.ARW`, or via a symlinked directory alias) must
+/// deduplicate the walked folder and produce no duplicate rows or skip warnings.
+#[test]
+fn opening_same_folder_under_different_spellings_produces_no_duplicate_rows() -> anyhow::Result<()>
+{
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir(&shoot)?;
+    let one = shoot.join("one.ARW");
+    let two = shoot.join(".").join("two.ARW");
+    std::fs::write(&one, b"one")?;
+    std::fs::write(shoot.join("two.ARW"), b"two")?;
+
+    let mut paths = vec![one, two];
+    #[cfg(unix)]
+    {
+        let alias = d.path().join("shoot_alias");
+        std::os::unix::fs::symlink(&shoot, &alias)?;
+        std::fs::write(shoot.join("three.ARW"), b"three")?;
+        paths.push(alias.join("three.ARW"));
+    }
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open_paths(paths);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let rows = e.file_ops.import_add_rows();
+    let names: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    #[cfg(unix)]
+    assert_eq!(names, vec!["one.ARW", "three.ARW", "two.ARW"]);
+    #[cfg(not(unix))]
+    assert_eq!(names, vec!["one.ARW", "two.ARW"]);
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert!(
+        !e.core.messages.line().contains("not added"),
+        "unexpected skip warning: {}",
+        e.core.messages.line()
+    );
+    Ok(())
+}

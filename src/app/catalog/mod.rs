@@ -707,20 +707,24 @@ impl Editor {
             return;
         }
         // Normalize relative paths against the process working directory
-        // (in-process, no network I/O) so bare CLI filenames like `a.ARW`
-        // have a concrete parent directory without calling `canonicalize` on
-        // the UI thread.
+        // (in-process, no network I/O) and drop redundant `.` segments so
+        // `rawmakase a.ARW ./b.ARW` share one parent directory without calling
+        // `canonicalize` on the UI thread.
         let cwd = std::env::current_dir().ok();
         let paths: Vec<PathBuf> = paths
             .into_iter()
             .map(|p| {
-                if p.is_relative()
+                let joined = if p.is_relative()
                     && let Some(dir) = &cwd
                 {
                     dir.join(p)
                 } else {
                     p
-                }
+                };
+                joined
+                    .components()
+                    .filter(|c| !matches!(c, std::path::Component::CurDir))
+                    .collect()
             })
             .collect();
         // Pure string check across the entire slice first: never call `is_dir`

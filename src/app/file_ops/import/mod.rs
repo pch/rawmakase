@@ -1093,17 +1093,53 @@ impl Editor {
                 // If a single file was opened from outside the Library and
                 // turns out (e.g. through a symlink) to already be in the
                 // catalog, preserve RAWmakase's direct-to-Develop behavior.
-                if let Some(opened) = &d.open_single_in_develop
-                    && let Some(&photo_id) = in_catalog.get(opened).or_else(|| {
-                        d.rows
-                            .iter()
-                            .find(|r| r.checked)
-                            .and_then(|r| in_catalog.get(&r.path))
-                    })
+                // Only run on the initial `selected_only` Add scan and look up
+                // the opened path directly (populated by `summarize_catalog`
+                // for both exact paths and symlink targets) so later rescans
+                // can never jump to an unrelated cataloged sibling.
+                if d.selected_only.is_some()
+                    && d.settings.mode == ImportMode::Add
+                    && let Some(opened) = &d.open_single_in_develop
+                    && let Some(&photo_id) = in_catalog.get(opened)
                 {
                     self.file_ops.state = State::Idle;
                     self.develop_catalog_photo(photo_id);
                     return;
+                }
+                // If a direct file symlink resolved to a target outside the
+                // initially guessed source folder, record its real folder so a
+                // later rescan (e.g. toggling Include Subfolders) doesn't lose
+                // the resolved target photo.
+                if d.selected_only.is_some() {
+                    let known_folders = d.source_folders();
+                    let mut extra: Vec<PathBuf> = Vec::new();
+                    for row in &d.rows {
+                        if row.checked {
+                            let parent = crate::storage::parent_dir(&row.path).to_path_buf();
+                            if !known_folders.contains(&parent) && !extra.contains(&parent) {
+                                extra.push(parent);
+                            }
+                        }
+                    }
+                    if !extra.is_empty() {
+                        if d.rows.iter().all(|r| r.checked)
+                            && d.extra_folders.is_empty()
+                            && extra.len() == 1
+                        {
+                            d.settings.source = Some(extra.remove(0));
+                        } else {
+                            if d.extra_folders.is_empty()
+                                && let Some(src) = d.settings.source.clone()
+                            {
+                                d.extra_folders.push(src);
+                            }
+                            for dir in extra {
+                                if !d.extra_folders.contains(&dir) {
+                                    d.extra_folders.push(dir);
+                                }
+                            }
+                        }
+                    }
                 }
                 let mut dup_iter = duplicates.into_iter();
                 let is_add = d.settings.mode == ImportMode::Add;
@@ -1908,7 +1944,7 @@ impl Editor {
                     if open_id.is_none() {
                         self.core.module = crate::app::Module::Library;
                         if let Some(mut library) = self.library_host() {
-                            library.show_grid_view();
+                            library.show_grid();
                         }
                     }
                     self.show_imported(&outcome.added, open_id.is_none());
@@ -2018,25 +2054,33 @@ impl Editor {
         if shown.mode_changed {
             d.choices.clear();
             d.changed = false;
-            // Switching Add -> Copy when siblings were only listed via read_dir
-            // (or a `selected_only` scan is still running) needs full
-            // `ImportSource` metadata; rescan preserving checked rows.
-            if d.settings.mode == ImportMode::Copy
-                && (d.has_unscanned_rows() || d.selected_only.is_some())
-            {
-                d.preserve_checked = Some(if d.rows.is_empty() {
-                    d.selected_only
-                        .as_ref()
-                        .map(|s| s.iter().cloned().collect())
-                        .unwrap_or_default()
+            if d.settings.mode == ImportMode::Copy {
+                d.open_single_in_develop = None;
+                // Switching Add -> Copy when siblings were only listed via
+                // read_dir (or a `selected_only` scan is still running) needs
+                // full `ImportSource` metadata; rescan preserving checked rows.
+                // When the scan is already done with full metadata on every
+                // row, keep the rows as-is and just exit `selected_only`.
+                if d.has_unscanned_rows()
+                    || (d.selected_only.is_some() && matches!(d.scan, Scan::Reading { .. }))
+                {
+                    d.preserve_checked = Some(if d.rows.is_empty() {
+                        d.selected_only
+                            .as_ref()
+                            .map(|s| s.iter().cloned().collect())
+                            .unwrap_or_default()
+                    } else {
+                        d.checked_paths()
+                    });
+                    d.selected_only = None;
+                    rescan = true;
                 } else {
-                    d.checked_paths()
-                });
-                d.selected_only = None;
-                rescan = true;
+                    d.selected_only = None;
+                }
             }
         }
         if shown.subfolders_changed {
+            d.open_single_in_develop = None;
             if d.selected_only.is_some() {
                 d.preserve_checked = Some(if d.rows.is_empty() {
                     d.selected_only

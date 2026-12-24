@@ -898,15 +898,26 @@ impl Catalog {
                     });
                 }
                 Matched::Place(Place::New(logical)) => {
+                    if matcher.holds_below(parent) {
+                        plan.photos.push(PlannedAddPhoto {
+                            source: f.path.clone(),
+                            will_add: false,
+                            already_in_catalog: false,
+                            duplicate: None,
+                            skipped: Some(format!(
+                                "{} holds folders of the catalog, so it can't be added as a folder of its own.",
+                                parent.display()
+                            )),
+                        });
+                        continue;
+                    }
                     let size = f
                         .size
                         .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
                     // When an enclosing `root_folder` holds an existing catalog
-                    // root below it, avoid creating a nested enclosing root if
-                    // `parent` itself has a free ancestor below `chosen`.
-                    let (chosen_root, logical) = if chosen != parent
-                        && matcher.holds_below(chosen)
-                        && !matcher.holds_below(parent)
+                    // root below it, pick the shallowest free ancestor below
+                    // `chosen` so we never create a nested enclosing root.
+                    let (chosen_root, logical) = if chosen != parent && matcher.holds_below(chosen)
                     {
                         let mut best = parent;
                         for ancestor in parent.ancestors().skip(1) {
@@ -974,46 +985,6 @@ impl Catalog {
                 to_add: Vec::new(),
             });
         }
-        // Collapse any planned new root that sits strictly beneath another
-        // planned new root in this batch into a logical subfolder, avoiding
-        // nested roots in a single multi-folder Add import.
-        let mut planned_roots: Vec<PathBuf> = candidates
-            .iter()
-            .filter_map(|c| match &c.place {
-                AddPlace::NewRoot(root, _) => Some(root.clone()),
-                AddPlace::Folder(..) => None,
-            })
-            .collect();
-        planned_roots.sort_by_key(|p| (p.components().count(), p.clone()));
-        planned_roots.dedup();
-        let mut collapsed_roots: Vec<PathBuf> = Vec::new();
-        for root in planned_roots {
-            if !collapsed_roots
-                .iter()
-                .any(|shallow| root != *shallow && root.starts_with(shallow))
-            {
-                collapsed_roots.push(root);
-            }
-        }
-        for c in &mut candidates {
-            if let AddPlace::NewRoot(root_path, logical) = &mut c.place
-                && let Some(shallow) = collapsed_roots
-                    .iter()
-                    .find(|s| *root_path != **s && root_path.starts_with(s))
-            {
-                let prefix = root_path.strip_prefix(shallow).unwrap_or(Path::new(""));
-                let prefix_logical = logical_from_os(prefix);
-                let combined = if prefix_logical.is_empty() {
-                    logical.clone()
-                } else if logical.is_empty() {
-                    prefix_logical
-                } else {
-                    format!("{prefix_logical}/{logical}")
-                };
-                *root_path = shallow.clone();
-                *logical = combined;
-            }
-        }
         let computer = self.opener.computer.id.clone();
         let (known_flags, reserved, dups) = self.db.snapshot(|s| {
             let reserved = super::file_ops::reserved_for_import(s, &computer)?;
@@ -1042,7 +1013,6 @@ impl Catalog {
             Ok((known_flags, reserved, dups))
         })?;
         let mut to_add = Vec::new();
-        let mut new_roots = BTreeSet::new();
         for ((c, is_known), dup) in candidates.into_iter().zip(known_flags).zip(dups) {
             let AddCandidate {
                 index: idx,
@@ -1078,10 +1048,51 @@ impl Catalog {
                 });
                 continue;
             }
-            if let AddPlace::NewRoot(root_path, _) = &place {
+            to_add.push((canon, place, captured));
+        }
+        // Collapse any surviving planned new root that sits strictly beneath
+        // another surviving planned new root in this batch into a logical
+        // subfolder, avoiding nested roots without letting skipped candidates
+        // pull surviving descendants into an unneeded ancestor root.
+        let mut planned_roots: Vec<PathBuf> = to_add
+            .iter()
+            .filter_map(|(_, place, _)| match place {
+                AddPlace::NewRoot(root, _) => Some(root.clone()),
+                AddPlace::Folder(..) => None,
+            })
+            .collect();
+        planned_roots.sort_by_key(|p| (p.components().count(), p.clone()));
+        planned_roots.dedup();
+        let mut collapsed_roots: Vec<PathBuf> = Vec::new();
+        for root in planned_roots {
+            if !collapsed_roots
+                .iter()
+                .any(|shallow| root != *shallow && root.starts_with(shallow))
+            {
+                collapsed_roots.push(root);
+            }
+        }
+        let mut new_roots = BTreeSet::new();
+        for (_, place, _) in &mut to_add {
+            if let AddPlace::NewRoot(root_path, logical) = place {
+                if let Some(shallow) = collapsed_roots
+                    .iter()
+                    .find(|s| *root_path != **s && root_path.starts_with(s))
+                {
+                    let prefix = root_path.strip_prefix(shallow).unwrap_or(Path::new(""));
+                    let prefix_logical = logical_from_os(prefix);
+                    let combined = if prefix_logical.is_empty() {
+                        logical.clone()
+                    } else if logical.is_empty() {
+                        prefix_logical
+                    } else {
+                        format!("{prefix_logical}/{logical}")
+                    };
+                    *root_path = shallow.clone();
+                    *logical = combined;
+                }
                 new_roots.insert(root_path.clone());
             }
-            to_add.push((canon, place, captured));
         }
         plan.new_roots = new_roots.into_iter().collect();
         Ok(PreparedAddImport { plan, to_add })
@@ -2525,7 +2536,7 @@ mod tests {
                 captured: None,
                 size: None,
             }],
-            root_folder: Some(archive),
+            root_folder: Some(archive.clone()),
             choices: Vec::new(),
             defaults: Default::default(),
             apply: Default::default(),
@@ -2533,6 +2544,34 @@ mod tests {
         };
         let plan = catalog.plan_add_import(&req)?;
         assert_eq!(plan.new_roots, vec![dir2024.canonicalize()?]);
+
+        // Case 1b: a file directly in `/archive` (whose own parent holds existing
+        // root `/archive/2025/trip`) is refused rather than creating an enclosing root.
+        let top_in_archive = archive.join("top.ARW");
+        std::fs::write(&top_in_archive, b"top in archive")?;
+        let req_enclosing = super::AddImportRequest {
+            files: vec![super::AddImportFile {
+                path: top_in_archive,
+                captured: None,
+                size: None,
+            }],
+            root_folder: None,
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan_enclosing = catalog.plan_add_import(&req_enclosing)?;
+        assert!(!plan_enclosing.photos[0].will_add);
+        assert!(
+            plan_enclosing.photos[0]
+                .skipped
+                .as_deref()
+                .is_some_and(|s| s.contains("holds folders of the catalog")),
+            "{:?}",
+            plan_enclosing.photos[0]
+        );
+        assert!(plan_enclosing.new_roots.is_empty());
 
         // Case 2: multi-folder Add (`root_folder: None`) with ancestor + descendant
         // folders creates a single root `/multi`, folding `/multi/2026` as a subfolder.
@@ -2573,6 +2612,64 @@ mod tests {
             .db
             .snapshot(|s| s.read_one(sql!("SELECT COUNT(*) FROM roots"), &[]))?;
         assert_eq!(root_count, 1);
+
+        // Case 3: a skipped shallower candidate (reserved by an unresolved
+        // import) does not drag a surviving descendant into the ancestor root.
+        let skip_top = dir.path().join("skip_root");
+        let skip_sub = skip_top.join("2026");
+        std::fs::create_dir_all(&skip_sub)?;
+        let reserved_top = skip_top.join("dup.ARW");
+        let valid_sub = skip_sub.join("keep.ARW");
+        std::fs::write(&reserved_top, b"dup")?;
+        std::fs::write(&valid_sub, b"keep")?;
+        let canon_reserved_top = reserved_top.canonicalize()?;
+
+        let catalog3_path = dir.path().join("case3.rawmakase");
+        let mut catalog3 = super::Catalog::create(&catalog3_path)?;
+        let computer = catalog3.opener.computer.id.clone();
+        catalog3.db.write_immediate(|w| {
+            let op_id: i64 = w.insert_returning_id(
+                sql!(
+                    "INSERT INTO file_operations(batch, computer, kind, state, preconditions, created_at, error)
+                     VALUES('b2', ?1, 'import_copy', 'planned',
+                            '{\"number\":1,\"role\":{\"finish\":{\"batch\":null,\"root\":null}},\"proofs\":{},\"metadata\":{},\"options\":{}}',
+                            '2026-01-01T00:00:00Z', NULL)
+                     RETURNING id"
+                ),
+                &[&computer],
+            )?;
+            w.execute(
+                sql!(
+                    "INSERT INTO file_operation_members(operation, ordinal, source, destination, state)
+                     VALUES(?1, 0, ?2, ?3, 'planned')"
+                ),
+                &[&op_id, &"/card/dup.ARW", &canon_reserved_top.to_string_lossy()],
+            )?;
+            Ok(())
+        })?;
+        let req3 = super::AddImportRequest {
+            files: vec![
+                super::AddImportFile {
+                    path: reserved_top,
+                    captured: None,
+                    size: None,
+                },
+                super::AddImportFile {
+                    path: valid_sub,
+                    captured: None,
+                    size: None,
+                },
+            ],
+            root_folder: None,
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan3 = catalog3.plan_add_import(&req3)?;
+        assert!(!plan3.photos[0].will_add);
+        assert!(plan3.photos[1].will_add);
+        assert_eq!(plan3.new_roots, vec![skip_sub.canonicalize()?]);
         Ok(())
     }
 
