@@ -284,12 +284,6 @@ impl Regions {
     pub fn pending(&self) -> bool {
         self.asked[Lane::View as usize].pending
     }
-    /// Whether the view waits for a region with none to draw yet, as when the
-    /// photo's full decode is first read. It is false while a pan or a zoom
-    /// waits for its next region, because the last one is still drawn.
-    pub fn loading(&self) -> bool {
-        self.pending() && self.region.is_none()
-    }
     /// Where the regions held, or asked for, are read from.
     #[cfg(any(test, feature = "test-support"))]
     pub fn source(&self) -> &Source {
@@ -700,11 +694,10 @@ mod tests {
         assert!(!regions.holds());
     }
 
-    /// A photo is loading until its first region is in. A pan waits for the
-    /// next one with the last still drawn, and is not loading again; another
-    /// photo is.
+    /// Once a photo's first region is in, a pan keeps it to draw while it waits
+    /// for the next one; another photo starts with none.
     #[test]
-    fn a_pan_waits_for_its_pixels_without_loading_again() {
+    fn a_pan_keeps_the_last_region_while_it_waits_for_the_next() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.png");
         image::RgbImage::new(400, 200).save(&path).unwrap();
@@ -713,13 +706,13 @@ mod tests {
             regions.request(PhotoId(photo), &path, &Source::File, [x, 0.5], [60, 60], 1.);
         };
         request(&mut regions, 1, 0.25);
-        assert!(regions.loading());
+        assert!(regions.pending() && regions.region.is_none());
         regions.wait();
-        assert!(!regions.loading());
+        assert!(!regions.pending() && regions.region.is_some());
         request(&mut regions, 1, 0.75);
-        assert!(regions.pending() && !regions.loading());
+        assert!(regions.pending() && regions.region.is_some());
         request(&mut regions, 2, 0.75);
-        assert!(regions.loading());
+        assert!(regions.pending() && regions.region.is_none());
     }
 
     /// A file saved again is decoded again once its regions are released,

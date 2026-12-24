@@ -523,6 +523,12 @@ pub(super) fn zoomed_size(
 ) -> Option<[u32; 2]> {
     regions.or_else(|| preview.filter(|_| available).map(|(w, h)| [w, h]))
 }
+/// Whether a view zoomed in waits for its region with none to draw yet, as when
+/// the photo's full decode is first read. It is false while a pan or a zoom
+/// waits for the next region, because the last one is still drawn.
+pub(super) fn loading(regions: &super::zoom::Regions) -> bool {
+    regions.pending() && regions.region.is_none()
+}
 /// Where a photo `full` pixels in size is drawn in `view` at `zoom`, once a
 /// drag of `drag` points has panned it: `zoom.level` screen pixels per image
 /// pixel, covering the view where it is larger and centred where it is
@@ -1168,7 +1174,7 @@ impl<
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && !available && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
-                None if self.ui.loupe.regions.loading() || full.is_none() => "Loading…".into(),
+                None if loading(&self.ui.loupe.regions) || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
             },
             (_, false, true) => {
@@ -1181,7 +1187,7 @@ impl<
             ),
             _ if zoom.on
                 && can_zoom_here
-                && (self.ui.loupe.regions.loading() || full.is_none()) =>
+                && (loading(&self.ui.loupe.regions) || full.is_none()) =>
             {
                 "Loading…".into()
             }
