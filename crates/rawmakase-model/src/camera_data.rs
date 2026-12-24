@@ -258,6 +258,11 @@ pub struct Metadata {
     /// Signature of a DNG's matrix-only profile, retained when no forward profile parses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dng_matrix_profile_signature: Option<String>,
+    /// Whether the file's XMP declares `aux:DistortionCorrectionAlreadyApplied="True"`,
+    /// as merged panorama DNGs do when the stitch has already undone lens distortion.
+    /// Profile distortion is skipped when set; manual Distortion still applies.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub distortion_correction_already_applied: bool,
     /// Raw unless the photo is a JPEG, PNG or TIFF. Raw is not written, so RAW
     /// metadata keeps its saved form; metadata from earlier releases reads as Raw.
     #[serde(default, skip_serializing_if = "Source::is_raw")]

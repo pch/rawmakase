@@ -462,7 +462,7 @@ pub fn vanishing_points(segments: &[Segment], f: f32) -> Vanishing {
     Vanishing {
         vertical,
         horizontal,
-        horizon: (weight >= MIN_SUPPORT).then(|| sum / weight),
+        horizon: (weight >= MIN_SUPPORT).then_some(sum / weight),
     }
 }
 

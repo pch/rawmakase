@@ -82,7 +82,7 @@ fn normaliser(points: &[[f64; 2]]) -> Option<M3> {
 /// Where `h` takes `p`, `None` behind the camera or at infinity.
 pub(crate) fn map(h: &M3, p: [f64; 2]) -> Option<[f64; 2]> {
     let [x, y, w] = apply(h, [p[0], p[1], 1.]);
-    (w > 1e-12).then(|| [x / w, y / w])
+    (w > 1e-12).then_some([x / w, y / w])
 }
 
 fn error2(h: &M3, a: [f64; 2], b: [f64; 2]) -> f64 {

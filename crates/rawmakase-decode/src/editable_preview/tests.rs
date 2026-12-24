@@ -28,8 +28,17 @@ fn missing_fields_read_as_their_defaults_and_unknown_ones_are_ignored() {
     let m = record.metadata().unwrap();
     assert_eq!((m.width, m.height), (6, 4));
     assert_eq!((m.crop_width, m.crop_height, m.flip), (0, 0, 0));
+    assert!(!m.distortion_correction_already_applied);
     assert!(m.lateral_ca.get().is_none(), "not measured");
     assert!(record.default_look(&m).unwrap().is_none());
+    // Version 1 records (without `distortion_correction_already_applied`) still parse.
+    let v1 = Record::parse(&private(1, &sizes())).unwrap();
+    assert!(!v1.metadata().unwrap().distortion_correction_already_applied);
+    // Version 2 preserves `distortion_correction_already_applied: true`.
+    let mut pano = sizes();
+    pano["distortion_correction_already_applied"] = true.into();
+    let v2 = Record::parse(&private(VERSION, &pano)).unwrap();
+    assert!(v2.metadata().unwrap().distortion_correction_already_applied);
 }
 
 #[test]

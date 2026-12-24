@@ -206,7 +206,10 @@ corrects is a single frame's, not the panorama's. The XMP says
 Lightroom's panoramas do; it doesn't claim vignetting or chromatic aberration
 corrected, and leaves out Lightroom's `panorama:` fields (Transformation,
 VirtualFocalLength, VirtualImageXCenter and YCenter), whose units Lightroom's
-files don't make clear. And the edit and the preview are worked out from a
+files don't make clear. RAWmakase reads `aux:DistortionCorrectionAlreadyApplied`
+back when opening a DNG (`Metadata::distortion_correction_already_applied`) and
+skips profile distortion if Enable Profile Corrections is later turned on, while
+leaving vignetting, chromatic aberration and manual Distortion available. And the edit and the preview are worked out from a
 small DNG of the same photo (the canvas averaged to at most 2048 pixels on its
 long edge while it renders, under the same facts), not from the DNG itself,
 which RAWmakase would decode whole. On the 191 MP HDR panorama, opening it

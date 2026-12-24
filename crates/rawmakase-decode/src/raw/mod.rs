@@ -481,6 +481,7 @@ impl Raw {
             dng_neutral_calibration: None,
             dng_analog_balance: (h.analog_balance != [1.; 3]).then_some(h.analog_balance),
             dng_matrix_profile_signature: None,
+            distortion_correction_already_applied: false,
             source: Source::Raw,
             hdr_source: None,
             // A RAW is never one: the rule is a rendered file's (`raster`).

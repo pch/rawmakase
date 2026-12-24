@@ -152,7 +152,7 @@ impl HalfCheck {
     /// The half-size time over the full develop time.
     pub fn time_ratio(&self) -> Option<f64> {
         let (half, full) = (self.seconds?, self.full_seconds?);
-        (full > 0.).then(|| half / full)
+        (full > 0.).then_some(half / full)
     }
 
     /// The most [`Self::time_ratio`] may be before [`TIME_SLACK`]:

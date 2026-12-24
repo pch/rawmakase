@@ -63,7 +63,10 @@ const VERSION: i64 = 1;
 //     which saved edits of RAWs with out-of-gamut LED colors render differently.
 // 21: a mask's Shadows and Highlights go through Camera Raw's mask curve (a mask's +50
 //     is the global +59), which saved edits with such masks render differently.
-const GENERATION: i64 = 21;
+// 22: DNGs whose embedded XMP sets aux:DistortionCorrectionAlreadyApplied="True"
+//     skip profile distortion, which saved edits with Enable Profile Corrections on
+//     render differently (#1391).
+const GENERATION: i64 = 22;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
@@ -192,7 +195,9 @@ impl Previews {
 //     hue-preserving gamut clamp, as `GENERATION` 20.
 // 19: a mask's Shadows and Highlights through Camera Raw's mask curve, as `GENERATION`
 //     21.
-const SIZED_GENERATION: i64 = 19;
+// 20: DNGs with aux:DistortionCorrectionAlreadyApplied="True" skipping profile
+//     distortion, as `GENERATION` 22.
+const SIZED_GENERATION: i64 = 20;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.

@@ -613,4 +613,47 @@ mod tests {
         im.metadata.lens.as_mut().unwrap().default_on = false;
         assert_eq!(LensMap::new(&im, &r).unwrap().amount, 0.);
     }
+
+    /// When a DNG declares `aux:DistortionCorrectionAlreadyApplied="True"`,
+    /// `LensMap` leaves green's geometry untouched (`fill == 1`, identity
+    /// mapping) while still applying the profile's vignetting and leaving
+    /// manual Distortion active (#1391).
+    #[test]
+    fn distortion_already_applied_keeps_geometry_identity_and_manual_distortion_active() {
+        let mut im = image(0);
+        im.metadata.make = "SONY".into();
+        im.metadata.lens_model = "FE 55mm F1.8 ZA".into();
+        im.metadata.focal = 35.;
+        im.metadata.aperture = 2.;
+        im.metadata.distortion_correction_already_applied = true;
+        let lcp = crate::lens::lcp::test_profile(
+            "SONY",
+            "FE 55mm F1.8 ZA",
+            "Adobe (Sony FE 55mm F1.8 ZA)",
+            -0.08,
+            -0.6,
+        );
+        im.metadata.lens_profiles =
+            crate::lens::lcp::Library::from_texts([("sony.lcp", lcp.as_str())])
+                .for_photo(&im.metadata);
+
+        let mut r = Recipe::for_metadata(&im.metadata);
+        r.set_profile_corrections(&im.metadata, crate::model::recipe::ProfileCorrections::On);
+        r.lens_distortion = 1.5;
+        let map = LensMap::new(&im, &r).expect("vignetting keeps LensMap present");
+        assert_eq!(map.fill, 1.);
+        assert!(map.lens.distortion.is_none());
+        assert!(map.lens.vignetting.is_some());
+        let corner = map.forward(20., 15.);
+        assert!((corner[0] - 20.).abs() < 1e-5 && (corner[1] - 15.).abs() < 1e-5);
+
+        // Manual Distortion still warps the frame independently of profile distortion.
+        let baseline = Geometry::new(&im, &r, im.width.max(im.height)).source(0.2, 0.3);
+        r.lens_manual_distortion = 0.5;
+        let manual = Geometry::new(&im, &r, im.width.max(im.height)).source(0.2, 0.3);
+        assert!(
+            (manual[0] - baseline[0]).abs() > 0.5 || (manual[1] - baseline[1]).abs() > 0.5,
+            "manual distortion must remain active: baseline={baseline:?}, manual={manual:?}"
+        );
+    }
 }

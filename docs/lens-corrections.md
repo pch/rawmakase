@@ -369,6 +369,8 @@ The Lens Corrections panel's Profile part has Lightroom's Setup, Make, Model and
 
 Constrain Crop and the profile do not interact: the profile's distortion is scaled to stay inside the photo at every amount, and Constrain Crop crops what Upright, the Transform sliders and manual Distortion uncover after it. Switching the panel off renders no profile and keeps the choice.
 
+When a DNG's embedded XMP sets `aux:DistortionCorrectionAlreadyApplied="True"` (as merged panorama DNGs do once the stitch has already undone lens distortion), RAWmakase reads the flag on open (`dng::read`, `Metadata::distortion_correction_already_applied`) and strips profile distortion from `Recipe::lens_correction` across Adobe LCP, Lensfun, camera stand-ins and optional built-in profiles (#1391). Vignetting, chromatic aberration, manual Distortion and explicit always-on DNG opcodes remain active; the Lens Corrections panel disables the profile `Distortion` amount slider and shows an inline note explaining why. (Measured on Camera Raw 19.0.1: explicit DNG `OpcodeList3` warps still apply regardless of `aux:DistortionCorrectionAlreadyApplied`; when `crs:LensProfileEnable="1"` is set in XMP, Camera Raw 19.0.1's renderer also still applies the LCP distortion, so RAWmakase deliberately honours the flag to prevent double-distorting merged panoramas.)
+
 Against Camera Raw 18.6 renders with profile corrections on (8 A7 II photos, FE 55mm F1.8 ZA at f/1.8), RAWmakase with the imported Adobe profile averages 0.0088 MAE, with centre and corner exposure within ±0.02 EV. Without correction the corners were 1 EV darker.
 
 ## Lensfun profiles

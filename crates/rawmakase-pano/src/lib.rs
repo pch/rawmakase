@@ -424,7 +424,7 @@ fn pixels_per_mm(exif: &rawmakase_interop::exif::CameraExif) -> Option<f64> {
         Some(4.) => 1.,
         _ => 25.4,
     };
-    (resolution > 0. && resolution.is_finite()).then(|| resolution / mm)
+    (resolution > 0. && resolution.is_finite()).then_some(resolution / mm)
 }
 
 /// log2(t · ISO / N²), from what the EXIF records (0 for what it doesn't).
@@ -1036,7 +1036,7 @@ fn exif_focal(input: &Input) -> Option<f64> {
     } else {
         input.focal_mm
     };
-    (mm > 0.).then(|| mm / full_frame_diagonal * diagonal)
+    (mm > 0.).then_some(mm / full_frame_diagonal * diagonal)
 }
 
 /// A straightened camera's direction (longitude and latitude of its optical

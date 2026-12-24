@@ -31,6 +31,9 @@ pub struct Dng {
     /// `profile` is then `None`, which must not read as no profile.
     pub profile_unreadable: bool,
     pub lens: Option<LensCorrection>,
+    /// Whether the DNG's embedded XMP sets `aux:DistortionCorrectionAlreadyApplied="True"`,
+    /// as merged panorama DNGs do once the stitch has undone lens distortion.
+    pub distortion_correction_already_applied: bool,
 }
 
 /// IFD0 tags that make up an embedded camera profile, in DCP form.
@@ -78,6 +81,18 @@ fn read_from<R: Read + Seek>(reader: R) -> Option<Dng> {
             .get(&50932)
             .and_then(|entry| String::from_utf8(t.raw(entry)?).ok())
             .map(|value| value.trim_end_matches('\0').to_owned()),
+        distortion_correction_already_applied: ifd0
+            .get(&700)
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    crate::tiff::kind::BYTE
+                        | crate::tiff::kind::UNDEFINED
+                        | crate::tiff::kind::ASCII
+                )
+            })
+            .and_then(|entry| t.raw(entry))
+            .is_some_and(|xmp| xmp_distortion_correction_already_applied(&xmp)),
         ..Default::default()
     };
     let vignette_limit = ifd0
@@ -630,6 +645,71 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
     ))
 }
 
+/// Whether the DNG's embedded XMP packet declares
+/// `aux:DistortionCorrectionAlreadyApplied="True"` on the image's own top-level
+/// `rdf:Description` (as an attribute or a plain-text child element, with child
+/// elements overriding attributes). Nested descriptions such as history records
+/// are ignored, and invalid XML returns `false`.
+fn xmp_distortion_correction_already_applied(packet: &[u8]) -> bool {
+    use crate::xml::ns::{AUX, RDF};
+    const META: &str = "adobe:ns:meta/";
+    const PROP: &str = "DistortionCorrectionAlreadyApplied";
+    let Ok(text) = std::str::from_utf8(packet) else {
+        return false;
+    };
+    let Ok(doc) = roxmltree::Document::parse(text.trim_end_matches('\0')) else {
+        return false;
+    };
+    let root = doc.root_element();
+    let Some(rdf) = (if root.has_tag_name((RDF, "RDF")) {
+        Some(root)
+    } else if root.has_tag_name((META, "xmpmeta")) || root.has_tag_name((META, "xapmeta")) {
+        root.children().find(|n| n.has_tag_name((RDF, "RDF")))
+    } else {
+        None
+    }) else {
+        return false;
+    };
+    let all_descriptions: Vec<_> = rdf
+        .children()
+        .filter(|n| n.has_tag_name((RDF, "Description")))
+        .collect();
+    let about = if all_descriptions
+        .iter()
+        .any(|d| d.attribute((RDF, "about")).unwrap_or("").is_empty())
+    {
+        ""
+    } else {
+        all_descriptions
+            .first()
+            .and_then(|d| d.attribute((RDF, "about")))
+            .unwrap_or("")
+    };
+    let descriptions: Vec<_> = all_descriptions
+        .into_iter()
+        .filter(|d| d.attribute((RDF, "about")).unwrap_or("") == about)
+        .collect();
+    let mut value: Option<&str> = None;
+    for &d in &descriptions {
+        if let Some(attr) = d.attribute((AUX, PROP)) {
+            value = Some(attr);
+        }
+    }
+    for &d in &descriptions {
+        for child in d.children().filter(|n| {
+            n.is_element()
+                && n.has_tag_name((AUX, PROP))
+                && !n.children().any(|c| c.is_element())
+                && !n.attributes().any(|a| a.namespace() == Some(RDF))
+        }) {
+            if let Some(text) = child.text() {
+                value = Some(text);
+            }
+        }
+    }
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,5 +1157,91 @@ mod tests {
         let f = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(f.path(), b"II*\0\x08\0\0\0\0\0\0\0").unwrap();
         assert!(read(f.path()).is_none());
+    }
+
+    #[test]
+    fn reads_distortion_correction_already_applied_from_embedded_xmp() {
+        let with_xmp = |xml: &[u8]| dng_with(400, 300, &[(700, xml.to_vec())]);
+        // Attribute form (as `xmp::write::merged_dng_packet` writes for panoramas),
+        // with trailing NUL padding and case-insensitive boolean.
+        let mut attr = br#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:IsMergedPanorama="True"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>"#
+            .to_vec();
+        attr.extend_from_slice(&[0, 0]);
+        assert!(with_xmp(&attr).distortion_correction_already_applied);
+
+        // Element form under `x:xapmeta` with lowercase boolean and surrounding spaces.
+        let elem = br#"<x:xapmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/">
+   <aux:DistortionCorrectionAlreadyApplied> true </aux:DistortionCorrectionAlreadyApplied>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xapmeta>"#;
+        assert!(with_xmp(elem).distortion_correction_already_applied);
+
+        // Bare `rdf:RDF` root.
+        let bare = br#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+ <rdf:Description xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+   aux:DistortionCorrectionAlreadyApplied="True"/>
+</rdf:RDF>"#;
+        assert!(with_xmp(bare).distortion_correction_already_applied);
+
+        // Multiple `rdf:about=""` descriptions for the same subject combine, and a
+        // sole non-empty `rdf:about` subject (e.g. a UUID) is still read.
+        let split = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="test"/>
+  <rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert!(with_xmp(split).distortion_correction_already_applied);
+        let uuid = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="uuid:1234" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:DistortionCorrectionAlreadyApplied="True"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert!(with_xmp(uuid).distortion_correction_already_applied);
+
+        // Child element overrides attribute (`False` beats `True`).
+        let overridden = br#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"
+    aux:DistortionCorrectionAlreadyApplied="True">
+   <aux:DistortionCorrectionAlreadyApplied>False</aux:DistortionCorrectionAlreadyApplied>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        assert!(!with_xmp(overridden).distortion_correction_already_applied);
+
+        // False, absent, malformed, wrong namespace, or nested inside a property
+        // (e.g. a history entry) must not set the flag.
+        for negative in [
+            &b""[..],
+            b"not xml at all",
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="False"/></rdf:RDF></x:xmpmeta>"#,
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:aux="http://example.com/other/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmpMM="http://ns.adobe.com/xap/1.0/mm/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"><xmpMM:History><rdf:Seq><rdf:li><rdf:Description aux:DistortionCorrectionAlreadyApplied="True"/></rdf:li></rdf:Seq></xmpMM:History></rdf:Description></rdf:RDF></x:xmpmeta>"#,
+            // A different RDF subject must not override the image's own `rdf:about=""` subject.
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="False"/><rdf:Description rdf:about="other" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
+            br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:CreatorTool="test"/><rdf:Description rdf:about="other" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" aux:DistortionCorrectionAlreadyApplied="True"/></rdf:RDF></x:xmpmeta>"#,
+        ] {
+            assert!(
+                !with_xmp(negative).distortion_correction_already_applied,
+                "unexpectedly true for {:?}",
+                String::from_utf8_lossy(negative)
+            );
+        }
+        assert!(!dng_with(400, 300, &[]).distortion_correction_already_applied);
     }
 }

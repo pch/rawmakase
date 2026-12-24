@@ -28,7 +28,7 @@ impl Projection {
         match self {
             Self::Spherical => Some([f * x.atan2(z), f * y.atan2(horizontal)]),
             Self::Cylindrical => (horizontal > 1e-9).then(|| [f * x.atan2(z), f * y / horizontal]),
-            Self::Perspective => (z > 1e-9).then(|| [f * x / z, f * y / z]),
+            Self::Perspective => (z > 1e-9).then_some([f * x / z, f * y / z]),
         }
     }
 
