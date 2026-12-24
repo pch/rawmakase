@@ -1,11 +1,12 @@
 import os
 from pathlib import Path
+import plistlib
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from bundle import install_flat_icon, install_icon_assets
+from bundle import install_flat_icon, install_icon_assets, sign
 
 
 class IconAssetsTests(unittest.TestCase):
@@ -70,6 +71,24 @@ class FlatIconTests(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "Missing or empty flat icon"):
                         install_flat_icon(self.root, self.resources, self.icns)
                 self.assertFalse((self.resources / "rawmakase.icns").exists())
+
+
+class SigningTests(unittest.TestCase):
+    def test_only_the_app_and_its_executable_get_the_entitlements(self):
+        with patch("bundle.subprocess.run") as run:
+            sign("App.app", "rawmakase", ["lib.dylib", "rawmakase-mcp"], "entitlements.plist")
+        signed = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([command[-1] for command in signed],
+                         ["lib.dylib", "rawmakase-mcp", "rawmakase", "App.app"])
+        self.assertEqual([command[-1] for command in signed if "--entitlements" in command],
+                         ["rawmakase", "App.app"])
+
+    def test_the_entitlements_allow_extension_filters_and_nothing_else(self):
+        entitlements = (Path(__file__).parent / "entitlements.plist").read_bytes()
+        self.assertEqual(plistlib.loads(entitlements),
+                         {"com.apple.security.cs.allow-unsigned-executable-memory": True})
+        # Apple's signing rules allow no comments in an entitlements file.
+        self.assertNotIn(b"<!--", entitlements)
 
 
 if __name__ == "__main__":

@@ -206,6 +206,9 @@ build downloads those icon files and passes them to
 on macOS 15, and the app keeps the flat icon for older systems. The finished DMG
 check requires both icons and the layered icon's Info.plist entry before
 accepting the package.
+The app's executable is signed with `packaging/macos/entitlements.plist`, which
+lets the hardened runtime run extension filters' compiled WASM; release signing
+keeps the entitlements `bundle.py` signed with, and `verify.sh` checks them.
 Linux bundles any library outside the host's core OS/C++/zlib/graphics set
 with its notice (today none but ONNX Runtime). Application source is attached
 to the release.
