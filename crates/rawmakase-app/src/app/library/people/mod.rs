@@ -114,6 +114,9 @@ pub struct People {
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
+    /// Photos whose faces a save failed to keep, though tried: until they are saved
+    /// or tried again, they aren't done with for an import's offer.
+    unsaved: HashSet<PhotoId>,
     /// Reading faces back for grouping fails, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fail_face_reads: bool,
@@ -278,7 +281,6 @@ impl LibraryCore {
         // photos left to scan say whether they are. Grouping's last answer must
         // have been written: faces it failed to group aren't faces with nothing to
         // name.
-        // A save that failed leaves photos counted as tried without their faces.
         let later = self
             .people
             .offer
@@ -289,7 +291,6 @@ impl LibraryCore {
             || later
             || folder_change
             || self.people.reloads > 0
-            || self.people.save_failing
             || self.people.worker.as_ref().is_none_or(worker::Worker::busy)
         {
             return;
@@ -302,9 +303,11 @@ impl LibraryCore {
         };
         // The list is read again only once a scan ends: a photo a scan under way
         // has saved, or couldn't read, is done with.
-        if todo
-            .iter()
-            .any(|(id, _)| offer.photos.contains(id) && !self.people.tried.contains(id))
+        let unsaved = &self.people.unsaved;
+        if offer.photos.iter().any(|id| unsaved.contains(id))
+            || todo
+                .iter()
+                .any(|(id, _)| offer.photos.contains(id) && !self.people.tried.contains(id))
         {
             return;
         }
@@ -351,6 +354,7 @@ impl LibraryCore {
         self.people.stopped = false;
         self.people.failure = None;
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.todo = None;
         self.people.todo_again_at = None;
         self.people.restarts = 0;
@@ -611,6 +615,7 @@ impl LibraryCore {
     pub(crate) fn people_files_checked(&mut self, photos: &[PhotoId]) {
         for photo in photos {
             self.people.tried.remove(photo);
+            self.people.unsaved.remove(photo);
         }
         self.people.todo = None;
         self.people.todo_again_at = None;
@@ -729,6 +734,7 @@ impl LibraryCore {
                             // photos saved before may have lost their faces with all
                             // face data, so every photo is tried again.
                             self.people.tried.clear();
+                            self.people.unsaved.clear();
                             self.people_turned_off();
                             return;
                         }
@@ -765,6 +771,9 @@ impl LibraryCore {
                             }
                             self.people.data = None;
                             self.people.save_failing = false;
+                            for scan in &scans {
+                                self.people.unsaved.remove(&scan.photo);
+                            }
                         }
                         Err(e) => {
                             // Left tried: scanned again after the next online check
@@ -774,6 +783,7 @@ impl LibraryCore {
                                     .warn(format!("Faces found could not be saved: {e:#}"));
                             }
                             self.people.save_failing = true;
+                            self.people.unsaved.extend(scans.iter().map(|s| s.photo));
                         }
                     }
                 }
@@ -975,6 +985,7 @@ impl LibraryCore {
     /// Lets more photos be tried, once more are online.
     pub fn retry_people(&mut self) {
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.todo = None;
         self.people.todo_again_at = None;
         // Cut-outs that couldn't be made are tried again too.
@@ -1013,6 +1024,7 @@ impl LibraryCore {
         self.people.on_again_at = None;
         self.people.failure = None;
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.data = None;
         // Its thread ends after the step it is on.
         self.people.worker = None;
