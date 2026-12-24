@@ -1144,7 +1144,7 @@ impl<
                     .request(photo.id, &photo.path, source, pane.zoom.pan, size, level);
                 match &pane.regions.error {
                     Some(e) => Some(format!("Zoom unavailable: {e}")),
-                    None if pane.regions.pending() || at.is_none() => Some("Loading…".to_owned()),
+                    None if pane.regions.loading() || at.is_none() => Some("Loading…".to_owned()),
                     None => None,
                 }
             }

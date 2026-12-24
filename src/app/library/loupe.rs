@@ -959,7 +959,7 @@ impl<
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
             _ if zoom.on && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
-                None if self.ui.loupe.regions.pending() || full.is_none() => "Loading…".into(),
+                None if self.ui.loupe.regions.loading() || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
             },
             (_, false, true) => {
@@ -970,7 +970,7 @@ impl<
                 "Zoom unavailable: {}",
                 self.ui.loupe.regions.error.clone().unwrap_or_default()
             ),
-            _ if zoom.on && (self.ui.loupe.regions.pending() || full.is_none()) => {
+            _ if zoom.on && (self.ui.loupe.regions.loading() || full.is_none()) => {
                 "Loading…".into()
             }
             (State::Loading, ..) => "Loading…".into(),

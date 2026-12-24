@@ -271,6 +271,12 @@ impl Regions {
     pub fn pending(&self) -> bool {
         self.asked[Lane::View as usize].pending
     }
+    /// Whether the view waits for the photo's first region, as its full
+    /// decode is read. Not while a pan or a zoom waits for the next one, cut
+    /// from that decode in a moment, with the last one still drawn.
+    pub fn loading(&self) -> bool {
+        self.pending() && self.region.is_none()
+    }
     /// Where the regions held, or asked for, are read from.
     #[cfg(any(test, feature = "test-support"))]
     pub fn source(&self) -> &Source {
