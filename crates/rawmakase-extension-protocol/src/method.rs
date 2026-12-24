@@ -72,6 +72,15 @@ pub enum AppRequest {
     /// cancelled). Answered with [`ExportEnded`] once the files are sent.
     #[serde(rename = "export.end")]
     ExportEnd(ExportEnd),
+    /// Asks a raw converter whether it takes a camera file, and for the
+    /// image's facts. Answered with [`RawOpened`]. Sent only to a program
+    /// serving `api = 7` or later, as is `raw.strip`.
+    #[serde(rename = "raw.open")]
+    RawOpen(RawOpen),
+    /// Asks for one strip of the converted image's rows. Answered with
+    /// `null` once the strip's buffer is written.
+    #[serde(rename = "raw.strip")]
+    RawStrip(RawStrip),
 }
 
 /// Requests a program sends the app.
@@ -198,6 +207,8 @@ impl AppRequest {
         "export.begin",
         "export.file",
         "export.end",
+        "raw.open",
+        "raw.strip",
     ];
 }
 impl ProgramRequest {
@@ -417,6 +428,123 @@ pub struct MaskGenerate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<MaskEdge>,
 }
+/// `raw.open`'s parameters: whether the converter takes this file, and the
+/// image facts the app allocates strip buffers from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawOpen {
+    /// The raw converter's id within its extension.
+    pub converter: String,
+    /// The camera file, absolute.
+    pub path: PathBuf,
+    /// The app's identity of the file (size and content digest), so a
+    /// converter's own cache can tell a changed file from its path alone.
+    pub identity: String,
+    /// The visible area's width the app's own decode reports, which the
+    /// converted image must match.
+    pub width: u32,
+    /// The visible area's height, as [`RawOpen::width`].
+    pub height: u32,
+}
+
+/// What `raw.open` answers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RawOpened {
+    /// Whether the converter takes this file. `false` is not an error: the
+    /// app decodes the file as always, without retrying this converter for
+    /// it in the session.
+    pub supported: bool,
+    /// Whether the converted image's clipped highlights are already
+    /// reconstructed: the app then skips its own highlight recovery, whose
+    /// per-pixel rule would pull the reconstruction toward neutral.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovered: bool,
+}
+
+/// `raw.strip`'s parameters: one horizontal strip of the converted image.
+/// The strip's buffer is 3-channel `f32` linear camera RGB on the decode's
+/// normalized scale (black 0, the sensor's white 1), white balance not
+/// applied, values above 1 kept (reconstructed highlights).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawStrip {
+    /// The raw converter's id within its extension.
+    pub converter: String,
+    /// The camera file, absolute, as `raw.open` was asked.
+    pub path: PathBuf,
+    /// The file's identity, as `raw.open` was asked.
+    pub identity: String,
+    /// The strip's first row in the converted image.
+    pub y0: u32,
+    /// One past the strip's last row.
+    pub y1: u32,
+    /// Where the program writes the strip: 3-channel `f32`,
+    /// [`RawStrip::PIXELS`], the image's width by `y1 − y0` rows, written.
+    pub buffer: Buffer,
+}
+
+impl RawOpen {
+    /// Checks the request's shape.
+    pub fn validate(&self) -> Result<(), RemoteError> {
+        let fail = |why: &str| Err(RemoteError::new(ErrorCode::InvalidRequest, why));
+        if self.converter.is_empty() {
+            return fail("raw.open names no converter");
+        }
+        if self.identity.is_empty() {
+            return fail("raw.open carries no identity");
+        }
+        if self.width == 0 || self.height == 0 {
+            return fail("raw.open names an empty image");
+        }
+        Ok(())
+    }
+}
+
+impl RawStrip {
+    /// What a strip's pixels are: linear camera RGB, unassociated.
+    pub const PIXELS: Meaning = Meaning::Color {
+        primaries: Primaries::Camera,
+        white: White::Camera,
+        transfer: Transfer::Linear,
+        alpha: Alpha::None,
+    };
+
+    /// Checks the buffer ([`Buffer::validate`]) and the strip contract's
+    /// shape: 3-channel `f32` [`RawStrip::PIXELS`] for writing, `y1 − y0`
+    /// rows in the camera space, one handle within [`MAX_REQUEST_BYTES`].
+    pub fn validate(&self) -> Result<(), RemoteError> {
+        let fail = |why: &str| Err(RemoteError::new(ErrorCode::InvalidRequest, why));
+        if self.converter.is_empty() {
+            return fail("raw.strip names no converter");
+        }
+        if self.identity.is_empty() {
+            return fail("raw.strip carries no identity");
+        }
+        if self.y1 <= self.y0 {
+            return fail("raw.strip rows are empty or inverted");
+        }
+        self.buffer.validate()?;
+        let b = &self.buffer;
+        if b.channels != 3 || b.sample != Sample::F32 || b.meaning != Self::PIXELS {
+            return fail("the strip is 3-channel f32 linear camera RGB");
+        }
+        if b.access != Access::Write {
+            return fail("the strip's buffer is written by the program");
+        }
+        if b.height != self.y1 - self.y0 {
+            return fail("the strip's buffer height is y1 − y0");
+        }
+        if b.region.space != Space::Camera || b.region.overlap != 0 {
+            return fail("the strip lies in the camera space without overlap");
+        }
+        if b.handle != 0 {
+            return fail("the strip's buffer is the request's one handle");
+        }
+        if b.bytes > MAX_REQUEST_BYTES {
+            return fail("the strip is over the request's budget");
+        }
+        Ok(())
+    }
+}
+
 impl MaskGenerate {
     /// What a mask request's image is: 8-bit sRGB, as the selection models
     /// take it.

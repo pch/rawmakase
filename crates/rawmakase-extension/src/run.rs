@@ -17,11 +17,13 @@
 use crate::host::{Host, Shared};
 use crate::shm::{Handle, Incoming, Mapping, Plain, Receive};
 use crate::{
-    Command, ControlAdapter, ExportDestination, MaskAsk, MaskGenerator, Panel, RetouchAsk,
-    RetouchGenerator, Source,
+    Command, ControlAdapter, ExportDestination, MaskAsk, MaskGenerator, Panel, RawAsk,
+    RawConverter, RetouchAsk, RetouchGenerator, Source,
 };
 use rawmakase_extension_protocol::framing::{FrameError, LineReader};
-use rawmakase_extension_protocol::manifest::{API, EXPORT_DESTINATION_API, RETOUCH_GENERATOR_API};
+use rawmakase_extension_protocol::manifest::{
+    API, EXPORT_DESTINATION_API, RAW_CONVERTER_API, RETOUCH_GENERATOR_API,
+};
 use rawmakase_extension_protocol::message::Handles;
 use rawmakase_extension_protocol::method::{
     AppEvent, AppRequest, CommandRun, Controls, HelloReply, MaskGenerate,
@@ -48,6 +50,7 @@ pub struct Extension {
     scopes: BTreeMap<String, u64>,
     retouch_generators: BTreeMap<String, Box<dyn RetouchGenerator>>,
     export_destinations: BTreeMap<String, Box<dyn ExportDestination>>,
+    raw_converters: BTreeMap<String, Box<dyn RawConverter>>,
     /// Deliveries begun and not ended or stopped, by id.
     deliveries: BTreeMap<String, Open>,
     on_event: Option<EventHandler>,
@@ -236,6 +239,11 @@ impl Extension {
     /// Implements the `[[source]]` with this id.
     pub fn source(mut self, id: &str, source: impl Source + 'static) -> Self {
         self.sources.insert(id.into(), Box::new(source));
+        self
+    }
+    /// Implements the `[[raw-converter]]` with this id.
+    pub fn raw_converter(mut self, id: &str, converter: impl RawConverter + 'static) -> Self {
+        self.raw_converters.insert(id.into(), Box::new(converter));
         self
     }
     /// Implements the `[[retouch-generator]]` with this id.
@@ -653,6 +661,32 @@ impl Extension {
                 drop((image, coverage, result, handles));
                 answer.map(|done| serde_json::to_value(done).expect("a result is JSON"))
             }
+            AppRequest::RawOpen(open) => {
+                raw_api(api)?;
+                open.validate()?;
+                match self.raw_converters.get_mut(&open.converter) {
+                    Some(converter) => converter
+                        .open(cx, open)
+                        .map(|opened| serde_json::to_value(opened).expect("a reply is JSON")),
+                    None => Err(unknown("raw converter", &open.converter)),
+                }
+            }
+            AppRequest::RawStrip(request) => {
+                raw_api(api)?;
+                request.validate()?;
+                let Some(converter) = self.raw_converters.get_mut(&request.converter) else {
+                    return Err(unknown("raw converter", &request.converter));
+                };
+                let mut out = map(&request.buffer, "strip", &handles)?;
+                let ask = RawAsk {
+                    out: out.bytes_mut().expect("the strip is mapped writable"),
+                    request,
+                };
+                let result = converter.strip(cx, ask);
+                // Unmapped, and then closed, before the reply.
+                drop((out, handles));
+                result.map(|()| Value::Null)
+            }
             AppRequest::ExportBegin(begin) => {
                 export_api(api)?;
                 begin.validate()?;
@@ -748,6 +782,16 @@ fn out_of_order(why: String) -> RemoteError {
 
 /// Refuses a delivery's request when serving an `api` without export
 /// destinations.
+fn raw_api(api: u32) -> Result<(), RemoteError> {
+    if api < RAW_CONVERTER_API {
+        return Err(RemoteError::new(
+            ErrorCode::InvalidRequest,
+            format!("raw converters need api {RAW_CONVERTER_API}, and this program serves {api}"),
+        ));
+    }
+    Ok(())
+}
+
 fn export_api(api: u32) -> Result<(), RemoteError> {
     if api < EXPORT_DESTINATION_API {
         return Err(RemoteError::new(

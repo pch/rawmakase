@@ -23,7 +23,7 @@ pub const FILE: &str = "rawmakase-extension.toml";
 /// The manifest format this version reads, the `api` key. A manifest with a
 /// later one was written for a later RAWmakase, which knows tables this one
 /// doesn't.
-pub const API: u32 = 6;
+pub const API: u32 = 7;
 
 /// The first `api` that reads `[[mask-generator]]`.
 pub const MASK_GENERATOR_API: u32 = 2;
@@ -40,6 +40,9 @@ pub const EXPORT_DESTINATION_API: u32 = 4;
 pub const FILTER_API: u32 = 5;
 /// The first `api` that reads an export destination's `name-setting`.
 pub const NAME_SETTING_API: u32 = 6;
+/// The first `api` that reads `[[raw-converter]]`. Its framing and handle
+/// rules are API 2's.
+pub const RAW_CONVERTER_API: u32 = 7;
 
 /// The bundled extension that may claim the provenance Select Subject and
 /// Select Sky saved before extensions existed.
@@ -107,6 +110,15 @@ pub struct Manifest {
     /// Pixel-processing filters (GPU WGSL + CPU WASM), from `api = 5`.
     #[serde(default, rename = "filter", skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
+    /// RAW converters: the program turns a camera file's sensor data into
+    /// the demosaiced linear camera image the renderer starts from, from
+    /// `api = 7`.
+    #[serde(
+        default,
+        rename = "raw-converter",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub raw_converters: Vec<RawConverter>,
 }
 
 /// The `[extension]` table.
@@ -582,6 +594,32 @@ impl Source {
     }
 }
 
+/// A `[[raw-converter]]`: the program turns a camera file's sensor data
+/// into the demosaiced linear camera image the renderer starts from, in
+/// place of the app's own demosaic, for the file extensions it claims
+/// (`raw.open` and `raw.strip` in the protocol). The app falls back to its
+/// own decode when the converter refuses a file or fails.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RawConverter {
+    /// Unique among the extension's raw converters.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]*$"))]
+    pub id: String,
+    /// The name shown on the extension's page; the id without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The file extensions it takes, lowercase, without the dot
+    /// (`["3fr", "fff"]`). A photo whose extension none of an enabled
+    /// extension's converters claim decodes as always.
+    pub extensions: Vec<String>,
+}
+impl RawConverter {
+    /// The name shown: the stated one, or the id.
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.id)
+    }
+}
+
 /// An `[[export-destination]]`: as an export writes its files, the app
 /// sends them to the program (`export.begin`, `export.file`, `export.end`),
 /// which sends them on: an upload, a web gallery, a printer. The Export
@@ -651,6 +689,10 @@ impl Manifest {
             .export_destinations
             .iter()
             .map(|d| format!("export-destination/{}", d.id));
+        let converters = self
+            .raw_converters
+            .iter()
+            .map(|c| format!("raw-converter/{}", c.id));
         commands
             .chain(panels)
             .chain(adapters)
@@ -658,6 +700,7 @@ impl Manifest {
             .chain(sources)
             .chain(retouch)
             .chain(destinations)
+            .chain(converters)
             .collect()
     }
 
@@ -749,6 +792,10 @@ impl Manifest {
                 self.export_destinations.iter().map(|d| &d.id).collect(),
             ),
             ("filter", self.filters.iter().map(|f| &f.id).collect()),
+            (
+                "raw-converter",
+                self.raw_converters.iter().map(|c| &c.id).collect(),
+            ),
         ];
         for (table, ids) in tables {
             let mut seen = std::collections::BTreeSet::new();
@@ -780,16 +827,58 @@ impl Manifest {
             || !self.mask_generators.is_empty()
             || !self.sources.is_empty()
             || !self.retouch_generators.is_empty()
-            || !self.export_destinations.is_empty();
+            || !self.export_destinations.is_empty()
+            || !self.raw_converters.is_empty();
         if needs_program && self.program.is_none() {
             return fail(
-                "commands, panels, control adapters, mask and retouch generators, sources and export destinations need a [program] to run them"
+                "commands, panels, control adapters, mask and retouch generators, sources, export destinations and raw converters need a [program] to run them"
                     .into(),
             );
         }
         self.validate_sources()?;
         self.validate_export_destinations()?;
+        self.validate_raw_converters()?;
         crate::filter_manifest::validate_filters(&self.filters, e.api)
+    }
+
+    /// The `[[raw-converter]]` rules: the `api` that reads them and the
+    /// file extensions they claim, lowercase without the dot, each claimed
+    /// once across the extension.
+    fn validate_raw_converters(&self) -> Result<(), Invalid> {
+        if self.raw_converters.is_empty() {
+            return Ok(());
+        }
+        let api = self.extension.api;
+        if api < RAW_CONVERTER_API {
+            return Err(Invalid(format!(
+                "[[raw-converter]] needs extension.api = {RAW_CONVERTER_API} or later (this one says {api})"
+            )));
+        }
+        let mut claimed = std::collections::BTreeSet::new();
+        for converter in &self.raw_converters {
+            let fail = |why: String| Err(Invalid(format!("raw-converter {}: {why}", converter.id)));
+            if converter.name.as_ref().is_some_and(|n| n.trim().is_empty()) {
+                return fail("its name is empty".into());
+            }
+            if converter.extensions.is_empty() {
+                return fail("it claims no file extensions".into());
+            }
+            for ext in &converter.extensions {
+                if ext.is_empty()
+                    || !ext
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                {
+                    return fail(format!(
+                        "extension {ext:?} must be lowercase letters and digits, without the dot"
+                    ));
+                }
+                if !claimed.insert(ext.clone()) {
+                    return fail(format!("extension {ext:?} is claimed twice"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The `[[export-destination]]` rules: the `api` that reads them and a
@@ -1268,7 +1357,7 @@ launch = "external"
             ("id = \"dev.jane.analog\"", "id = \"Dev.Jane.Analog\""),
             ("version = \"1.2.0\"", "version = \"1.2\""),
             ("rawmakase = \">=0.6, <0.7\"", "rawmakase = \"sometime\""),
-            ("api = 1", "api = 7"),
+            ("api = 1", "api = 8"),
             ("api = 1", "api = 0"),
             ("path = \"bin/analog\"", "path = \"../analog\""),
             ("path = \"bin/analog\"", "path = \"/usr/bin/analog\""),
@@ -1929,6 +2018,7 @@ name = "Print Lab"
         assert!(schema["properties"]["retouch-generator"].is_object());
         assert!(schema["properties"]["export-destination"].is_object());
         assert!(schema["properties"]["filter"].is_object());
+        assert!(schema["properties"]["raw-converter"].is_object());
     }
 
     #[test]
@@ -2066,5 +2156,57 @@ output = "dst"
         assert!(err.contains("upsample margin"), "unexpected error: {err}");
         // scale-div=16, reach=16 => 16*16 + (16 + 8 - 1) = 279 <= 280 (allowed)
         assert!(Manifest::parse(&over_reach.replace("reach = 17", "reach = 16")).is_ok());
+    }
+
+    /// The `[[raw-converter]]` rules: the api that reads it, a program to
+    /// run it, claimed file extensions in shape and claimed once.
+    #[test]
+    fn raw_converters_validate() {
+        let manifest = |api: &str, body: &str| {
+            Manifest::parse(&format!(
+                "[extension]\nid = \"dev.jane.engine\"\nname = \"Engine\"\nversion = \"1.0.0\"\nrawmakase = \">=0.15\"\n{api}\nauthors = [\"Jane\"]\nlicense = \"MIT\"\ndescription = \"Converts raws\"\n\n[program]\npath = \"engine\"\n\n{body}"
+            ))
+        };
+        let converter = "[[raw-converter]]\nid = \"engine\"\nextensions = [\"3fr\", \"fff\"]\n";
+        let parsed = manifest("api = 7", converter).expect("a valid raw converter parses");
+        assert_eq!(parsed.raw_converters.len(), 1);
+        assert_eq!(parsed.raw_converters[0].name(), "engine");
+        assert!(
+            parsed
+                .contributions()
+                .contains(&"raw-converter/engine".to_string())
+        );
+        for (api, body, why) in [
+            ("api = 6", converter, "api = 7"),
+            (
+                "api = 7",
+                "[[raw-converter]]\nid = \"engine\"\nextensions = []\n",
+                "no file extensions",
+            ),
+            (
+                "api = 7",
+                "[[raw-converter]]\nid = \"engine\"\nextensions = [\"3FR\"]\n",
+                "lowercase",
+            ),
+            (
+                "api = 7",
+                "[[raw-converter]]\nid = \"engine\"\nextensions = [\".3fr\"]\n",
+                "lowercase",
+            ),
+            (
+                "api = 7",
+                "[[raw-converter]]\nid = \"a\"\nextensions = [\"3fr\"]\n\n[[raw-converter]]\nid = \"b\"\nextensions = [\"3fr\"]\n",
+                "claimed twice",
+            ),
+        ] {
+            let err = manifest(api, body).expect_err(why);
+            assert!(err.to_string().contains(why), "{err} ≠ {why}");
+        }
+        // A raw converter needs a program.
+        let err = Manifest::parse(
+            "[extension]\nid = \"dev.jane.engine\"\nname = \"Engine\"\nversion = \"1.0.0\"\nrawmakase = \">=0.15\"\napi = 7\nauthors = [\"Jane\"]\nlicense = \"MIT\"\ndescription = \"Converts raws\"\n\n[[raw-converter]]\nid = \"engine\"\nextensions = [\"3fr\"]\n",
+        )
+        .expect_err("a converter without a program");
+        assert!(err.to_string().contains("need a [program]"), "{err}");
     }
 }

@@ -875,6 +875,36 @@
       ],
       "type": "object"
     },
+    "RawConverter": {
+      "additionalProperties": false,
+      "description": "A `[[raw-converter]]`: the program turns a camera file's sensor data\ninto the demosaiced linear camera image the renderer starts from, in\nplace of the app's own demosaic, for the file extensions it claims\n(`raw.open` and `raw.strip` in the protocol). The app falls back to its\nown decode when the converter refuses a file or fails.",
+      "properties": {
+        "extensions": {
+          "description": "The file extensions it takes, lowercase, without the dot\n(`[\"3fr\", \"fff\"]`). A photo whose extension none of an enabled\nextension's converters claim decodes as always.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "Unique among the extension's raw converters.",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name shown on the extension's page; the id without one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "extensions"
+      ],
+      "type": "object"
+    },
     "RetouchGenerator": {
       "additionalProperties": false,
       "description": "A `[[retouch-generator]]`: the program turns a region of the photo and\nthe area the user painted in it into new pixels for that area, such as\nthe area with an object removed. The app keeps the result as a retouch\npatch, which renders without the extension.",
@@ -1235,6 +1265,13 @@
         }
       ],
       "description": "The program behind its commands, panels and control adapters."
+    },
+    "raw-converter": {
+      "description": "RAW converters: the program turns a camera file's sensor data into\nthe demosaiced linear camera image the renderer starts from, from\n`api = 7`.",
+      "items": {
+        "$ref": "#/$defs/RawConverter"
+      },
+      "type": "array"
     },
     "retouch-generator": {
       "description": "Generators of retouch patches (object removal), from `api = 3`.",

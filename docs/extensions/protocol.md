@@ -478,6 +478,55 @@ for the request, and keeps it as the spot's patch only if what the region was ma
 from still holds; it never sends the same request again by itself, since each may
 be a paid call.
 
+### `raw.open` and `raw.strip` (requests)
+
+A `[[raw-converter]]` decodes and demosaics a camera file in place of the
+app's own demosaic ([manifest](manifest.md#raw-converter)); both requests go
+only to a program serving `api = 7` or later.
+
+`raw.open` asks whether the converter takes a file, and says what the app
+expects back:
+
+```json
+{"converter":"engine","path":"/photos/B0001.3FR","identity":"…",
+ "width":8278,"height":6208}
+```
+
+- `identity` is the app's identity of the file (size and content digest), so
+  a converter's own cache tells a changed file from its path alone.
+- `width` and `height` are the visible area the app's own decode reports,
+  which the converted image must match.
+
+The reply is `{"supported":bool,"recovered":bool}`. `supported: false` is
+not an error: the app decodes the file as always and doesn't ask this
+converter about that file again in the session. `recovered` says the
+converter already reconstructed clipped highlights, so the app skips its own
+highlight recovery, whose per-pixel rule would pull the reconstruction
+toward neutral.
+
+`raw.strip` asks for one horizontal band of the converted image, top to
+bottom, one band at a time per file:
+
+```json
+{"converter":"engine","path":"/photos/B0001.3FR","identity":"…",
+ "y0":0,"y1":512,"buffer":buffer}
+```
+
+- `buffer` is where the program writes the strip, a [buffer](#buffers) for
+  writing: 3-channel `f32` linear camera RGB (`camera` primaries and white,
+  `linear` transfer), the image's width by `y1 − y0` rows, region `camera`
+  without overlap.
+- The pixels are on the decode's normalized scale: black 0, the sensor's
+  white 1, white balance not applied, values above 1 kept (reconstructed
+  highlights).
+
+Strips of one file never interleave with another's, so a converter decodes
+once and serves the strips from its own buffer, keyed by `identity`. The SDK
+refuses a request whose buffer doesn't pass its checks with
+`invalid_request`; a cancelled strip is answered `cancelled`, and its buffer
+stays leased until the program's reply, as every buffer does
+([leases](#leases)).
+
 ### `export.begin`, `export.file` and `export.end` (requests)
 
 Send an export's files to an [export destination](manifest.md#export-destination)

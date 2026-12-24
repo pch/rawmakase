@@ -3310,6 +3310,7 @@ fn placeholder(id: &str, name: &str) -> Manifest {
         retouch_generators: Vec::new(),
         filters: Vec::new(),
         export_destinations: Vec::new(),
+        raw_converters: Vec::new(),
     }
 }
 

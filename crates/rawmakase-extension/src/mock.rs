@@ -26,8 +26,8 @@ use rawmakase_extension_protocol::framing::LineReader;
 use rawmakase_extension_protocol::message::Handles;
 use rawmakase_extension_protocol::method::{
     AppEvent, AppRequest, CommandRun, Controls, Empty, Hello, HelloReply, MaskGenerate,
-    MaskGenerated, MaskSetup, PanelChanged, PanelClicked, PanelOpen, RetouchGenerate,
-    RetouchGenerated, Snapshot,
+    MaskGenerated, MaskSetup, PanelChanged, PanelClicked, PanelOpen, RawOpen, RawOpened, RawStrip,
+    RetouchGenerate, RetouchGenerated, Snapshot,
 };
 use rawmakase_extension_protocol::{ErrorCode, Message, PROTOCOL, RemoteError};
 use serde_json::{Map, Value};
@@ -369,6 +369,54 @@ impl MockHost {
             .unwrap_or_else(|e| e.into_inner())
             .insert(id, (output, coverage_len));
         Ok(id)
+    }
+
+    /// Asks a raw converter whether it takes a file, as the app would.
+    pub fn raw_open(&self, open: RawOpen) -> Result<RawOpened, RemoteError> {
+        decode(self.request(AppRequest::RawOpen(open))?)
+    }
+
+    /// Sends a raw converter one strip to fill, allocating its shared
+    /// buffer; [`MockHost::wait_raw_strip`] reads what it wrote.
+    pub fn send_raw_strip(&self, request: RawStrip) -> Result<u64, RemoteError> {
+        if self.api < 2 {
+            return Err(RemoteError::new(
+                ErrorCode::InvalidRequest,
+                "an API 1 program takes no handles",
+            ));
+        }
+        let failed =
+            |e: io::Error| RemoteError::new(ErrorCode::Unavailable, format!("shared memory: {e}"));
+        let len = usize::try_from(request.buffer.bytes).unwrap_or(usize::MAX);
+        let output = Memory::output(len).map_err(failed)?;
+        let id = self.next_id();
+        let (method, params) = AppRequest::RawStrip(request).into_parts();
+        send(
+            &self.to_program,
+            &Message::request(id, &method, params),
+            &[&output],
+        )
+        .map_err(|e| RemoteError::new(ErrorCode::Exited, e.to_string()))?;
+        self.outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, (output, len));
+        Ok(id)
+    }
+
+    /// The strip a raw converter wrote for [`MockHost::send_raw_strip`]'s
+    /// request.
+    pub fn wait_raw_strip(&self, id: u64) -> Result<Vec<u8>, RemoteError> {
+        let reply = self.wait(id);
+        let output = self
+            .outputs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        reply?;
+        Ok(output.map_or_else(Vec::new, |(memory, len)| {
+            memory.contents()[..len.min(memory.contents().len())].to_vec()
+        }))
     }
 
     /// The reply to a mask request [`MockHost::send_mask`] sent, with the

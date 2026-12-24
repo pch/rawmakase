@@ -1191,3 +1191,109 @@ fn a_program_serving_api_3_refuses_a_delivery() {
     }
     host.finish().unwrap();
 }
+
+/// A raw converter: `raw.open` says whether a file is taken, `raw.strip`
+/// fills the mapped buffer, the API gate refuses older programs, and an
+/// unknown converter is refused.
+#[test]
+fn raw_converter_opens_and_fills_strips() {
+    use rawmakase_extension::protocol::method::{RawOpen, RawOpened, RawStrip};
+    use rawmakase_extension::{RawAsk, RawConverter};
+
+    struct Gradient;
+    impl RawConverter for Gradient {
+        fn open(&mut self, _cx: &Context, open: RawOpen) -> Result<RawOpened, RemoteError> {
+            Ok(RawOpened {
+                supported: open.path.extension().is_some_and(|e| e == "3fr"),
+                recovered: true,
+            })
+        }
+        fn strip(&mut self, _cx: &Context, ask: RawAsk<'_>) -> Result<(), RemoteError> {
+            let b = &ask.request.buffer;
+            for y in 0..b.height as usize {
+                for x in 0..b.width as usize {
+                    let at = y * b.stride as usize + x * 12;
+                    let row = ask.request.y0 as f32 + y as f32;
+                    let px: [f32; 3] = [row, x as f32, 0.5];
+                    for (c, v) in px.iter().enumerate() {
+                        ask.out[at + c * 4..at + c * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let serve = ServeOptions { api: 7 };
+    let mock = MockHost::start_with_options(
+        Extension::new().raw_converter("engine", Gradient),
+        serve,
+        |_, _| Ok(Value::Null),
+    );
+    mock.hello().expect("hello");
+    let open = |path: &str| RawOpen {
+        converter: "engine".into(),
+        path: path.into(),
+        identity: "size-digest".into(),
+        width: 8,
+        height: 6,
+    };
+    let opened = mock.raw_open(open("/photos/a.3fr")).expect("open");
+    assert!(opened.supported && opened.recovered);
+    let opened = mock.raw_open(open("/photos/b.nef")).expect("open");
+    assert!(!opened.supported);
+
+    let (width, rows) = (8u32, 3u32);
+    let strip = RawStrip {
+        converter: "engine".into(),
+        path: "/photos/a.3fr".into(),
+        identity: "size-digest".into(),
+        y0: 2,
+        y1: 2 + rows,
+        buffer: Buffer {
+            handle: 0,
+            bytes: u64::from(width * rows * 12),
+            width,
+            height: rows,
+            stride: width * 12,
+            channels: 3,
+            sample: Sample::F32,
+            meaning: RawStrip::PIXELS,
+            region: Region {
+                space: Space::Camera,
+                rect: [0.0, 2.0 / 6.0, 1.0, 5.0 / 6.0],
+                scale: 1.0,
+                overlap: 0,
+            },
+            access: Access::Write,
+        },
+    };
+    let id = mock.send_raw_strip(strip.clone()).expect("send");
+    let bytes = mock.wait_raw_strip(id).expect("strip");
+    let px = |x: usize, y: usize, c: usize| -> f32 {
+        let at = y * (width as usize * 12) + x * 12 + c * 4;
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    };
+    assert_eq!(px(0, 0, 0), 2.0);
+    assert_eq!(px(3, 1, 0), 3.0);
+    assert_eq!(px(3, 1, 1), 3.0);
+    assert_eq!(px(7, 2, 2), 0.5);
+
+    // An unknown converter is refused.
+    let mut unknown = strip;
+    unknown.converter = "other".into();
+    let id = mock.send_raw_strip(unknown).expect("send");
+    let err = mock.wait_raw_strip(id).expect_err("unknown converter");
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+    assert!(err.message.contains("other"), "{}", err.message);
+
+    // A program serving an older api never sees raw requests.
+    let older = MockHost::start_with_options(
+        Extension::new().raw_converter("engine", Gradient),
+        ServeOptions { api: 2 },
+        |_, _| Ok(Value::Null),
+    );
+    older.hello().expect("hello");
+    let err = older.raw_open(open("/photos/a.3fr")).expect_err("gated");
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+}

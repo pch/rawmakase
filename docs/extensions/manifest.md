@@ -64,7 +64,7 @@ launch = "external"
 | `name` | yes | Shown in Preferences |
 | `version` | yes | The extension's version, [semver](https://semver.org) (`1.2.0`) |
 | `rawmakase` | yes | The RAWmakase versions it supports, a semver range (`>=0.5, <0.6`). Outside it the package is refused, and an installed one is listed as incompatible. Before 1.0 no compatibility is promised, so state the minor versions tested |
-| `api` | yes | The manifest format it was written for. This version reads `1` to `6`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination); `5` adds [`[[filter]]`](#filter); `6` adds an export destination's `name-setting`. The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
+| `api` | yes | The manifest format it was written for. This version reads `1` to `7`; a higher one is refused as written for a newer RAWmakase. `2` adds [`[[mask-generator]]`](#mask-generator); `3` adds [`[[source]]`](#source), [`[[retouch-generator]]`](#retouch-generator) and the `secret` setting control, with API 2's framing and handle rules; `4` adds [`[[export-destination]]`](#export-destination); `5` adds [`[[filter]]`](#filter); `6` adds an export destination's `name-setting`; `7` adds [`[[raw-converter]]`](#raw-converter), with API 2's framing and handle rules. The app tells the program its manifest's `api` when it starts it ([protocol](protocol.md#api-mode)) |
 | `authors` | no | Names |
 | `license` | no | An SPDX expression |
 | `repository` | no | `https://github.com/<owner>/<repo>` |
@@ -387,6 +387,30 @@ Its program may start on demand or with the app. A destination that writes
 outside the exported files (a gallery's pages beside them) should say so with
 `files = "any"` in [`[access]`](#access), and one that uploads with
 `network = true`.
+
+## `[[raw-converter]]`
+
+From `api = 7`; a manifest with an earlier `api` that declares one is
+refused. A raw converter decodes and demosaics a camera file itself, and
+the app renders from its image in place of the app's own demosaic, for the
+file extensions it claims ([`raw.open` and `raw.strip`](protocol.md#rawopen-and-rawstrip-requests)).
+A file the converter refuses, or a request that fails, decodes as always.
+
+```toml
+[program]
+path = "bin/engine"
+
+[[raw-converter]]
+id = "engine"
+name = "Hasselblad engine"
+extensions = ["3fr", "fff"]
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `id` | — | Lowercase letters, digits and hyphens, unique among the raw converters |
+| `name` | the id | Shown on the extension's page |
+| `extensions` | — | The file extensions it takes, lowercase, without the dot, each claimed by at most one of the extension's converters |
 
 ## `[[filter]]`
 

@@ -56,7 +56,7 @@ mod handlers {
     use rawmakase_extension_protocol::controls::Control;
     use rawmakase_extension_protocol::method::{
         CommandRun, ExportBegin, ExportEnd, ExportEnded, ExportFile, MaskGenerate, MaskGenerated,
-        RetouchGenerate, RetouchGenerated, SourceStarted,
+        RawOpen, RawOpened, RawStrip, RetouchGenerate, RetouchGenerated, SourceStarted,
     };
     use serde_json::Value;
 
@@ -218,6 +218,40 @@ mod handlers {
         /// Scope `scope` ended: reports in it are refused. Stops watching,
         /// without waiting on a device.
         fn stop(&mut self, scope: u64);
+    }
+
+    /// What a raw converter is asked for one strip: the request, with its
+    /// buffer mapped for the call. The SDK unmaps the buffer, and closes its
+    /// handle, once [`RawConverter::strip`] has returned, and only then
+    /// replies.
+    pub struct RawAsk<'a> {
+        /// The request as the app sent it: the file, its identity, the
+        /// strip's rows and the buffer's descriptor.
+        pub request: RawStrip,
+        /// The strip's pixels to write, laid out as [`RawStrip::buffer`]
+        /// describes: 3-channel `f32` linear camera RGB, rows `stride`
+        /// bytes apart.
+        pub out: &'a mut [u8],
+    }
+
+    /// A `[[raw-converter]]`'s implementation: the program decodes and
+    /// demosaics a camera file itself, and the app renders from its image
+    /// in place of its own demosaic. Raw converters need `api = 7`.
+    ///
+    /// The app asks `open` once per file, then `strip` for consecutive row
+    /// bands of the same file, top to bottom; a converter decodes once and
+    /// serves the strips from its own buffer, keyed by
+    /// [`RawOpen::identity`]. Strips of one file never interleave with
+    /// another's.
+    pub trait RawConverter: Send {
+        /// Whether the converter takes this file, and the image's facts. A
+        /// file it doesn't take answers `supported: false`, which is not an
+        /// error: the app decodes it as always.
+        fn open(&mut self, cx: &Context, open: RawOpen) -> Result<RawOpened, RemoteError>;
+        /// Writes rows `y0..y1` of the converted image into the strip's
+        /// buffer. One that sees [`Context::is_cancelled`] returns
+        /// [`ErrorCode::Cancelled`].
+        fn strip(&mut self, cx: &Context, ask: RawAsk<'_>) -> Result<(), RemoteError>;
     }
 
     /// An `[[export-destination]]`'s implementation: it sends an export's files

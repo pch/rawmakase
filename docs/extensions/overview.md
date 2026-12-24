@@ -9,7 +9,8 @@ own and externally launched ones, mask generators (`api = 2`), photo
 sources, retouch generators and secret settings (`api = 3`), export
 destinations (`api = 4`), and GPU WGSL + CPU WASM pixel filters including
 masked filters (`api = 5`, [filter guide](filters.md)); export destinations
-the user names (`api = 6`); experimental AI Remove
+the user names (`api = 6`); raw converters (`api = 7`,
+[manifest](manifest.md#raw-converter)); experimental AI Remove
 uses retouch generators and secret settings. MCP, MIDI, AI Masks and S3 Upload are bundled
 extensions; AI Remove is listed for installing but not bundled.
 
