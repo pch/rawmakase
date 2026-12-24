@@ -810,6 +810,16 @@ impl CameraProfile {
     /// RGBTone, matching Camera Raw 18.7's `ProcessVersion = 15.4` rendering of SDR
     /// rendered files while leaving RAW rendering untouched.
     pub fn finish_rendered(&self, pro: [f32; 3]) -> [f32; 3] {
+        self.finish_rendered_with(pro, |p| p)
+    }
+    /// [`Self::finish_rendered`], applying `between_look_and_tone` to linear ProPhoto RGB
+    /// after the profile's look tables and before its tone curve (where Camera Raw applies
+    /// Color Priority post-crop vignette).
+    pub fn finish_rendered_with(
+        &self,
+        pro: [f32; 3],
+        between_look_and_tone: impl FnOnce([f32; 3]) -> [f32; 3],
+    ) -> [f32; 3] {
         let mut p = pro;
         if let Some(table) = &self.look {
             p = table.apply(p, None, 0.);
@@ -817,6 +827,7 @@ impl CameraProfile {
         if let Some(look) = &self.enhanced {
             p = look.apply_table(p);
         }
+        p = between_look_and_tone(p);
         p = pv2012_tone(p, |v| evaluate_tone(&self.tone, v));
         if let Some(look) = &self.enhanced {
             p = look.apply_curve(p);

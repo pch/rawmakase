@@ -78,6 +78,9 @@ pub(crate) struct LocalToneMap {
     pub(crate) hdr_highlights: Option<HdrHighlights>,
     /// The recipe's Highlights, which [`Self::gain`] renders.
     highlights_slider: f32,
+    /// The recipe's measured Clarity (`-1..=1`), for Highlight Priority's interaction with
+    /// negative Clarity and flat-image positive Clarity.
+    clarity_slider: f32,
 }
 #[derive(Clone)]
 pub(crate) struct Curve {
@@ -1073,30 +1076,68 @@ impl LocalToneMap {
             pair,
             hdr_highlights,
             highlights_slider: sliders.highlights,
+            clarity_slider: sliders.clarity,
+        }
+    }
+    /// Extra Clarity log2 gain produced when Highlight Priority shifts a pixel's log2
+    /// luminance by `dvig` relative to its unvignetted local surround:
+    /// - negative Clarity dampens `dvig` with Camera Raw's 2-stop range rolloff;
+    /// - positive Clarity on a flat photo (where `clarity_rule` returns zero curves)
+    ///   amplifies `dvig` by `2.0 * clarity * dvig`, matching Camera Raw 19.0.1.
+    fn clarity_vignette_delta(clarity_slider: f32, cp: Option<&Curve>, dvig: f32) -> f32 {
+        if dvig == 0. || clarity_slider == 0. {
+            return 0.;
+        }
+        if clarity_slider < 0. {
+            let c = clarity_slider.clamp(-1., 0.);
+            0.89 * c * dvig * (-0.5 * (dvig / 2.1).powi(2)).exp()
+        } else if cp.is_some_and(|c| c.table[0] == 0. && c.table[47] == 0.) {
+            2.0 * clarity_slider.clamp(0., 1.) * dvig
+        } else {
+            0.
         }
     }
     /// Luminance gain for a pixel at camera-image sample position `x`, `y`. `lum` is the
     /// pixel's scene luminance before mask color and Exposure, matching the measurement
     /// copy that supplied the map's base and Clarity's blur.
     pub(crate) fn gain(&self, x: f32, y: f32, lum: f32) -> f32 {
-        let own = level(lum);
+        self.gain_vignetted(x, y, lum, lum)
+    }
+    /// As [`Self::gain`], when Highlight Priority post-crop vignette has shifted the
+    /// pixel's scene luminance from `lum_unvig` to `lum_hp`: spatial bases (`base`,
+    /// `clarity_base`, negative Clarity's JBU guide) stay on `lum_unvig` while pixel-level
+    /// contrast curves (`pix`, `clarity_pos[1]`) evaluate `lum_hp`.
+    pub(crate) fn gain_vignetted(&self, x: f32, y: f32, lum_unvig: f32, lum_hp: f32) -> f32 {
+        let own_unvig = level(lum_unvig);
+        let own_hp = if lum_hp == lum_unvig {
+            own_unvig
+        } else {
+            level(lum_hp)
+        };
+        let dvig = own_hp - own_unvig;
         let mut ev = if self.shadows.is_some() || self.highlights.is_some() {
-            let base = self.base(x, y, lum);
+            let base = self.base(x, y, lum_unvig);
             self.shadows.as_ref().map_or(0., |c| c.eval(base))
                 + self.highlights.as_ref().map_or(0., |c| c.eval(base))
-                + self.hdr_change(base, own)
+                + self.hdr_change(base, own_hp)
         } else {
             0.
         };
         if let Some(p) = &self.pix {
-            ev += p.eval(own);
+            ev += p.eval(own_hp);
         }
         let cbase = if self.clarity_pos.is_some() {
-            self.clarity_base(x, y, own)
+            self.clarity_base(x, y, own_unvig)
         } else {
-            own
+            own_unvig
         };
-        (ev + self.clarity_at(x, y, cbase, own)).exp2()
+        let clarity = self.clarity_at(x, y, cbase, own_unvig, own_hp)
+            + Self::clarity_vignette_delta(
+                self.clarity_slider,
+                self.clarity_pos.as_ref().map(|[_, cp]| cp),
+                dvig,
+            );
+        (ev + clarity).exp2()
     }
     /// Point-wise Shadows and Highlights gain for a uniform color of scene luminance
     /// `lum`, where the local Laplacian base equals `level(lum)` and spatial Clarity
@@ -1118,32 +1159,56 @@ impl LocalToneMap {
     /// As [`Self::gain`], with Shadows, Highlights and Clarity at the given slider
     /// values (a mask's added to the recipe's).
     pub(crate) fn gain_with(&self, x: f32, y: f32, lum: f32, sliders: [f32; 3]) -> f32 {
-        let own = level(lum);
+        self.gain_with_vignetted(x, y, lum, lum, sliders)
+    }
+    /// As [`Self::gain_with`], separating unvignetted `lum_unvig` from Highlight Priority's
+    /// vignetted `lum_hp`.
+    pub(crate) fn gain_with_vignetted(
+        &self,
+        x: f32,
+        y: f32,
+        lum_unvig: f32,
+        lum_hp: f32,
+        sliders: [f32; 3],
+    ) -> f32 {
+        let own_unvig = level(lum_unvig);
+        let own_hp = if lum_hp == lum_unvig {
+            own_unvig
+        } else {
+            level(lum_hp)
+        };
+        let dvig = own_hp - own_unvig;
         let clarity = if self.clarity_detail.is_some() || self.clarity_pos_unit.is_some() {
             if sliders[2] > 0. {
                 self.clarity_pos_unit.as_ref().map_or(0., |[cb, cp]| {
-                    let cbase = self.clarity_base(x, y, own);
-                    (cb.eval(cbase) + cp.eval(own)) * sliders[2].min(1.)
+                    let cbase = self.clarity_base(x, y, own_unvig);
+                    (cb.eval(cbase) + cp.eval(own_hp)) * sliders[2].min(1.)
+                        + Self::clarity_vignette_delta(sliders[2], Some(cp), dvig)
                 })
             } else if sliders[2] < 0. {
-                self.clarity_detail
-                    .as_ref()
-                    .map_or(0., |d| d.at(self.clarity_sample(x, y), sliders[2], own))
+                self.clarity_detail.as_ref().map_or(0., |d| {
+                    d.at(self.clarity_sample(x, y), sliders[2], own_unvig)
+                }) + Self::clarity_vignette_delta(sliders[2], None, dvig)
             } else {
                 0.
             }
         } else {
             let cbase = if self.clarity_pos.is_some() {
-                self.clarity_base(x, y, own)
+                self.clarity_base(x, y, own_unvig)
             } else {
-                own
+                own_unvig
             };
-            self.clarity_at(x, y, cbase, own)
+            self.clarity_at(x, y, cbase, own_unvig, own_hp)
+                + Self::clarity_vignette_delta(
+                    self.clarity_slider,
+                    self.clarity_pos.as_ref().map(|[_, cp]| cp),
+                    dvig,
+                )
         };
         if sliders[0] == 0. && sliders[1] == 0. {
             return clarity.exp2();
         }
-        let base = self.base(x, y, lum);
+        let base = self.base(x, y, lum_unvig);
         // The rule's curve of each sign, blended toward its extreme where both sliders
         // are set (`local_tone_rule::Pair`) and scaled by the slider.
         let pair_at = self
@@ -1164,9 +1229,9 @@ impl LocalToneMap {
                     };
                     let pix = self.rule_pix[kind as usize]
                         .as_ref()
-                        .map_or(0., |p| p.eval(own));
+                        .map_or(0., |p| p.eval(own_hp));
                     let hdr = match &self.hdr_highlights {
-                        Some(h) if which == 1 => h.change(own, slider, gain + pix),
+                        Some(h) if which == 1 => h.change(own_hp, slider, gain + pix),
                         _ => 0.,
                     };
                     (gain + pix) * slider.abs().min(1.) + hdr
@@ -1306,15 +1371,15 @@ impl LocalToneMap {
     }
     /// Global Clarity's log2 gain at sample position `x`, `y` (negative via `ClarityField`,
     /// positive via `clarity_rule`'s base and pixel curves).
-    fn clarity_at(&self, x: f32, y: f32, base: f32, own: f32) -> f32 {
+    fn clarity_at(&self, x: f32, y: f32, base: f32, own_unvig: f32, own_hp: f32) -> f32 {
         let neg = self
             .clarity
             .as_ref()
-            .map_or(0., |c| c.at(self.clarity_sample(x, y), own));
+            .map_or(0., |c| c.at(self.clarity_sample(x, y), own_unvig));
         let pos = self
             .clarity_pos
             .as_ref()
-            .map_or(0., |[cb, cp]| cb.eval(base) + cp.eval(own));
+            .map_or(0., |[cb, cp]| cb.eval(base) + cp.eval(own_hp));
         neg + pos
     }
     /// The same four neighbours used by bilinear reconstruction.

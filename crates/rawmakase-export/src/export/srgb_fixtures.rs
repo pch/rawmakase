@@ -93,27 +93,27 @@ const RECORDED: &[(&str, &str)] = &[
     ),
     (
         "vignette-highlight.jpg",
-        "7d11b0230c5cabb8efd1c710c634405242767f4cb98a3175d541eabde78e11f0",
+        "337bd7263c42a79aaa1dc7034e2ea475add80753ba7ec2be61804e9e581da952",
     ),
     (
         "vignette-highlight.tif",
-        "e2d9f67e835a3e0e6eadade0e7867bf8e8e1fd8e38b005db140dc80feea6d380",
+        "e4b5f15da3c7379ee955127681087ff401334fb1bc421eada5c1711a67315cff",
     ),
     (
         "vignette-highlight.png",
-        "2ee1a3aab4468087b10219be692c8ff77328ed0f31f37df8f56be097daa2b327",
+        "4734c0b4209857980296f1b599a8b818c10d8acd28ca8f47cd9f8722286b8389",
     ),
     (
         "vignette-color.jpg",
-        "6138102eb75c780a3353eec3942456076067fb5e963950e8789184c5bef96a8e",
+        "9f84cd84cdba78e8b52de386e0099bdc44a34397cf12786188a4d000ef3a901d",
     ),
     (
         "vignette-color.tif",
-        "d1aab8f8ad371a2bcd2236dc79ffa5bebc05ad8462fdddc6cf9c313393221379",
+        "d8bbe30acc919a93ab4ffc40ae2f21614c5d73bf2dfff980eda3d8e8d39563cf",
     ),
     (
         "vignette-color.png",
-        "10659af532db744f03a7cdbbeeda2dc275f979186d64e5c23381778d04b9a807",
+        "682344c09bf722f2a2fcf547218e76cbf1169683fd4091028bcbc8079785b1f3",
     ),
     (
         "vignette-paint.jpg",

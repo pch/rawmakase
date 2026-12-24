@@ -139,8 +139,8 @@ fn wgsl_shaders_parse_and_validate_for_all_output_spaces() {
         .expect("local.wgsl validates");
 
     // Validate `export_finish.wgsl` (including HDR master entry points).
-    let finish_source = PostCropVignette::wgsl_tone() + include_str!("export_finish.wgsl");
-    let finish_module = wgsl::parse_str(&finish_source).expect("export_finish.wgsl parses");
+    let finish_module =
+        wgsl::parse_str(include_str!("export_finish.wgsl")).expect("export_finish.wgsl parses");
     validator
         .validate(&finish_module)
         .expect("export_finish.wgsl validates");
@@ -3314,6 +3314,112 @@ fn output_sharpening_cpu_gpu_and_banded_parity() -> Result<()> {
                 max8_f32 <= 1 && max8 <= 1 && max16 <= 257,
                 "{label} ({cap_label}): GPU output sharpening drifted from CPU: max8_f32={max8_f32}, max8={max8}, max16={max16}"
             );
+        }
+    }
+    Ok(())
+}
+
+/// GPU banded export (`export.rs` + `develop.wgsl` + `export_finish.wgsl`) matches the
+/// CPU export reference across multi-band seams (`origin_y = band.y_comp0`), all three
+/// output spaces (`sRGB`, `Adobe RGB`, `ProPhoto`), masked and unmasked edits, cropped
+/// and straightened frames, and all three post-crop vignette styles.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_export_vignette_pipeline_matches_cpu_across_bands_and_spaces() -> Result<()> {
+    use crate::color::curve::ToneCurve;
+    let im = synthetic_photo(160, 120);
+    let backend = ExportBackend::with_switch(ExportBackendPolicy::Auto, None, false);
+    let empty = crate::develop::filters::ResolvedFilters::default();
+
+    let mut hp_masked = profiled_recipe(&im);
+    hp_masked.crop = [0.10, 0.10, 0.90, 0.90];
+    hp_masked.straighten = 8.0;
+    hp_masked.effects.clarity = 0.37;
+    hp_masked.whites = 0.26;
+    hp_masked.blacks = -0.18;
+    hp_masked.effects.vignette = -0.34;
+    hp_masked.effects.vignette_highlights = 0.60;
+    hp_masked.effects.vignette_style = VignetteStyle::HighlightPriority;
+    hp_masked.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.0, 0.0],
+            to: [1.0, 1.0],
+        })],
+        adjust: LocalAdjust {
+            exposure: 0.35,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    let mut cp_scurve = profiled_recipe(&im);
+    cp_scurve.contrast = 0.30;
+    cp_scurve.curve = ToneCurve {
+        points: vec![[0., 0.], [0.25, 0.14], [0.75, 0.86], [1., 1.]],
+        ..Default::default()
+    };
+    cp_scurve.effects.vignette = -0.60;
+    cp_scurve.effects.vignette_highlights = 0.70;
+    cp_scurve.effects.vignette_style = VignetteStyle::ColorPriority;
+
+    let mut po_full = profiled_recipe(&im);
+    po_full.contrast = 0.30;
+    po_full.effects.clarity = 0.37;
+    po_full.effects.vignette = -0.45;
+    po_full.effects.vignette_style = VignetteStyle::PaintOverlay;
+
+    for (label, recipe) in [
+        ("hp_masked_crop", hp_masked),
+        ("cp_scurve", cp_scurve),
+        ("po_full", po_full),
+    ] {
+        let valid = recipe.checked()?;
+        for space in OutputSpace::ALL {
+            let cpu = crate::develop::pipeline::render_export(
+                &im,
+                &valid,
+                None,
+                0,
+                space,
+                Cancel::NEVER,
+            )?;
+            for (band_cap, cap_label) in [(None, "single"), (Some(16), "banded-16")] {
+                backend.set_band_height_override(band_cap);
+                backend.reset_stats();
+                let (gpu, _) = backend.render_export_with_sharpening(
+                    &im,
+                    &valid,
+                    None,
+                    0,
+                    space,
+                    ExportFormat::Rgb16,
+                    &empty,
+                    None,
+                    Cancel::NEVER,
+                )?;
+                let status = backend.status();
+                backend.set_band_height_override(None);
+                if !status.gpu_active {
+                    assert!(
+                        matches!(
+                            status.fallback_kind,
+                            Some(
+                                ExportFallbackKind::NoHardwareAdapter
+                                    | ExportFallbackKind::ConfiguredCpu
+                            )
+                        ),
+                        "{label} {space:?} ({cap_label}): GPU export failed unexpectedly: {status:?}"
+                    );
+                    return Ok(());
+                }
+                assert_eq!(status.gpu_renders, 1);
+                assert_eq!(status.cpu_renders, 0);
+                let max16 = max_u16_diff(gpu.as_rgb16().unwrap(), &cpu.rgb16());
+                assert!(
+                    max16 <= 257,
+                    "{label} {space:?} ({cap_label}): GPU export vignette drifted from CPU: max16={max16}"
+                );
+            }
         }
     }
     Ok(())

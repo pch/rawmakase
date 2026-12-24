@@ -811,20 +811,20 @@
         3.475
       ],
       "look-vignette-100": [
-        0.553,
-        2.055
+        0.25,
+        0.66
       ],
       "look-vignette-200": [
-        0.777,
-        3.217
+        0.26,
+        0.67
       ],
       "look-vignette-50": [
-        0.381,
-        1.32
+        0.24,
+        0.68
       ],
       "look-vignette-user-20": [
-        0.553,
-        2.055
+        0.25,
+        0.66
       ],
       "look-warm-contrast": [
         2.479,
@@ -1615,44 +1615,44 @@
         0.376
       ],
       "vignette-color+100": [
-        0.624,
-        1.854
+        0.36,
+        1.22
       ],
       "vignette-color+60": [
-        0.488,
-        1.738
+        0.31,
+        0.9
       ],
       "vignette-color-60": [
-        0.784,
-        2.938
+        0.28,
+        0.65
       ],
       "vignette-color-60-highlights80": [
-        0.875,
-        3.39
+        0.26,
+        0.65
       ],
       "vignette-highlight+60": [
-        0.542,
-        1.878
+        0.34,
+        1.02
       ],
       "vignette-highlight-100": [
-        1.289,
-        5.476
+        0.34,
+        0.85
       ],
       "vignette-highlight-60": [
-        0.923,
-        3.796
+        0.28,
+        0.67
       ],
       "vignette-highlight-60-highlights80": [
-        0.87,
-        3.612
+        0.27,
+        0.66
       ],
       "vignette-highlight-60-midpoint20": [
-        1.941,
-        8.336
+        0.31,
+        0.95
       ],
       "vignette-highlight-60-midpoint80": [
-        0.492,
-        1.662
+        0.25,
+        0.72
       ],
       "vignette-paint+60": [
         0.357,
@@ -1675,8 +1675,8 @@
         1.836
       ],
       "vignette-unset-60": [
-        0.923,
-        3.796
+        0.28,
+        0.67
       ],
       "whites+100": [
         1.548,

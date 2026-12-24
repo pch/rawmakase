@@ -73,6 +73,8 @@ pub(crate) struct Variant {
     pub(crate) curves: bool,
     /// Clarity map or Clarity curves inside `local_gain`.
     pub(crate) clarity: bool,
+    /// SDR Highlight Priority (S3) or Color Priority (S4) post-crop vignette.
+    pub(crate) vignette: bool,
 }
 impl Variant {
     /// Everything.
@@ -96,6 +98,7 @@ impl Variant {
         tone_uniform: false,
         curves: true,
         clarity: true,
+        vignette: true,
     };
     /// An HDR master's: what an HDR edit uses (`model::hdr::check_recipe`).
     #[cfg(test)]
@@ -118,6 +121,7 @@ impl Variant {
         tone_uniform: false,
         curves: true,
         clarity: false,
+        vignette: false,
     };
     /// Numeric code for `OutputSpace` matching `develop.wgsl` and `export_finish.wgsl`.
     pub(crate) const fn output_space_code(space: OutputSpace) -> u32 {
@@ -181,7 +185,7 @@ impl Variant {
              }\n"
         };
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\n{lut_helpers}",
+            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\nconst V_VIGNETTE: bool = {};\n{lut_helpers}",
             self.masks,
             self.color,
             self.local,
@@ -199,6 +203,7 @@ impl Variant {
             self.tone_uniform,
             self.curves,
             self.clarity,
+            self.vignette,
         )
     }
     /// Whether `params`'s profile tone curve `(x, y)` knots lie on the uniform
@@ -265,6 +270,7 @@ impl Variant {
                     || at(slot::CLARITY_MAP)
                     || at(slot::CLARITY_BASE)
                     || at(slot::CLARITY_PIX)),
+            vignette: !at(slot::HDR) && params.has_pipeline_vignette(),
         }
     }
 }

@@ -67,8 +67,12 @@ pub fn overlay_weights(
             crate::model::point_color::without_visualization(&mut plain.point_colors);
             plain.hdr.enabled = false;
             plain.hdr.sdr = Default::default();
-            let resolved = plain.resolved(&image.metadata);
-            let plain = resolved.as_ref();
+            // Resolve before clearing vignette and grain so enhanced-profile looks cannot
+            // re-introduce a Highlight/Color Priority vignette before range evaluation.
+            let mut plain = plain.resolved(&image.metadata).into_owned();
+            plain.effects.vignette = 0.;
+            plain.effects.grain = 0.;
+            let plain = &plain;
             crate::develop::pipeline::render_region_inner(
                 crate::develop::pipeline::Source::new(image),
                 plain,

@@ -1,76 +1,70 @@
-//! Lightroom's post-crop vignette, fitted to Camera Raw 18.7 renders of the synthetic
-//! chart (the `vignette-*` cases in tests/corpus).
+//! Lightroom's post-crop vignette, measured against Camera Raw 18.7 and 19.0.1.
 //!
-//! The mask rises across an ellipse that fills the frame: Camera Raw's strength is a
-//! logistic step in the squared distance from the centre, which Midpoint moves and
-//! Feather widens (Feather 100 makes it linear, Feather 0 a hard edge). Roundness bends
-//! the ellipse towards a circle or a rounded rectangle.
+//! The mask rises across an ellipse that fills the cropped output frame: Camera Raw's
+//! strength is a logistic step in the squared distance `q` from the centre, which Midpoint
+//! moves and Feather widens (Feather 100 makes it linear, Feather 0 a hard edge).
+//! Roundness bends the ellipse towards a circle or a rounded rectangle.
 //!
-//! The three styles change pixels differently:
-//! - Paint Overlay blends linear output towards black or white.
-//! - Highlight Priority changes exposure before the tone curve, so darkening keeps
-//!   highlight contrast and lightening lifts shadows most. Highlights protects bright
-//!   pixels from darkening.
-//! - Color Priority darkens like Highlight Priority mixed with some Paint Overlay, so
-//!   highlights darken more, and lightens like Highlight Priority at about half the
-//!   strength.
+//! In SDR, Camera Raw places each style at a different pipeline stage:
+//! - Highlight Priority (`Style = 1`) runs in S3 on scene-linear ProPhoto RGB after
+//!   Exposure and Dehaze, before Shadows/Highlights, Clarity, Whites/Blacks, Contrast,
+//!   tone curves and look tables/curves.
+//! - Color Priority (`Style = 2`) runs in S4 on linear ProPhoto RGB after S3 and the
+//!   profile's look tables / RAW Vibrance, right before the profile tone curve, Contrast,
+//!   tone curves and color stage.
+//! - Paint Overlay (`Style = 3`) runs at the very end (`spatial_finish_scaled`,
+//!   `present.wgsl`, `export_finish.wgsl`), blending linear output towards black or white.
+//!
+//! Highlight Priority and Color Priority share the same linear-light operator:
+//! - Darkening blends Paint Overlay's gain `g_po` with a soft radial gain
+//!   `1 / (1 + (2^(5|a|) - 1) * q^(1 + 4 * midpoint))` by `srgb_decode(feather)`, with
+//!   Highlights protection keyed on `max(R, G, B) / white` (where `white` is
+//!   `2^(exposure + camera_exposure)` for Highlight Priority and `1.0` for Color Priority
+//!   and converted negative prints).
+//! - Lightening blends linearly towards `white` (where `white` is
+//!   `2^(sensor_white + exposure)` for Highlight Priority and `1.0` for Color Priority
+//!   and converted negative prints) with opacity `srgb_decode(a) * srgb_decode(mask)`.
 use super::{Effects, VignetteStyle};
 use crate::color::{OutputSpace, srgb_decode};
 use crate::develop::effects::EffectsRendering;
 
-/// Camera Raw's neutral tone response at default settings, measured on the chart's gray
-/// ramp: log2 of linear sRGB output from EV −8 to +4 in half stops, EV 0 being middle
-/// gray. Below the table the response is linear; above it, white.
-pub(crate) const TONE_LOG2: [f32; 25] = [
-    -11.9591, -11.3786, -10.7315, -10.1103, -9.4927, -8.9118, -8.3715, -7.8630, -7.2939, -6.6531,
-    -5.9415, -5.1927, -4.4450, -3.7255, -3.0300, -2.3507, -1.7167, -1.1963, -0.7893, -0.4904,
-    -0.2758, -0.1308, -0.0448, -0.0049, 0.,
-];
-const TONE_START_EV: f32 = -8.;
-const TONE_STEP_EV: f32 = 0.5;
-/// The scene value Highlight and Color Priority lighten towards, in EV.
-const SCENE_WHITE_EV: f32 = 3.5;
-
-/// Linear output for a scene exposure in EV.
-fn tone(ev: f32) -> f32 {
-    let last = TONE_LOG2.len() - 1;
-    let at = (ev - TONE_START_EV) / TONE_STEP_EV;
-    let log2 = if at <= 0. {
-        TONE_LOG2[0] + ev - TONE_START_EV
-    } else if at >= last as f32 {
-        0.
-    } else {
-        let i = at as usize;
-        TONE_LOG2[i] + (TONE_LOG2[i + 1] - TONE_LOG2[i]) * (at - i as f32)
-    };
-    log2.exp2()
+/// Output-frame coordinates of a rendered buffer for evaluating the post-crop vignette
+/// inside the per-pixel pipeline (`develop` / `develop.wgsl`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct VignetteFrame {
+    /// Width of the rendered pixel buffer (`samples.width` or `region[2]`).
+    pub(crate) buf_width: u32,
+    /// Origin `[x0, y0]` of buffer pixel `(0, 0)` within the cropped output frame.
+    pub(crate) origin: [u32; 2],
+    /// Full cropped output dimensions `[full_w, full_h]`.
+    pub(crate) full: [u32; 2],
 }
-/// The scene exposure, in EV, that `tone` renders as linear output `y` (> 0).
-fn tone_ev(y: f32) -> f32 {
-    let log2 = y.log2();
-    if log2 <= TONE_LOG2[0] {
-        return TONE_START_EV + log2 - TONE_LOG2[0];
-    }
-    let last = TONE_LOG2.len() - 1;
-    if log2 >= TONE_LOG2[last] {
-        return TONE_START_EV + last as f32 * TONE_STEP_EV;
-    }
-    let (mut lo, mut hi) = (0, last);
-    while hi - lo > 1 {
-        let mid = (lo + hi) / 2;
-        if TONE_LOG2[mid] <= log2 {
-            lo = mid;
-        } else {
-            hi = mid;
+impl VignetteFrame {
+    /// Framing for a whole-frame output buffer covering `[0, 0, width, height]`.
+    #[cfg_attr(not(feature = "webgpu"), allow(dead_code))]
+    pub(crate) fn whole(width: u32, height: u32) -> Self {
+        Self {
+            buf_width: width,
+            origin: [0, 0],
+            full: [width, height],
         }
     }
-    let t = (log2 - TONE_LOG2[lo]) / (TONE_LOG2[hi] - TONE_LOG2[lo]);
-    TONE_START_EV + (lo as f32 + t) * TONE_STEP_EV
+    /// Normalized cropped-frame position `[nx, ny]` in `[-1, 1]^2` for buffer pixel `index`.
+    pub(crate) fn normalized(&self, index: usize) -> [f32; 2] {
+        let w = self.buf_width.max(1);
+        let x = self.origin[0] + index as u32 % w;
+        let y = self.origin[1] + index as u32 / w;
+        self.normalized_xy(x, y)
+    }
+    /// Normalized cropped-frame position `[nx, ny]` in `[-1, 1]^2` for output pixel `(x, y)`.
+    pub(crate) fn normalized_xy(&self, x: u32, y: u32) -> [f32; 2] {
+        [
+            ((x as f32 + 0.5) / self.full[0].max(1) as f32 - 0.5) * 2.,
+            ((y as f32 + 0.5) / self.full[1].max(1) as f32 - 0.5) * 2.,
+        ]
+    }
 }
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0)).clamp(0., 1.);
-    t * t * (3. - 2. * t)
-}
+
 /// The scene value, in an HDR master's linear light through a linear profile, that
 /// Highlight Priority lightens an HDR master towards: fitted on Camera Raw 18.7's HDR
 /// renders of gray tiles from 0.03 to 8 times white at Amount +50, where it is 14.4
@@ -136,7 +130,7 @@ fn darkening(amount: f32) -> f32 {
 }
 
 /// A post-crop vignette prepared for one output size: the mask's shape and the style's
-/// operator. The GPU preview receives the same fields.
+/// operator. The GPU develop and finish passes receive the same fields.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PostCropVignette {
     /// −1 (darken) to 1 (lighten).
@@ -153,9 +147,23 @@ pub(crate) struct PostCropVignette {
     pub(crate) midpoint: f32,
     /// Width of the step, in logits of the squared distance.
     pub(crate) feather: f32,
+    /// Exponent of `q` in the soft-feather darkening term (`1 + 4 * raw_midpoint`).
+    pub(crate) soft_power: f32,
+    /// Blend weight from Paint Overlay gain to soft radial gain (`srgb_decode(raw_feather)`).
+    pub(crate) feather_blend: f32,
 }
 impl PostCropVignette {
-    /// The vignette of `e` on an output of `size` pixels, or None without one.
+    /// Whether `e` has an active Highlight Priority or Color Priority vignette that runs
+    /// inside the SDR per-pixel pipeline (`S3` / `S4`).
+    pub(crate) fn is_pipeline_active(e: &Effects) -> bool {
+        e.vignette != 0. && e.vignette_style != VignetteStyle::PaintOverlay
+    }
+    /// Whether `e` has an active Paint Overlay vignette that runs in the spatial finish
+    /// pass at the end of the SDR pipeline.
+    pub(crate) fn is_paint_overlay_active(e: &Effects) -> bool {
+        e.vignette != 0. && e.vignette_style == VignetteStyle::PaintOverlay
+    }
+    /// The vignette of `e` on an output of `size` pixels, or `None` when inactive.
     pub(crate) fn new(e: &Effects, size: [u32; 2]) -> Option<Self> {
         if e.vignette == 0. {
             return None;
@@ -179,68 +187,88 @@ impl PostCropVignette {
             power,
             midpoint: (half / (1. - half)).ln(),
             feather: e.vignette_feather.max(0.005),
+            soft_power: 1. + 4. * e.vignette_midpoint,
+            feather_blend: srgb_decode(e.vignette_feather.clamp(0., 1.)),
         })
     }
-    /// The mask, 0 to 1, at a position normalized to −1..1 across the output.
-    pub(crate) fn mask(&self, nx: f32, ny: f32) -> f32 {
+    /// The Paint Overlay vignette of `e` on an output of `size` pixels, or `None` when
+    /// inactive or handled earlier in the pipeline.
+    pub(crate) fn paint_overlay(e: &Effects, size: [u32; 2]) -> Option<Self> {
+        Self::is_paint_overlay_active(e)
+            .then(|| Self::new(e, size))
+            .flatten()
+    }
+    /// Squared superellipse distance `q` in `[1e-6, 1 - 1e-6]` and logistic mask in `[0, 1]`
+    /// at a position normalized to `-1..1` across the cropped output frame.
+    pub(crate) fn radial(&self, nx: f32, ny: f32) -> (f32, f32) {
         let q = (((nx * self.scale[0]).abs().powf(self.power)
             + (ny * self.scale[1]).abs().powf(self.power))
             / 2.)
             .clamp(1e-6, 1. - 1e-6);
         let z = (((q / (1. - q)).ln() - self.midpoint) / self.feather).clamp(-40., 40.);
-        1. / (1. + (-z).exp())
+        (q, 1. / (1. + (-z).exp()))
     }
-    /// A pixel encoded in `space` with the vignette applied at `mask`. The pixel is
-    /// decoded and encoded with `space`'s curve, and its luminance has `space`'s
-    /// primaries; the sliders' and the mask's mappings, measured on sRGB renders, are
-    /// the same in every space.
-    pub(crate) fn apply(&self, encoded: [f32; 3], mask: f32, space: OutputSpace) -> [f32; 3] {
-        let b = encoded.map(|v| space.decode(v.clamp(0., 1.)));
-        let lighten = self.amount > 0.;
+    /// The mask, 0 to 1, at a position normalized to −1..1 across the output.
+    pub(crate) fn mask(&self, nx: f32, ny: f32) -> f32 {
+        self.radial(nx, ny).1
+    }
+    /// Linear darkening gain of Highlight Priority and Color Priority before Highlights
+    /// protection, matching Camera Raw 19.0.1 across Midpoint, Feather and Amount.
+    pub(crate) fn darkening_gain(&self, q: f32, mask: f32) -> f32 {
         let x = self.amount.abs();
-        let linear = match (self.style, lighten) {
-            (VignetteStyle::PaintOverlay, false) => self.paint_darken(b, x, mask),
-            (VignetteStyle::PaintOverlay, true) => {
-                let opacity = srgb_decode(x) * srgb_decode(mask);
-                b.map(|v| v + (1. - v) * opacity)
-            }
-            (style, true) => {
-                let strength = if style == VignetteStyle::ColorPriority {
-                    0.61
-                } else {
-                    1.1
-                };
-                let opacity = strength * srgb_decode(x) * srgb_decode(mask);
-                let white = SCENE_WHITE_EV.exp2();
-                b.map(|v| {
-                    let scene = tone_ev(v.max(1e-12)).exp2();
-                    tone((scene + (white - scene) * opacity).log2())
-                })
-            }
-            (style, false) => {
-                let shape = 1.7625 + 0.6875 * x * x;
-                let gain = 1. - 0.97 * darkening(x) * (1. - (1. - mask).powf(shape));
-                let y = space.luminance(b);
-                let protect = if self.highlights > 0. {
-                    (1. - smoothstep(0.198, 1.108, y)).powf(self.highlights.powf(1.43))
-                } else {
-                    1.
-                };
-                let ev = gain.log2() * protect;
-                let exposed = b.map(|v| if v > 0. { tone(tone_ev(v) + ev) } else { 0. });
-                if style == VignetteStyle::ColorPriority {
-                    let painted = self.paint_darken(b, x, mask);
-                    let w = 0.13 + 0.19 * x;
-                    std::array::from_fn(|c| exposed[c].powf(1. - w) * painted[c].powf(w))
-                } else {
-                    exposed
-                }
-            }
+        let g_po = 1. - darkening(x) * (1. - srgb_decode(1. - mask));
+        let g_soft = 1. / (1. + ((5. * x).exp2() - 1.) * q.powf(self.soft_power));
+        g_po * (1. - self.feather_blend) + g_soft * self.feather_blend
+    }
+    /// Uniform scalar darkening gain of Highlight Priority / Color Priority on `p`,
+    /// including Highlights protection keyed on `max(R, G, B) / white`.
+    pub(crate) fn darkening_gain_for(&self, p: [f32; 3], q: f32, mask: f32, white: f32) -> f32 {
+        let mut gain = self.darkening_gain(q, mask);
+        if self.highlights > 0. {
+            let peak = p[0].max(p[1]).max(p[2]);
+            let y_rel = peak / white.max(1e-4);
+            let recover = self.highlights * ((y_rel - 0.18) / 0.82).clamp(0., 1.);
+            gain += (1. - gain) * recover;
+        }
+        gain
+    }
+    /// Linear lightening blend opacity `srgb_decode(amount) * srgb_decode(mask)`.
+    pub(crate) fn lightening_opacity(&self, mask: f32) -> f32 {
+        srgb_decode(self.amount) * srgb_decode(mask)
+    }
+    /// Highlight Priority or Color Priority operator on linear ProPhoto RGB (`p`), where
+    /// `white` is `2^(sensor_white + exposure)` (lightening) or
+    /// `2^(exposure + camera_exposure)` (darkening Highlights protection) for Highlight
+    /// Priority, and `1.0` for Color Priority and converted negative prints.
+    pub(crate) fn apply_linear(&self, p: [f32; 3], q: f32, mask: f32, white: f32) -> [f32; 3] {
+        if self.amount > 0. {
+            let opacity = self.lightening_opacity(mask);
+            p.map(|v| v + (white - v) * opacity)
+        } else {
+            let gain = self.darkening_gain_for(p, q, mask, white);
+            p.map(|v| v * gain)
+        }
+    }
+    /// Paint Overlay on a pixel encoded in `space` at `mask`. Decodes and encodes with
+    /// `space`'s curve; the slider and mask mappings stay in sRGB as measured on Camera Raw.
+    pub(crate) fn apply_paint_overlay(
+        &self,
+        encoded: [f32; 3],
+        mask: f32,
+        space: OutputSpace,
+    ) -> [f32; 3] {
+        let b = encoded.map(|v| space.decode(v.clamp(0., 1.)));
+        let x = self.amount.abs();
+        let linear = if self.amount > 0. {
+            let opacity = srgb_decode(x) * srgb_decode(mask);
+            b.map(|v| v + (1. - v) * opacity)
+        } else {
+            self.paint_darken(b, x, mask)
         };
         linear.map(|v| space.encode(v.clamp(0., 1.)))
     }
     /// An HDR master's linear pixel (1 = graphics white, not negative, unclipped) with
-    /// the vignette applied at `mask`, as Camera Raw 18.7 renders it
+    /// the vignette applied at `(q, mask)`, as Camera Raw 18.7 renders it
     /// (docs/hdr.md#vignette-and-grain). The mask and the amounts' gains and opacities
     /// are SDR's; on linear light, unclipped, the styles apply them as Camera Raw's HDR
     /// renders were measured, which is not always as SDR does (Color Priority):
@@ -253,13 +281,12 @@ impl PostCropVignette {
     ///
     /// Highlights' protection is not rendered: an HDR edit that uses it refuses its
     /// master (`model::hdr::check_recipe`).
-    pub(crate) fn apply_hdr(&self, p: [f32; 3], mask: f32, tone: &HdrResponse) -> [f32; 3] {
+    pub(crate) fn apply_hdr(&self, p: [f32; 3], q: f32, mask: f32, tone: &HdrResponse) -> [f32; 3] {
         let x = self.amount.abs();
         let out = match (self.style, self.amount > 0.) {
             (VignetteStyle::PaintOverlay, false) => self.paint_darken(p, x, mask),
             (_, false) => {
-                let shape = 1.7625 + 0.6875 * x * x;
-                let gain = 1. - 0.97 * darkening(x) * (1. - (1. - mask).powf(shape));
+                let gain = self.darkening_gain(q, mask);
                 if self.style == VignetteStyle::HighlightPriority {
                     // As the gain the response gives the pixel's scene, so that a value
                     // the response doesn't reach (above a flat shoulder of the curve,
@@ -298,16 +325,6 @@ impl PostCropVignette {
         let gain = 1. - darkening(amount) * (1. - srgb_decode(1. - mask));
         b.map(|v| v * gain)
     }
-    /// The WGSL declaration of `TONE_LOG2` for the GPU preview.
-    pub(crate) fn wgsl_tone() -> String {
-        let values: Vec<String> = TONE_LOG2.iter().map(|v| format!("{v:?}")).collect();
-        format!(
-            "const TONE_START_EV: f32 = {TONE_START_EV:?};\nconst TONE_STEP_EV: f32 = {TONE_STEP_EV:?};\nconst SCENE_WHITE_EV: f32 = {SCENE_WHITE_EV:?};\nvar<private> TONE_LOG2: array<f32, {}> = array<f32, {}>({});\n",
-            TONE_LOG2.len(),
-            TONE_LOG2.len(),
-            values.join(", ")
-        )
-    }
 }
 
 #[cfg(test)]
@@ -326,12 +343,6 @@ mod tests {
         edit(&mut e);
         PostCropVignette::new(&e, [970, 742]).unwrap()
     }
-    /// Linear output over linear input of a neutral pixel at the middle of the frame's
-    /// right edge, where Camera Raw's default vignette has half its strength.
-    fn edge_gain(v: &PostCropVignette, encoded: f32) -> f32 {
-        let out = v.apply([encoded; 3], v.mask(1., 0.), OutputSpace::Srgb);
-        srgb_decode(out[1]) / srgb_decode(encoded)
-    }
     /// An HDR master's vignette as Camera Raw 18.7 renders gray tiles through a linear
     /// profile (docs/hdr.md#vignette-and-grain): darkening is the same gain at every
     /// level from a tenth of white to eight times it, in every style; Paint Overlay and
@@ -344,7 +355,8 @@ mod tests {
         let tone = HdrResponse::identity();
         for style in [PaintOverlay, HighlightPriority, ColorPriority] {
             let v = vignette(style, -0.5, |_| ());
-            let gain = |x: f32| v.apply_hdr([x; 3], 0.7, &tone)[1] / x;
+            let (q, mask) = v.radial(0.85, 0.85);
+            let gain = |x: f32| v.apply_hdr([x; 3], q, mask, &tone)[1] / x;
             let g = gain(0.1);
             assert!(g < 0.8, "{style:?} {g}");
             for x in [0.5, 1., 2., 8.] {
@@ -358,8 +370,8 @@ mod tests {
         for style in [PaintOverlay, ColorPriority] {
             let v = vignette(style, 0.5, |_| ());
             // The mask whose opacity takes 0.025 to 0.139.
-            let mask = (0.1..1.).step_by_mask(|m| v.apply_hdr([0.025; 3], m, &tone)[1], 0.139);
-            let at = |x: f32| v.apply_hdr([x; 3], mask, &tone)[1];
+            let mask = (0.1..1.).step_by_mask(|m| v.apply_hdr([0.025; 3], 0.5, m, &tone)[1], 0.139);
+            let at = |x: f32| v.apply_hdr([x; 3], 0.5, mask, &tone)[1];
             assert!((at(1.) - 1.).abs() < 1e-5);
             assert!((at(8.) - 7.18).abs() < 0.05, "{}", at(8.));
             assert!(at(0.5) > 0.55);
@@ -367,7 +379,7 @@ mod tests {
         let v = vignette(HighlightPriority, 0.5, |_| ());
         let opacity = 1.1 * srgb_decode(0.5) * srgb_decode(0.6);
         for x in [0.1, 1., 4.] {
-            let out = v.apply_hdr([x; 3], 0.6, &tone)[1];
+            let out = v.apply_hdr([x; 3], 0.5, 0.6, &tone)[1];
             let white = (out - x) / opacity + x;
             assert!((white - 14.4).abs() < 0.05, "{x}: {white}");
         }
@@ -375,15 +387,16 @@ mod tests {
         // not of the output.
         let curved = HdrResponse::new(|x| x.sqrt());
         let v = vignette(HighlightPriority, -0.5, |_| ());
-        let out = v.apply_hdr([1.; 3], 0.7, &curved)[1];
-        let flat = v.apply_hdr([1.; 3], 0.7, &tone)[1];
+        let (q, mask) = v.radial(0.85, 0.85);
+        let out = v.apply_hdr([1.; 3], q, mask, &curved)[1];
+        let flat = v.apply_hdr([1.; 3], q, mask, &tone)[1];
         assert!((out - flat.sqrt()).abs() < 1e-3, "{out} {flat}");
         // A response with a flat shoulder: a value above it, which it doesn't reach,
         // keeps its light under a vignette that changes nothing there.
         let shoulder = HdrResponse::new(|x| x.min(16.));
         for amount in [-0.5, 0.5] {
             let v = vignette(HighlightPriority, amount, |_| ());
-            let out = v.apply_hdr([22.; 3], 1e-12, &shoulder)[1];
+            let out = v.apply_hdr([22.; 3], 1e-6, 1e-12, &shoulder)[1];
             assert!((out - 22.).abs() < 1e-3, "{amount}: {out}");
         }
         // The response inverts.
@@ -437,28 +450,44 @@ mod tests {
         assert!(round.mask(0.9, 0.) > 0.5 && round.mask(0., 1.) < 0.3);
     }
     #[test]
-    fn styles_change_tones_as_camera_raw_does() {
+    fn linear_and_paint_overlay_operators_match_camera_raw() {
         use VignetteStyle::*;
-        // Camera Raw 18.7, Amount ∓60 at half mask, on the chart's gray (0.38) and
-        // white (0.94) surrounds: linear gain of each style.
-        for (style, amount, gray, white) in [
-            (PaintOverlay, -0.6, 0.32, 0.32),
-            (HighlightPriority, -0.6, 0.235, 0.593),
-            (ColorPriority, -0.6, 0.247, 0.535),
-            (PaintOverlay, 0.6, 1.485, 1.010),
-            (HighlightPriority, 0.6, 3.307, 1.029),
-            (ColorPriority, 0.6, 2.291, 1.017),
-        ] {
-            let v = vignette(style, amount, |_| ());
-            let (g, w) = (edge_gain(&v, 0.38), edge_gain(&v, 0.94));
-            assert!(
-                (g / gray - 1.).abs() < 0.05 && (w / white - 1.).abs() < 0.05,
-                "{style:?} {amount}: {g} {w}"
-            );
-        }
-        // Highlights 80 keeps white's contrast without changing the gray.
-        let v = vignette(HighlightPriority, -0.6, |e| e.vignette_highlights = 0.8);
-        assert!((edge_gain(&v, 0.38) / 0.235 - 1.).abs() < 0.05);
-        assert!(edge_gain(&v, 0.94) > 0.7, "{}", edge_gain(&v, 0.94));
+        // Paint Overlay at edge midpoint (mask = 0.5) on gray (0.38) and white (0.94):
+        let po_dark = vignette(PaintOverlay, -0.6, |_| ());
+        let mask = po_dark.mask(1., 0.);
+        let g = srgb_decode(po_dark.apply_paint_overlay([0.38; 3], mask, OutputSpace::Srgb)[1])
+            / srgb_decode(0.38);
+        let w = srgb_decode(po_dark.apply_paint_overlay([0.94; 3], mask, OutputSpace::Srgb)[1])
+            / srgb_decode(0.94);
+        assert!(
+            (g / 0.32 - 1.).abs() < 0.02 && (w / 0.32 - 1.).abs() < 0.02,
+            "{g} {w}"
+        );
+
+        let po_light = vignette(PaintOverlay, 0.6, |_| ());
+        let g = srgb_decode(po_light.apply_paint_overlay([0.38; 3], mask, OutputSpace::Srgb)[1])
+            / srgb_decode(0.38);
+        let w = srgb_decode(po_light.apply_paint_overlay([0.94; 3], mask, OutputSpace::Srgb)[1])
+            / srgb_decode(0.94);
+        assert!(
+            (g / 1.485 - 1.).abs() < 0.02 && (w / 1.010 - 1.).abs() < 0.02,
+            "{g} {w}"
+        );
+
+        // Highlight / Color Priority linear darkening at corner and edge midpoint (-60, default m50 f50):
+        // Camera Raw 19.0.1 measured: corner = 0.1315 (-2.927 EV), edge_x = 0.3681 (-1.442 EV).
+        let hp = vignette(HighlightPriority, -0.6, |_| ());
+        let (qc, mc) = hp.radial(1., 1.);
+        let (qe, me) = hp.radial(1., 0.);
+        assert!((hp.darkening_gain(qc, mc) - 0.1315).abs() < 0.002);
+        assert!((hp.darkening_gain(qe, me) - 0.3681).abs() < 0.005);
+
+        // Highlights 80 protects bright pixels (max RGB = 0.90) without changing 0.18 mid-gray.
+        let hp_hl = vignette(HighlightPriority, -0.6, |e| e.vignette_highlights = 0.8);
+        let mid_plain = hp.apply_linear([0.18; 3], qe, me, 1.0)[1] / 0.18;
+        let mid_prot = hp_hl.apply_linear([0.18; 3], qe, me, 1.0)[1] / 0.18;
+        let hi_prot = hp_hl.apply_linear([0.90, 0.30, 0.05], qc, mc, 1.0);
+        assert!((mid_prot - mid_plain).abs() < 1e-6);
+        assert!(hi_prot[0] / 0.90 > 0.7 && (hi_prot[1] / 0.30 - hi_prot[0] / 0.90).abs() < 1e-5);
     }
 }

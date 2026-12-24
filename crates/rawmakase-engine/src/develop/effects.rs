@@ -9,7 +9,7 @@ mod lens_vignette;
 mod vignette;
 pub(crate) use grain::GrainField;
 pub(crate) use lens_vignette::{ManualVignette, combined_table};
-pub(crate) use vignette::{HdrResponse, PostCropVignette};
+pub(crate) use vignette::{HdrResponse, PostCropVignette, VignetteFrame};
 /// How the renderer applies a recipe's Effects, Calibration and Defringe settings, and the
 /// Fringe Color Selector.
 pub trait EffectsRendering {
@@ -146,7 +146,8 @@ pub(crate) fn hdr_spatial_finish(
         if let Some(v) = &vignette {
             let nx = ((x as f32 + 0.5) / full[0] as f32 - 0.5) * 2.;
             let ny = ((y as f32 + 0.5) / full[1] as f32 - 0.5) * 2.;
-            *p = v.apply_hdr(*p, v.mask(nx, ny), tone);
+            let (q, mask) = v.radial(nx, ny);
+            *p = v.apply_hdr(*p, q, mask, tone);
         }
         if e.grain == 0. {
             return;
@@ -181,10 +182,10 @@ pub(crate) fn spatial_finish_scaled(
     space: crate::color::OutputSpace,
 ) {
     let e = &r.effects;
-    if e.grain == 0. && e.vignette == 0. {
+    let vignette = PostCropVignette::paint_overlay(e, full);
+    if e.grain == 0. && vignette.is_none() {
         return;
     }
-    let vignette = PostCropVignette::new(e, full);
     // `full` is the whole output, `scale` its pixels per full-resolution pixel.
     let edge = full[0].max(full[1]) as f32 / scale;
     let grain = GrainField::new(e, edge);
@@ -195,7 +196,7 @@ pub(crate) fn spatial_finish_scaled(
         let ny = ((y as f32 + 0.5) / full[1] as f32 - 0.5) * 2.;
         let l = space.luminance(*p);
         if let Some(v) = &vignette {
-            *p = v.apply(*p, v.mask(nx, ny), space);
+            *p = v.apply_paint_overlay(*p, v.mask(nx, ny), space);
         }
         let (gx, gy) = if scale == 1. {
             (x as f32, y as f32)
@@ -243,22 +244,19 @@ mod tests {
     fn vignette_highlights_apply_only_to_darkening_highlight_and_color_priority() {
         use VignetteStyle::*;
         let corner = |style, vignette, highlights| {
-            let r = Recipe {
-                effects: Effects {
-                    vignette_style: style,
-                    vignette,
-                    vignette_highlights: highlights,
-                    ..Default::default()
-                },
+            let e = Effects {
+                vignette_style: style,
+                vignette,
+                vignette_highlights: highlights,
                 ..Default::default()
             };
-            let mut im = Rendered {
-                width: 9,
-                height: 9,
-                pixels: vec![[0.95; 3]; 81],
-            };
-            spatial_finish(&mut im, &r, [0, 0], [9, 9]);
-            im.pixels[0][1]
+            let v = PostCropVignette::new(&e, [9, 9]).unwrap();
+            let (q, mask) = v.radial(-1., -1.);
+            if style == PaintOverlay {
+                v.apply_paint_overlay([0.95; 3], mask, crate::color::OutputSpace::Srgb)[1]
+            } else {
+                v.apply_linear([0.95; 3], q, mask, 1.0)[1]
+            }
         };
         for (style, vignette, protected) in [
             (HighlightPriority, -0.6, true),
