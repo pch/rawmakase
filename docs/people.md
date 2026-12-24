@@ -26,7 +26,8 @@ Preferences › Catalog › People › **Offer to name people after an import**,
 default and kept in the catalog (`meta` `name_people_after_import`), means nothing while
 finding people is off. With it on, the photos an Import Photos added are remembered
 (`LibraryCore::people_imported`); the scan takes the newest import's photos first, and
-once none of them is left to scan and grouping has answered, a strip over the Library's
+once none of them is left to scan (a scan of older photos may go on) and grouping's
+answer is written, a strip over the Library's
 photos says how many of them have faces, with **Name People…** and **Not Now**. A
 photo that can't be read doesn't hold it up, and an import with no faces offers
 nothing. Name People… opens the People view showing only the import: the named people

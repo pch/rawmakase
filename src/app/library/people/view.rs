@@ -497,7 +497,8 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         let data = self.people_data();
         let mut shown = tiles(&data.faces, &data.people, sort, hidden, &search);
         if let Some(photos) = &only {
-            shown.retain(|t| in_import(t, &data.faces, photos));
+            let import = Import::of(&data.faces, photos);
+            shown.retain(|t| import.shows(t));
         }
         shown
     }
@@ -976,9 +977,10 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             None => {
                 let search = self.ui.people.view.search.clone();
                 let data = self.people_data();
+                let import = only.as_ref().map(|p| Import::of(&data.faces, p));
                 let groups = group_tiles(&data.faces, &search)
                     .iter()
-                    .filter(|t| only.as_ref().is_none_or(|p| in_import(t, &data.faces, p)))
+                    .filter(|t| import.as_ref().is_none_or(|i| i.shows(t)))
                     .filter_map(|t| t.group)
                     .collect();
                 (vec![(Section::Groups, groups)], String::new())
@@ -1365,17 +1367,39 @@ fn row_shown(ui: &egui::Ui, side: f32) -> bool {
     ui.is_rect_visible(row.expand2(Vec2::new(0., side + GAP)))
 }
 
-/// Whether tile `tile` has a face in `photos`, the import the view shows alone: a
-/// person with a face confirmed or suggested there, a group with one of its faces.
-fn in_import(tile: &Tile, faces: &[StoredFace], photos: &HashSet<PhotoId>) -> bool {
-    faces.iter().any(|f| {
-        photos.contains(&f.photo)
-            && match (tile.person, tile.group) {
-                (Some(person), _) => f.person == Some(person),
-                (None, Some(group)) => f.cluster == Some(group) && f.state != FaceState::Confirmed,
-                (None, None) => false,
+/// The people and groups with a face in an import, which the view shows alone: a
+/// person with a face confirmed or suggested there, a group with one of its faces
+/// not confirmed. Worked out in one pass over the faces, not one per tile.
+struct Import {
+    people: HashSet<PersonId>,
+    groups: HashSet<i64>,
+}
+
+impl Import {
+    fn of(faces: &[StoredFace], photos: &HashSet<PhotoId>) -> Self {
+        let mut import = Self {
+            people: HashSet::new(),
+            groups: HashSet::new(),
+        };
+        for face in faces.iter().filter(|f| photos.contains(&f.photo)) {
+            if let Some(person) = face.person {
+                import.people.insert(person);
             }
-    })
+            if let (Some(group), false) = (face.cluster, face.state == FaceState::Confirmed) {
+                import.groups.insert(group);
+            }
+        }
+        import
+    }
+
+    /// Whether tile `tile` is one of them.
+    fn shows(&self, tile: &Tile) -> bool {
+        match (tile.person, tile.group) {
+            (Some(person), _) => self.people.contains(&person),
+            (None, Some(group)) => self.groups.contains(&group),
+            (None, None) => false,
+        }
+    }
 }
 
 /// Under the title while the view shows an import's faces alone: what it shows, and

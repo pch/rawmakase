@@ -270,9 +270,13 @@ impl LibraryCore {
             .offer
             .as_ref()
             .is_some_and(|o| o.ready.is_none());
+        // A scan of older photos may go on: the import's are scanned first, and the
+        // photos left to scan say whether they are. Grouping's last answer must
+        // have been written: faces it failed to group aren't faces with nothing to
+        // name.
         if !waiting
             || folder_change
-            || self.people.scan.is_some()
+            || self.people.reloads > 0
             || self.people.worker.as_ref().is_none_or(worker::Worker::busy)
         {
             return;
@@ -288,17 +292,14 @@ impl LibraryCore {
         }
         let photos = offer.photos.clone();
         let model = FACES.key();
-        let data = self.people_data();
+        // Read so a failure says so, rather than read as no faces: the offer waits.
+        let Ok((faces, people)) = self.read_offer_faces(&model) else {
+            return;
+        };
         // The faces the People view shows for the import: one in a group, or a
         // person's who isn't hidden. Another has nothing to name there.
-        let shown: HashSet<PersonId> = data
-            .people
-            .iter()
-            .filter(|p| !p.hidden)
-            .map(|p| p.id)
-            .collect();
-        let with_faces: HashSet<PhotoId> = data
-            .faces
+        let shown: HashSet<PersonId> = people.iter().filter(|p| !p.hidden).map(|p| p.id).collect();
+        let with_faces: HashSet<PhotoId> = faces
             .iter()
             .filter(|f| f.model == model && photos.contains(&f.photo))
             .filter(|f| {
@@ -311,6 +312,15 @@ impl LibraryCore {
             photos,
             ready: Some(with_faces.len()),
         });
+    }
+
+    /// The faces and people `model` found, as the People view reads them, for an
+    /// offer to settle on: an error rather than none when the catalog can't say.
+    fn read_offer_faces(&self, model: &str) -> anyhow::Result<(Vec<StoredFace>, Vec<Person>)> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(!self.people.fail_face_reads, "the faces could not be read");
+        let catalog = self.session.catalog();
+        Ok((catalog.faces_shown(model)?, catalog.people(model)?))
     }
 
     /// Scans again what is still to scan, as after the face models were installed:
