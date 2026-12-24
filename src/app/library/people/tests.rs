@@ -1219,6 +1219,66 @@ fn an_offer_comes_while_the_scan_that_read_the_import_goes_on() -> Result<()> {
     Ok(())
 }
 
+/// An offer waits while one of the import's photos couldn't be saved, even once a
+/// later batch saves: that photo is counted as tried without its faces.
+#[test]
+fn an_offer_waits_while_a_photo_of_the_import_isnt_saved() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let found = |photo: PhotoId, bbox: [f32; 4]| -> Result<FaceScan> {
+        let face = faces.iter().find(|f| f.photo == photo).expect("a face");
+        let n = ids
+            .iter()
+            .position(|p| *p == photo)
+            .expect("one of the photos");
+        let file = d.path().join("photos").join(format!("face-{n:03}.jpg"));
+        Ok(FaceScan {
+            photo,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&file)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox,
+                score: face.score,
+                pixels: face.pixels,
+                landmarks: face.landmarks,
+                embedding: face.embedding.clone(),
+            }],
+        })
+    };
+    let broken = found(ids[0], [f32::NAN; 4])?;
+    let good = found(ids[1], faces[1].bbox)?;
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..1]);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_found_for_tests(vec![broken], generation);
+    library.poll_people(None, false, false);
+    assert!(library.people.save_failing_for_tests(), "the save failed");
+    library.people.scan_found_for_tests(vec![good], generation);
+    library.poll_people(None, false, false);
+    assert!(
+        !library.people.save_failing_for_tests(),
+        "a later save went through"
+    );
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped without its faces"
+    );
+    Ok(())
+}
+
 /// An offer waits while grouping can't write its answer, rather than take the
 /// import's faces, not grouped yet, for faces with nothing to name.
 #[test]
