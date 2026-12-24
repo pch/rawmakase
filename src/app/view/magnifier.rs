@@ -1123,12 +1123,14 @@ impl Magnifier {
             .reduce(|a, b| a.union(b))
             .expect("the body has parts");
         // The faces tab, as last drawn, is part of the body too: it stands
-        // half clear of the rest. Over no photo, no tab is drawn, so none
-        // takes the pointer.
-        let tabbed = self.mode() == Mode::Eyes && photo.is_positive();
-        let tab = tabbed
-            .then(|| ui.ctx().read_response(id.with("faces")))
+        // half clear of the rest. Where none is drawn now, as over no photo,
+        // the last one no longer takes the pointer.
+        let said = (self.mode() == Mode::Eyes && photo.is_positive())
+            .then(|| self.faces_said(eyes))
             .flatten();
+        let tab = said
+            .as_ref()
+            .and_then(|_| ui.ctx().read_response(id.with("faces")));
         let body = match tab {
             Some(tab) => body.union(tab),
             None => body,
@@ -1162,7 +1164,7 @@ impl Magnifier {
         egui::Popup::menu(&badge).show(|ui| {
             self.menu(ui, scale, eyes.offered());
         });
-        let faces = tabbed.then(|| self.faces_tab(ui, id, centre, radius, view, eyes));
+        let faces = said.map(|said| self.faces_tab(ui, id, centre, radius, view, eyes, said));
         let cursor = if grip.hovered() || grip.dragged() {
             Some(egui::CursorIcon::ResizeNwSe)
         } else if body.dragged() {
@@ -1247,11 +1249,25 @@ impl Magnifier {
             backdrop: self.backdrop_at(ui, aim),
         }
     }
+    /// What the faces tab says of `eyes`, and whether it has arrows to step
+    /// from face to face: with more than one face, which one the glass shows
+    /// ("2 of 3"); with none, why not. None, for no tab, over a photo's one
+    /// face, which the glass shows, and until its faces are known.
+    fn faces_said(&self, eyes: &Eyes) -> Option<(String, bool)> {
+        match (eyes, self.face(eyes)) {
+            (Eyes::Found { at, .. }, Some((index, _))) if at.len() > 1 => {
+                Some((format!("{} of {}", index + 1, at.len()), true))
+            }
+            (Eyes::Found { .. } | Eyes::Unread | Eyes::Placing, _) => None,
+            (Eyes::Missing(why), _) => Some(((*why).to_owned(), false)),
+            (Eyes::Off, _) => Some(("Finding people is off".to_owned(), false)),
+        }
+    }
     /// The tab on the top of the parked loupe's rim with Track Eyes, for a
-    /// glass of `radius` at `centre` in `view`: with more than one face in
-    /// `eyes`, which one it shows ("2 of 3") between arrows that step to the
-    /// one before and after, left to right; with none, why not. Nothing is
-    /// said of a photo's one face, which the glass shows.
+    /// glass of `radius` at `centre` in `view`: what it says of `eyes`
+    /// ([`Self::faces_said`]), between arrows that step to the face before and
+    /// after, left to right, when it has them.
+    #[allow(clippy::too_many_arguments)]
     fn faces_tab(
         &mut self,
         ui: &egui::Ui,
@@ -1260,17 +1276,8 @@ impl Magnifier {
         radius: f32,
         view: Rect,
         eyes: &Eyes,
+        (said, steps): (String, bool),
     ) -> FacesTab {
-        let (said, steps) = match (eyes, self.face(eyes)) {
-            (Eyes::Found { at, .. }, Some((index, _))) if at.len() > 1 => {
-                (format!("{} of {}", index + 1, at.len()), true)
-            }
-            (Eyes::Found { .. }, _) | (Eyes::Unread, _) | (Eyes::Placing, _) => {
-                (String::new(), false)
-            }
-            (Eyes::Missing(why), _) => ((*why).to_owned(), false),
-            (Eyes::Off, _) => ("Finding people is off".to_owned(), false),
-        };
         let mut tab = FacesTab {
             rect: Rect::NOTHING,
             said,
@@ -1278,9 +1285,6 @@ impl Magnifier {
             hot: None,
             hovered: false,
         };
-        if tab.said.is_empty() {
-            return tab;
-        }
         let galley = ui.painter().layout_no_wrap(
             tab.said.clone(),
             egui::FontId::proportional(text::SMALL),
@@ -1315,8 +1319,8 @@ impl Magnifier {
                 }
                 if arrow.on_hover_text(name).clicked() {
                     self.step_face(eyes, by);
-                    if let (Eyes::Found { at, .. }, Some((index, _))) = (eyes, self.face(eyes)) {
-                        tab.said = format!("{} of {}", index + 1, at.len());
+                    if let Some((said, _)) = self.faces_said(eyes) {
+                        tab.said = said;
                     }
                 }
             }
@@ -1530,7 +1534,6 @@ pub(in crate::app) struct Placed {
 /// The tab on the parked loupe's rim with Track Eyes; see
 /// [`Magnifier::faces_tab`].
 struct FacesTab {
-    /// Where it is; nothing when it says nothing.
     rect: Rect,
     said: String,
     /// It has arrows to step from face to face.
@@ -2730,7 +2733,7 @@ fn paint_lens_over(
     );
     let controls = placed.parked.map(|_| (lens.level, placed.badge_hot));
     paint_trim(&painter, pos, radius, controls);
-    if let Some(tab) = placed.faces.as_ref().filter(|t| !t.said.is_empty()) {
+    if let Some(tab) = &placed.faces {
         paint_faces_tab(&painter, tab);
     }
     if let Some(mark) = mark {
@@ -5507,7 +5510,7 @@ mod tests {
             place_eyes(&ctx, &mut m, vec![], &three).0,
             Pos2::new(480., 160.),
         );
-        // One face: the glass shows it, and the tab says nothing.
+        // One face: the glass shows it, and there is no tab.
         let one = Eyes::Found {
             photo: 3,
             at: found(&[[0.25, 0.75]]),
@@ -5515,7 +5518,7 @@ mod tests {
         };
         let (aim, tab) = place_eyes(&ctx, &mut m, vec![], &one);
         near(aim, Pos2::new(150., 300.));
-        assert_eq!(tab.map(|t| t.1).as_deref(), Some(""));
+        assert!(tab.is_none());
         // None: the pointer is tracked, and the tab says why.
         let none = Eyes::Missing("No faces found");
         let pointer = Pos2::new(100., 80.);
@@ -5573,6 +5576,12 @@ mod tests {
             out.expect("drawn")
         };
         let (tab, ..) = frame(&mut m, Pos2::new(5., 5.), vec![]);
+        let wheel = |y| egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0., y),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        };
         for x in [
             tab.center().x,
             tab.left() + TAB_ARROW,
@@ -5581,12 +5590,6 @@ mod tests {
             let at = Pos2::new(x, tab.top() + 4.);
             frame(&mut m, at, vec![]);
             let level = m.level(1.);
-            let wheel = |y| egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Line,
-                delta: Vec2::new(0., y),
-                phase: egui::TouchPhase::Move,
-                modifiers: Default::default(),
-            };
             let (_, photo, reads) = frame(&mut m, at, vec![wheel(1.)]);
             assert!(!photo && reads, "{x}");
             assert_ne!(m.level(1.), level, "{x}");
@@ -5606,8 +5609,8 @@ mod tests {
         let (moved, photo, _) = frame(&mut m, at - Vec2::new(40., 0.), vec![]);
         assert!(!photo);
         assert!((moved.center().x - tab.center().x + 40.).abs() < 0.5);
-        // The tab goes with the photo: a wheel in the first frame without
-        // either is not the loupe's.
+        // A wheel in the first frame without the tab is not the loupe's: over
+        // no photo, one with a single face, or one whose faces aren't read.
         let at = at - Vec2::new(40., 0.);
         let release = egui::Event::PointerButton {
             pos: at,
@@ -5616,26 +5619,35 @@ mod tests {
             modifiers: Default::default(),
         };
         frame(&mut m, at, vec![release]);
-        frame(&mut m, at, vec![]);
-        let level = m.level(1.);
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(view),
-                events: vec![egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Line,
-                    delta: Vec2::new(0., 1.),
-                    phase: egui::TouchPhase::Move,
-                    modifiers: Default::default(),
-                }],
-                ..Default::default()
-            },
-            |ui| {
-                m.empty(ui, view, Corner::default(), true);
-            },
-        )
-        .textures_delta
-        .clear();
-        assert_eq!(m.level(1.), level);
+        let one = Eyes::Found {
+            photo: 2,
+            at: found(&[[0.5, 0.5]]),
+            main: 0,
+        };
+        for eyes in [None, Some(&one), Some(&Eyes::Unread)] {
+            for _ in 0..2 {
+                frame(&mut m, at, vec![]);
+            }
+            let chosen = m.level;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(view),
+                    events: vec![wheel(1.)],
+                    ..Default::default()
+                },
+                |ui| {
+                    let corner = Corner::default();
+                    let placed = match eyes {
+                        Some(eyes) => m.place(ui, Some(at), view, view, 1., corner, eyes),
+                        None => m.empty(ui, view, corner, true),
+                    };
+                    assert!(placed.is_some_and(|p| p.faces.is_none()));
+                },
+            )
+            .textures_delta
+            .clear();
+            assert_eq!(m.level, chosen);
+        }
     }
 
     /// Over no photo the parked loupe draws no faces tab, so none takes the
