@@ -932,6 +932,9 @@ impl Editor {
                 if reloaded && let Some(old) = &self.core.library {
                     l.carry_missing_check(old);
                 }
+                if !reloaded {
+                    self.file_ops.cancel_importing();
+                }
                 self.core.library = Some(l);
                 self.core.reconcile_autosave_with_catalog(reloaded);
                 self.core.module = Module::Library;

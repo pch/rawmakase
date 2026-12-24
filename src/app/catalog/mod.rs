@@ -706,16 +706,36 @@ impl Editor {
             }
             return;
         }
-        // Pure string check first: never call `is_dir` on photo files (avoids
-        // blocking the UI thread on slow network shares).
-        let all_folders = paths
-            .iter()
-            .all(|p| !crate::storage::is_photo(p) && p.is_dir());
-        if all_folders {
-            if paths.len() == 1 {
-                self.add_folder_to_library(paths.into_iter().next().unwrap());
+        // Normalize relative paths against the process working directory
+        // (in-process, no network I/O) so bare CLI filenames like `a.ARW`
+        // have a concrete parent directory without calling `canonicalize` on
+        // the UI thread.
+        let cwd = std::env::current_dir().ok();
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .map(|p| {
+                if p.is_relative()
+                    && let Some(dir) = &cwd
+                {
+                    dir.join(p)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        // Pure string check across the entire slice first: never call `is_dir`
+        // on the UI thread if any photo file is present (avoids stalling on
+        // slow SMB/GVfs mounts when a sidecar precedes a RAW file).
+        let any_photo = paths.iter().any(|p| crate::storage::is_photo(p));
+        if !any_photo {
+            if paths.iter().all(|p| p.is_dir()) {
+                if paths.len() == 1 {
+                    self.add_folder_to_library(paths.into_iter().next().unwrap());
+                } else {
+                    self.add_folders_to_library(paths);
+                }
             } else {
-                self.add_folders_to_library(paths);
+                self.core.messages.warn("No supported photo files to open");
             }
             return;
         }
@@ -728,18 +748,21 @@ impl Editor {
             self.develop_catalog_photo(id);
             return;
         }
+        let total = paths.len();
         let photo_files: Vec<PathBuf> = paths
             .into_iter()
             .filter(|p| crate::storage::is_photo(p))
             .collect();
-        if photo_files.is_empty() {
-            self.core.messages.warn("No supported photo files to open");
-            return;
-        }
         if self.core.activity.is_importing() && !self.ready_for_catalog() {
             return;
         }
-        let open_single = (photo_files.len() == 1).then(|| photo_files[0].clone());
+        let skipped = total - photo_files.len();
+        if skipped > 0 {
+            self.core.messages.warn(
+                "Only the dropped photo files were opened; drop folders separately to add whole folders",
+            );
+        }
+        let open_single = (total == 1 && photo_files.len() == 1).then(|| photo_files[0].clone());
         self.request_import_for_files(photo_files, open_single);
     }
 

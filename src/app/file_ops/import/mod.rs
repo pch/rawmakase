@@ -933,11 +933,9 @@ impl Editor {
         };
         let mut folders: Vec<PathBuf> = Vec::new();
         for file in &files {
-            if let Some(parent) = file.parent() {
-                let parent = parent.to_path_buf();
-                if !folders.contains(&parent) {
-                    folders.push(parent);
-                }
+            let parent = crate::storage::parent_dir(file).to_path_buf();
+            if !folders.contains(&parent) {
+                folders.push(parent);
             }
         }
         let mut settings = self.remembered_import();
@@ -1073,6 +1071,14 @@ impl Editor {
     /// catalog membership are marked, and the choices planned. A scan of an
     /// earlier source is dropped; one that failed lists nothing.
     pub(in crate::app) fn import_scanned(&mut self, scanned: Scanned) {
+        let catalog = match &self.file_ops.state {
+            State::Importing(d) => d.catalog.clone(),
+            _ => return,
+        };
+        if !self.showing_catalog(&catalog) {
+            self.file_ops.state = State::Idle;
+            return;
+        }
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
@@ -1100,13 +1106,16 @@ impl Editor {
                     return;
                 }
                 let mut dup_iter = duplicates.into_iter();
+                let is_add = d.settings.mode == ImportMode::Add;
                 for row in &mut d.rows {
                     if row.source.is_some() {
                         row.duplicate = dup_iter.next().flatten();
                     }
                     if let Some(&id) = in_catalog.get(&row.path) {
                         row.in_catalog = Some(id);
-                        row.checked = false;
+                        if is_add {
+                            row.checked = false;
+                        }
                     }
                 }
                 d.preserve_checked = None;
@@ -1879,6 +1888,7 @@ impl Editor {
         }
         let RunningAddImport {
             catalog,
+            photos: requested,
             open_single_in_develop,
             ..
         } = *running;
@@ -1889,9 +1899,18 @@ impl Editor {
         match done {
             Ok(outcome) => {
                 let count = outcome.added.len();
-                let open_id =
-                    (open_single_in_develop.is_some() && count == 1).then(|| outcome.added[0]);
+                let open_id = (open_single_in_develop.is_some()
+                    && requested == 1
+                    && count == 1
+                    && outcome.skipped.is_empty())
+                .then(|| outcome.added[0]);
                 if count > 0 {
+                    if open_id.is_none() {
+                        self.core.module = crate::app::Module::Library;
+                        if let Some(mut library) = self.library_host() {
+                            library.show_grid_view();
+                        }
+                    }
                     self.show_imported(&outcome.added, open_id.is_none());
                 }
                 let mut text = if outcome.stopped {
@@ -2000,16 +2019,33 @@ impl Editor {
             d.choices.clear();
             d.changed = false;
             // Switching Add -> Copy when siblings were only listed via read_dir
-            // needs full ImportSource metadata; rescan preserving checked rows.
-            if d.settings.mode == ImportMode::Copy && d.has_unscanned_rows() {
-                d.preserve_checked = Some(d.checked_paths());
+            // (or a `selected_only` scan is still running) needs full
+            // `ImportSource` metadata; rescan preserving checked rows.
+            if d.settings.mode == ImportMode::Copy
+                && (d.has_unscanned_rows() || d.selected_only.is_some())
+            {
+                d.preserve_checked = Some(if d.rows.is_empty() {
+                    d.selected_only
+                        .as_ref()
+                        .map(|s| s.iter().cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    d.checked_paths()
+                });
                 d.selected_only = None;
                 rescan = true;
             }
         }
         if shown.subfolders_changed {
             if d.selected_only.is_some() {
-                d.preserve_checked = Some(d.checked_paths());
+                d.preserve_checked = Some(if d.rows.is_empty() {
+                    d.selected_only
+                        .as_ref()
+                        .map(|s| s.iter().cloned().collect())
+                        .unwrap_or_default()
+                } else {
+                    d.checked_paths()
+                });
                 d.selected_only = None;
             }
             rescan = true;

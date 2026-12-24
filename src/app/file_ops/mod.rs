@@ -427,6 +427,12 @@ impl FileOps {
             _ => {}
         }
     }
+    /// Closes an open Import Photos dialog when switching to another catalog.
+    pub(in crate::app) fn cancel_importing(&mut self) {
+        if matches!(self.state, State::Importing(_)) {
+            self.state = State::Idle;
+        }
+    }
     /// The operation's state by name, with its verb where it has one, for the
     /// keyboard shortcut pins to tell Delete from Remove or Rename.
     // The pins don't run on Windows (`shell::workspace`).

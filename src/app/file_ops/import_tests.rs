@@ -1883,3 +1883,220 @@ fn opening_single_already_cataloged_file_via_symlink_opens_directly_in_develop()
     assert!(e.core.module == crate::app::Module::Develop);
     Ok(())
 }
+
+/// Direct file symlinks (not only directory symlinks) resolve cleanly: an
+/// already-cataloged target opens directly in Develop, and an uncataloged
+/// target opens Import Photos in Add mode readable and ready to import.
+#[cfg(unix)]
+#[test]
+fn opening_direct_file_symlink_opens_cataloged_and_adds_uncataloged() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let links = d.path().join("links");
+    std::fs::create_dir(&links)?;
+    let link_known = links.join("alias_a.RAF");
+    std::os::unix::fs::symlink(d.path().join("photos/a.RAF"), &link_known)?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open(link_known);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(!e.file_ops.import_open());
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert!(e.core.module == crate::app::Module::Develop);
+
+    // Direct file symlink to an uncataloged file opens Import Photos with the
+    // target file readable and checked (not failing as "not a plain file").
+    let uncat_dir = d.path().join("uncat");
+    std::fs::create_dir(&uncat_dir)?;
+    let target = uncat_dir.join("new.ARW");
+    std::fs::write(&target, b"uncataloged raw")?;
+    let link_new = links.join("alias_new.ARW");
+    std::os::unix::fs::symlink(&target, &link_new)?;
+
+    e.open(link_new);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(e.file_ops.import_open());
+    assert!(e.file_ops.import_unreadable().is_empty());
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![("new.ARW".into(), true, false, true)]
+    );
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert_eq!(e.core.library.as_ref().unwrap().session.photos().len(), 2);
+    Ok(())
+}
+
+/// Switching Add -> Copy while a `selected_only` scan is still reading (before
+/// rows have arrived) triggers a full rescan and preserves the checked file
+/// without wedging Copy mode on unscanned `Found::Listed` siblings.
+#[test]
+fn switching_add_to_copy_mid_scan_rescans_and_preserves_selection() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let folder = d.path().join("shoot");
+    let dest = d.path().join("dest");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::create_dir_all(&dest)?;
+    let sel = folder.join("one.ARW");
+    std::fs::write(&sel, b"one")?;
+    std::fs::write(folder.join("two.ARW"), b"two")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.file_ops.import_settings.destination = Some(dest);
+    e.open(sel);
+    assert!(e.file_ops.import_open());
+    assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Add);
+    // Click the actual "Copy" segmented button before settling the scan
+    // (while `rows` is still empty).
+    let ctx = e.context.clone();
+    ctx.enable_accesskit();
+    let mut copy_pos = None;
+    for _ in 0..4 {
+        let mut out = ctx.run_ui(
+            eframe::egui::RawInput {
+                screen_rect: Some(eframe::egui::Rect::from_min_size(
+                    eframe::egui::Pos2::ZERO,
+                    eframe::egui::vec2(1200., 820.),
+                )),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        out.textures_delta.clear();
+        if let Some(update) = out.platform_output.accesskit_update {
+            for (_, node) in update.nodes {
+                if node.label() == Some("Copy")
+                    && let Some(bounds) = node.bounds()
+                {
+                    copy_pos = Some(eframe::egui::pos2(
+                        ((bounds.x0 + bounds.x1) * 0.5) as f32,
+                        ((bounds.y0 + bounds.y1) * 0.5) as f32,
+                    ));
+                }
+            }
+        }
+        if copy_pos.is_some() {
+            break;
+        }
+    }
+    let pos = copy_pos.expect("Copy button in header");
+    let click = vec![
+        eframe::egui::Event::PointerMoved(pos),
+        eframe::egui::Event::PointerButton {
+            pos,
+            button: eframe::egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: eframe::egui::Modifiers::NONE,
+        },
+        eframe::egui::Event::PointerButton {
+            pos,
+            button: eframe::egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: eframe::egui::Modifiers::NONE,
+        },
+    ];
+    frame(&mut e, click);
+    assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Copy);
+    settle(&mut e);
+    // Every row has full source metadata (`has_source == true`), Copy mode is
+    // not wedged, and only the originally selected file remains checked.
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![
+            ("one.ARW".into(), true, false, true),
+            ("two.ARW".into(), false, false, true),
+        ]
+    );
+    assert!(e.file_ops.import_request().is_some());
+    Ok(())
+}
+
+/// Adding multiple uncataloged files while in Develop navigates to Library
+/// Grid -> Previous Import once the import completes.
+#[test]
+fn multi_file_add_from_develop_navigates_to_library_grid_previous_import() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    e.develop_catalog_photo(ids[0]);
+    assert!(e.core.module == crate::app::Module::Develop);
+
+    let folder = d.path().join("more");
+    std::fs::create_dir(&folder)?;
+    let f1 = folder.join("b.ARW");
+    let f2 = folder.join("c.ARW");
+    std::fs::write(&f1, b"raw b")?;
+    std::fs::write(&f2, b"raw c")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open_paths(vec![f1, f2]);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert!(
+        e.core.module == crate::app::Module::Library,
+        "multi-file Add must navigate from Develop to Library Grid"
+    );
+    let lib = e.core.library.as_ref().unwrap();
+    assert_eq!(lib.view(), rawmakase_app::app::library::core::View::Grid);
+    assert_eq!(lib.session.photos().len(), 3);
+    assert_eq!(lib.shown_count(), 2);
+    Ok(())
+}
+
+/// In Copy mode with "Don't Import Suspected Duplicates" turned off, files
+/// already in the catalog remain checked (only Add mode disables them).
+#[test]
+fn copy_mode_keeps_in_catalog_rows_checked_when_skip_duplicates_is_off() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let dest = d.path().join("dest");
+    std::fs::create_dir(&dest)?;
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.file_ops.import_settings.mode = super::import::ImportMode::Copy;
+    e.file_ops.import_settings.source = Some(d.path().join("photos"));
+    e.file_ops.import_settings.destination = Some(dest);
+    e.file_ops.import_settings.skip_duplicates = false;
+    e.request_import();
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![("a.RAF".into(), true, true, true)]
+    );
+    Ok(())
+}
+
+/// Dropping a folder alongside a single photo file warns instead of silently
+/// discarding the folder, opens Import Photos in Add mode for the photo, and
+/// does not auto-jump to Develop.
+#[test]
+fn mixed_drop_warns_and_does_not_open_single_in_develop() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let other_dir = d.path().join("other_folder");
+    let photo_dir = d.path().join("single_dir");
+    std::fs::create_dir_all(&other_dir)?;
+    std::fs::create_dir_all(&photo_dir)?;
+    let raw = photo_dir.join("b.ARW");
+    std::fs::write(&raw, b"raw b")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open_paths(vec![other_dir, raw]);
+    assert!(e.file_ops.import_open());
+    assert!(
+        e.core.messages.line().contains("drop folders separately"),
+        "{}",
+        e.core.messages.line()
+    );
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert!(
+        e.core.module == crate::app::Module::Library,
+        "mixed drop should stay in Library Previous Import rather than auto-jumping to Develop"
+    );
+    Ok(())
+}

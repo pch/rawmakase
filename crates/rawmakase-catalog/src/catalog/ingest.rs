@@ -564,9 +564,7 @@ impl Catalog {
         let mut canon_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut placed_dirs: HashMap<PathBuf, Vec<(RootId, String)>> = HashMap::new();
         for path in paths {
-            let Some(parent) = path.parent() else {
-                continue;
-            };
+            let parent = crate::storage::parent_dir(path);
             let canon_dir = canon_dirs
                 .entry(parent.to_path_buf())
                 .or_insert_with(|| {
@@ -580,18 +578,16 @@ impl Catalog {
                     Matched::Place(Place::Folder(root, logical)) => vec![(root, logical)],
                     Matched::Ambiguous(options) => {
                         let mut targets = Vec::new();
-                        for opt in options {
+                        for opt in &options {
                             if let Matched::Place(Place::Folder(root, logical)) = matcher.place(
                                 &canon_dir,
                                 &canon_dir,
                                 &[Choice {
-                                    options: vec![opt.clone()],
+                                    options: options.clone(),
                                     chosen: opt.clone(),
                                 }],
                             ) {
                                 targets.push((root, logical));
-                            } else {
-                                targets.push((opt.root, opt.relative));
                             }
                         }
                         targets
@@ -603,11 +599,8 @@ impl Catalog {
         self.db.snapshot(|s| {
             let mut result = Vec::with_capacity(paths.len());
             for path in paths {
-                let id = match path
-                    .parent()
-                    .and_then(|p| canon_dirs.get(p))
-                    .and_then(|dir| placed_dirs.get(dir))
-                {
+                let parent = crate::storage::parent_dir(path);
+                let id = match canon_dirs.get(parent).and_then(|dir| placed_dirs.get(dir)) {
                     Some(targets) => {
                         let mut found = None;
                         for (root, logical) in targets {
@@ -678,7 +671,8 @@ impl Catalog {
             .into_iter()
             .map(|(canon, place, captured)| (canon, (place, captured)))
             .collect();
-        let mut photos = self.read_new_photos(files_with_meta, &request.defaults);
+        let mut photos =
+            self.read_new_photos_cancelling(files_with_meta, &request.defaults, cancel);
         if cancel.is_cancelled() {
             outcome.stopped = true;
             return Ok(outcome);
@@ -907,7 +901,28 @@ impl Catalog {
                     let size = f
                         .size
                         .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
-                    let chosen_root = chosen.to_path_buf();
+                    // When an enclosing `root_folder` holds an existing catalog
+                    // root below it, avoid creating a nested enclosing root if
+                    // `parent` itself has a free ancestor below `chosen`.
+                    let (chosen_root, logical) = if chosen != parent
+                        && matcher.holds_below(chosen)
+                        && !matcher.holds_below(parent)
+                    {
+                        let mut best = parent;
+                        for ancestor in parent.ancestors().skip(1) {
+                            if ancestor == chosen
+                                || !ancestor.starts_with(chosen)
+                                || matcher.holds_below(ancestor)
+                            {
+                                break;
+                            }
+                            best = ancestor;
+                        }
+                        let rest = parent.strip_prefix(best).unwrap_or(Path::new(""));
+                        (best.to_path_buf(), logical_from_os(rest))
+                    } else {
+                        (chosen.to_path_buf(), logical)
+                    };
                     let idx = plan.photos.len();
                     plan.photos.push(PlannedAddPhoto {
                         source: f.path.clone(),
@@ -959,26 +974,71 @@ impl Catalog {
                 to_add: Vec::new(),
             });
         }
-        let computer = self.opener.computer.id.clone();
-        let dup_check_files: Vec<(PathBuf, Option<String>, Option<u64>)> = candidates
+        // Collapse any planned new root that sits strictly beneath another
+        // planned new root in this batch into a logical subfolder, avoiding
+        // nested roots in a single multi-folder Add import.
+        let mut planned_roots: Vec<PathBuf> = candidates
             .iter()
-            .map(|c| (c.canon.clone(), c.captured.clone(), c.size))
+            .filter_map(|c| match &c.place {
+                AddPlace::NewRoot(root, _) => Some(root.clone()),
+                AddPlace::Folder(..) => None,
+            })
             .collect();
+        planned_roots.sort_by_key(|p| (p.components().count(), p.clone()));
+        planned_roots.dedup();
+        let mut collapsed_roots: Vec<PathBuf> = Vec::new();
+        for root in planned_roots {
+            if !collapsed_roots
+                .iter()
+                .any(|shallow| root != *shallow && root.starts_with(shallow))
+            {
+                collapsed_roots.push(root);
+            }
+        }
+        for c in &mut candidates {
+            if let AddPlace::NewRoot(root_path, logical) = &mut c.place
+                && let Some(shallow) = collapsed_roots
+                    .iter()
+                    .find(|s| *root_path != **s && root_path.starts_with(s))
+            {
+                let prefix = root_path.strip_prefix(shallow).unwrap_or(Path::new(""));
+                let prefix_logical = logical_from_os(prefix);
+                let combined = if prefix_logical.is_empty() {
+                    logical.clone()
+                } else if logical.is_empty() {
+                    prefix_logical
+                } else {
+                    format!("{prefix_logical}/{logical}")
+                };
+                *root_path = shallow.clone();
+                *logical = combined;
+            }
+        }
+        let computer = self.opener.computer.id.clone();
         let (known_flags, reserved, dups) = self.db.snapshot(|s| {
             let reserved = super::file_ops::reserved_for_import(s, &computer)?;
             let mut known_flags = Vec::with_capacity(candidates.len());
-            for c in &candidates {
+            let mut eligible_indices = Vec::new();
+            let mut dup_check_files = Vec::new();
+            for (i, c) in candidates.iter().enumerate() {
                 let is_known = match &c.place {
                     AddPlace::Folder(root, logical) => known(s, *root, logical, &c.canon)?,
                     AddPlace::NewRoot(..) => false,
                 };
                 known_flags.push(is_known);
+                let is_reserved = reserved.contains(&super::sidecar::caseless(c.canon.as_os_str()));
+                if !is_known && !is_reserved {
+                    eligible_indices.push(i);
+                    dup_check_files.push((c.canon.clone(), c.captured.clone(), c.size));
+                }
             }
-            let dups = if request.skip_duplicates {
-                super::file_ops::suspected_duplicates_for_files(s, &dup_check_files)?
-            } else {
-                vec![None; candidates.len()]
-            };
+            let mut dups = vec![None; candidates.len()];
+            if request.skip_duplicates && !dup_check_files.is_empty() {
+                let found = super::file_ops::suspected_duplicates_for_files(s, &dup_check_files)?;
+                for (idx, dup) in eligible_indices.into_iter().zip(found) {
+                    dups[idx] = dup;
+                }
+            }
             Ok((known_flags, reserved, dups))
         })?;
         let mut to_add = Vec::new();
@@ -1225,6 +1285,16 @@ impl Catalog {
         files: Vec<(PathBuf, P)>,
         defaults: &super::NewPhotoDefaults,
     ) -> Vec<NewPhoto<P>> {
+        self.read_new_photos_cancelling(files, defaults, Cancel::NEVER)
+    }
+    /// Reads `files` side by side like [`Self::read_new_photos`], stopping
+    /// before starting remaining reads once `cancel` is triggered.
+    pub(in crate::catalog) fn read_new_photos_cancelling<P: Send>(
+        &self,
+        files: Vec<(PathBuf, P)>,
+        defaults: &super::NewPhotoDefaults,
+        cancel: Cancel<'_>,
+    ) -> Vec<NewPhoto<P>> {
         let readers = readers(files.first().and_then(|(file, _)| file.parent()));
         let legacy_edits = self.opener.legacy_edits.as_deref();
         let files_read = self.opener.readers;
@@ -1233,7 +1303,7 @@ impl Catalog {
             .filter_map(|(file, _)| file.parent())
             .map(|folder| (folder.to_path_buf(), OnceLock::new()))
             .collect();
-        side_by_side(files, readers, |(file, place)| {
+        side_by_side(files, readers, cancel, |(file, place)| {
             let listing = file.parent().and_then(|folder| {
                 listings
                     .get(folder)?
@@ -1485,16 +1555,24 @@ fn local_readers() -> usize {
 fn side_by_side<T: Send, R: Send>(
     items: Vec<T>,
     readers: usize,
+    cancel: Cancel<'_>,
     read: impl Fn(T) -> R + Sync,
 ) -> Vec<R> {
     let threads = readers.max(1).min(items.len());
     if threads <= 1 {
-        return items.into_iter().map(read).collect();
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            if cancel.is_cancelled() {
+                break;
+            }
+            out.push(read(item));
+        }
+        return out;
     }
     let items = std::sync::Mutex::new(items.into_iter().enumerate());
     let stopped = std::sync::atomic::AtomicBool::new(false);
     let next = || {
-        if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+        if stopped.load(std::sync::atomic::Ordering::Relaxed) || cancel.is_cancelled() {
             return None;
         }
         items
@@ -2114,6 +2192,8 @@ pub(in crate::catalog) fn folder_rows(
 
 #[cfg(test)]
 mod tests {
+    use crate::catalog::db::Reads;
+    use crate::catalog::sql;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -2122,25 +2202,33 @@ mod tests {
         for readers in [super::local_readers(), super::NETWORK_READERS] {
             reads_side_by_side(readers);
         }
-        assert!(super::side_by_side(Vec::<u32>::new(), 4, |n| n).is_empty());
+        assert!(
+            super::side_by_side(Vec::<u32>::new(), 4, rawmakase_cancel::Cancel::NEVER, |n| n)
+                .is_empty()
+        );
     }
 
     fn reads_side_by_side(readers: usize) {
         let running = AtomicUsize::new(0);
         let most = AtomicUsize::new(0);
-        let read = super::side_by_side((0..40).collect(), readers, |n: u32| {
-            let now = running.fetch_add(1, Ordering::SeqCst) + 1;
-            most.fetch_max(now, Ordering::SeqCst);
-            // Waits a little for the others, as a slow disk would.
-            let started = Instant::now();
-            while running.load(Ordering::SeqCst) < readers
-                && started.elapsed() < Duration::from_millis(200)
-            {
-                std::thread::yield_now();
-            }
-            running.fetch_sub(1, Ordering::SeqCst);
-            n * 2
-        });
+        let read = super::side_by_side(
+            (0..40).collect(),
+            readers,
+            rawmakase_cancel::Cancel::NEVER,
+            |n: u32| {
+                let now = running.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                // Waits a little for the others, as a slow disk would.
+                let started = Instant::now();
+                while running.load(Ordering::SeqCst) < readers
+                    && started.elapsed() < Duration::from_millis(200)
+                {
+                    std::thread::yield_now();
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                n * 2
+            },
+        );
         assert_eq!(read, (0..40).map(|n| n * 2).collect::<Vec<_>>());
         assert_eq!(most.load(Ordering::SeqCst), readers);
     }
@@ -2149,11 +2237,16 @@ mod tests {
     fn a_panicking_read_stops_the_others() {
         let reads = AtomicUsize::new(0);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::side_by_side((0..1000).collect(), super::local_readers(), |n: u32| {
-                reads.fetch_add(1, Ordering::SeqCst);
-                assert_ne!(n, 3, "unreadable");
-                std::thread::sleep(Duration::from_millis(10));
-            })
+            super::side_by_side(
+                (0..1000).collect(),
+                super::local_readers(),
+                rawmakase_cancel::Cancel::NEVER,
+                |n: u32| {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    assert_ne!(n, 3, "unreadable");
+                    std::thread::sleep(Duration::from_millis(10));
+                },
+            )
         }));
         assert!(panicked.is_err());
         // The others stop once it unwinds, after the panic hook (a backtrace
@@ -2323,6 +2416,230 @@ mod tests {
         assert!(outcome.stopped);
         assert!(outcome.added.is_empty());
         assert!(catalog.photos()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn side_by_side_stops_early_when_cancelled() {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let reads = AtomicUsize::new(0);
+        let out = super::side_by_side(
+            (0..1000).collect(),
+            super::local_readers(),
+            rawmakase_cancel::Cancel::new(&cancel),
+            |n: u32| {
+                reads.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                n
+            },
+        );
+        assert!(reads.load(Ordering::SeqCst) < 1000, "{reads:?}");
+        assert!(out.len() < 1000);
+    }
+
+    #[test]
+    fn known_paths_resolves_subfolder_under_ambiguous_locations() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("archive");
+        let sub = archive.join("2026/trip");
+        std::fs::create_dir_all(&sub)?;
+        let root_b = archive.join("b.ARW");
+        let sub_a = sub.join("a.ARW");
+        let sub_b = sub.join("b.ARW");
+        std::fs::write(&root_b, b"root b")?;
+        std::fs::write(&sub_a, b"sub a")?;
+        std::fs::write(&sub_b, b"sub b")?;
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let added = catalog
+            .import_files(
+                &archive,
+                &[root_b, sub_a.clone()],
+                &Default::default(),
+                || true,
+            )?
+            .unwrap();
+        assert_eq!(added.added.len(), 2);
+        let sub_a_id = catalog
+            .photos()?
+            .into_iter()
+            .find(|p| p.filename == "a.ARW")
+            .unwrap()
+            .id;
+
+        // Add a second root pointing to the same `archive` path on this
+        // computer so `Matcher::place` reports `Matched::Ambiguous` for
+        // directories under `archive`.
+        let canon_archive = archive.canonicalize()?;
+        let computer = catalog.opener.computer.id.clone();
+        catalog.db.write_immediate(|w| {
+            let root2: super::RootId = w.insert_returning_id(
+                sql!("INSERT INTO roots(original_path) VALUES(?) RETURNING id"),
+                &[&canon_archive.to_string_lossy()],
+            )?;
+            w.execute(
+                sql!(
+                    "INSERT INTO folder_locations(root, relative_path, computer, path)
+                     VALUES(?1, '', ?2, ?3)"
+                ),
+                &[&root2, &computer, &canon_archive.to_string_lossy()],
+            )?;
+            Ok(())
+        })?;
+
+        let known = catalog.known_paths(&[sub_a, sub_b])?;
+        assert_eq!(
+            known,
+            vec![Some(sub_a_id), None],
+            "subfolder photo must match its own logical folder and must not falsely match root/b.ARW"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn add_import_avoids_nested_roots_across_folders_and_existing_roots() -> anyhow::Result<()> {
+        // Case 1: existing root `/archive/2025/trip`; Add with `root_folder: Some("/archive")`
+        // for `/archive/2024/photo.ARW` picks `/archive/2024` instead of enclosing `/archive`.
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("archive");
+        let trip2025 = archive.join("2025/trip");
+        let dir2024 = archive.join("2024");
+        std::fs::create_dir_all(&trip2025)?;
+        std::fs::create_dir_all(&dir2024)?;
+        let existing = trip2025.join("old.ARW");
+        let new_photo = dir2024.join("new.ARW");
+        std::fs::write(&existing, b"old")?;
+        std::fs::write(&new_photo, b"new")?;
+
+        let catalog_path = dir.path().join("case1.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        catalog.import_files(&trip2025, &[existing], &Default::default(), || true)?;
+
+        let req = super::AddImportRequest {
+            files: vec![super::AddImportFile {
+                path: new_photo,
+                captured: None,
+                size: None,
+            }],
+            root_folder: Some(archive),
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan = catalog.plan_add_import(&req)?;
+        assert_eq!(plan.new_roots, vec![dir2024.canonicalize()?]);
+
+        // Case 2: multi-folder Add (`root_folder: None`) with ancestor + descendant
+        // folders creates a single root `/multi`, folding `/multi/2026` as a subfolder.
+        let multi = dir.path().join("multi");
+        let multi_sub = multi.join("2026");
+        std::fs::create_dir_all(&multi_sub)?;
+        let top = multi.join("a.ARW");
+        let nested = multi_sub.join("b.ARW");
+        std::fs::write(&top, b"top")?;
+        std::fs::write(&nested, b"nested")?;
+
+        let catalog2_path = dir.path().join("case2.rawmakase");
+        let mut catalog2 = super::Catalog::create(&catalog2_path)?;
+        let req2 = super::AddImportRequest {
+            files: vec![
+                super::AddImportFile {
+                    path: top,
+                    captured: None,
+                    size: None,
+                },
+                super::AddImportFile {
+                    path: nested,
+                    captured: None,
+                    size: None,
+                },
+            ],
+            root_folder: None,
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan2 = catalog2.plan_add_import(&req2)?;
+        assert_eq!(plan2.new_roots, vec![multi.canonicalize()?]);
+        let outcome2 = catalog2.execute_add_import(&req2, super::Cancel::NEVER)?;
+        assert_eq!(outcome2.added.len(), 2);
+        let root_count: i64 = catalog2
+            .db
+            .snapshot(|s| s.read_one(sql!("SELECT COUNT(*) FROM roots"), &[]))?;
+        assert_eq!(root_count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn prepare_add_import_reserved_candidate_does_not_poison_later_valid_photo()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let a_dir = dir.path().join("a");
+        let b_dir = dir.path().join("b");
+        std::fs::create_dir_all(&a_dir)?;
+        std::fs::create_dir_all(&b_dir)?;
+        let a_file = a_dir.join("IMG_0001.ARW");
+        let b_file = b_dir.join("IMG_0001.ARW");
+        std::fs::write(&a_file, b"identical bytes")?;
+        std::fs::write(&b_file, b"identical bytes")?;
+        let canon_a = a_file.canonicalize()?;
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let computer = catalog.opener.computer.id.clone();
+        catalog.db.write_immediate(|w| {
+            let op_id: i64 = w.insert_returning_id(
+                sql!(
+                    "INSERT INTO file_operations(batch, computer, kind, state, preconditions, created_at, error)
+                     VALUES('b1', ?1, 'import_copy', 'planned',
+                            '{\"number\":1,\"role\":{\"finish\":{\"batch\":null,\"root\":null}},\"proofs\":{},\"metadata\":{},\"options\":{}}',
+                            '2026-01-01T00:00:00Z', NULL)
+                     RETURNING id"
+                ),
+                &[&computer],
+            )?;
+            w.execute(
+                sql!(
+                    "INSERT INTO file_operation_members(operation, ordinal, source, destination, state)
+                     VALUES(?1, 0, ?2, ?3, 'planned')"
+                ),
+                &[&op_id, &"/card/IMG_0001.ARW", &canon_a.to_string_lossy()],
+            )?;
+            Ok(())
+        })?;
+
+        let req = super::AddImportRequest {
+            files: vec![
+                super::AddImportFile {
+                    path: a_file,
+                    captured: Some("2026:05:01 10:00:00".into()),
+                    size: Some(15),
+                },
+                super::AddImportFile {
+                    path: b_file,
+                    captured: Some("2026:05:01 10:00:00".into()),
+                    size: Some(15),
+                },
+            ],
+            root_folder: None,
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan = catalog.plan_add_import(&req)?;
+        assert!(!plan.photos[0].will_add, "reserved photo must be skipped");
+        assert!(
+            plan.photos[1].will_add && plan.photos[1].duplicate.is_none(),
+            "later valid photo must not be falsely marked as Duplicate::InImport: {:?}",
+            plan.photos[1]
+        );
         Ok(())
     }
 }

@@ -176,13 +176,12 @@ fn scan(
         if cancelled() {
             return None;
         }
-        walk(
-            folder,
-            source.subfolders,
-            &cancelled,
-            &mut files,
-            &mut folders,
-        );
+        let dir = if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder.as_path()
+        };
+        walk(dir, source.subfolders, &cancelled, &mut files, &mut folders);
     }
     if cancelled() {
         return None;
@@ -255,42 +254,65 @@ fn scan_selected_only(
     mut sent: impl FnMut(Vec<Found>),
 ) -> Option<Result<ScanSummary, String>> {
     let cancelled = || source.cancel.load(Ordering::Relaxed);
+    // Canonicalize each unique source folder at most once so we can match
+    // symlinked ancestor paths against walked siblings purely in memory with
+    // zero per-sibling syscalls (preserving the read_dir-only SMB guarantee).
+    let mut canon_folders: HashMap<PathBuf, PathBuf> = HashMap::new();
+    for folder in &source.folders {
+        let dir = if folder.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            folder.clone()
+        };
+        canon_folders
+            .entry(dir.clone())
+            .or_insert_with(|| dir.canonicalize().unwrap_or(dir));
+    }
+    let canon_sibling = |p: &Path| -> Option<PathBuf> {
+        let parent = rawmakase_model::storage::parent_dir(p);
+        let name = p.file_name()?;
+        canon_folders.get(parent).map(|cd| cd.join(name))
+    };
     let mut selected_exact: HashSet<PathBuf> = HashSet::new();
     let mut selected_canon: HashSet<PathBuf> = HashSet::new();
     let mut alias_pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut resolved_selected: Vec<(PathBuf, PathBuf, bool)> = Vec::with_capacity(selected.len());
     for path in selected {
         selected_exact.insert(path.clone());
+        let is_file_symlink = path
+            .symlink_metadata()
+            .ok()
+            .is_some_and(|m| m.file_type().is_symlink());
         let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
         if canon != *path {
             alias_pairs.push((path.clone(), canon.clone()));
         }
-        selected_canon.insert(canon);
+        selected_canon.insert(canon.clone());
+        resolved_selected.push((path.clone(), canon, is_file_symlink));
     }
     // Deduplicate listed files by path, and ensure any explicitly selected file
-    // is represented even if its parent directory couldn't be listed.
+    // is represented even if its parent directory couldn't be listed or it was a
+    // direct file symlink skipped by `walk`.
     files.sort();
     files.dedup();
     let listed_set: HashSet<PathBuf> = files.iter().cloned().collect();
-    let listed_canon_set: HashSet<PathBuf> = files
-        .iter()
-        .filter_map(|p| {
-            // Avoid extra canonicalize syscalls for siblings unless needed:
-            // check exact match first, and only canonicalize if any selected
-            // file was a symlinked path.
-            if alias_pairs.is_empty() {
-                None
-            } else {
-                p.canonicalize().ok()
-            }
-        })
-        .collect();
-    for path in selected {
-        let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
-        if !listed_set.contains(path)
-            && !listed_set.contains(&canon)
-            && !listed_canon_set.contains(&canon)
+    let listed_canon_set: HashSet<PathBuf> = if alias_pairs.is_empty() {
+        HashSet::new()
+    } else {
+        files.iter().filter_map(|p| canon_sibling(p)).collect()
+    };
+    for (orig, canon, is_file_symlink) in &resolved_selected {
+        if !listed_set.contains(orig)
+            && !listed_set.contains(canon)
+            && !listed_canon_set.contains(canon)
         {
-            files.push(path.clone());
+            // `file_ops::scan_file` rejects direct file symlinks (`lstat`), so
+            // read and display the canonical target file when it exists.
+            if *is_file_symlink && canon.is_file() {
+                files.push(canon.clone());
+            } else {
+                files.push(orig.clone());
+            }
         }
     }
     files.sort();
@@ -300,7 +322,7 @@ fn scan_selected_only(
         selected_exact.contains(p)
             || selected_canon.contains(p)
             || (!alias_pairs.is_empty()
-                && p.canonicalize().is_ok_and(|c| selected_canon.contains(&c)))
+                && canon_sibling(p).is_some_and(|c| selected_canon.contains(&c)))
     };
     let to_read: Vec<PathBuf> = files.iter().filter(|p| is_selected(p)).cloned().collect();
     let _ = source.progress.listed.set(to_read.clone());
@@ -376,13 +398,22 @@ fn summarize_catalog(
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"))?;
     let duplicates = file_ops::suspected_duplicates(&catalog, sources)
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"))?;
+    let mut query_paths: Vec<PathBuf> = all_paths.to_vec();
+    if !alias_pairs.is_empty() {
+        let present: HashSet<&PathBuf> = all_paths.iter().collect();
+        for (_, canon) in alias_pairs {
+            if !present.contains(canon) {
+                query_paths.push(canon.clone());
+            }
+        }
+    }
     let known = catalog
-        .known_paths(all_paths)
+        .known_paths(&query_paths)
         .map_err(|e| format!("The catalog could not be checked for existing photos: {e:#}"))?;
     let mut in_catalog: HashMap<PathBuf, PhotoId> = HashMap::new();
-    for (path, id) in all_paths.iter().zip(known) {
+    for (path, id) in query_paths.into_iter().zip(known) {
         if let Some(id) = id {
-            in_catalog.insert(path.clone(), id);
+            in_catalog.insert(path, id);
         }
     }
     for (orig, canon) in alias_pairs {
