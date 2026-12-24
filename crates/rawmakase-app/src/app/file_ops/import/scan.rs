@@ -723,7 +723,11 @@ pub fn read_listed(
     events: Sender<Event>,
     wake: crate::app::shell::host::Wake,
 ) {
+    let remaining: Arc<std::sync::Mutex<Vec<PathBuf>>> =
+        Arc::new(std::sync::Mutex::new(photos.clone()));
+    let remaining_ok = remaining.clone();
     let repaint = wake.clone();
+    let failed_wake = wake.clone();
     crate::app::task::spawn(
         events,
         wake,
@@ -732,6 +736,13 @@ pub fn read_listed(
             let n_readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
             let read = |path: &PathBuf| read_photo(path, &reader);
             in_order(&photos, n_readers, &cancelled, read, |found| {
+                {
+                    let mut left = remaining_ok
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let sent_paths: HashSet<&Path> = found.iter().map(path_of).collect();
+                    left.retain(|p| !sent_paths.contains(p.as_path()));
+                }
                 if events
                     .send(Event::ImportFound(Box::new(FoundSome {
                         generation,
@@ -744,7 +755,27 @@ pub fn read_listed(
                 repaint();
             });
         },
-        |_, _| {},
+        move |events, message| {
+            let left = std::mem::take(
+                &mut *remaining
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            if !left.is_empty() {
+                let found = left
+                    .into_iter()
+                    .map(|path| Found::Unreadable {
+                        path,
+                        why: message.clone(),
+                    })
+                    .collect();
+                let _ = events.send(Event::ImportFound(Box::new(FoundSome {
+                    generation,
+                    found,
+                })));
+                failed_wake();
+            }
+        },
     );
 }
 

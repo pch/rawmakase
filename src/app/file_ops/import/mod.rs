@@ -556,13 +556,17 @@ impl Importing {
     /// Marks suspected duplicates and already-in-catalog photos found during
     /// Add planning, keeping selection-dependent `InImport` flags separate from
     /// catalog-derived duplicates so unchecking an earlier match restores the
-    /// remaining photo.
-    fn mark_add_duplicates(&mut self, plan: &AddImportPlan) {
-        self.clear_add_in_import();
+    /// remaining photo. Only applies `InImport` when the plan still matches
+    /// the current selection (`is_current`).
+    fn mark_add_duplicates(&mut self, plan: &AddImportPlan, is_current: bool) {
+        if is_current {
+            self.clear_add_in_import();
+        }
         for photo in &plan.photos {
             if let Some(row) = self.rows.iter_mut().find(|r| r.path == photo.source) {
                 match photo.duplicate {
-                    Some(Duplicate::InImport) => row.add_in_import = true,
+                    Some(Duplicate::InImport) if is_current => row.add_in_import = true,
+                    Some(Duplicate::InImport) => {}
                     Some(found) if row.duplicate.is_none() => row.duplicate = Some(found),
                     _ => {}
                 }
@@ -1132,7 +1136,9 @@ impl Editor {
                     }
                     Found::Unreadable { path, why } => {
                         d.reading_listed.remove(&path);
-                        if let Some(row) = d.rows.iter_mut().find(|r| r.path == path) {
+                        if let Some(row) = d.rows.iter_mut().find(|r| r.path == path)
+                            && row.source.is_none()
+                        {
                             row.checked = false;
                             updated = true;
                         }
@@ -1527,7 +1533,8 @@ impl Editor {
         if let Ok(plan) = &done.plan
             && inputs.scan == d.generation
         {
-            d.mark_add_duplicates(plan);
+            let is_current = d.add_inputs().as_ref() == Some(&inputs);
+            d.mark_add_duplicates(plan, is_current);
         }
         let took = now.saturating_duration_since(asked);
         let again = done.plan.as_ref().ok().and_then(|plan| {
@@ -3567,7 +3574,18 @@ fn footer(
             .and_then(|p| p.plan.as_ref().ok())
             .map(|plan| {
                 let photos = plan.add_count();
-                let (_, bytes, all_sized) = d.checked();
+                let (bytes, all_sized) = plan.photos.iter().filter(|p| p.will_add).fold(
+                    (0u64, true),
+                    |(sum, all), p| match d
+                        .rows
+                        .iter()
+                        .find(|r| r.path == p.source)
+                        .and_then(Row::size_bytes)
+                    {
+                        Some(size) => (sum + size, all),
+                        None => (sum, false),
+                    },
+                );
                 let mut line = format!("{} · added in place", plural(photos, "photo", "photos"));
                 if photos > 0 && all_sized && bytes > 0 {
                     line.push_str(&format!(" · {}", super::size(bytes)));

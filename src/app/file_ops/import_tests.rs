@@ -2412,3 +2412,54 @@ fn unchecking_earlier_in_import_duplicate_restores_remaining_photo() -> anyhow::
     assert!(plan_second.photos[0].will_add);
     Ok(())
 }
+
+/// A panic while reading a newly checked `Found::Listed` sibling's metadata
+/// clears busy/reading state, unchecks the failed sibling, records it as
+/// unreadable, and leaves the remaining checked photos importable.
+#[test]
+fn panic_while_reading_checked_listed_sibling_clears_busy_state() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir(&shoot)?;
+    let good = shoot.join("good.ARW");
+    let bad = shoot.join("boom.ARW");
+    std::fs::write(&good, b"good raw")?;
+    std::fs::write(&bad, b"bad raw")?;
+
+    e.file_ops.import_reader = Some(Arc::new(|path: &Path| {
+        if path.ends_with("boom.ARW") {
+            panic!("simulated reader panic on listed sibling");
+        }
+        Ok(NameFields {
+            captured: Some("2026-05-01T12:00:00.000".into()),
+            ..Default::default()
+        })
+    }));
+    e.open(good);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    // Checking `boom.ARW` triggers `scan::read_listed`, which panics on the worker.
+    e.file_ops.import_check("boom.ARW", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    assert!(
+        !e.file_ops.import_scanning(),
+        "panic in read_listed must clear scanning/reading state"
+    );
+    assert!(
+        e.file_ops
+            .import_unreadable()
+            .iter()
+            .any(|(p, _)| p == &bad),
+        "panicked sibling must be reported unreadable"
+    );
+    let plan = e
+        .file_ops
+        .import_add_plan()
+        .expect("Add plan must still run for the remaining good photo")
+        .expect("ok");
+    assert_eq!(plan.add_count(), 1);
+    Ok(())
+}
