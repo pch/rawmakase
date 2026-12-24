@@ -302,9 +302,10 @@ impl LibraryCore {
             return;
         };
         // The list is read again only once a scan ends: a photo a scan under way
-        // has saved, or couldn't read, is done with.
+        // has saved, or couldn't read, is done with. A photo not saved holds the
+        // offer only while it is in the catalog, where a scan can still save it.
         let unsaved = &self.people.unsaved;
-        if offer.photos.iter().any(|id| unsaved.contains(id))
+        if (offer.photos.iter()).any(|id| unsaved.contains(id) && self.photo(*id).is_some())
             || todo
                 .iter()
                 .any(|(id, _)| offer.photos.contains(id) && !self.people.tried.contains(id))

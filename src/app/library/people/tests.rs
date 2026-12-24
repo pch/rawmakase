@@ -1279,6 +1279,82 @@ fn an_offer_waits_while_a_photo_of_the_import_isnt_saved() -> Result<()> {
     Ok(())
 }
 
+/// A photo whose faces couldn't be saved holds the offer only while it is in
+/// the catalog: removed, no scan will ever save it.
+#[test]
+fn a_removed_photo_that_couldnt_be_saved_doesnt_hold_the_offer() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let found = |photo: PhotoId, bbox: Option<[f32; 4]>| -> Result<FaceScan> {
+        let face = faces.iter().find(|f| f.photo == photo).expect("a face");
+        let n = ids
+            .iter()
+            .position(|p| *p == photo)
+            .expect("one of the photos");
+        let file = d.path().join("photos").join(format!("face-{n:03}.jpg"));
+        Ok(FaceScan {
+            photo,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&file)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox: bbox.unwrap_or(face.bbox),
+                score: face.score,
+                pixels: face.pixels,
+                landmarks: face.landmarks,
+                embedding: face.embedding.clone(),
+            }],
+        })
+    };
+    let broken = found(ids[0], Some([f32::NAN; 4]))?;
+    let good = (ids[1..].iter())
+        .map(|id| found(*id, None))
+        .collect::<Result<Vec<_>>>()?;
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..3]);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_found_for_tests(vec![broken], generation);
+    library.poll_people(None, false, false);
+    assert!(library.people.save_failing_for_tests(), "the save failed");
+    library.people.scan_found_for_tests(good, generation);
+    library.poll_people(None, false, false);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.people_offer(), None, "held by the photo not saved");
+    assert!(library.people_offer_photos().is_some(), "not dropped");
+    e.request_photo_delete(vec![ids[0]], false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        e.events(&ctx);
+        if e.file_ops.confirming() {
+            e.confirm_file_op();
+        }
+        let library = e.core.library.as_ref().unwrap();
+        if library.photo(ids[0]).is_none() && !e.core.activity.is_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).is_none(),
+        "removed"
+    );
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
 /// An offer waits while grouping can't write its answer, rather than take the
 /// import's faces, not grouped yet, for faces with nothing to name.
 #[test]
