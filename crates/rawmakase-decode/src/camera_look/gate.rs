@@ -61,7 +61,7 @@ pub(super) fn score(
         rms: mean(sse / 3.).sqrt(),
         de76: mean(de76),
         de00: mean(de00),
-        regions_de00: regions.map(|[d, k]| (k >= 20.).then(|| (d / k) as f32)),
+        regions_de00: regions.map(|[d, k]| (k >= 20.).then_some((d / k) as f32)),
         luma_sse: luma_sse as f32,
         spearman: spearman(&lumas),
     }
