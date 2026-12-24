@@ -1222,9 +1222,10 @@ fn shots_of_the_read_metadata_left_out_list() {
     }
 }
 
-/// Opening an already-cataloged photo by its un-canonicalized path (for
-/// example with `./`, macOS `/var` vs `/private/var`, or Windows plain drive /
-/// 8.3 short paths) opens straight into Develop without flashing Import Photos.
+/// Opening an already-cataloged photo by an unprefixed or `./`-containing
+/// spelling (such as Windows without `\\?\`, or macOS `/var` vs `/private/var`)
+/// opens straight into Develop without flashing Import Photos, while `.`, `""`,
+/// and case-only filename mismatches do not falsely match.
 #[test]
 fn opening_cataloged_photo_via_uncanonicalized_path_opens_develop_immediately() -> anyhow::Result<()>
 {
@@ -1240,7 +1241,29 @@ fn opening_cataloged_photo_via_uncanonicalized_path_opens_develop_immediately() 
     let mut editor = Editor::with_context(&ctx, Some(catalog), Default::default(), None);
     settle_catalog(&mut editor, &ctx);
 
-    let spelled = dir.path().join("photos/./trip/a.RAF");
+    let stored = editor.core.library.as_ref().unwrap().session.photos()[0]
+        .path
+        .clone();
+    // Strip Windows `\\?\` prefix via `volume::plain` and insert a `.` segment
+    // (on macOS, also strip `/private` when present) so the spelling differs
+    // from the canonical path stored in the catalog without relying on 8.3 names.
+    let plain = crate::platform::volume::plain(&stored);
+    #[cfg(target_os = "macos")]
+    let plain = plain
+        .strip_prefix("/private")
+        .map(|rest| PathBuf::from("/").join(rest))
+        .unwrap_or(plain);
+    let spelled = plain
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(plain.file_name().unwrap());
+
+    // Case-only filename difference must not be treated as a lexical match
+    // (preserving distinct case-only siblings on case-sensitive directories).
+    let other_case = plain.with_file_name("A.RAF");
+    assert_eq!(editor.exact_catalog_photo_at(&other_case), None);
+
     editor.open(spelled);
     assert_eq!(
         editor.core.module,

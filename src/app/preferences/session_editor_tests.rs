@@ -239,15 +239,21 @@ fn confirming_copy_settings_saves_its_groups_even_unchanged() -> anyhow::Result<
     Ok(())
 }
 
-/// Drains editor events until the catalog finishes opening.
+/// Drains editor events until the catalog and any pending external-file scan
+/// finish settling.
 fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
+    while (editor.core.activity.is_busy() || editor.file_ops.import_scanning())
+        && std::time::Instant::now() < deadline
+    {
         editor.events(ctx);
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     editor.events(ctx);
-    assert!(!editor.core.activity.is_busy(), "catalog did not settle");
+    assert!(
+        !editor.core.activity.is_busy() && !editor.file_ops.import_scanning(),
+        "catalog did not settle"
+    );
 }
 
 /// A catalog on disk with two photos inside `photos/trip`, returning the catalog
