@@ -383,6 +383,37 @@ mod tests {
             with_sidecar.xmp.as_deref(),
             Some(std::path::Path::new("look.xmp"))
         );
+        assert!(!with_sidecar.strict);
+        let strict_sidecar = Args::try_parse_from([
+            "rawmakase-cli",
+            "render",
+            "in.dng",
+            "out.tif",
+            "--sidecar",
+            "other/in.xmp",
+            "--strict",
+        ])
+        .unwrap();
+        let Command::Render(strict_sidecar) = strict_sidecar.command else {
+            panic!("expected Render command");
+        };
+        assert!(strict_sidecar.strict);
+        assert!(
+            Args::try_parse_from(["rawmakase-cli", "render", "in.dng", "out.tif", "--strict"])
+                .is_err()
+        );
+        assert!(matches!(
+            Args::try_parse_from([
+                "rawmakase-cli",
+                "render-batch",
+                "in.dng",
+                "jobs.json",
+                "--strict",
+            ])
+            .unwrap()
+            .command,
+            Command::RenderBatch(RenderBatch { strict: true, .. })
+        ));
         assert!(
             Args::try_parse_from([
                 "rawmakase-cli",

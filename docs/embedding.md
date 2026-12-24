@@ -722,7 +722,10 @@ change to the listing comes with a line here.
   adds no photo's decode to it; and
   `Photo::apply_settings`, an XMP's settings applied as they stand, whole or
   refused, keeping the Upright corrections they record, where
-  `apply_preset` applies what fits the photo, as Develop does.
+  `apply_preset` applies what fits the photo, as Develop does; and
+  `Photo::apply_settings_lenient`, which applies a photo's XMP settings on a
+  best-effort basis (keeping stored Upright corrections and panel switches,
+  while reporting unsupported spots, masks or settings in `Applied::skipped`).
 - **AI Denoise**: the `ai-denoise` feature, with `ContextBuilder::local_data_dir`
   and `onnx_runtimes`, `Context::ai_denoise`, `AiDenoise` (`is_installed`,
   `stop`, and the Neural Engine: `set_neural_engine`, `neural_engine`,

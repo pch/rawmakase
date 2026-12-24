@@ -19,7 +19,9 @@ Commands in `rawmakase-cli`:
 
 - `render` and `render-batch` — develop one photo (or a JSON batch of XMP
   sidecar/preset jobs over one photo) from files only (`--recipe`, `--sidecar`,
-  `--xmp`, or raw defaults; no `--catalog`).
+  `--xmp`, or raw defaults; no `--catalog`). `--sidecar` (and `render-batch`
+  `sidecar` jobs) skips unsupported spots, masks or settings with stderr
+  warnings by default; pass `--strict` to refuse them.
 - `import-profiles` and `import-lens-profiles` — import DCPs, look XMPs,
   `.cube`/HaldCLUT LUTs, and Adobe `.lcp` lens profiles.
 - `lensfun` (`status`, `install`, `update`, `remove`) — manage Lensfun's

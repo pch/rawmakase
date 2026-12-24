@@ -817,6 +817,94 @@ fn settings_name_the_profile_they_stand_in_for() {
     assert_eq!(applied.recipe.profile(), preset.recipe.profile());
 }
 
+/// `apply_settings_lenient` applies every supported setting, spot and mask of a
+/// photo's sidecar, keeps its stored Upright corrections and panel switches
+/// (unlike `apply_preset`), reports unsupported spots/masks in `skipped` and
+/// any profile stand-in in `substitute`, while strict `apply_settings` refuses
+/// the same sidecar.
+#[test]
+fn apply_settings_lenient_skips_unsupported_local_edits_and_keeps_upright_and_panels() {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let base = photo.adobe_default().unwrap();
+    let identity = "1,0,0,0,1,0,0,0,1";
+    let level = "0.9962,-0.0872,0,0.0872,0.9962,0,0,0,1";
+    let sidecar = dir.path().join("chart.xmp");
+    std::fs::write(
+        &sidecar,
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="18.7" crs:ProcessVersion="15.4"
+    crs:CameraProfile="Adobe Color"
+    crs:Exposure2012="+0.50"
+    crs:EnableDetail="False" crs:Sharpness="60"
+    crs:PerspectiveUpright="3" crs:UprightTransformCount="6"
+    crs:UprightTransform_0="{identity}" crs:UprightTransform_1="{identity}"
+    crs:UprightTransform_2="{identity}" crs:UprightTransform_3="{level}"
+    crs:UprightTransform_4="{identity}" crs:UprightTransform_5="{identity}"
+    crs:HasSettings="True">
+   <crs:RetouchAreas><rdf:Seq>
+    <rdf:li><rdf:Description crs:SpotType="heal_patchmatch" crs:SourceState="sourceAutoComputed" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.3" crs:Y="0.3" crs:SizeX="0.04" crs:SizeY="0.04"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+    <rdf:li><rdf:Description crs:SpotType="heal" crs:SourceX="0.2" crs:OffsetY="0.2" crs:Opacity="1" crs:Feather="0">
+     <crs:Masks><rdf:Seq><rdf:li crs:What="Mask/Ellipse" crs:X="0.5" crs:Y="0.5" crs:SizeX="0.03" crs:SizeY="0.03"/></rdf:Seq></crs:Masks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:RetouchAreas>
+   <crs:MaskGroupBasedCorrections><rdf:Seq>
+    <rdf:li><rdf:Description crs:What="Correction" crs:CorrectionName="Subject" crs:LocalExposure2012="0.5">
+     <crs:CorrectionMasks><rdf:Seq><rdf:li crs:What="Mask/Image" crs:MaskSubType="1"/></rdf:Seq></crs:CorrectionMasks>
+    </rdf:Description></rdf:li>
+   </rdf:Seq></crs:MaskGroupBasedCorrections>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        ),
+    )
+    .unwrap();
+    let settings = ctx.load_photo_settings(&sidecar).unwrap();
+
+    // Strict `apply_settings` refuses the unsupported spot and mask.
+    let err = photo.apply_settings(&base, &settings, None).unwrap_err();
+    assert!(err.to_string().contains("heal_patchmatch"), "{err}");
+
+    // Lenient `apply_settings_lenient` applies everything else and reports what was skipped.
+    let lenient = photo
+        .apply_settings_lenient(&base, &settings, None)
+        .unwrap();
+    assert_eq!(photo.value(&lenient.recipe, Parameter::Exposure), 0.5);
+    assert_eq!(lenient.recipe.0.retouch.len(), 1);
+    assert!(lenient.recipe.0.masks.is_empty());
+    assert_eq!(
+        lenient.recipe.0.panels.state(Panel::Detail),
+        PanelState::Off
+    );
+    assert_eq!(lenient.recipe.0.upright.corrections.len(), 6);
+    assert!(lenient.substitute.is_some());
+    assert!(
+        lenient
+            .skipped
+            .iter()
+            .any(|s| s.contains("Spot 1: heal_patchmatch")),
+        "{:?}",
+        lenient.skipped
+    );
+    assert!(
+        lenient.skipped.iter().any(|s| s.contains("Select Subject")),
+        "{:?}",
+        lenient.skipped
+    );
+
+    // Unlike `apply_preset`, `apply_settings_lenient` keeps Lightroom's stored Upright.
+    let preset = photo.apply_preset(&base, &settings, None).unwrap();
+    assert!(preset.recipe.0.upright.corrections.is_empty());
+}
+
 /// A change to a switched-off panel turns it back on, as Lightroom does, so
 /// that it shows; a change elsewhere leaves it off.
 #[test]

@@ -100,9 +100,15 @@ pub struct Render {
     pub profile: Option<PathBuf>,
     /// An XMP sidecar holding the photo's own Lightroom/Camera Raw develop
     /// settings, read under photo-settings rules over Adobe Default wherever
-    /// the file is kept (ignoring Preferences raw defaults).
+    /// the file is kept (ignoring Preferences raw defaults). Unsupported spots,
+    /// masks or settings are skipped with warnings, as `--catalog` import does,
+    /// unless `--strict` is set.
     #[arg(long, conflicts_with = "recipe")]
     pub sidecar: Option<PathBuf>,
+    /// Refuse a `--sidecar` containing unsupported settings, spots or masks
+    /// instead of skipping them with warnings.
+    #[arg(long, requires = "sidecar")]
+    pub strict: bool,
     // An XMP preset applied over the edit, once the photo is decoded.
     #[arg(long)]
     pub xmp: Option<PathBuf>,
@@ -232,6 +238,10 @@ pub struct RenderBatch {
     /// shadow samples. `0` (default) renders every job at full sensor resolution.
     #[arg(long, default_value_t = 0)]
     pub preview_edge: u32,
+    /// Refuse a `sidecar` job containing unsupported settings, spots or masks
+    /// instead of skipping them with warnings.
+    #[arg(long)]
+    pub strict: bool,
 }
 
 /// One job of a `render-batch` list. Each job specifies `xmp`, `sidecar`, or
@@ -500,6 +510,10 @@ pub fn render(
         o.sidecar.is_none() || (o.recipe.is_none() && o.catalog.is_none()),
         "--sidecar cannot be combined with --recipe or --catalog"
     );
+    ensure!(
+        !o.strict || o.sidecar.is_some(),
+        "--strict requires --sidecar"
+    );
     let sidecar = o
         .sidecar
         .as_deref()
@@ -540,7 +554,14 @@ pub fn render(
         } else {
             None
         };
-        let applied = photo.apply_settings(&edit, &preset, measured)?;
+        let applied = if o.strict {
+            photo.apply_settings(&edit, &preset, measured)?
+        } else {
+            photo.apply_settings_lenient(&edit, &preset, measured)?
+        };
+        for warning in &applied.skipped {
+            writeln!(console.err, "{warning}")?;
+        }
         if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
             writeln!(console.err, "{}: {why}", output.display())?;
         }
@@ -1212,12 +1233,17 @@ pub fn render_batch(
             } else {
                 default_base.clone()
             };
-            let mut partly = Vec::new();
+            let mut warnings: Vec<String> = Vec::new();
             if let Some(sidecar) = &job.sidecar {
                 let preset = ctx.load_photo_settings(sidecar)?;
-                let applied = photo.apply_settings(&edit, &preset, Some(&image))?;
+                let applied = if o.strict {
+                    photo.apply_settings(&edit, &preset, Some(&image))?
+                } else {
+                    photo.apply_settings_lenient(&edit, &preset, Some(&image))?
+                };
+                warnings.extend(applied.skipped);
                 if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
-                    partly.push(why);
+                    warnings.push(why.to_string());
                 }
                 edit = applied.recipe;
             }
@@ -1233,7 +1259,7 @@ pub fn render_batch(
                 // As `render` says it: guides that corrected nothing are noted by
                 // the export, which measures them again.
                 if let Some(why @ GuidedUpright::Partial(_)) = applied.upright {
-                    partly.push(why);
+                    warnings.push(why.to_string());
                 }
                 edit = applied.recipe;
             }
@@ -1259,9 +1285,8 @@ pub fn render_batch(
                 }
                 None => photo.export(&edit, &request, cancel, |_| {})?.notices,
             };
-            Ok(partly
-                .iter()
-                .map(ToString::to_string)
+            Ok(warnings
+                .into_iter()
                 .chain(notices.iter().map(ToString::to_string))
                 .collect())
         })();
