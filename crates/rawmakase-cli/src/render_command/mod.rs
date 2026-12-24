@@ -79,7 +79,7 @@ pub enum HdrGamutArg {
 }
 
 /// `render --sdr-rendition`: how an HDR edit renders SDR outputs (plain SDR exports
-/// and gain-map JPEG bases).
+/// and gain-map bases).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SdrRenditionArg {
     /// Render as the edit with HDR off plus any measured `crs:SDR*` curves (default).
@@ -187,9 +187,9 @@ pub struct Render {
     /// The HDR export's gamut: rec2020, display-p3 or rec709.
     #[arg(long, value_enum, default_value = "rec2020", requires = "hdr_export")]
     pub hdr_gamut: HdrGamutArg,
-    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map JPEG
-    /// bases): hdr-off (default) or camera-raw (tone-mapped from the pre-limit HDR
-    /// master, falling back to hdr-off when the HDR master is refused).
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases):
+    /// hdr-off (default) or camera-raw (tone-mapped from the pre-limit HDR master,
+    /// falling back to hdr-off when the HDR master is refused).
     #[arg(
         long,
         value_enum,
@@ -708,7 +708,7 @@ pub fn render(
     }
     let raw_edit = model::saved_format::from_text(&edit.to_json())?;
     let has_filters = raw_edit.has_active_filters();
-    let camera_raw_sdr = o.sdr_rendition == SdrRenditionArg::CameraRaw;
+    let camera_raw_sdr = o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr();
     if o.tap.is_some()
         || o.hdr
         || o.fast
@@ -1152,7 +1152,7 @@ fn developer_output(
         )?;
         return Ok(());
     }
-    let (out, notices) = if o.sdr_rendition == SdrRenditionArg::CameraRaw {
+    let (out, notices) = if o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr.is_active() {
         let rendered = develop::render_camera_raw_sdr_with_filters(
             &im,
             &edit.checked()?,

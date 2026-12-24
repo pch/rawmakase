@@ -37,6 +37,13 @@ const LOG_FLOOR: f32 = -10.0;
 const LUM_FLOOR: f32 = 1.0 / 1024.0;
 /// Clamp bound on the per-pixel log2 spatial gain `delta` (stops).
 const DELTA_LIMIT: f32 = 3.0;
+/// Finite positive ceiling on linear ProPhoto inputs before applying `2^delta`, keeping
+/// `clean * gain`, `y_loc`, `1 / y_loc`, and `hi - lo` strictly finite even on extreme
+/// 32-bit float HDR files.
+const MAX_LINEAR: f32 = 1e30;
+/// Upper bound on `span_raw = q99 - q01` (stops) matching the calibration envelope, which
+/// guarantees strictly positive `d(base + delta)/d(base)` across all `hs_compress ∈ [0, 2]`.
+const MAX_SPAN_RAW: f32 = 16.0;
 
 /// Flat-field compression curve `f_flat(x)` sampled every quarter stop from `2^-9` to
 /// `2^3 = 8.0`, measured on uniform Camera Raw 19.0.1 HDR→SDR renders (linear ProPhoto).
@@ -77,7 +84,7 @@ const WEIGHTS: [f32; 14] = [
 /// Flat-field compression curve `f_flat(x)` in linear ProPhoto: linear toe below `2^-9`,
 /// piecewise linear in `log2(x)` up to `8.0`, clamped to `[0, 1]`.
 pub(crate) fn flat_curve(x: f32) -> f32 {
-    if !x.is_finite() || x <= 0. {
+    if x.is_nan() || x <= 0. {
         return 0.;
     }
     if x <= FLAT_X0 {
@@ -92,15 +99,25 @@ pub(crate) fn flat_curve(x: f32) -> f32 {
     (FLAT_TABLE[idx] + (FLAT_TABLE[idx + 1] - FLAT_TABLE[idx]) * frac).clamp(0., 1.)
 }
 
-/// Relative luminance of a linear ProPhoto RGB triple, sanitized to non-negative finite.
+/// Sanitizes a linear ProPhoto RGB triple to `[0, MAX_LINEAR]`, mapping non-finite or
+/// negative values to `0`.
+#[inline]
+fn sanitize_prophoto(p: [f32; 3]) -> [f32; 3] {
+    p.map(|v| {
+        if v.is_finite() {
+            v.clamp(0., MAX_LINEAR)
+        } else {
+            0.
+        }
+    })
+}
+
+/// Relative luminance of a linear ProPhoto RGB triple, sanitized to `[0, MAX_LINEAR]`.
 #[inline]
 fn prophoto_luma(p: [f32; 3]) -> f32 {
-    let clamped = [
-        if p[0].is_finite() { p[0].max(0.) } else { 0. },
-        if p[1].is_finite() { p[1].max(0.) } else { 0. },
-        if p[2].is_finite() { p[2].max(0.) } else { 0. },
-    ];
-    OutputSpace::ProPhoto.luminance(clamped).max(0.)
+    OutputSpace::ProPhoto
+        .luminance(sanitize_prophoto(p))
+        .max(0.)
 }
 
 /// Whole-photo log2 luminance statistics computed on the 512 px map.
@@ -123,12 +140,24 @@ struct SceneStats {
 }
 
 impl SceneStats {
-    fn from_log_map(log_map: &[f32], hs_compress: f32) -> Self {
-        let mut sorted: Vec<f32> = log_map
-            .iter()
-            .copied()
-            .map(|v| if v.is_finite() { v } else { LOG_FLOOR })
-            .collect();
+    fn from_log_map(log_map: &[f32], outside: Option<&[bool]>, hs_compress: f32) -> Self {
+        let mut sorted: Vec<f32> = match outside {
+            Some(mask) => log_map
+                .iter()
+                .zip(mask)
+                .filter_map(|(&v, &out)| {
+                    (!out).then_some(if v.is_finite() { v } else { LOG_FLOOR })
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        if sorted.is_empty() {
+            sorted = log_map
+                .iter()
+                .copied()
+                .map(|v| if v.is_finite() { v } else { LOG_FLOOR })
+                .collect();
+        }
         let q999 = quantile_in_place(&mut sorted, 0.999);
         let q99 = quantile_in_place(&mut sorted, 0.99);
         let q90 = quantile_in_place(&mut sorted, 0.90);
@@ -137,7 +166,7 @@ impl SceneStats {
         let q01 = quantile_in_place(&mut sorted, 0.01);
 
         let span = (q90 - q10).max(0.5);
-        let span_raw = (q99 - q01).max(0.);
+        let span_raw = (q99 - q01).clamp(0., MAX_SPAN_RAW);
         let nonflat = (span_raw / 0.5).tanh();
         let inv_z_scale = 1. / (span * 0.5).max(1.0);
         let c = hs_compress.clamp(0., 2.);
@@ -202,8 +231,15 @@ fn quantile_in_place(buf: &mut [f32], q: f32) -> f32 {
 }
 
 /// Builds the whole-photo log2 luminance map of `master` at most [`MAP_EDGE`] on the long
-/// edge, returning `(log_map, map_w, map_h, downsampled)`.
-fn build_log_map(master: &Rendered) -> (Vec<f32>, usize, usize, bool) {
+/// edge, returning `(log_map, map_outside, map_w, map_h, downsampled)`.
+///
+/// When `outside` is present, each downsampled cell averages only its inside pixels (if
+/// any) and `map_outside` marks cells containing no inside pixels so [`SceneStats`]
+/// excludes uncovered canvas borders.
+fn build_log_map(
+    master: &Rendered,
+    outside: Option<&[bool]>,
+) -> (Vec<f32>, Option<Vec<bool>>, usize, usize, bool) {
     let (w, h) = (master.width as usize, master.height as usize);
     let edge = w.max(h);
     if edge <= MAP_EDGE as usize {
@@ -212,7 +248,7 @@ fn build_log_map(master: &Rendered) -> (Vec<f32>, usize, usize, bool) {
             .par_iter()
             .map(|&p| prophoto_luma(p).max(LUM_FLOOR).log2())
             .collect();
-        return (log_map, w, h, false);
+        return (log_map, outside.map(|m| m.to_vec()), w, h, false);
     }
     let scale = MAP_EDGE as f64 / edge as f64;
     let mw = (w as f64 * scale).round().max(1.) as usize;
@@ -220,28 +256,72 @@ fn build_log_map(master: &Rendered) -> (Vec<f32>, usize, usize, bool) {
     let xs: Vec<usize> = (0..=mw).map(|i| i * w / mw).collect();
     let ys: Vec<usize> = (0..=mh).map(|j| j * h / mh).collect();
     let mut log_map = vec![LOG_FLOOR; mw * mh];
-    log_map
-        .par_chunks_exact_mut(mw)
-        .enumerate()
-        .for_each(|(my, dst)| {
-            let y0 = ys[my];
-            let y1 = ys[my + 1].max(y0 + 1).min(h);
-            for mx in 0..mw {
-                let x0 = xs[mx];
-                let x1 = xs[mx + 1].max(x0 + 1).min(w);
-                let mut sum = 0.0f64;
-                for y in y0..y1 {
-                    let row = &master.pixels[y * w + x0..y * w + x1];
-                    for &p in row {
-                        sum += prophoto_luma(p) as f64;
+    let mut map_outside = outside.map(|_| vec![false; mw * mh]);
+    match (outside, map_outside.as_mut()) {
+        (Some(mask), Some(dst_mask)) => {
+            log_map
+                .par_chunks_exact_mut(mw)
+                .zip(dst_mask.par_chunks_exact_mut(mw))
+                .enumerate()
+                .for_each(|(my, (dst, dst_out))| {
+                    let y0 = ys[my];
+                    let y1 = ys[my + 1].max(y0 + 1).min(h);
+                    for mx in 0..mw {
+                        let x0 = xs[mx];
+                        let x1 = xs[mx + 1].max(x0 + 1).min(w);
+                        let mut inside_sum = 0.0f64;
+                        let mut inside_count = 0usize;
+                        let mut all_sum = 0.0f64;
+                        let mut all_count = 0usize;
+                        for y in y0..y1 {
+                            let row = &master.pixels[y * w + x0..y * w + x1];
+                            let mrow = &mask[y * w + x0..y * w + x1];
+                            for (&p, &is_out) in row.iter().zip(mrow) {
+                                let yv = prophoto_luma(p) as f64;
+                                all_sum += yv;
+                                all_count += 1;
+                                if !is_out {
+                                    inside_sum += yv;
+                                    inside_count += 1;
+                                }
+                            }
+                        }
+                        let mean = if inside_count > 0 {
+                            dst_out[mx] = false;
+                            (inside_sum / inside_count as f64) as f32
+                        } else {
+                            dst_out[mx] = true;
+                            (all_sum / all_count.max(1) as f64) as f32
+                        };
+                        dst[mx] = mean.max(LUM_FLOOR).log2();
                     }
-                }
-                let count = ((x1 - x0) * (y1 - y0)) as f64;
-                let mean = (sum / count) as f32;
-                dst[mx] = mean.max(LUM_FLOOR).log2();
-            }
-        });
-    (log_map, mw, mh, true)
+                });
+        }
+        _ => {
+            log_map
+                .par_chunks_exact_mut(mw)
+                .enumerate()
+                .for_each(|(my, dst)| {
+                    let y0 = ys[my];
+                    let y1 = ys[my + 1].max(y0 + 1).min(h);
+                    for mx in 0..mw {
+                        let x0 = xs[mx];
+                        let x1 = xs[mx + 1].max(x0 + 1).min(w);
+                        let mut sum = 0.0f64;
+                        for y in y0..y1 {
+                            let row = &master.pixels[y * w + x0..y * w + x1];
+                            for &p in row {
+                                sum += prophoto_luma(p) as f64;
+                            }
+                        }
+                        let count = ((x1 - x0) * (y1 - y0)) as f64;
+                        let mean = (sum / count) as f32;
+                        dst[mx] = mean.max(LUM_FLOOR).log2();
+                    }
+                });
+        }
+    }
+    (log_map, map_outside, mw, mh, true)
 }
 
 /// Bilinear lookup into a `w` × `h` grid at pixel-center coordinates `(gx, gy)`.
@@ -302,10 +382,15 @@ fn apply_prophoto_blend(loc: [f32; 3], blend: f32) -> [f32; 3] {
 /// stage reads `highlights`, `shadows` (for the bounded compression scalar), and `hdr.sdr`
 /// (`blend` natively in ProPhoto RGB, plus any measured luminance sliders via
 /// [`SdrRenditionTone::new_ignoring_blend`]).
+///
+/// When `outside` is `Some`, uncovered canvas pixels (`outside[i] == true`) are excluded
+/// from whole-photo scene quantiles and written as encoded white (`[1.0; 3]`), matching
+/// SDR exports.
 pub(crate) fn tone_map_hdr_to_sdr(
     master: &Rendered,
     resolved: &Recipe,
     space: OutputSpace,
+    outside: Option<&[bool]>,
     cancel: Cancel<'_>,
 ) -> Result<ExportImage> {
     let (w, h) = (master.width as usize, master.height as usize);
@@ -313,16 +398,20 @@ pub(crate) fn tone_map_hdr_to_sdr(
         w > 0 && h > 0 && master.pixels.len() == w * h,
         "Invalid HDR master buffer for SDR tone mapping"
     );
+    ensure!(
+        outside.is_none_or(|mask| mask.len() == w * h),
+        "Outside-photo mask does not match HDR master dimensions"
+    );
     cancel.check("Render superseded")?;
 
-    let (log_map, mw, mh, downsampled) = build_log_map(master);
+    let (log_map, map_outside, mw, mh, downsampled) = build_log_map(master, outside);
     cancel.check("Render superseded")?;
 
     let base_map = laplacian_base_cpu(&log_map, mw, mh);
     cancel.check("Render superseded")?;
 
     let hs_compress = ((-resolved.highlights).max(0.) + resolved.shadows.max(0.)).clamp(0., 2.);
-    let stats = SceneStats::from_log_map(&log_map, hs_compress);
+    let stats = SceneStats::from_log_map(&log_map, map_outside.as_deref(), hs_compress);
     let upsample = downsampled.then(|| guided_upsample_ab(&log_map, &base_map, mw, mh));
     cancel.check("Render superseded")?;
 
@@ -340,14 +429,14 @@ pub(crate) fn tone_map_hdr_to_sdr(
                 return;
             }
             let src_row = &master.pixels[y * w..(y + 1) * w];
+            let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
             let gy = (y as f32 + 0.5) * sy - 0.5;
             for x in 0..w {
-                let p = src_row[x];
-                let clean = [
-                    if p[0].is_finite() { p[0].max(0.) } else { 0. },
-                    if p[1].is_finite() { p[1].max(0.) } else { 0. },
-                    if p[2].is_finite() { p[2].max(0.) } else { 0. },
-                ];
+                if out_row.is_some_and(|row| row[x]) {
+                    dst_row[x] = [1.0; 3];
+                    continue;
+                }
+                let clean = sanitize_prophoto(src_row[x]);
                 let lum = OutputSpace::ProPhoto.luminance(clean).max(LUM_FLOOR);
                 let log_y = lum.log2();
                 let base = match &upsample {
@@ -434,7 +523,7 @@ mod tests {
             (16.0, 1.000_0),
         ] {
             let m = gray_master(64, 64, |_, _| input);
-            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::Srgb, Cancel::NEVER)?;
+            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::Srgb, None, Cancel::NEVER)?;
             let px = out.pixels()[32 * 64 + 32];
             let got_lin = srgb_decode(px[1]);
             assert!(
@@ -459,7 +548,7 @@ mod tests {
         let mut profiles = Vec::new();
         for sz in [256u32, 512, 1024] {
             let m = gray_master(sz, sz, |x, _| if x < sz / 2 { 0.18 } else { 4.0 });
-            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::Srgb, Cancel::NEVER)?;
+            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::Srgb, None, Cancel::NEVER)?;
             let row = &out.pixels()[(sz / 2) as usize * sz as usize..][..sz as usize];
             let lin = |x: usize| srgb_decode(row[x][1]).max(1e-6);
             let left_far = lin((sz / 8) as usize);
@@ -505,7 +594,7 @@ mod tests {
         let render_blend = |blend: f32| -> Result<[f32; 3]> {
             let mut r = default_hdr_recipe();
             r.hdr.sdr.blend = blend;
-            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::ProPhoto, Cancel::NEVER)?;
+            let out = tone_map_hdr_to_sdr(&m, &r, OutputSpace::ProPhoto, None, Cancel::NEVER)?;
             let enc = out.pixels()[16 * 32 + 16];
             Ok(enc.map(|v| OutputSpace::ProPhoto.decode(v)))
         };
@@ -534,10 +623,11 @@ mod tests {
         let m = gray_master(32, 32, |_, _| 0.18);
         let mut base_r = default_hdr_recipe();
         base_r.hdr.sdr.blend = 0.5;
-        let base_out = tone_map_hdr_to_sdr(&m, &base_r, OutputSpace::Srgb, Cancel::NEVER)?;
+        let base_out = tone_map_hdr_to_sdr(&m, &base_r, OutputSpace::Srgb, None, Cancel::NEVER)?;
         let mut bright_r = base_r;
         bright_r.hdr.sdr.brightness = 0.5;
-        let bright_out = tone_map_hdr_to_sdr(&m, &bright_r, OutputSpace::Srgb, Cancel::NEVER)?;
+        let bright_out =
+            tone_map_hdr_to_sdr(&m, &bright_r, OutputSpace::Srgb, None, Cancel::NEVER)?;
         let y_base = srgb_decode(base_out.pixels()[0][1]);
         let y_bright = srgb_decode(bright_out.pixels()[0][1]);
         let ev = (y_bright / y_base).log2();
@@ -548,44 +638,94 @@ mod tests {
         Ok(())
     }
 
-    /// `b + eval_delta(b, 0)` stays strictly monotonic across `[-12, +8] EV` and non-finite
-    /// / negative pixels stay finite in `[0, 1]`.
+    /// `b + eval_delta(b, 0)` stays strictly monotonic across `[-12, +8] EV` (even on
+    /// extreme-span linear float masters), huge finite values saturate without overflowing
+    /// to `NaN`/black, non-finite/negative pixels stay finite in `[0, 1]`, and outside-photo
+    /// pixels stay white without skewing scene statistics.
     #[test]
     fn monotonic_and_safe_on_degenerate_inputs() -> Result<()> {
-        let log_map: Vec<f32> = (0..1000)
+        let normal_map: Vec<f32> = (0..1000)
             .map(|i| -8.0 + 10.5 * (i as f32 / 999.0))
             .collect();
-        for hs in [0.0f32, 1.0, 2.0] {
-            let stats = SceneStats::from_log_map(&log_map, hs);
-            let mut prev = f32::NEG_INFINITY;
-            for step in -120..=80 {
-                let b = step as f32 * 0.1;
-                let y = b + stats.eval_delta(b, 0.);
-                assert!(y > prev, "non-monotonic at hs={hs}, b={b}: {y} <= {prev}");
-                prev = y;
+        // Extreme 30-stop span with narrow midtone IQR (q90 - q10 <= 2.0).
+        let mut extreme_map = vec![0.5f32; 1000];
+        for v in &mut extreme_map[..20] {
+            *v = -10.0;
+        }
+        for v in &mut extreme_map[980..] {
+            *v = 20.0;
+        }
+        for log_map in [&normal_map, &extreme_map] {
+            for hs in [0.0f32, 1.0, 2.0] {
+                let stats = SceneStats::from_log_map(log_map, None, hs);
+                let mut prev = f32::NEG_INFINITY;
+                for step in -120..=80 {
+                    let b = step as f32 * 0.1;
+                    let y = b + stats.eval_delta(b, 0.);
+                    assert!(y > prev, "non-monotonic at hs={hs}, b={b}: {y} <= {prev}");
+                    prev = y;
+                }
             }
         }
+        let mut pixels = vec![[0.18f32; 3]; 16];
+        pixels[0] = [f32::NAN, -1.0, f32::INFINITY];
+        pixels[1] = [0.0, 0.0, 0.0];
+        pixels[2] = [1e38, 1e38, 1e38];
+        pixels[3] = [f32::MAX, 0.0, 0.0];
         let m = Rendered {
             width: 4,
             height: 4,
-            pixels: vec![
-                [f32::NAN, -1.0, f32::INFINITY],
-                [0.0, 0.0, 0.0],
-                [100.0, 100.0, 100.0],
-                [0.18, 0.18, 0.18],
-            ]
-            .into_iter()
-            .cycle()
-            .take(16)
-            .collect(),
+            pixels,
         };
-        let out = tone_map_hdr_to_sdr(&m, &default_hdr_recipe(), OutputSpace::Srgb, Cancel::NEVER)?;
-        assert!(
-            out.pixels()
-                .iter()
-                .flatten()
-                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-        );
+        for space in [
+            OutputSpace::Srgb,
+            OutputSpace::AdobeRgb,
+            OutputSpace::ProPhoto,
+        ] {
+            let out = tone_map_hdr_to_sdr(&m, &default_hdr_recipe(), space, None, Cancel::NEVER)?;
+            assert!(
+                out.pixels()
+                    .iter()
+                    .flatten()
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+                "non-finite or out-of-range pixel in {space:?}"
+            );
+            // `[1e38; 3]` saturates to white (never NaN -> black).
+            assert!(
+                out.pixels()[2].iter().all(|&v| v > 0.99),
+                "huge white pixel dropped in {space:?}: {:?}",
+                out.pixels()[2]
+            );
+            // `[f32::MAX, 0, 0]` stays bright red (never NaN -> black).
+            assert!(
+                out.pixels()[3][0] > 0.9,
+                "huge single-channel pixel dropped in {space:?}: {:?}",
+                out.pixels()[3]
+            );
+        }
+        // Outside-photo pixels stay exact encoded white and do not alter quantiles.
+        let mut bordered = vec![[0.18f32; 3]; 64];
+        let mut outside = vec![false; 64];
+        for i in 0..16 {
+            bordered[i] = [1.0; 3];
+            outside[i] = true;
+        }
+        let bm = Rendered {
+            width: 8,
+            height: 8,
+            pixels: bordered,
+        };
+        let b_out = tone_map_hdr_to_sdr(
+            &bm,
+            &default_hdr_recipe(),
+            OutputSpace::Srgb,
+            Some(&outside),
+            Cancel::NEVER,
+        )?;
+        for i in 0..16 {
+            assert_eq!(b_out.pixels()[i], [1.0; 3]);
+        }
+        assert!(b_out.pixels()[63][1] < 0.8);
         // Cancellation stops promptly.
         let flag = std::sync::atomic::AtomicBool::new(true);
         assert!(
@@ -593,6 +733,7 @@ mod tests {
                 &m,
                 &default_hdr_recipe(),
                 OutputSpace::Srgb,
+                None,
                 Cancel::new(&flag)
             )
             .is_err()

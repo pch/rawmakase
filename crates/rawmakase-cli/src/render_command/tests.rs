@@ -3193,7 +3193,65 @@ fn sdr_rendition_camera_raw_exports_and_falls_back() {
         image::open(&out_ref_cr).unwrap().into_rgb16().into_raw()
     );
 
-    // 4. Non-gain-map HDR export rejects --sdr-rendition camera-raw cleanly.
+    // 4. HDR-off edit with --sdr-rendition camera-raw takes the normal photo.export
+    // path (matches hdr-off bit-identically, no fallback notice, refuses existing output).
+    let mut sdr_only = Recipe::for_metadata(&metadata);
+    sdr_only.hdr.enabled = false;
+    let sdr_recipe = dir.path().join("sdr.json");
+    presets::save_preset(&sdr_recipe, &sdr_only, &metadata).unwrap();
+    let out_sdr_off = dir.path().join("sdr-off.tif");
+    let out_sdr_cr = dir.path().join("sdr-cr.tif");
+    let r_sdr_off = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_off.clone(),
+        recipe: Some(sdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::HdrOff,
+        ..Default::default()
+    });
+    assert!(
+        r_sdr_off.result.is_ok(),
+        "{:?}: {}",
+        r_sdr_off.result,
+        r_sdr_off.err
+    );
+    let r_sdr_cr = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_cr.clone(),
+        recipe: Some(sdr_recipe.clone()),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_sdr_cr.result.is_ok(),
+        "{:?}: {}",
+        r_sdr_cr.result,
+        r_sdr_cr.err
+    );
+    assert!(
+        r_sdr_cr.err.is_empty(),
+        "unexpected notice: {}",
+        r_sdr_cr.err
+    );
+    assert_eq!(
+        image::open(&out_sdr_off).unwrap().into_rgb16().into_raw(),
+        image::open(&out_sdr_cr).unwrap().into_rgb16().into_raw()
+    );
+    let r_existing = run_render(Render {
+        input: photo.clone(),
+        output: out_sdr_cr,
+        recipe: Some(sdr_recipe),
+        max_edge: 128,
+        sdr_rendition: SdrRenditionArg::CameraRaw,
+        ..Default::default()
+    });
+    assert!(
+        r_existing.result.is_err(),
+        "existing output without --overwrite must be refused"
+    );
+
+    // 5. Non-gain-map HDR export rejects --sdr-rendition camera-raw cleanly.
     let r_pq = run_render(Render {
         input: photo,
         output: dir.path().join("pq.tif"),

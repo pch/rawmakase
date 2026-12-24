@@ -333,6 +333,23 @@ fn stripped_visualize_range(r: &ValidRecipe) -> Option<Recipe> {
         })
 }
 
+/// Returns the output-grid `outside_photo` mask for `unlimited` when geometry or source
+/// coverage leaves uncovered canvas pixels (`None` on standard full-coverage renders).
+fn outside_mask(im: &CameraImage, unlimited: &UnlimitedMaster) -> Option<Vec<bool>> {
+    if !unlimited.geometry.uncovers() && im.metadata.coverage.is_none() {
+        return None;
+    }
+    let mut on = unlimited.geometry;
+    (on.width, on.height) = (unlimited.image.width, unlimited.image.height);
+    let region = [0, 0, on.width, on.height];
+    Some(crate::develop::pipeline::outside_photo(
+        im,
+        &unlimited.recipe,
+        &on,
+        region,
+    ))
+}
+
 /// Renders an SDR export in `space` using Camera Raw–style HDR-to-SDR tone mapping
 /// when `r` has HDR enabled and its HDR master renders ([`check_hdr_master`]).
 ///
@@ -382,10 +399,12 @@ pub fn render_camera_raw_sdr_with_filters(
         &mut notices,
         cancel,
     )?;
+    let outside = outside_mask(im, &unlimited);
     let image = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr(
         &unlimited.image,
         &unlimited.recipe,
         space,
+        outside.as_deref(),
         cancel,
     )?;
     Ok(CameraRawSdrRender {
@@ -398,7 +417,7 @@ pub fn render_camera_raw_sdr_with_filters(
 /// Renders both the HDR master (with `HDRMaxValue` roll-off) and its Camera Raw–style
 /// sRGB SDR rendition from a single pre-limit HDR master pass.
 ///
-/// Used by gain-map JPEG export so the HDR master and Camera Raw SDR base share one
+/// Used by gain-map export so the HDR master and Camera Raw SDR base share one
 /// develop and finishing pass.
 #[allow(clippy::too_many_arguments)]
 pub fn render_hdr_and_camera_raw_sdr_with_filters(
@@ -427,10 +446,12 @@ pub fn render_hdr_and_camera_raw_sdr_with_filters(
         &mut notices,
         cancel,
     )?;
+    let outside = outside_mask(im, &unlimited);
     let base = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr(
         &unlimited.image,
         &unlimited.recipe,
         crate::color::OutputSpace::Srgb,
+        outside.as_deref(),
         cancel,
     )?;
     let hdr = apply_hdr_limit(unlimited.image, unlimited.peak);
@@ -2739,6 +2760,34 @@ mod tests {
             out_refused.fallback_reason
         );
         assert_eq!(out_refused.image.storage(), expected_refused.storage());
+
+        // 5. Uncovered canvas corners stay white (not tone-mapped to gray) in both paths.
+        let raw = grays(&[0.18, 0.18]);
+        let mut scaled = hdr_recipe(&raw);
+        scaled.transform.scale = 0.7;
+        scaled.constrain_crop = false;
+        let scaled_sdr = render_camera_raw_sdr_with_filters(
+            &raw,
+            &scaled.checked()?,
+            None,
+            0,
+            srgb,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert!(scaled_sdr.fallback_reason.is_none());
+        let (_, scaled_gm_base, _) = render_hdr_and_camera_raw_sdr_with_filters(
+            &raw,
+            &scaled.checked()?,
+            None,
+            0,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!(scaled_sdr.image.pixels()[0], [1.0; 3]);
+        assert_eq!(scaled_gm_base.pixels()[0], [1.0; 3]);
+        let center = (raw.height as usize / 2) * raw.width as usize + raw.width as usize / 2;
+        assert!(scaled_sdr.image.pixels()[center][1] < 0.8);
         Ok(())
     }
 }
