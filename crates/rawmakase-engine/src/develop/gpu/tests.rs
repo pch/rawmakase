@@ -7753,7 +7753,7 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
     let mut gpu = Processor::new(&Default::default())?;
     let source = Source::new(&image);
 
-    let cases: [(&str, Recipe); 7] = [
+    let cases: [(&str, Recipe); 8] = [
         // 1. Single mask with V_COLOR == false (no global color adjustments).
         ("single-no-global-color", {
             let mut r = base.clone();
@@ -7891,6 +7891,27 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
                 adjust: LocalAdjust {
                     grading: ColorGrading {
                         highlights: [210. / 360., 0.6, -0.1],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            r
+        }),
+        // 8. Look RGBTable -> LocalSaturation = -1.0 -> Mask Color Grading.
+        ("rgb-table-local-sat-and-grading", {
+            let mut r = base.clone();
+            let profile = crate::camera_profiles::CameraProfile::creative_for_test(&image.metadata)
+                .with_test_rgb_tables()
+                .remove(0);
+            r.profile = Some(Arc::new(profile));
+            r.masks.push(MaskGroup {
+                components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+                adjust: LocalAdjust {
+                    saturation: -1.0,
+                    grading: ColorGrading {
+                        midtones: [210. / 360., 0.7, 0.],
                         ..Default::default()
                     },
                     ..Default::default()

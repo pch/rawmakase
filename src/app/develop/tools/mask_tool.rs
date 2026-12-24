@@ -3958,10 +3958,6 @@ impl Editor {
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
-        let has_mask_grading_before = draft
-            .masks
-            .get(m)
-            .is_some_and(|mask| !mask.adjust.grading.is_default());
         if filters_shown
             && has_mask_filters_before
             && widgets::solo_mode_active(ui)
@@ -4000,7 +3996,6 @@ impl Editor {
                     LocalSoloContext {
                         filters_shown: true,
                         has_mask_filters,
-                        has_mask_grading: has_mask_grading_before,
                     },
                 );
             }
@@ -4011,20 +4006,15 @@ impl Editor {
                 enable_ext = Some(ext_id);
             }
         }
-
+        let filters_open = filters_shown && prev_open;
         let has_mask_filters = draft
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
-        if has_mask_grading_before
-            && widgets::solo_mode_active(ui)
-            && (LOCAL_GROUPS
-                .iter()
-                .any(|group| widgets::section_is_open(ui, group.key))
-                || (filters_shown && prev_open))
-        {
-            widgets::set_section_open_explicit(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
-        }
+        let solo = LocalSoloContext {
+            filters_shown,
+            has_mask_filters,
+        };
         let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
@@ -4034,15 +4024,7 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(
-                    ui,
-                    group.key,
-                    LocalSoloContext {
-                        filters_shown,
-                        has_mask_filters,
-                        has_mask_grading: !a.grading.is_default(),
-                    },
-                );
+                close_other_local_groups(ui, group.key, solo);
             }
         }
         let mut dragging_grading = false;
@@ -4055,11 +4037,6 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let solo = LocalSoloContext {
-                filters_shown,
-                has_mask_filters,
-                has_mask_grading: !a.grading.is_default(),
-            };
             let reset_clicked = adjustment_group_header(
                 ui,
                 group.title,
@@ -4094,8 +4071,17 @@ impl Editor {
             if g == 1 {
                 ui.add_space(if prev_open { space::M } else { space::XS });
                 let has_grading = !a.grading.is_default();
+                let other_open_in_solo = widgets::solo_mode_active(ui)
+                    && (filters_open
+                        || LOCAL_GROUPS
+                            .iter()
+                            .any(|group| widgets::section_is_open(ui, group.key)));
+                if other_open_in_solo {
+                    widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
+                }
+                let default_open = has_grading && !other_open_in_solo;
                 let mut grading_open =
-                    widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, has_grading);
+                    widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, default_open);
                 let grading_reset = adjustment_group_header(
                     ui,
                     "Color Grading",
@@ -4103,14 +4089,17 @@ impl Editor {
                     GroupDefault::OpenWhenEdited,
                     &mut grading_open,
                     has_grading,
-                    LocalSoloContext {
-                        filters_shown,
-                        has_mask_filters,
-                        has_mask_grading: has_grading,
-                    },
+                    solo,
                 );
                 if grading_reset {
                     a.grading.reset();
+                    if grading_open {
+                        widgets::set_section_open_explicit(
+                            ui,
+                            MASK_COLOR_GRADING_SECTION_KEY,
+                            true,
+                        );
+                    }
                     step.name(format!("{mask_name}: Reset Color Grading"), String::new());
                 }
                 prev_open = grading_open;
@@ -4459,7 +4448,6 @@ pub(in crate::app) const MASK_COLOR_GRADING_SECTION_KEY: &str = "Mask: Color Gra
 struct LocalSoloContext {
     filters_shown: bool,
     has_mask_filters: bool,
-    has_mask_grading: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4472,6 +4460,8 @@ enum GroupDefault {
 /// Only touches `"Mask: Filters"` when that subsection is actually shown; on
 /// empty masks, only clears any explicit expansion so Solo Mode does not
 /// pollute `collapsed` and defeat the non-empty-open default on edited masks.
+/// `"Mask: Color Grading"` never writes to `collapsed` on behalf of Solo Mode
+/// so turning Solo Mode off immediately restores its open-when-edited default.
 fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
@@ -4487,11 +4477,7 @@ fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
         }
     }
     if keep != MASK_COLOR_GRADING_SECTION_KEY {
-        if solo.has_mask_grading {
-            widgets::set_section_open_explicit(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
-        } else {
-            widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
-        }
+        widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
     }
 }
 
@@ -4543,6 +4529,9 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
+                    if *open && default_state == GroupDefault::OpenWhenEdited {
+                        widgets::set_section_open_explicit(ui, key, true);
+                    }
                     close_other_local_groups(ui, key, solo);
                 }
                 ui.close();

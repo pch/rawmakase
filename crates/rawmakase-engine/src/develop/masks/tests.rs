@@ -1587,3 +1587,60 @@ fn stage_cache_reuses_mask_weights_on_color_grading_edits() {
     assert!(Arc::ptr_eq(&p1, &p2));
     assert_ne!(w1.grades, w2.grades);
 }
+
+/// In Color mode, a look's RGBTable runs before Local Hue/Saturation (so
+/// `LocalSaturation = -1.0` desaturates the post-LUT colors), and Mask Color
+/// Grading runs after Local Hue/Saturation (tinting the desaturated gray).
+#[test]
+fn mask_color_grading_order_with_look_rgb_table_and_local_saturation() {
+    let mut im = image(48, 32);
+    im.metadata.make = "Test".into();
+    im.metadata.model = "Camera".into();
+    im.metadata.cam_xyz = [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.05, 0.15, 0.6]];
+    let profile = crate::camera_profiles::CameraProfile::creative_for_test(&im.metadata)
+        .with_test_rgb_tables()
+        .remove(0);
+
+    // Confirm the test RGBTable actually tints pixels on its own.
+    let mut base = Recipe {
+        profile: Some(Arc::new(profile)),
+        sharpening: 0.,
+        ..Recipe::with_profiles(&im.metadata, &[])
+    };
+    let with_lut = crate::develop::render(&im, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let mid = with_lut.pixels[with_lut.pixels.len() / 2];
+    let lut_spread =
+        mid.iter().fold(0f32, |a, v| a.max(*v)) - mid.iter().fold(1f32, |a, v| a.min(*v));
+    assert!(lut_spread > 0.01, "expected test RGBTable to tint pixels");
+
+    // Full-frame mask with LocalSaturation = -1.0 must desaturate the post-LUT
+    // colors to neutral gray.
+    base.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, -1.],
+            to: [0.5, -2.],
+        })],
+        adjust: LocalAdjust {
+            saturation: -1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let desat = crate::develop::render(&im, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let desat_mid = desat.pixels[desat.pixels.len() / 2];
+    let desat_spread = desat_mid.iter().fold(0f32, |a, v| a.max(*v))
+        - desat_mid.iter().fold(1f32, |a, v| a.min(*v));
+    assert!(
+        desat_spread < 1e-4,
+        "LocalSaturation=-1.0 must run after Look RGBTable (spread={desat_spread}, rgb={desat_mid:?})"
+    );
+
+    // Adding Mask Color Grading on the same mask tints the desaturated gray.
+    base.masks[0].adjust.grading.midtones = [210. / 360., 0.7, 0.];
+    let tinted = crate::develop::render(&im, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let tinted_mid = tinted.pixels[tinted.pixels.len() / 2];
+    assert!(
+        tinted_mid[2] > tinted_mid[0] + 0.05,
+        "Mask Color Grading must run after LocalSaturation (rgb={tinted_mid:?})"
+    );
+}

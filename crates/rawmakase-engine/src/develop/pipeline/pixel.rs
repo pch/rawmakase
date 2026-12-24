@@ -416,17 +416,20 @@ pub(super) fn color_stage(
     if let Some(grid) = &lut.gray_grid {
         return black_white_stage(rgb, grid, r, lut, local, mixed.selection);
     }
+    // A look's RGB table runs after the color mixer and before local
+    // Hue/Saturation and color grading, matching Camera Raw (#1187, #1622).
+    let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply(rgb));
     let rgb =
         if let Some(d) = local_delta.filter(|d| d[slot::HUE] != 0. || d[slot::SATURATION] != 0.) {
             lab_to_srgb(local::hue_saturation(d, srgb_to_lab(rgb)))
         } else {
             rgb
         };
-    if lut.output == PixelOutput::ColorInput {
-        return srgb_to_lab(rgb);
-    }
-    let rgb = finish_toning(rgb, lut, local);
+    let rgb = finish_grading(rgb, lut, local);
     let mut lab = srgb_to_lab(rgb);
+    if lut.output == PixelOutput::ColorInput {
+        return lab;
+    }
     if lut.color_adjustments {
         lab = adjust_color(lab, r);
     } else {
@@ -443,14 +446,6 @@ pub(super) fn color_stage(
         .selection
         .map_or(out, |w| crate::develop::point_color::visualize(out, w))
 }
-/// What follows the color mixer on linear display RGB: a look's RGB table and
-/// global color grading (including a look's split toning).
-fn toning(rgb: [f32; 3], lut: &CurveSet) -> [f32; 3] {
-    // A look's RGB table: after the color mixer, before color grading, as Camera
-    // Raw 18.7 applies it (also after the user's tone curves and Saturation).
-    let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply(rgb));
-    lut.grade.as_ref().map_or(rgb, |g| g.apply(rgb))
-}
 /// Per-mask Color Grading in mask order, immediately after global grading and
 /// look split toning, before SDR rendition.
 fn mask_grade(rgb: [f32; 3], local: Option<Local>) -> [f32; 3] {
@@ -459,9 +454,10 @@ fn mask_grade(rgb: [f32; 3], local: Option<Local>) -> [f32; 3] {
         None => rgb,
     }
 }
-/// Look RGB table, global color grading, mask Color Grading and SDR rendition.
-fn finish_toning(rgb: [f32; 3], lut: &CurveSet, local: Option<Local>) -> [f32; 3] {
-    let rgb = toning(rgb, lut);
+/// Global color grading (including look split toning), per-mask Color Grading,
+/// and SDR rendition on linear display RGB.
+fn finish_grading(rgb: [f32; 3], lut: &CurveSet, local: Option<Local>) -> [f32; 3] {
+    let rgb = lut.grade.as_ref().map_or(rgb, |g| g.apply(rgb));
     let rgb = mask_grade(rgb, local);
     // The SDR rendition's sliders change the finished rendition's luminance.
     lut.sdr_rendition.as_ref().map_or(rgb, |t| t.apply(rgb))
@@ -510,7 +506,11 @@ fn black_white_stage(
     {
         [gray.cbrt(), 0., 0.]
     } else {
-        let mut lab = srgb_to_lab(finish_toning([gray; 3], lut, local));
+        let rgb = lut
+            .rgb_table
+            .as_ref()
+            .map_or([gray; 3], |t| t.apply([gray; 3]));
+        let mut lab = srgb_to_lab(finish_grading(rgb, lut, local));
         lab[0] = lab[0].clamp(0., 1.);
         lab
     };

@@ -2676,6 +2676,9 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     // mask Color Grading tone it, as `black_white_stage` (#1187).
     let black_white = V_COLOR && offset(P_GRAY_GRID) >= 0;
     if !black_white {
+        if V_COLOR && offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0 {
+            rgb = rgb_table(rgb);
+        }
         if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
             var lab = srgb_to_lab(rgb);
             let angle = radians(delta[L_HUE]);
@@ -2686,7 +2689,9 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             lab.z = (a * sin(angle) + b * cos(angle)) * k;
             rgb = lab_to_srgb(lab);
         }
-        rgb = toning(rgb);
+        if V_COLOR && offset(P_GRADE) >= 0 {
+            rgb = grade(rgb);
+        }
         if V_MASKS && masked && offset(P_MASK_GRADES) >= 0 {
             rgb = mask_grade(rgb, i);
         }

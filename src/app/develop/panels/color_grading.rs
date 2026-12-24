@@ -161,6 +161,9 @@ fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView) {
             .interact(rect, ui.id().with(("grading-view", name)), Sense::click())
             .on_hover_text(name);
         let selected = *view == option;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+        });
         if selected || response.hovered() {
             ui.painter().rect_filled(
                 rect,
@@ -439,6 +442,11 @@ fn wheel(
     let constraint = Constraint::with_shift(modifiers.shift);
     let memory = id.with("drag");
     let mut drag: Option<WheelDrag> = ui.data(|d| d.get_temp(memory));
+    // Discard any leftover drag if the wheel was hidden or unfocused before
+    // receiving `drag_stopped()`, so `dragging` can never stick true.
+    if !just_cancelled && !response.dragged() && !response.drag_stopped() && drag.take().is_some() {
+        clear_escape_drag(ui.ctx(), id);
+    }
     let click_memory = id.with("click");
     let mut click: Option<WheelClick> = ui.data_mut(|d| {
         let pending = d.get_temp(click_memory);
@@ -511,7 +519,6 @@ fn wheel(
             }
         }
         if response.drag_stopped() {
-            drag = None;
             clear_escape_drag(ui.ctx(), id);
         }
     }
@@ -528,7 +535,10 @@ fn wheel(
         }
     }
     let start = drag.map_or(before, |d| d.start());
-    let dragging = drag.is_some();
+    if response.drag_stopped() || (!just_cancelled && !response.dragged()) {
+        drag = None;
+    }
+    let dragging = !suppress && response.dragged() && drag.is_some();
     ui.data_mut(|d| match drag {
         Some(drag) => {
             d.insert_temp(memory, drag);
@@ -598,6 +608,10 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
+    let hue_id = ui.id().with(("grade-hue-field", region));
+    let sat_id = ui.id().with(("grade-sat-field", region));
+    let (hue_cancelled, hue_suppress) = escape_drag_field_before(ui, hue_id, &mut grade[0]);
+    let (sat_cancelled, sat_suppress) = escape_drag_field_before(ui, sat_id, &mut grade[1]);
     let shown = [
         values::hue_degrees(grade[0]),
         values::whole_percent(grade[1]),
@@ -635,7 +649,12 @@ fn hue_saturation_fields(
     // past its end leaves the number past it. Only a number the field moved
     // within its limits, and that moves the value, sets it: neither names a
     // step, and neither snaps a fractional value the field shows rounded.
-    if hue.changed()
+    let hue_before = grade[0];
+    let hue_dragging =
+        escape_drag_field_after(ui, hue_id, &hue, hue_before, hue_cancelled, hue_suppress);
+    if !hue_cancelled
+        && !hue_suppress
+        && hue.changed()
         && degrees.clamp(*HUE_DEGREES.start(), *HUE_DEGREES.end()) != shown[0]
         && let Some(hue) = values::hue_from_degrees(degrees)
         && hue != grade[0]
@@ -643,7 +662,18 @@ fn hue_saturation_fields(
         grade[0] = hue;
         name_step(step, prefix, rules::hue_step(region, hue));
     }
-    if saturation.changed()
+    let sat_before = grade[1];
+    let sat_dragging = escape_drag_field_after(
+        ui,
+        sat_id,
+        &saturation,
+        sat_before,
+        sat_cancelled,
+        sat_suppress,
+    );
+    if !sat_cancelled
+        && !sat_suppress
+        && saturation.changed()
         && percent.clamp(*SATURATION_PERCENT.start(), *SATURATION_PERCENT.end()) != shown[1]
         && let Some(saturation) = values::saturation_from_percent(percent)
         && saturation != grade[1]
@@ -652,7 +682,54 @@ fn hue_saturation_fields(
         name_step(step, prefix, rules::saturation_step(region, saturation));
     }
     *ui.spacing_mut() = spacing;
-    hue.dragged() || saturation.dragged()
+    hue_dragging || sat_dragging
+}
+
+/// Restores a 3-Way numeric `DragValue` field's pre-drag value when Escape
+/// cancels an active pointer drag, before the displayed number is computed.
+fn escape_drag_field_before(ui: &egui::Ui, id: egui::Id, value: &mut f32) -> (bool, bool) {
+    let origin_id = id.with("origin");
+    let (just_cancelled, suppress) = check_escape_drag(ui.ctx(), id);
+    if just_cancelled && let Some(origin) = ui.data_mut(|d| d.remove_temp::<f32>(origin_id)) {
+        *value = origin;
+    }
+    (just_cancelled, suppress)
+}
+
+/// Tracks pre-drag origin and Escape registration for a 3-Way `DragValue`
+/// field. Returns whether the field has an active, non-suppressed drag.
+fn escape_drag_field_after(
+    ui: &egui::Ui,
+    id: egui::Id,
+    response: &egui::Response,
+    before: f32,
+    just_cancelled: bool,
+    suppress: bool,
+) -> bool {
+    let origin_id = id.with("origin");
+    if just_cancelled {
+        return false;
+    }
+    if suppress {
+        if !response.dragged() {
+            ui.data_mut(|d| d.remove::<f32>(origin_id));
+        }
+        return false;
+    }
+    if response.dragged() {
+        ui.data_mut(|d| {
+            if d.get_temp::<f32>(origin_id).is_none() {
+                d.insert_temp(origin_id, before);
+            }
+        });
+        register_escape_drag(ui.ctx(), id);
+        true
+    } else {
+        if ui.data_mut(|d| d.remove_temp::<f32>(origin_id)).is_some() {
+            clear_escape_drag(ui.ctx(), id);
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -761,6 +838,12 @@ fn luminance_rail(
             if response.drag_stopped() {
                 ui.data_mut(|d| d.remove::<f32>(origin_memory));
                 clear_escape_drag(ui.ctx(), id);
+            } else if !response.dragged()
+                && ui
+                    .data_mut(|d| d.remove_temp::<f32>(origin_memory))
+                    .is_some()
+            {
+                clear_escape_drag(ui.ctx(), id);
             }
         }
     }
@@ -776,6 +859,8 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
+    let field_id = ui.id().with(("grade-lum-field", region));
+    let (field_cancelled, field_suppress) = escape_drag_field_before(ui, field_id, value);
     let shown = values::whole_percent(*value);
     let mut percent = shown;
     // As beside the wheel, only a number the field moved sets the value.
@@ -790,7 +875,18 @@ fn luminance_rail(
         ),
         &format!("{} Luminance", region.title()),
     );
-    if field_response.changed()
+    let field_before = *value;
+    let field_dragging = escape_drag_field_after(
+        ui,
+        field_id,
+        &field_response,
+        field_before,
+        field_cancelled,
+        field_suppress,
+    );
+    if !field_cancelled
+        && !field_suppress
+        && field_response.changed()
         && percent.clamp(*LUMINANCE_PERCENT.start(), *LUMINANCE_PERCENT.end()) != shown
         && let Some(typed) = values::luminance_from_percent(percent)
     {
@@ -819,10 +915,10 @@ fn luminance_rail(
     let thumb = Pos2::new(x, area.center().y);
     painter.circle_filled(thumb, 3.5, palette.tone(Tone::SOFT));
     painter.circle_stroke(thumb, 3.5, Stroke::new(1., palette.tone(Tone::BAR)));
-    if *value != before && !just_cancelled {
+    if *value != before && !just_cancelled && !field_cancelled {
         name_step(step, prefix, rules::luminance_step(region, *value));
     }
-    (!suppress && response.dragged()) || field_response.dragged()
+    (!suppress && response.dragged()) || field_dragging
 }
 
 /// A number typed in a field beside a wheel, read as egui reads it (spaces
