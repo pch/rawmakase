@@ -1032,6 +1032,22 @@ fn apply_settings_lenient_matches_catalog_import_edge_cases() {
             r.skipped
         );
     }
+
+    // 6. Malformed AutoTone does not poison valid tone sliders.
+    let bad_auto = load(
+        "bad-auto.xmp",
+        r#"crs:Version="18.7" crs:ProcessVersion="15.4" crs:AutoTone="bogus" crs:Exposure2012="+0.75" crs:Contrast2012="+20" crs:HasSettings="True">"#,
+    );
+    let r = photo
+        .apply_settings_lenient(&base, &bad_auto, None)
+        .unwrap();
+    assert!((photo.value(&r.recipe, Parameter::Exposure) - 0.75).abs() < 1e-4);
+    assert!((photo.value(&r.recipe, Parameter::Contrast) - 0.20).abs() < 1e-4);
+    assert!(
+        r.skipped.iter().any(|w| w.contains("AutoTone")),
+        "{:?}",
+        r.skipped
+    );
 }
 
 /// A change to a switched-off panel turns it back on, as Lightroom does, so

@@ -651,6 +651,7 @@ fn convert_preset_over(
                 (
                     false,
                     vec![
+                        "RAWmakasePreset",
                         "HasCrop",
                         "CropLeft",
                         "CropTop",
@@ -714,6 +715,10 @@ fn convert_preset_over(
             let mut alone = preset.clone();
             alone.look.clear();
             alone.settings.clear();
+            let auto_tone = crate::xmp::boolean(&preset.settings, "AutoTone")
+                .ok()
+                .flatten()
+                == Some(true);
             for (key, value) in &preset.settings {
                 if grouped.contains(key) {
                     continue;
@@ -721,7 +726,10 @@ fn convert_preset_over(
                 let mut p = alone.clone();
                 p.settings.insert(key.clone(), value.clone());
                 // A tone slider is read with Auto, whose placeholder it may hold.
-                if crate::xmp::AUTO_TONE_KEYS.contains(&key.as_str())
+                // Only attach a valid `AutoTone = true` so a malformed AutoTone
+                // does not poison valid tone sliders.
+                if auto_tone
+                    && crate::xmp::AUTO_TONE_KEYS.contains(&key.as_str())
                     && let Some(auto) = preset.settings.get("AutoTone")
                 {
                     p.settings.insert("AutoTone".into(), auto.clone());
@@ -744,7 +752,10 @@ fn convert_preset_over(
                 {
                     p.settings.insert("ProcessVersion".into(), pv.clone());
                 }
-                match p.apply(base, m, profiles, image, lensfun) {
+                // Pass `None` for `image` during single-key validation so resolved
+                // `AutoTone="True"` sidecars do not run `auto_tone` redundantly on
+                // every tone key probe; `accepted.apply` below measures once if pending.
+                match p.apply(base, m, profiles, None, lensfun) {
                     Ok(_) => {
                         accepted.settings.insert(key.clone(), value.clone());
                     }
