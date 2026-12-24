@@ -115,6 +115,10 @@ pub(in crate::app) struct Placing {
     /// Looked up by a view and neither answered nor asked, for the editor to
     /// capture and submit ([`Self::take_wants`]).
     wants: Vec<Wanted>,
+    /// Wakes the UI once when a new render is recorded in [`Self::wants`], so
+    /// `Editor::place_faces` submits it on the next frame even when no other
+    /// input or worker wake occurs.
+    wake: rawmakase_app::catalog_session::Wake,
     lane: usize,
     /// Files saved again so far.
     renewals: u64,
@@ -135,6 +139,7 @@ impl Placing {
         work: fn(&Job) -> anyhow::Result<Option<EditGeometry>>,
     ) -> Self {
         let (tx, done) = channel();
+        let worker_wake = wake.clone();
         let worker = Latest::with_lanes(LANES, move |Stamped { job, renewals }: Stamped| {
             // A panic answers too, or the render would wait for ever.
             let placed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&job)));
@@ -144,7 +149,7 @@ impl Placing {
                 Ok(Err(_)) | Err(_) => Placed::Unplaced(UNREADABLE),
             };
             if tx.send((job.wanted, renewals, placed)).is_ok() {
-                wake();
+                worker_wake();
             }
         });
         Self {
@@ -153,6 +158,7 @@ impl Placing {
             kept: VecDeque::new(),
             asked: Vec::new(),
             wants: Vec::new(),
+            wake,
             lane: 0,
             renewals: 0,
             renewed: Vec::new(),
@@ -177,6 +183,7 @@ impl Placing {
         }
         if !self.is_asked(wanted) && !self.wants.contains(wanted) {
             self.wants.push(wanted.clone());
+            (self.wake)();
         }
         None
     }
@@ -380,6 +387,7 @@ mod tests {
         wait(&READS);
         VERSION.store(1, Ordering::SeqCst);
         placing.renew(&wanted.path);
+        ANSWERS.store(0, Ordering::SeqCst);
         drop(gate);
         // Its answer comes, and is dropped; the render is wanted again.
         wait(&ANSWERS);
@@ -390,6 +398,27 @@ mod tests {
             answer(&mut placing, &wanted),
             Placed::Unplaced(UNREADABLE)
         ));
+        placing.stop();
+    }
+
+    #[test]
+    fn get_wakes_once_when_recording_a_new_want() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let wakes = wakes.clone();
+            Arc::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        let mut placing = Placing::with(wake, |_| Ok(None));
+        let wanted = job(1).wanted;
+        assert!(placing.get(&wanted).is_none());
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        // Repeated polls while already wanted must not re-wake or spin.
+        assert!(placing.get(&wanted).is_none());
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert_eq!(placing.take_wants(), vec![wanted]);
         placing.stop();
     }
 

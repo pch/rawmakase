@@ -3099,7 +3099,10 @@ impl Editor {
         let magnifier = &mut self.view.magnifier;
         magnifier.on = !magnifier.on;
         magnifier.fresh = magnifier.on;
-        if !magnifier.on {
+        let now_on = magnifier.on;
+        self.sync_loupe_stored_mode();
+        if !now_on {
+            let magnifier = &mut self.view.magnifier;
             // Fitted to a face it no longer shows.
             magnifier.fitted = None;
             self.view.develop_magnifier.loupe = None;

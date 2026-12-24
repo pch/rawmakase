@@ -1004,6 +1004,37 @@ impl PreviewCache {
     ) -> Result<bool> {
         self.sized_fresh_inner(path, identity, kind, requested_edge, false)
     }
+    /// The pixel dimensions `[width, height]` of a cached preview for `path` at
+    /// `identity` and at least `requested_edge`, without `stat`ting `path` or
+    /// decoding the JPEG.
+    pub fn sized_cached_dimensions(
+        &self,
+        path: &Path,
+        identity: &str,
+        kind: PreviewKind,
+        requested_edge: u32,
+    ) -> Result<Option<[u32; 2]>> {
+        let row = self
+            .db
+            .query_row(
+                "SELECT generation,requested_edge,width,height FROM sized_previews WHERE source_path=? AND identity=? AND kind=?",
+                params![key(path), identity, kind.code()],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, u32>(1)?,
+                        r.get::<_, u32>(2)?,
+                        r.get::<_, u32>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(row
+            .filter(|(generation, edge, w, h)| {
+                *generation == sized_generation(path) && *edge >= requested_edge && *w > 0 && *h > 0
+            })
+            .map(|(_, _, w, h)| [w, h]))
+    }
     fn sized_fresh_inner(
         &self,
         path: &Path,

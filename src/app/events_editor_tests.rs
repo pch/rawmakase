@@ -721,6 +721,97 @@ fn a_photo_that_failed_to_open_is_not_shown_loading() {
     assert!(painted_texts(&mut editor, &ctx).contains(&"Loading photo…".to_string()));
 }
 
+/// With a current Standard preview already standing in, the "Loading photo…"
+/// badge waits briefly so fast opens don't flash it, appears if loading takes
+/// longer, and never delays a failure message.
+#[test]
+fn loading_badge_waits_briefly_when_standard_stand_in_is_shown() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    editor.onboarding.visible = false;
+    editor.core.module = Module::Develop;
+    editor.core.document.reset(Some(PhotoId(1)));
+    let (load_id, _) = editor.core.document.start_load();
+    editor.preview.stand_in = Some(
+        ctx.load_texture(
+            "test-stand-in",
+            egui::ColorImage::filled([4, 4], egui::Color32::GRAY),
+            egui::TextureOptions::LINEAR,
+        )
+        .into(),
+    );
+    let immediate = painted_texts(&mut editor, &ctx);
+    assert!(
+        !immediate.contains(&"Loading photo…".to_string()),
+        "fast open over a current Standard preview should not flash the badge: {immediate:?}"
+    );
+    // Zoomed in before `zoom_geometry()` arrives, no stand-in is painted on
+    // screen, so the badge must not be suppressed over a blank viewport.
+    editor.view.zoom.on = true;
+    let zoomed_blank = painted_texts(&mut editor, &ctx);
+    assert!(
+        zoomed_blank.contains(&"Loading photo…".to_string()),
+        "blank zoomed viewport must still show the loading badge immediately: {zoomed_blank:?}"
+    );
+    editor.view.zoom.on = false;
+    editor
+        .core
+        .document
+        .set_load_started(std::time::Instant::now() - std::time::Duration::from_millis(600));
+    let delayed = painted_texts(&mut editor, &ctx);
+    assert!(
+        delayed.contains(&"Loading photo…".to_string()),
+        "slow open over a Standard preview should show the badge after the delay: {delayed:?}"
+    );
+    // Failure is always shown immediately even within the delay window.
+    editor
+        .core
+        .document
+        .set_load_started(std::time::Instant::now());
+    editor
+        .core
+        .tx
+        .send(Event::Failed {
+            id: load_id,
+            task: worker::TaskKind::Load,
+            error: "unreadable".into(),
+        })
+        .unwrap();
+    editor.events(&ctx);
+    let failed = painted_texts(&mut editor, &ctx);
+    assert!(
+        failed.contains(&"Couldn't open this photo".to_string()),
+        "failure must not be delayed: {failed:?}"
+    );
+}
+
+/// Auto Standard Preview Size tracks the window's physical monitor long edge
+/// (`monitor_size * pixels_per_point`).
+#[test]
+fn auto_standard_preview_size_follows_monitor_physical_long_edge() {
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    editor.onboarding.visible = false;
+    assert_eq!(
+        editor.core.preview_builds.standard_size,
+        crate::session::StandardPreviewSize::Auto
+    );
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(1.5);
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .monitor_size = Some(egui::vec2(1920., 1200.));
+    let mut out = ctx.run_ui(input, |ui| editor.draw(ui));
+    out.textures_delta.clear();
+    assert_eq!(editor.core.preview_builds.resolved_standard_size(), 2880);
+}
+
 /// Panning at 100% or more renders the region panned to on every frame. On a GPU
 /// slower than the frames, cancelling the running region showed no sharp pixels
 /// until the drag stopped, and the photo jumped between blurry and sharp; the

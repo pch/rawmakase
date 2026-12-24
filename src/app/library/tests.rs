@@ -4548,7 +4548,24 @@ fn loupe_keeps_an_offline_photo_shown_when_a_resize_fails() -> Result<()> {
     assert!(frame(&mut library, 1200.).contains(&own));
     // Offline, with a stored preview that can no longer be read.
     library.availability.set_available(Default::default());
-    library.set_loupe_stored(Some((id, "gone".into())));
+    let path = library.photo(id).unwrap().path.clone();
+    library.set_loupe_stored(Some(crate::app::library::core::LoupeStored {
+        photo: id,
+        path,
+        available: false,
+        edit_stamp: 0,
+        identity: "gone".into(),
+        has_standard: false,
+        one_to_one_size: None,
+        hdr_enabled: false,
+        requires_live: false,
+        standard_failed: false,
+        one_to_one_failed: false,
+        use_stored: false,
+        next_checked: None,
+        next_hdr_display: false,
+        next: None,
+    }));
     frame(&mut library, 1250.);
     let started = std::time::Instant::now();
     while !matches!(library.ui.loupe.state, loupe::State::Failed(_)) {
@@ -8714,7 +8731,8 @@ fn a_scroll_over_the_smaller_linked_photo_never_makes_the_other_jump() -> Result
 /// Zoomed in on a photo the Loupe shows itself, a JPEG without an edit, a
 /// two-finger scroll pans it as over a photo developed there. At Fit it does
 /// nothing. Under the lens that follows the pointer, only a sideways scroll
-/// pans: the rest steps the lens's level.
+/// pans: the rest steps the lens's level. While that lens waits for the
+/// preview of the photo's edit, all of it pans.
 #[test]
 fn a_two_finger_scroll_pans_a_photo_the_loupe_shows_itself() -> Result<()> {
     let directory = tempfile::tempdir()?;
@@ -8791,6 +8809,30 @@ fn a_two_finger_scroll_pans_a_photo_the_loupe_shows_itself() -> Result<()> {
     let after = scroll(&mut library, &mut zoom, true, egui::vec2(300., 0.));
     assert_eq!(after, stepped);
     assert!(near(zoom.pan, [0.5, 0.4]), "{:?}", zoom.pan);
+    // The photo is edited, and the preview of that edit is still to come: the
+    // lens waits for it, so the whole scroll pans.
+    let edited = library.photo(ids[0]).unwrap().path.clone();
+    library.set_loupe_stored(Some(crate::app::library::core::LoupeStored {
+        photo: ids[0],
+        path: edited,
+        available: true,
+        edit_stamp: 0,
+        identity: "edited".into(),
+        has_standard: true,
+        one_to_one_size: Some([3000, 2000]),
+        hdr_enabled: false,
+        requires_live: false,
+        standard_failed: false,
+        one_to_one_failed: false,
+        use_stored: true,
+        next_checked: None,
+        next_hdr_display: false,
+        next: None,
+    }));
+    library.reads_suspended = true;
+    let waiting = scroll(&mut library, &mut zoom, true, delta);
+    assert_eq!(waiting, after);
+    assert!(near(zoom.pan, [0.6, 0.3]), "{:?}", zoom.pan);
     Ok(())
 }
 

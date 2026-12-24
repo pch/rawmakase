@@ -1,10 +1,12 @@
 //! Lightroom's Loupe in the Library: the active photo large, with the
-//! filmstrip below. An online RAW is loaded and drawn by Develop's own
-//! pipeline (see `Editor::loupe_viewport`); this module shows the rest. A
-//! JPEG, TIFF or PNG is decoded in the background and shown no larger than
-//! the view, and the next one in the direction of travel is prepared ahead
-//! and kept, within a budget, until it is shown. An offline photo shows its
-//! cached preview.
+//! filmstrip below. Online RAWs and edited photos without a current stored
+//! preview (or zoomed/magnified without a current 1:1 preview, or HDR edits on
+//! an HDR display) are loaded and drawn by Develop's own pipeline (see
+//! `Editor::loupe_viewport`); this module shows the rest. Unedited JPEG, TIFF
+//! and PNG files, offline photos, and online developed photos with a current
+//! Standard (or 1:1) preview are prepared in the background no larger than the
+//! view, with the next photo in the direction of travel prepared ahead and kept
+//! within a budget until shown.
 use super::{Action, thumbnails};
 use crate::app::preferences::monitor::DisplayProfile;
 use crate::app::ui::design::text;
@@ -27,13 +29,15 @@ use std::sync::{
 const PREFETCHED_BYTES: usize = 64 << 20;
 
 /// A preview as asked for: photo, file (photo ids can be reused), the view's
-/// size in pixels and the monitor profile it is converted to.
+/// size in pixels, the monitor profile it is converted to, catalog orientation,
+/// and the stored preview identity when read from the preview cache.
 type Key = (
     PhotoId,
     PathBuf,
     [u32; 2],
     DisplayProfile,
     Option<Orientation>,
+    Option<String>,
 );
 /// What a request reads, whatever the view's size: the photo, its file, the
 /// display profile and, for an offline RAW, its stored preview's identity.
@@ -129,10 +133,25 @@ pub(super) struct Loupe {
 }
 impl Loupe {
     pub(super) fn new(wake: crate::app::shell::host::Wake) -> Self {
+        Self::new_with_previews(wake, crate::catalog_environment::previews().clone())
+    }
+    #[cfg(test)]
+    pub(super) fn with_previews(
+        wake: crate::app::shell::host::Wake,
+        previews: crate::catalog::preview_cache::Previews,
+    ) -> Self {
+        Self::new_with_previews(wake, previews)
+    }
+    fn new_with_previews(
+        wake: crate::app::shell::host::Wake,
+        previews: crate::catalog::preview_cache::Previews,
+    ) -> Self {
         let (tx, results) = channel();
         #[cfg(test)]
         let completed_ticket = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let worker = |tx: std::sync::mpsc::Sender<Done>, wake: crate::app::shell::host::Wake| {
+        let worker = |tx: std::sync::mpsc::Sender<Done>,
+                      wake: crate::app::shell::host::Wake,
+                      cache: crate::catalog::preview_cache::Previews| {
             #[cfg(test)]
             let completed_ticket = completed_ticket.clone();
             Latest::new(move |job: Job| {
@@ -153,7 +172,7 @@ impl Loupe {
                 };
                 let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let image = match &job.stored {
-                        Some(identity) => stored(&job.path, identity),
+                        Some(identity) => stored(&cache, &job.path, identity),
                         None => match job.orientation {
                             Some(target) => thumbnails::oriented(&job.path, target, u32::MAX),
                             None => crate::raster::decode(&job.path),
@@ -178,11 +197,15 @@ impl Loupe {
                 }
             })
         };
+        #[cfg(test)]
+        let regions = super::zoom::Regions::with_previews(wake.clone(), previews.clone());
+        #[cfg(not(test))]
+        let regions = super::zoom::Regions::new(wake.clone());
         Self {
-            regions: super::zoom::Regions::new(wake.clone()),
+            regions,
             in_view: None,
-            worker: worker(tx.clone(), wake.clone()),
-            ahead: worker(tx, wake),
+            worker: worker(tx.clone(), wake.clone(), previews.clone()),
+            ahead: worker(tx, wake, previews),
             ahead_cancel: Default::default(),
             ahead_requested: None,
             prefetched: Default::default(),
@@ -222,7 +245,7 @@ impl Loupe {
         view: [u32; 2],
         stored: Option<String>,
     ) {
-        let wanted = key(photo, view, &self.display);
+        let wanted = key(photo, view, &self.display, stored.clone());
         let asked = self.requested.as_ref() == Some(&wanted) && !std::mem::take(&mut self.stale);
         if asked && self.state == State::Ready {
             return;
@@ -255,6 +278,7 @@ impl Loupe {
         self.next_ticket();
         if !same_photo {
             self.texture = None;
+            self.shown = None;
             self.full = None;
             self.state = State::Loading;
         }
@@ -282,8 +306,8 @@ impl Loupe {
         self.texture.is_some() && self.shown.as_ref().is_some_and(|shown| shown.0 == id)
     }
     /// Prepares `photo`, the next one along, unless it is ready or on its way.
-    fn prepare_ahead(&mut self, photo: &Photo, view: [u32; 2]) {
-        let wanted = key(photo, view, &self.display);
+    fn prepare_ahead(&mut self, photo: &Photo, view: [u32; 2], stored: Option<String>) {
+        let wanted = key(photo, view, &self.display, stored.clone());
         if self.ahead_requested.as_ref() == Some(&wanted)
             || self.prefetched.iter().any(|(k, _)| *k == wanted)
         {
@@ -297,7 +321,7 @@ impl Loupe {
             ahead: Some(wanted),
             path: photo.path.clone(),
             view,
-            stored: None,
+            stored,
             orientation: photo.orientation,
             display: self.display.clone(),
             cancel: self.ahead_cancel.clone(),
@@ -338,6 +362,23 @@ impl Loupe {
             self.display = display.clone();
             self.regions.set_display(display);
             self.reset();
+        }
+    }
+    /// Drops prefetched and in-flight stored previews after previews are
+    /// discarded, cleared, expired or invalidated by changed defaults.
+    pub(super) fn forget_stored(&mut self) {
+        self.prefetched.retain(|(key, _)| key.5.is_none());
+        if self.ahead_requested.as_ref().is_some_and(|k| k.5.is_some()) {
+            self.ahead_cancel.store(true, Ordering::Relaxed);
+            self.ahead_requested = None;
+            self.ahead_generation += 1;
+        }
+        if self.requested.as_ref().is_some_and(|k| k.5.is_some())
+            || self.shown.as_ref().is_some_and(|k| k.5.is_some())
+        {
+            self.reset();
+        } else if self.regions.holds() {
+            self.regions.release();
         }
     }
     /// Lets go of what the Loupe's own preview holds, unless already idle.
@@ -456,10 +497,14 @@ impl Loupe {
     }
 }
 
-/// The stored Standard preview of an offline RAW, else its 1:1 preview.
-fn stored(path: &std::path::Path, identity: &str) -> anyhow::Result<image::RgbImage> {
+/// The stored Standard preview of a developed photo, else its 1:1 preview.
+fn stored(
+    previews: &crate::catalog::preview_cache::Previews,
+    path: &std::path::Path,
+    identity: &str,
+) -> anyhow::Result<image::RgbImage> {
     use crate::catalog::preview_cache::PreviewKind;
-    let cache = crate::catalog_environment::previews().open()?;
+    let cache = previews.open()?;
     match cache.load_sized_cached(path, identity, PreviewKind::Standard)? {
         Some(image) => Ok(image),
         None => cache
@@ -527,13 +572,14 @@ pub(super) fn paint_region(
 pub(super) fn awaits_size(loading: bool, available: bool, failed: bool) -> bool {
     loading || !available && !failed
 }
-fn key(photo: &Photo, view: [u32; 2], display: &DisplayProfile) -> Key {
+fn key(photo: &Photo, view: [u32; 2], display: &DisplayProfile, stored: Option<String>) -> Key {
     (
         photo.id,
         photo.path.clone(),
         view,
         display.clone(),
         photo.orientation,
+        stored,
     )
 }
 
@@ -612,6 +658,62 @@ impl<
             self.ui.loupe.idle();
             return Action::None;
         }
+        let available = self.is_available(&photo.path);
+        // A developed photo (offline, or online with a current stored preview)
+        // reads its stored Standard / 1:1 preview instead of decoding the file.
+        let stored_entry = self
+            .loupe_stored
+            .as_ref()
+            .filter(|s| s.photo == photo.id && s.path == photo.path);
+        let stored = stored_entry
+            .filter(|s| !available || s.use_stored)
+            .and_then(|s| s.identity())
+            .map(str::to_owned);
+        let has_one_to_one = stored_entry.is_some_and(|s| s.can_zoom_stored());
+        let one_to_one_size = stored_entry.and_then(|s| s.one_to_one_size);
+        // Check online stored-preview load failures BEFORE allocating the stage
+        // rect so fallback hands the full CentralPanel rect straight to
+        // Develop's `loupe_viewport` on this frame without surfacing a spurious
+        // error toast.
+        if available && let Some(identity) = stored.as_deref() {
+            let fit_failed = matches!(self.ui.loupe.state, State::Failed(_))
+                && self
+                    .ui
+                    .loupe
+                    .reading
+                    .as_ref()
+                    .is_some_and(|r| r.0 == photo.id && r.3.as_deref() == Some(identity));
+            if fit_failed {
+                // `stored()` already tries Standard then falls back to 1:1, so
+                // a Fit read failure means neither cached preview could be read.
+                if let Some(entry) = self.loupe_stored_mut() {
+                    entry.standard_failed = true;
+                    entry.one_to_one_failed = true;
+                    entry.use_stored = false;
+                }
+                self.ui.loupe.reset();
+                ui.ctx().request_repaint();
+                return Action::None;
+            }
+            let source = super::zoom::Source::Stored(identity.to_owned());
+            let zoom_failed = (zoom.on || magnifier.is_some())
+                && self.ui.loupe.regions.reads(photo.id, &photo.path, &source)
+                && (self.ui.loupe.regions.error.is_some()
+                    || self
+                        .ui
+                        .loupe
+                        .regions
+                        .lens_unreadable(photo.id, &photo.path, &source));
+            if zoom_failed {
+                if let Some(entry) = self.loupe_stored_mut() {
+                    entry.one_to_one_failed = true;
+                    entry.use_stored = false;
+                }
+                self.ui.loupe.regions.release();
+                ui.ctx().request_repaint();
+                return Action::None;
+            }
+        }
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let fill = crate::app::view::backdrop::fill(backdrop, &palette);
@@ -629,15 +731,9 @@ impl<
             .shrink(crate::app::shell::workspace::PHOTO_MARGIN)
             .size()
             * ppp;
-        let available = self.is_available(&photo.path);
+        let from_file = available && stored.is_none();
         let view = self.ui.loupe.view;
         let view = [view.x as u32, view.y as u32];
-        // An offline RAW with a stored Standard preview shows it.
-        let stored = self
-            .loupe_stored
-            .as_ref()
-            .filter(|(id, _)| !available && *id == photo.id)
-            .map(|(_, identity)| identity.clone());
         if self.reads_suspended {
             // Drop any other photo's preview and full-size geometry if
             // selection changed while reads are suspended, without starting a
@@ -663,21 +759,32 @@ impl<
                 .request(ui.ctx(), &photo, view, Some(identity));
         } else if available {
             self.ui.loupe.request(ui.ctx(), &photo, view, None);
-            // Once this photo is ready at this size, the next one along is
-            // prepared at it, not at each size a window being resized passes.
-            if self.ui.loupe.shows_as_asked()
-                && let Some(next) = self
-                    .navigate(photo.id, self.loupe_direction)
-                    .filter(|n| *n != photo.id)
-                    .and_then(|n| self.photo(n).cloned())
-                && self.is_available(&next.path)
-                // A photo developed opens through Develop's pipeline instead.
-                && !self.develops(&next)
-            {
-                self.ui.loupe.prepare_ahead(&next, view);
-            }
         } else if self.ui.loupe.requested.is_some() {
             self.ui.loupe.reset();
+        }
+        // Once this photo is ready at this size, prepare the next one along
+        // (either an unedited raster file or a developed photo with a current
+        // stored preview), not at each size a window being resized passes.
+        if !self.reads_suspended
+            && self.ui.loupe.shows_as_asked()
+            && let Some(next) = self
+                .navigate(photo.id, self.loupe_direction)
+                .filter(|n| *n != photo.id)
+                .and_then(|n| self.photo(n).cloned())
+        {
+            if self.is_available(&next.path) && !self.develops(&next) {
+                self.ui.loupe.prepare_ahead(&next, view, None);
+            } else if let Some(next_identity) = self
+                .loupe_stored
+                .as_ref()
+                .and_then(|s| s.next.as_ref())
+                .filter(|(nid, npath, _)| *nid == next.id && *npath == next.path)
+                .map(|(_, _, ident)| ident.clone())
+            {
+                self.ui
+                    .loupe
+                    .prepare_ahead(&next, view, Some(next_identity));
+            }
         }
         // Said once the photo shown is the one asked for: a failure of the
         // photo stepped away from was dropped by the request above.
@@ -747,17 +854,62 @@ impl<
             lib_ui.loupe.regions.release();
             lib_ui.gpu.prune_zoom(&lib_ui.loupe.regions);
         }
+        // Whether the texture drawn right now matches the active stored edit's
+        // geometry: when `own` is drawn, the Loupe's own preview must be for
+        // this exact photo, path and stored identity; otherwise the grid
+        // fallback must be a current (non-renewing) edited thumbnail.
+        let own_matches_stored = own
+            && self.ui.loupe.shown.as_ref().is_some_and(|s| {
+                s.0 == photo.id && s.1 == photo.path && s.5.as_deref() == stored.as_deref()
+            });
+        let stored_preview_ready = if own {
+            own_matches_stored
+        } else {
+            texture.is_some() && self.has_edited_thumbnail(photo.id) && !self.edit_pending(photo.id)
+        };
         // What Track Eyes shows, looked up before the Loupe's state is held.
-        // A photo with an edit is drawn here only while it is offline, from
-        // its stored preview, whose edit can't be worked out without its file.
-        let eyes = match (&magnifier, fit) {
-            (Some(m), Some(fit)) if !m.follows() => {
-                let shows = if self.loupe_places_faces(photo.id) {
-                    super::people::Shows::AsFound
+        // An online developed photo shown from its stored preview places faces
+        // through `Placing` (`Shows::Rendered`), waiting until a preview of
+        // that exact edit is drawn so eyes are never placed on an uncropped
+        // camera fallback or a stale edit's render. An offline one lacks its
+        // original file.
+        let eyes = match &magnifier {
+            Some(m) if !m.follows() => {
+                if !self.finds_people() {
+                    crate::app::view::magnifier::Eyes::Off
+                } else if !m.tracks_eyes() {
+                    crate::app::view::magnifier::Eyes::Unread
+                } else if let Some(identity) = stored.as_deref().filter(|_| available) {
+                    if !stored_preview_ready {
+                        let wanted = super::people::placing::Wanted {
+                            photo: photo.id,
+                            path: photo.path.clone(),
+                            identity: identity.to_owned(),
+                        };
+                        let _ = self.placing_get(&wanted);
+                        crate::app::view::magnifier::Eyes::Placing
+                    } else if let Some(fit) = fit {
+                        self.library_magnifier_eyes(
+                            true,
+                            photo.id,
+                            fit,
+                            super::people::Shows::Rendered(identity),
+                        )
+                    } else {
+                        crate::app::view::magnifier::Eyes::Placing
+                    }
+                } else if !self.loupe_places_faces(photo.id) {
+                    self.library_magnifier_eyes(
+                        true,
+                        photo.id,
+                        fit.unwrap_or(rect),
+                        super::people::Shows::Unplaced("Eyes need the original frame"),
+                    )
+                } else if let Some(fit) = fit {
+                    self.library_magnifier_eyes(true, photo.id, fit, super::people::Shows::AsFound)
                 } else {
-                    super::people::Shows::Unplaced("Eyes need the original frame")
-                };
-                self.library_magnifier_eyes(m.tracks_eyes(), photo.id, fit, shows)
+                    crate::app::view::magnifier::Eyes::Placing
+                }
             }
             _ => Default::default(),
         };
@@ -788,20 +940,41 @@ impl<
         let regions = &mut lib_ui.loupe.regions;
         let gpu = &mut lib_ui.gpu;
         let own_region = regions.photo == Some(photo.id);
+        // Online developed photos without a 1:1 preview hand off to Develop's
+        // viewport on the next frame once zoom is turned on rather than asking
+        // `Regions` for a missing 1:1 preview.
+        let can_zoom_here = from_file
+            || (!available && stored.is_some())
+            || (available && stored.is_some() && has_one_to_one);
         let full = zoomed_size(
             regions.full.filter(|_| own_region),
             lib_ui.loupe.full.filter(|_| own),
-            available,
+            from_file,
         )
-        .filter(|_| zoom.on && zoomable);
+        .or(one_to_one_size.filter(|_| {
+            stored.is_some()
+                && has_one_to_one
+                && stored_preview_ready
+                && !(own_region && regions.error.is_some())
+        }))
+        .filter(|_| zoom.on && can_zoom_here);
+        let source = super::zoom::Source::stored_or_file(stored.as_deref(), photo.orientation);
+        let lens_unreadable = regions.lens_unreadable(photo.id, &photo.path, &source);
+        // The lens waits while a stored render hasn't replaced an unedited
+        // fallback yet.
+        let lens_waits =
+            stored.is_some() && !stored_preview_ready && !read_failed && !lens_unreadable;
         let shown = match full {
             Some(full) => {
                 let drag = if response.dragged() {
                     response.drag_delta()
                 } else {
                     // The lens that follows the pointer shows anywhere over the
-                    // view once the photo's size is known, as it is here.
-                    let under_lens = magnifier.as_ref().is_some_and(|m| m.follows());
+                    // view once the photo's size is known, as it is here, unless
+                    // it waits or can't be read.
+                    let under_lens = !lens_waits
+                        && !lens_unreadable
+                        && magnifier.as_ref().is_some_and(|m| m.follows());
                     scroll_pan(ui, &response, under_lens)
                 };
                 Some(zoomed_rect(rect, full, ppp, zoom, drag))
@@ -809,10 +982,10 @@ impl<
             // Zoomed in, nothing rather than the photo at Fit until its size is
             // known.
             None if zoom.on
-                && zoomable
+                && can_zoom_here
                 && awaits_size(
                     lib_ui.loupe.state == State::Loading,
-                    available,
+                    from_file,
                     own_region && regions.error.is_some(),
                 ) =>
             {
@@ -825,14 +998,14 @@ impl<
             Some((photo.id, zoom.shown(view, [w as f32, h as f32])?))
         });
         if zoom.on && zoomable && !reads_suspended {
-            // The image pixels that fill the view at this level.
-            let size =
-                [rect.width(), rect.height()].map(|side| (side * ppp / zoom.level).ceil() as u32);
-            let source = super::zoom::Source::stored_or_file(
-                stored.as_deref().filter(|_| !available),
-                photo.orientation,
-            );
-            regions.request(photo.id, &photo.path, &source, zoom.pan, size, zoom.level);
+            if can_zoom_here {
+                // The image pixels that fill the view at this level.
+                let size = [rect.width(), rect.height()]
+                    .map(|side| (side * ppp / zoom.level).ceil() as u32);
+                regions.request(photo.id, &photo.path, &source, zoom.pan, size, zoom.level);
+            } else {
+                ui.ctx().request_repaint();
+            }
         }
         if magnifier.is_none() {
             regions.release_lens();
@@ -870,94 +1043,122 @@ impl<
         if magnifier.is_some() && response.dragged() {
             crate::app::view::magnifier::hide_cue(ui.ctx());
         }
+        if magnifier.is_some() && !can_zoom_here && available {
+            ui.ctx().request_repaint();
+        }
         if let Some(magnifier) = magnifier
             .as_deref_mut()
-            .filter(|m| zoomable && !strip_other && !(m.follows() && response.dragged()))
+            .filter(|m| can_zoom_here && !strip_other && !(m.follows() && response.dragged()))
         {
-            let source = super::zoom::Source::stored_or_file(
-                stored.as_deref().filter(|_| !available),
-                photo.orientation,
-            );
             let size = regions
                 .full
-                .filter(|_| regions.reads(photo.id, &photo.path, &source))
-                .or(lib_ui.loupe.full.filter(|_| own).map(|(w, h)| [w, h]));
+                .filter(|_| regions.reads(photo.id, &photo.path, &source) && !lens_unreadable)
+                .or(one_to_one_size.filter(|_| {
+                    stored.is_some()
+                        && has_one_to_one
+                        && stored_preview_ready
+                        && !lens_unreadable
+                        && !(own_region && regions.error.is_some())
+                }))
+                .or(lib_ui
+                    .loupe
+                    .full
+                    .filter(|_| own && from_file)
+                    .map(|(w, h)| [w, h]));
             // The wheel over the lens sets its level, at any zoom; only a
             // sideways scroll pans under it. Until the photo shows and its size
-            // is known, the parked loupe stays where it was, and only its glass
-            // waits.
-            match shown.zip(size) {
-                Some((photo_at, size)) => {
-                    magnifier.note_size(size);
-                    let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
-                    let hover = response.hover_pos();
-                    let placed = match strip_point {
-                        Some(at) => Some(magnifier.place_showing(
-                            ui,
-                            photo_at.lerp_inside(at),
-                            photo_at,
-                            rect,
-                            scale,
-                            minimap,
-                            &eyes,
-                        )),
-                        // The lens that follows the pointer shows over the
-                        // backdrop around the photo too, as over a table.
-                        None => magnifier
-                            .place_on_canvas(ui, hover, photo_at, rect, scale, minimap, &eyes),
-                    };
-                    let level = placed.as_ref().map(|p| magnifier.level_of(p, scale));
-                    if let Some((placed, level)) = placed.zip(level)
-                        && let Some(lens) = placed.lens_on_table(photo_at, size, level, ppp)
-                    {
-                        let [x, y, w, h] = lens.region(size);
-                        let centre = [
-                            (x as f32 + w as f32 / 2.) / size[0] as f32,
-                            (y as f32 + h as f32 / 2.) / size[1] as f32,
-                        ];
-                        let largest = ui.ctx().input(|i| i.max_texture_side);
-                        if !reads_suspended {
+            // is known (or while Track Eyes is still computing edited geometry,
+            // or a stored render hasn't replaced an unedited fallback yet), the
+            // parked loupe stays where it was and only its glass waits.
+            if eyes == crate::app::view::magnifier::Eyes::Placing || lens_waits {
+                magnifier.wait(ui, rect, minimap, people);
+            } else {
+                match shown.zip(size) {
+                    Some((photo_at, size)) => {
+                        magnifier.note_size(size);
+                        let scale = crate::app::view::magnifier::view_scale(photo_at, size, ppp);
+                        let hover = response.hover_pos();
+                        let placed = match strip_point {
+                            Some(at) => Some(magnifier.place_showing(
+                                ui,
+                                photo_at.lerp_inside(at),
+                                photo_at,
+                                rect,
+                                scale,
+                                minimap,
+                                &eyes,
+                            )),
+                            // The lens that follows the pointer shows over the
+                            // backdrop around the photo too, as over a table.
+                            None => magnifier
+                                .place_on_canvas(ui, hover, photo_at, rect, scale, minimap, &eyes),
+                        };
+                        let level = placed.as_ref().map(|p| magnifier.level_of(p, scale));
+                        if let Some((placed, level)) = placed.zip(level)
+                            && let Some(lens) = placed.lens_on_table(photo_at, size, level, ppp)
+                        {
+                            let [x, y, w, h] = lens.region(size);
+                            let centre = [
+                                (x as f32 + w as f32 / 2.) / size[0] as f32,
+                                (y as f32 + h as f32 / 2.) / size[1] as f32,
+                            ];
+                            let largest = ui.ctx().input(|i| i.max_texture_side);
+                            if !reads_suspended {
+                                regions.request_lens(
+                                    photo.id,
+                                    &photo.path,
+                                    &source,
+                                    centre,
+                                    [w, h],
+                                    largest,
+                                );
+                            }
+                            gpu.prune_zoom(regions);
+                            let [fw, fh] = size.map(|v| v as f32);
+                            let reads = regions.reads(photo.id, &photo.path, &source);
+                            let sharp = regions.lens.as_mut().filter(|_| reads).and_then(
+                                |(buf, [rx, ry, rw, rh])| {
+                                    let t = gpu.lens_texture(ui.ctx(), buf)?;
+                                    Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
+                                },
+                            );
+                            let preview = texture.as_ref().map(|t| t.id());
+                            crate::app::view::magnifier::paint_lens(
+                                ui, &lens, sharp, preview, size,
+                            );
+                        }
+                    }
+                    // A photo that couldn't be read has nothing to wait for, unless
+                    // a zoomed region still to come brings its size.
+                    None if (read_failed && !regions.pending()) || lens_unreadable => {
+                        magnifier.empty(ui, rect, minimap, people);
+                    }
+                    // The preview shown stands in, enlarged, while the photo's
+                    // own pixels load.
+                    None => {
+                        if stored.is_some() && !reads_suspended && !lens_unreadable {
                             regions.request_lens(
                                 photo.id,
                                 &photo.path,
                                 &source,
-                                centre,
-                                [w, h],
-                                largest,
+                                [0.5, 0.5],
+                                [1, 1],
+                                usize::MAX,
                             );
                         }
-                        gpu.prune_zoom(regions);
-                        let [fw, fh] = size.map(|v| v as f32);
-                        let reads = regions.reads(photo.id, &photo.path, &source);
-                        let sharp = regions.lens.as_mut().filter(|_| reads).and_then(
-                            |(buf, [rx, ry, rw, rh])| {
-                                let t = gpu.lens_texture(ui.ctx(), buf)?;
-                                Some((t.id(), [*rx * fw, *ry * fh, *rw * fw, *rh * fh]))
-                            },
-                        );
-                        let preview = texture.as_ref().map(|t| t.id());
-                        crate::app::view::magnifier::paint_lens(ui, &lens, sharp, preview, size);
+                        if !magnifier.follows()
+                            && let Some(((at, texture), size)) =
+                                shown.zip(texture.as_ref()).zip(guess.and_then(|long| {
+                                    let shape = texture.as_ref()?.size_vec2();
+                                    crate::app::view::magnifier::stand_in_size(long, shape)
+                                }))
+                        {
+                            let drawn = StandInAt::whole(at, at.intersect(rect));
+                            magnifier.stand_in(ui, texture.id(), drawn, size, rect, minimap, &eyes);
+                        } else {
+                            magnifier.wait(ui, rect, minimap, people);
+                        }
                     }
-                }
-                // A photo that couldn't be read has nothing to wait for, unless
-                // a zoomed region still to come brings its size.
-                None if read_failed && !regions.pending() => {
-                    magnifier.empty(ui, rect, minimap, people);
-                }
-                // The preview shown stands in, enlarged, while the photo's
-                // own pixels load.
-                None if !magnifier.follows()
-                    && let Some(((at, texture), size)) =
-                        shown.zip(texture.as_ref()).zip(guess.and_then(|long| {
-                            let shape = texture.as_ref()?.size_vec2();
-                            crate::app::view::magnifier::stand_in_size(long, shape)
-                        })) =>
-                {
-                    let drawn = StandInAt::whole(at, at.intersect(rect));
-                    magnifier.stand_in(ui, texture.id(), drawn, size, rect, minimap, &eyes);
-                }
-                None => {
-                    magnifier.wait(ui, rect, minimap, people);
                 }
             }
         }
@@ -965,7 +1166,7 @@ impl<
             self.hover_lens_parked(ui, magnifier, Some(photo.id), rect, minimap);
         }
         let note = match (&self.ui.loupe.state, available, texture.is_some()) {
-            _ if zoom.on && stored.is_some() => match &self.ui.loupe.regions.error {
+            _ if zoom.on && !available && stored.is_some() => match &self.ui.loupe.regions.error {
                 Some(e) => format!("Zoom unavailable offline: {e}"),
                 None if self.ui.loupe.regions.loading() || full.is_none() => "Loading…".into(),
                 None => "Offline: showing the 1:1 preview".into(),
@@ -974,11 +1175,14 @@ impl<
                 "Offline: showing the cached preview. Full detail needs the original.".into()
             }
             (_, false, false) => "Offline, and there is no cached preview".into(),
-            _ if zoom.on && self.ui.loupe.regions.error.is_some() => format!(
+            _ if zoom.on && can_zoom_here && self.ui.loupe.regions.error.is_some() => format!(
                 "Zoom unavailable: {}",
                 self.ui.loupe.regions.error.clone().unwrap_or_default()
             ),
-            _ if zoom.on && (self.ui.loupe.regions.loading() || full.is_none()) => {
+            _ if zoom.on
+                && can_zoom_here
+                && (self.ui.loupe.regions.loading() || full.is_none()) =>
+            {
                 "Loading…".into()
             }
             // Its pixels can come in before the preview under them.
@@ -1003,15 +1207,35 @@ impl<
             );
         }
         // The faces found, over the photo at Fit.
-        if let Some(at) = shown.filter(|_| !zoom.on && self.loupe_places_faces(photo.id)) {
-            self.face_boxes(
-                ui,
-                photo.id,
-                rect,
-                at,
-                at.width() / at.height(),
-                |[u, v]| Some(at.min + Vec2::new(u * at.width(), v * at.height())),
-            );
+        if let Some(at) = shown.filter(|_| !zoom.on) {
+            if let Some(identity) = stored.as_deref().filter(|_| available) {
+                if stored_preview_ready && self.wants_loupe_face_boxes(ui, photo.id, rect) {
+                    let wanted = super::people::placing::Wanted {
+                        photo: photo.id,
+                        path: photo.path.clone(),
+                        identity: identity.to_owned(),
+                    };
+                    if let Some(super::people::placing::Placed::Ready(geometry)) =
+                        self.placing_get(&wanted)
+                    {
+                        let map = geometry.mapping();
+                        let aspect = map.frame().aspect();
+                        self.face_boxes(ui, photo.id, rect, at, aspect, |p| {
+                            let [u, v] = map.to_view_in_front(p)?;
+                            Some(at.min + Vec2::new(u * at.width(), v * at.height()))
+                        });
+                    }
+                }
+            } else if self.loupe_places_faces(photo.id) {
+                self.face_boxes(
+                    ui,
+                    photo.id,
+                    rect,
+                    at,
+                    at.width() / at.height(),
+                    |[u, v]| Some(at.min + Vec2::new(u * at.width(), v * at.height())),
+                );
+            }
         }
         self.loupe_overlay(ui.painter(), rect);
         action
@@ -1038,21 +1262,62 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
         if !self.ui.loupe.holds(active) {
             return None;
         }
-        let (w, h) = self.ui.loupe.full?;
+        let stored_shown = self.ui.loupe.shown.as_ref().is_some_and(|k| k.5.is_some());
+        let (w, h) = self
+            .ui
+            .loupe
+            .regions
+            .full
+            .filter(|_| self.ui.loupe.regions.photo == Some(active))
+            .map(|[w, h]| (w, h))
+            .or_else(|| {
+                if !stored_shown {
+                    return self.ui.loupe.full;
+                }
+                // A Standard preview is smaller than the full photo: prefer the
+                // cached 1:1 preview's exact dimensions, else scale the preview
+                // shape up to the catalog's recorded full long edge.
+                if let Some([w, h]) = self
+                    .loupe_stored
+                    .as_ref()
+                    .filter(|s| s.photo == active)
+                    .and_then(|s| s.one_to_one_size)
+                {
+                    return Some((w, h));
+                }
+                let shape = self.ui.loupe.full?;
+                let catalog_long = self
+                    .session
+                    .catalog()
+                    .photo_info(active)
+                    .ok()
+                    .flatten()
+                    .and_then(|info| info.dimensions)
+                    .map(|(w, h)| w.max(h))
+                    .filter(|&long| long > shape.0.max(shape.1));
+                catalog_long
+                    .and_then(|long| {
+                        crate::app::view::magnifier::stand_in_size(
+                            long,
+                            egui::vec2(shape.0 as f32, shape.1 as f32),
+                        )
+                    })
+                    .map(|[w, h]| (w, h))
+                    .or(Some(shape))
+            })?;
         let view = self.ui.loupe.view;
         Some((view.x / w as f32).min(view.y / h as f32))
     }
     /// Whether the Loupe's own view has full-resolution pixels for the active
-    /// photo: its file, or an offline RAW's stored 1:1 preview.
+    /// photo: its file, or a developed photo's stored 1:1 preview.
     pub(in crate::app) fn loupe_zoomable(&self) -> bool {
         let Some(photo) = self.selection.active.and_then(|id| self.photo(id)) else {
             return false;
         };
         self.is_available(&photo.path)
-            || self
-                .loupe_stored
-                .as_ref()
-                .is_some_and(|(id, _)| *id == photo.id)
+            || self.loupe_stored.as_ref().is_some_and(|s| {
+                s.photo == photo.id && s.path == photo.path && s.identity().is_some()
+            })
     }
     /// What the minimap shows for a photo in the Loupe's own view: its
     /// preview, and the part in view when zoomed and not all of it shows.
@@ -1067,14 +1332,7 @@ impl<C: std::ops::Deref<Target = super::LibraryCore>, U: std::ops::Deref<Target 
             .loupe
             .texture
             .as_ref()
-            .filter(|_| {
-                self.ui
-                    .loupe
-                    .requested
-                    .as_ref()
-                    .is_some_and(|r| r.0 == photo.id)
-            })
-            .filter(|_| self.is_available(&photo.path))
+            .filter(|_| self.ui.loupe.holds(photo.id))
             .or_else(|| self.texture(photo))?;
         let shown = self
             .ui

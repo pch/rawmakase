@@ -46,8 +46,8 @@ use std::{
 /// Preferences > Standard Preview Size and 1:1 preview discard choices, owned
 /// by [`crate::session`] so `session.json` reading does not depend on `app`.
 #[cfg(any(test, feature = "test-support"))]
-use crate::session::{DEFAULT_DISCARD_DAYS, DEFAULT_STANDARD_SIZE};
-pub use crate::session::{DISCARD_CHOICES, STANDARD_SIZES};
+use crate::session::DEFAULT_DISCARD_DAYS;
+pub use crate::session::{DISCARD_CHOICES, STANDARD_SIZES, StandardPreviewSize};
 /// The longest side a JPEG can hold.
 #[cfg(any(test, feature = "test-support"))]
 pub const JPEG_LIMIT: u32 = 65_535;
@@ -955,7 +955,10 @@ pub struct PreviewBuilds {
     /// The catalog the queued builds are for; another one cancels them.
     pub catalog: Option<CatalogLocation>,
     /// Preferences > Standard Preview Size.
-    pub standard_size: u32,
+    pub standard_size: StandardPreviewSize,
+    /// Physical long edge of the window's current monitor, when known, used to
+    /// resolve [`StandardPreviewSize::Auto`].
+    display_long_edge: Option<u32>,
     /// Preferences > Automatically Discard 1:1 Previews, after this many days
     /// unused; `None` keeps them.
     pub discard_one_to_one_after: Option<u32>,
@@ -967,7 +970,7 @@ pub struct PreviewBuilds {
 
 impl PreviewBuilds {
     pub fn new(
-        standard_size: u32,
+        standard_size: StandardPreviewSize,
         discard_one_to_one_after: Option<u32>,
         backend: Arc<ExportBackend>,
     ) -> Self {
@@ -975,11 +978,27 @@ impl PreviewBuilds {
             builder: None,
             catalog: None,
             standard_size,
+            display_long_edge: None,
             discard_one_to_one_after,
             render,
             backend,
             previews: crate::catalog_environment::previews().clone(),
         }
+    }
+    /// Updates the current monitor's physical long edge used when
+    /// [`Self::standard_size`] is [`StandardPreviewSize::Auto`].
+    pub fn set_display_long_edge(&mut self, edge: Option<u32>) {
+        if let Some(edge) = edge.filter(|&edge| edge > 0) {
+            self.display_long_edge = Some(edge);
+        }
+    }
+    /// The last known physical long edge of the window's monitor, if any.
+    pub fn display_long_edge(&self) -> Option<u32> {
+        self.display_long_edge
+    }
+    /// Target long edge in pixels for Standard previews right now.
+    pub fn resolved_standard_size(&self) -> u32 {
+        self.standard_size.resolve(self.display_long_edge)
     }
     /// Builds in the cache at `previews`, rendered by `render` through a CPU-only
     /// backend.
@@ -989,7 +1008,7 @@ impl PreviewBuilds {
             render,
             previews,
             ..Self::new(
-                DEFAULT_STANDARD_SIZE,
+                StandardPreviewSize::Auto,
                 DEFAULT_DISCARD_DAYS,
                 Arc::new(ExportBackend::cpu_only()),
             )
@@ -1019,7 +1038,7 @@ impl PreviewBuilds {
     /// Where previews go, and how large, for `kind`.
     pub fn edge(&self, kind: PreviewKind) -> u32 {
         match kind {
-            PreviewKind::Standard => self.standard_size,
+            PreviewKind::Standard => self.resolved_standard_size(),
             PreviewKind::OneToOne => 0,
         }
     }

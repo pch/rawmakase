@@ -768,14 +768,30 @@ impl Editor {
             });
         }
         let mut size = self.core.preview_builds.standard_size;
+        let auto_px = crate::app::library::preview_build::StandardPreviewSize::Auto
+            .resolve(self.core.preview_builds.display_long_edge());
+        let size_label = |choice| match choice {
+            crate::app::library::preview_build::StandardPreviewSize::Auto => {
+                format!("Auto ({auto_px} pixels)")
+            }
+            crate::app::library::preview_build::StandardPreviewSize::Pixels(px) => {
+                format!("{px} pixels")
+            }
+        };
         form_row(ui, "Standard Preview Size", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "standard-preview-size")
-                    .width(120.)
-                    .selected_text(format!("{size} pixels"))
+                    .width(160.)
+                    .selected_text(size_label(size))
                     .show_ui(ui, |ui| {
+                        let auto = crate::app::library::preview_build::StandardPreviewSize::Auto;
+                        ui.selectable_value(&mut size, auto, size_label(auto));
                         for choice in crate::app::library::preview_build::STANDARD_SIZES {
-                            ui.selectable_value(&mut size, choice, format!("{choice} pixels"));
+                            let choice =
+                                crate::app::library::preview_build::StandardPreviewSize::Pixels(
+                                    choice,
+                                );
+                            ui.selectable_value(&mut size, choice, size_label(choice));
                         }
                     }),
                 "Standard Preview Size",
@@ -834,7 +850,7 @@ impl Editor {
         form_row(ui, "", |ui| {
             hint(
                 ui,
-                "Build previews from a photo's menu. Develop shows Standard previews while a photo opens; 1:1 previews let an offline photo be zoomed to 100% in the Loupe.",
+                "Build previews from a photo's menu. Standard previews show in the Library Loupe and while a photo opens in Develop; 1:1 previews let the Loupe zoom to 100% without rendering the RAW.",
             );
         });
         if let Some(kind) = clear {

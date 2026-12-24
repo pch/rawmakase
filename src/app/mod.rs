@@ -884,7 +884,7 @@ impl Editor {
                     .into(),
                 crop_remember_aspect: self.view.remember_aspect,
                 raw_defaults: self.core.raw_defaults().settings().clone(),
-                standard_preview_size: Some(self.core.preview_builds.standard_size),
+                standard_preview_size: Some(self.core.preview_builds.standard_size.to_session()),
                 decoded_cache_size_gib: Some((self.core.libraries.decoded.limit() >> 30) as u32),
                 thumbnail_cache_size_mib: Some(
                     (crate::catalog_environment::previews().thumbnail_budget() >> 20) as u32,

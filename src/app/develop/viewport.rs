@@ -277,13 +277,25 @@ impl Editor {
             );
         }
         crate::app::shell::lights::light(ui.ctx(), lit);
+        const STAND_IN_LOADING_BADGE_DELAY: std::time::Duration =
+            std::time::Duration::from_millis(500);
+        let failure = self.placeholder_failure();
+        if failure.is_none()
+            && drawn.is_some_and(|p| p.stored)
+            && let Some(elapsed) = self.core.document.load_elapsed()
+            && elapsed < STAND_IN_LOADING_BADGE_DELAY
+        {
+            ui.ctx()
+                .request_repaint_after(STAND_IN_LOADING_BADGE_DELAY - elapsed);
+            return drawn;
+        }
         let badge = Rect::from_center_size(
             Pos2::new(area.center().x, area.bottom() - 36.),
             Vec2::new(170., 30.),
         );
         ui.painter()
             .rect_filled(badge, 15., Color32::from_black_alpha(170));
-        if let Some(failure) = self.placeholder_failure() {
+        if let Some(failure) = failure {
             ui.painter().text(
                 badge.center(),
                 egui::Align2::CENTER_CENTER,
@@ -330,16 +342,18 @@ impl Editor {
     fn after_zoom_change(&mut self) {
         // Rendered now, so not again when a pinch before it rests.
         self.view.pinch_render = None;
-        // A JPEG, TIFF or PNG in the Loupe zooms on its own; the document
-        // behind it is not rendered again.
-        let raster_loupe = self.core.module == Module::Library
-            && self
-                .core
-                .library
-                .as_ref()
-                .is_some_and(|l| l.loupe_open() && l.loupe_develops().is_none());
-        if raster_loupe {
-            return;
+        self.sync_loupe_stored_mode();
+        // A photo shown by the Loupe's own viewer zooms on its own; the
+        // document behind it is not rendered again.
+        if self.core.module == Module::Library
+            && let Some(library) = self.core.library.as_ref()
+            && library.loupe_open()
+        {
+            match library.loupe_develops() {
+                None => return,
+                Some(id) if self.core.document.catalog_photo != Some(id) => return,
+                Some(_) => {}
+            }
         }
         if self.view.zoom.on
             && self.view.is(Tool::Crop)
