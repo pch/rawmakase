@@ -9,13 +9,12 @@ use crate::app::ui::design::{self, Tone, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::pretty_path;
 use crate::app::worker::Event;
-use crate::camera_profiles::adobe_folder;
+use crate::camera_profiles::{adobe_folder, adobe_folders};
 use crate::catalog::CatalogLocation;
 use crate::import::{ImportKind, LIGHTROOM_PRESETS, Summary, find_files};
 use eframe::egui::{self, Color32, Sense, Stroke, Vec2};
 use rawmakase_cancel::Cancel;
-#[cfg(test)]
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
@@ -215,18 +214,66 @@ fn yours_to_import(found: &Found, name: &str) -> bool {
 }
 /// What there is for `models`, the cameras the catalog records.
 fn scan_found(models: &[String], cancel: Cancel<'_>) -> Found {
-    let mut found = Found::default();
-    let known = adobe_folder().map(|s| adobe_cameras(&s.join("CameraProfiles")));
+    let mut found = Found {
+        adobe_folders: adobe_folders(),
+        ..Default::default()
+    };
+    let known = found
+        .adobe_folders
+        .first()
+        .map(|s| adobe_cameras(&s.join("CameraProfiles")));
     name_cameras(&mut found, models, known.as_deref());
     find_on_disk(&mut found, cancel);
     found.catalogs = lightroom_catalogs();
+    found
+}
+/// The lens profiles in all of `folders`, Adobe's, for cameras by `makers`. When
+/// several folders have a file of the same name, the first one's is taken: the
+/// import keeps one profile for each file name and reports others as failed.
+fn adobe_lens_profiles(folders: &[PathBuf], makers: &BTreeSet<String>) -> Vec<PathBuf> {
+    if makers.is_empty() {
+        return Vec::new();
+    }
+    // Adobe groups lens profiles by maker; the camera maker's own
+    // lenses plus the usual third-party brands cover most kits
+    // without importing thousands of profiles.
+    const THIRD_PARTY: [&str; 12] = [
+        "Sigma",
+        "Tamron",
+        "Samyang",
+        "Rokinon",
+        "Zeiss",
+        "Tokina",
+        "Viltrox",
+        "Voigtlander",
+        "Laowa",
+        "TTArtisan",
+        "7Artisans",
+        "Sirui",
+    ];
+    let file_name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    let mut found: Vec<PathBuf> = Vec::new();
+    for folder in folders {
+        let earlier: HashSet<_> = found.iter().map(file_name).collect();
+        let entries = std::fs::read_dir(folder.join("LensProfiles/1.0"));
+        for entry in entries.into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if makers.iter().any(|m| m.to_lowercase() == name)
+                || THIRD_PARTY.iter().any(|b| b.to_lowercase() == name)
+            {
+                let mut files = find_files(&entry.path(), &["lcp"], &[]);
+                files.retain(|p| !earlier.contains(&file_name(p)));
+                found.extend(files);
+            }
+        }
+    }
     found
 }
 /// Camera Raw's profiles and presets, narrowed to the cameras found.
 /// Stops early once `cancel` is set, as the result is then dropped.
 fn find_on_disk(found: &mut Found, cancel: Cancel<'_>) {
     let cancelled = || cancel.is_cancelled();
-    if let Some(shared) = adobe_folder() {
+    if let Some(shared) = found.adobe_folders.first() {
         let profiles = shared.join("CameraProfiles");
         for camera in &found.cameras {
             let base = profiles
@@ -259,38 +306,7 @@ fn find_on_disk(found: &mut Found, cancel: Cancel<'_>) {
         .filter_map(|c| c.split_whitespace().next())
         .map(str::to_string)
         .collect();
-    if let Some(shared) = adobe_folder()
-        && !found.makers.is_empty()
-        && let Ok(entries) = std::fs::read_dir(shared.join("LensProfiles/1.0"))
-    {
-        // Adobe groups lens profiles by maker; the camera maker's own
-        // lenses plus the usual third-party brands cover most kits
-        // without importing thousands of profiles.
-        const THIRD_PARTY: [&str; 12] = [
-            "Sigma",
-            "Tamron",
-            "Samyang",
-            "Rokinon",
-            "Zeiss",
-            "Tokina",
-            "Viltrox",
-            "Voigtlander",
-            "Laowa",
-            "TTArtisan",
-            "7Artisans",
-            "Sirui",
-        ];
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_lowercase();
-            if found.makers.iter().any(|m| m.to_lowercase() == name)
-                || THIRD_PARTY.iter().any(|b| b.to_lowercase() == name)
-            {
-                found
-                    .lens_profiles
-                    .extend(find_files(&entry.path(), &["lcp"], &[]));
-            }
-        }
-    }
+    found.lens_profiles = adobe_lens_profiles(&found.adobe_folders, &found.makers);
     if cancelled() {
         return;
     }
@@ -548,20 +564,20 @@ impl Editor {
     /// import under way, or the last one's result.
     fn import_row(&self, kind: ImportKind, scanning: bool) -> Row {
         let found = &self.onboarding.found;
-        let shared = adobe_folder();
+        let adobe = &found.adobe_folders;
         let user = user_camera_raw();
         let (title, detail, n, hover) = match kind {
             ImportKind::CameraProfiles | ImportKind::Luts(_) => (
                 "Camera profiles",
                 "Starting looks such as Adobe Color, for your cameras.",
                 found.adobe_profiles.len() + found.user_profiles.len(),
-                folders(&[&shared, &user], "CameraProfiles"),
+                folders(adobe.first().into_iter().chain(&user), "CameraProfiles"),
             ),
             ImportKind::LensProfiles => (
                 "Lens profiles",
                 "Distortion and vignetting corrections for your lenses.",
                 found.lens_profiles.len(),
-                folders(&[&shared, &user], "LensProfiles"),
+                folders(adobe.iter().chain(&user), "LensProfiles"),
             ),
             ImportKind::Presets => (
                 "Presets",
@@ -1020,13 +1036,8 @@ fn mark(ui: &mut egui::Ui, center: egui::Pos2, mark: Mark) {
 }
 /// The folders of `subfolder` under each of `dirs` that exist, one a line,
 /// for a row's hover; None when there are none.
-fn folders(dirs: &[&Option<PathBuf>], subfolder: &str) -> Option<String> {
-    looks_in(
-        dirs.iter()
-            .filter_map(|dir| dir.as_ref())
-            .map(|dir| pretty_path(&dir.join(subfolder)))
-            .collect(),
-    )
+fn folders<'a>(dirs: impl Iterator<Item = &'a PathBuf>, subfolder: &str) -> Option<String> {
+    looks_in(dirs.map(|dir| pretty_path(&dir.join(subfolder))).collect())
 }
 /// A row's hover listing `lines`, the folders it looks in; None without any.
 fn looks_in(lines: Vec<String>) -> Option<String> {
@@ -1224,6 +1235,36 @@ mod tests {
             ]
         );
         assert!(lightroom_presets(&library.path().join("missing")).is_empty());
+        Ok(())
+    }
+
+    /// Lightroom Classic 15 on macOS has the camera profiles in its app, while an
+    /// older installation's folder may still have lens profiles of its own.
+    #[test]
+    fn lens_profiles_are_found_in_all_of_adobe_s_folders() -> anyhow::Result<()> {
+        let disk = tempfile::tempdir()?;
+        let (app, shared) = (disk.path().join("app"), disk.path().join("shared"));
+        let add = |folder: &std::path::Path, name: &str| -> anyhow::Result<PathBuf> {
+            let path = folder.join("LensProfiles/1.0").join(name);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            std::fs::write(&path, "")?;
+            Ok(path)
+        };
+        let in_app = add(&app, "Sony/FE 35mm.lcp")?;
+        // The same profile, taken once wherever the older installation has it.
+        add(&shared, "Sony/FE 35mm.lcp")?;
+        add(&shared, "Sony/Legacy/FE 35mm.lcp")?;
+        let only_shared = add(&shared, "Sony/FE 50mm.lcp")?;
+        add(&shared, "Nikon/Z 50mm.lcp")?;
+
+        let makers = BTreeSet::from(["Sony".to_string()]);
+        let folders = [app, shared];
+        assert_eq!(
+            adobe_lens_profiles(&folders, &makers),
+            [in_app, only_shared]
+        );
+        // Without a camera to go by, none are.
+        assert!(adobe_lens_profiles(&folders, &BTreeSet::new()).is_empty());
         Ok(())
     }
 

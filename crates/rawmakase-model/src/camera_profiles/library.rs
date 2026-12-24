@@ -1171,15 +1171,22 @@ fn module_of_camera(name: &str, m: &Metadata) -> bool {
 /// Camera Raw's folder for all users, which holds Adobe's camera profiles, looks
 /// and lens profiles, from a local Lightroom or Camera Raw installation.
 pub fn adobe_folder() -> Option<PathBuf> {
+    adobe_folders().into_iter().next()
+}
+/// Every such folder there is, [`adobe_folder`] first. An older installation's
+/// folder may still have lens profiles where a newer one has the camera profiles.
+///
+/// Lists directories, so it should not run on each frame.
+pub fn adobe_folders() -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
-        adobe_folder_among(&mac_adobe_folders(Path::new("/")))
+        adobe_folders_among(mac_adobe_folders(Path::new("/")))
     } else if cfg!(windows) {
-        adobe_folder_among(&[PathBuf::from("C:\\ProgramData\\Adobe\\CameraRaw")])
+        adobe_folders_among(vec![PathBuf::from("C:\\ProgramData\\Adobe\\CameraRaw")])
     } else {
-        None
+        Vec::new()
     }
 }
-/// Where macOS installations keep [`adobe_folder`], on the disk at `root`.
+/// Where macOS installations keep [`adobe_folders`], on the disk at `root`.
 fn mac_adobe_folders(root: &Path) -> Vec<PathBuf> {
     vec![
         root.join("Library/Application Support/Adobe/CameraRaw"),
@@ -1189,8 +1196,13 @@ fn mac_adobe_folders(root: &Path) -> Vec<PathBuf> {
         ),
     ]
 }
-/// The first of `folders` with Adobe's camera profiles, else the first there is.
-fn adobe_folder_among(folders: &[PathBuf]) -> Option<PathBuf> {
+/// Those of `folders` that exist, the first with Adobe's camera profiles moved to
+/// the front.
+fn adobe_folders_among(mut folders: Vec<PathBuf>) -> Vec<PathBuf> {
+    folders.retain(|f| f.is_dir());
+    if folders.len() < 2 {
+        return folders;
+    }
     // An older installation may have left its folders empty.
     let has_dcp = |dir: &Path| {
         std::fs::read_dir(dir).is_ok_and(|entries| {
@@ -1207,11 +1219,10 @@ fn adobe_folder_among(folders: &[PathBuf]) -> Option<PathBuf> {
             || std::fs::read_dir(profiles.join("Camera"))
                 .is_ok_and(|cameras| cameras.flatten().any(|camera| has_dcp(&camera.path())))
     };
+    if let Some(at) = folders.iter().position(|f| has_profiles(f)) {
+        folders[..=at].rotate_right(1);
+    }
     folders
-        .iter()
-        .find(|f| has_profiles(f))
-        .or_else(|| folders.iter().find(|f| f.is_dir()))
-        .cloned()
 }
 
 /// [`ProfileLibrary::adobe_installed`], from the Camera Raw folder `adobe`,
@@ -1344,8 +1355,8 @@ pub(super) mod tests {
         }
         std::fs::write(standard.join("Sony ILCE-7M3 Adobe Standard.dcp"), "")?;
         let offered = || {
-            let folder = adobe_folder_among(&mac_adobe_folders(disk.path()));
-            adobe_installed_beside(&camera("ILCE-7M2"), folder, None)
+            let folders = adobe_folders_among(mac_adobe_folders(disk.path()));
+            adobe_installed_beside(&camera("ILCE-7M2"), folders.into_iter().next(), None)
         };
         assert_eq!(offered(), expected);
 
@@ -1355,6 +1366,11 @@ pub(super) mod tests {
             .join("Library/Application Support/Adobe/CameraRaw");
         std::fs::create_dir_all(shared.join("LensProfiles"))?;
         assert_eq!(offered(), expected);
+        // It is still listed, for its lens profiles.
+        assert_eq!(
+            adobe_folders_among(mac_adobe_folders(disk.path())),
+            [app, shared.clone()]
+        );
 
         // Nor does one left with an empty folder for them.
         let standard = shared.join("CameraProfiles/Adobe Standard");

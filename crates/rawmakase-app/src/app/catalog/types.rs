@@ -86,6 +86,9 @@ pub struct Synced {
 /// What the setup view found on disk, refreshed when it opens.
 #[derive(Default)]
 pub struct OnboardingFound {
+    /// Adobe's folders for all users, the one its camera profiles are taken from
+    /// first.
+    pub adobe_folders: Vec<PathBuf>,
     /// The catalog's cameras as Adobe names them ("Sony ILCE-7CR").
     pub cameras: BTreeSet<String>,
     /// Adobe base and Camera Matching profiles for those cameras, then looks.
