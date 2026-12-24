@@ -3238,6 +3238,194 @@
     "HueAdjustmentRed": "+10",
     "SaturationAdjustmentRed": "-10"
    }
+  },
+  {
+   "name": "mask-grading-shadows-h210",
+   "masks": [
+    {
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "50"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-three-way",
+   "masks": [
+    {
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "40",
+      "LocalColorGradeShadowLum": "-20",
+      "LocalColorGradeMidtoneHue": "35",
+      "LocalColorGradeMidtoneSat": "25",
+      "LocalColorGradeMidtoneLum": "10",
+      "LocalColorGradeHighlightHue": "50",
+      "LocalColorGradeHighlightSat": "45",
+      "LocalColorGradeHighlightLum": "15",
+      "LocalColorGradeBlending": "70",
+      "LocalColorGradeBalance": "-25"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-amount-50",
+   "masks": [
+    {
+     "settings": {
+      "CorrectionAmount": "0.5",
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "60",
+      "LocalColorGradeShadowLum": "-30",
+      "LocalColorGradeHighlightHue": "40",
+      "LocalColorGradeHighlightSat": "50",
+      "LocalColorGradeHighlightLum": "20"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-amount-200",
+   "masks": [
+    {
+     "settings": {
+      "CorrectionAmount": "2",
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "60",
+      "LocalColorGradeShadowLum": "-30",
+      "LocalColorGradeHighlightHue": "40",
+      "LocalColorGradeHighlightSat": "50",
+      "LocalColorGradeHighlightLum": "20"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-half-weight",
+   "masks": [
+    {
+     "shape": "half",
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "60",
+      "LocalColorGradeShadowLum": "-30",
+      "LocalColorGradeHighlightHue": "40",
+      "LocalColorGradeHighlightSat": "50",
+      "LocalColorGradeHighlightLum": "20"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-half-weight-amount-200",
+   "masks": [
+    {
+     "shape": "half",
+     "settings": {
+      "CorrectionAmount": "2",
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "80",
+      "LocalColorGradeShadowLum": "-50",
+      "LocalColorGradeHighlightHue": "40",
+      "LocalColorGradeHighlightSat": "60",
+      "LocalColorGradeHighlightLum": "20"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-two-masks",
+   "masks": [
+    {
+     "name": "Mask 1",
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "60",
+      "LocalColorGradeShadowLum": "-35",
+      "LocalColorGradeHighlightHue": "30",
+      "LocalColorGradeHighlightSat": "40"
+     }
+    },
+    {
+     "name": "Mask 2",
+     "settings": {
+      "LocalColorGradeShadowHue": "40",
+      "LocalColorGradeShadowSat": "50",
+      "LocalColorGradeShadowLum": "30",
+      "LocalColorGradeMidtoneHue": "150",
+      "LocalColorGradeMidtoneSat": "40"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-after-global",
+   "settings": {
+    "SplitToningShadowHue": "30",
+    "SplitToningShadowSaturation": "40",
+    "SplitToningHighlightHue": "210",
+    "SplitToningHighlightSaturation": "35",
+    "ColorGradeBlending": "50"
+   },
+   "masks": [
+    {
+     "settings": {
+      "LocalColorGradeShadowHue": "220",
+      "LocalColorGradeShadowSat": "50",
+      "LocalColorGradeMidtoneHue": "120",
+      "LocalColorGradeMidtoneSat": "30",
+      "LocalColorGradeMidtoneLum": "-15"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-local-sat-100",
+   "masks": [
+    {
+     "settings": {
+      "LocalSaturation": "-1",
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "60",
+      "LocalColorGradeHighlightHue": "45",
+      "LocalColorGradeHighlightSat": "50"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-bw",
+   "settings": {
+    "ConvertToGrayscale": "True"
+   },
+   "masks": [
+    {
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "50",
+      "LocalColorGradeHighlightHue": "45",
+      "LocalColorGradeHighlightSat": "45"
+     }
+    }
+   ]
+  },
+  {
+   "name": "mask-grading-enable-split-false",
+   "settings": {
+    "EnableSplitToning": "False",
+    "SplitToningShadowHue": "30",
+    "SplitToningShadowSaturation": "50"
+   },
+   "masks": [
+    {
+     "settings": {
+      "LocalColorGradeShadowHue": "210",
+      "LocalColorGradeShadowSat": "50"
+     }
+    }
+   ]
   }
  ]
 }

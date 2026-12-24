@@ -204,6 +204,8 @@ pub(in crate::app) struct MaskTool {
     /// Whether the selected part's tool settings card (Brush, Luminance Range,
     /// etc.) below `New mask` is collapsed to its header bar.
     part_collapsed: bool,
+    /// Active Color Grading wheel view in the Masking drawer (3-Way or single wheel).
+    pub(in crate::app) grading_view: crate::app::develop::panels::color_grading::GradingView,
     pub(in crate::app) palette_fits: bool,
     /// The palette's position after the user first moves it.
     palette_right_top: Option<Pos2>,
@@ -314,6 +316,7 @@ impl Default for MaskTool {
             exits: 0,
             auto_select: true,
             part_collapsed: false,
+            grading_view: Default::default(),
             palette_fits: false,
             palette_right_top: None,
         }
@@ -397,6 +400,7 @@ impl MaskTool {
         self.leave();
         self.last_row_click = None;
         self.auto_select = true;
+        self.grading_view = Default::default();
     }
     /// How many times Masking was left.
     pub(in crate::app) fn exits(&self) -> u64 {
@@ -423,6 +427,7 @@ impl MaskTool {
         self.leave();
         self.last_row_click = None;
         self.auto_select = true;
+        self.grading_view = Default::default();
     }
     /// Lets go of the strokes drawn as they were painted.
     pub(in crate::app) fn forget_strokes(&mut self) {
@@ -3953,12 +3958,17 @@ impl Editor {
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
+        let has_mask_grading_before = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.adjust.grading.is_default());
         if filters_shown
             && has_mask_filters_before
             && widgets::solo_mode_active(ui)
-            && LOCAL_GROUPS
+            && (LOCAL_GROUPS
                 .iter()
                 .any(|group| widgets::section_is_open(ui, group.key))
+                || widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, false))
         {
             widgets::set_section_open_explicit(
                 ui,
@@ -3987,8 +3997,11 @@ impl Editor {
                 close_other_local_groups(
                     ui,
                     crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
-                    true,
-                    has_mask_filters,
+                    LocalSoloContext {
+                        filters_shown: true,
+                        has_mask_filters,
+                        has_mask_grading: has_mask_grading_before,
+                    },
                 );
             }
             if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
@@ -4003,6 +4016,15 @@ impl Editor {
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
+        if has_mask_grading_before
+            && widgets::solo_mode_active(ui)
+            && (LOCAL_GROUPS
+                .iter()
+                .any(|group| widgets::section_is_open(ui, group.key))
+                || (filters_shown && prev_open))
+        {
+            widgets::set_section_open_explicit(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
+        }
         let a = &mut draft.masks[m].adjust;
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
@@ -4012,9 +4034,18 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+                close_other_local_groups(
+                    ui,
+                    group.key,
+                    LocalSoloContext {
+                        filters_shown,
+                        has_mask_filters,
+                        has_mask_grading: !a.grading.is_default(),
+                    },
+                );
             }
         }
+        let mut dragging_grading = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
             if g > 0 || filters_shown {
                 ui.add_space(if prev_open { space::M } else { space::XS });
@@ -4024,13 +4055,19 @@ impl Editor {
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked = adjustment_group_header(
-                ui,
-                group,
-                &mut open,
-                edited,
+            let solo = LocalSoloContext {
                 filters_shown,
                 has_mask_filters,
+                has_mask_grading: !a.grading.is_default(),
+            };
+            let reset_clicked = adjustment_group_header(
+                ui,
+                group.title,
+                group.key,
+                GroupDefault::AlwaysOpen,
+                &mut open,
+                edited,
+                solo,
             );
             if reset_clicked {
                 for &id in group.sliders {
@@ -4053,8 +4090,49 @@ impl Editor {
                     );
                 }
             }
+            // Place Color Grading directly after Color (before Presence and Detail).
+            if g == 1 {
+                ui.add_space(if prev_open { space::M } else { space::XS });
+                let has_grading = !a.grading.is_default();
+                let mut grading_open =
+                    widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, has_grading);
+                let grading_reset = adjustment_group_header(
+                    ui,
+                    "Color Grading",
+                    MASK_COLOR_GRADING_SECTION_KEY,
+                    GroupDefault::OpenWhenEdited,
+                    &mut grading_open,
+                    has_grading,
+                    LocalSoloContext {
+                        filters_shown,
+                        has_mask_filters,
+                        has_mask_grading: has_grading,
+                    },
+                );
+                if grading_reset {
+                    a.grading.reset();
+                    step.name(format!("{mask_name}: Reset Color Grading"), String::new());
+                }
+                prev_open = grading_open;
+                if grading_open {
+                    ui.add_space(space::XS);
+                    let prefix = format!("{mask_name}: ");
+                    ui.push_id(("mask-grading", mask_id), |ui| {
+                        dragging_grading =
+                            crate::app::develop::panels::color_grading::color_grading_target_ui(
+                                ui,
+                                &mut step,
+                                &mut a.grading,
+                                &mut self.view.masking.grading_view,
+                                Some(&prefix),
+                            );
+                    });
+                }
+            }
         }
-        let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
+        let dragging_slider = (!drag_before
+            && crate::app::ui::widgets::slider_drag_active(ui.ctx()))
+            || dragging_grading;
         self.view.masking.set_dragging_slider(dragging_slider);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
@@ -4374,43 +4452,61 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
         },
     ]
 };
+/// Section key for the mask Color Grading subsection (collapsed by default when empty).
+pub(in crate::app) const MASK_COLOR_GRADING_SECTION_KEY: &str = "Mask: Color Grading";
+
+#[derive(Clone, Copy)]
+struct LocalSoloContext {
+    filters_shown: bool,
+    has_mask_filters: bool,
+    has_mask_grading: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupDefault {
+    AlwaysOpen,
+    OpenWhenEdited,
+}
+
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
 /// Only touches `"Mask: Filters"` when that subsection is actually shown; on
 /// empty masks, only clears any explicit expansion so Solo Mode does not
-/// pollute `collapsed` and defeat the non-empty-open default on filtered masks.
-fn close_other_local_groups(
-    ui: &egui::Ui,
-    keep: &str,
-    filters_shown: bool,
-    has_mask_filters: bool,
-) {
+/// pollute `collapsed` and defeat the non-empty-open default on edited masks.
+fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
         }
     }
     let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
-    if filters_shown && keep != filters_key {
-        if has_mask_filters {
+    if solo.filters_shown && keep != filters_key {
+        if solo.has_mask_filters {
             widgets::set_section_open_explicit(ui, filters_key, false);
         } else {
             widgets::clear_section_expanded(ui, filters_key);
         }
     }
+    if keep != MASK_COLOR_GRADING_SECTION_KEY {
+        if solo.has_mask_grading {
+            widgets::set_section_open_explicit(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
+        } else {
+            widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
+        }
+    }
 }
-/// Collapsible subsection header for a [`LocalGroup`] inside the mask
-/// adjustments pane. Follows the enclosing side's Solo Mode and exposes its
-/// `Solo Mode` context menu. Returns `true` when the user clicks its reset
-/// button.
+
+/// Collapsible subsection header inside the mask adjustments pane. Follows the
+/// enclosing side's Solo Mode and exposes its `Solo Mode` context menu.
+/// Returns `true` when the user clicks its reset button.
 fn adjustment_group_header(
     ui: &mut egui::Ui,
-    group: &LocalGroup,
+    title: &str,
+    key: &str,
+    default_state: GroupDefault,
     open: &mut bool,
     edited: bool,
-    filters_shown: bool,
-    has_mask_filters: bool,
+    solo: LocalSoloContext,
 ) -> bool {
-    let title = group.title;
     let palette = theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::CONTROL + 2.),
@@ -4447,7 +4543,7 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+                    close_other_local_groups(ui, key, solo);
                 }
                 ui.close();
             }
@@ -4455,9 +4551,13 @@ fn adjustment_group_header(
     }
     if toggle.clicked() && !widgets::context_clicked(&toggle) {
         *open = !*open;
-        widgets::set_section_open(ui, group.key, *open);
+        if default_state == GroupDefault::OpenWhenEdited {
+            widgets::set_section_open_explicit(ui, key, *open);
+        } else {
+            widgets::set_section_open(ui, key, *open);
+        }
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+            close_other_local_groups(ui, key, solo);
         }
     }
     let hovered = toggle.hovered();

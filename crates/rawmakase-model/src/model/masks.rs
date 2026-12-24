@@ -340,12 +340,23 @@ pub struct LocalAdjust {
     pub noise: f32,
     /// Lightroom's Color swatch: hue (0–1) and saturation (0–1).
     pub color: [f32; 2],
+    /// Lightroom's mask Color Grading (Shadows, Midtones, Highlights, Global,
+    /// Blending and Balance). Omitted at its default so masks without grading
+    /// keep their earlier stored form.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::color_grading::ColorGrading::is_default"
+    )]
+    pub grading: crate::model::color_grading::ColorGrading,
 }
 impl LocalAdjust {
     pub fn is_neutral(&self) -> bool {
         let mut a = *self;
         if a.color[1] == 0. {
             a.color = [0.; 2];
+        }
+        if a.grading.is_neutral() {
+            a.grading = crate::model::color_grading::ColorGrading::default();
         }
         a == Self::default()
     }
@@ -379,6 +390,7 @@ impl LocalAdjust {
                     .all(|v| v.is_finite() && (0. ..=1.).contains(v)),
             "Invalid mask adjustment"
         );
+        self.grading.validate()?;
         Ok(())
     }
 }
@@ -1153,6 +1165,35 @@ mod tests {
         );
         assert!(serde_json::from_str::<MaskGroup>(r#"{"unknown": 1}"#).is_err());
         assert!(serde_json::from_str::<LocalAdjust>(r#"{"unknown": 1}"#).is_err());
+    }
+
+    #[test]
+    fn local_adjust_grading_omits_default_and_ignores_dormant_values_for_neutrality() {
+        use crate::model::color_grading::ColorGrading;
+        let mut a = LocalAdjust::default();
+        assert!(a.is_neutral());
+        assert!(serde_json::to_value(a).unwrap().get("grading").is_none());
+
+        // Dormant hue, blending and balance stay neutral so a mask isn't falsely
+        // activated, yet they still serialize so the user's wheel position persists.
+        a.grading.shadows[0] = 0.5;
+        a.grading.blending = 0.75;
+        a.grading.balance = -0.25;
+        assert!(a.is_neutral());
+        let json = serde_json::to_value(a).unwrap();
+        assert!(json.get("grading").is_some());
+        assert_eq!(serde_json::from_value::<LocalAdjust>(json).unwrap(), a);
+
+        // Non-zero saturation or luminance makes it active.
+        a.grading.shadows[1] = 0.2;
+        assert!(!a.is_neutral());
+        a.validate().unwrap();
+
+        a.grading = ColorGrading {
+            blending: 1.5,
+            ..Default::default()
+        };
+        assert!(a.validate().is_err());
     }
 
     #[test]

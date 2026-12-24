@@ -1251,3 +1251,339 @@ fn paste_cropped_coverage_handles_small_or_zero_max_side_without_panicking() {
         }
     }
 }
+
+#[test]
+fn mask_color_grading_full_frame_matches_global_for_all_regions_and_bw() {
+    use crate::model::color_grading::ColorGrading;
+    let im = image(64, 48);
+    let mut base = Recipe::with_profiles(&im.metadata, &[]);
+    base.sharpening = 0.;
+    let full_mask = |grading: ColorGrading| MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, -1.],
+            to: [0.5, -2.],
+        })],
+        adjust: LocalAdjust {
+            grading,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let grading = ColorGrading {
+        shadows: [210. / 360., 0.45, -0.2],
+        midtones: [35. / 360., 0.3, 0.1],
+        highlights: [50. / 360., 0.4, 0.15],
+        global: [300. / 360., 0.2, -0.1],
+        blending: 0.72,
+        balance: -0.28,
+    };
+    for monochrome in [false, true] {
+        let mut global = base.clone();
+        global.effects.monochrome = monochrome;
+        global.grading = [grading.shadows, grading.midtones, grading.highlights];
+        global.effects.global_grade = grading.global;
+        global.effects.blending = grading.blending;
+        global.effects.balance = grading.balance;
+
+        let mut masked = base.clone();
+        masked.effects.monochrome = monochrome;
+        masked.masks.push(full_mask(grading));
+
+        let g_out =
+            crate::develop::render(&im, &global.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let m_out =
+            crate::develop::render(&im, &masked.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let max = g_out
+            .pixels
+            .iter()
+            .flatten()
+            .zip(m_out.pixels.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            max < 1e-5,
+            "monochrome={monochrome}: full-frame mask grading drifted from global (max={max})"
+        );
+    }
+}
+
+#[test]
+fn mask_color_grading_amount_extrapolates_and_clamps_before_weight() {
+    use crate::develop::color_grade_curves::ChannelCurves;
+    use crate::model::color_grading::ColorGrading;
+    let grading = ColorGrading {
+        shadows: [210. / 360., 1.0, -0.8],
+        highlights: [45. / 360., 0.8, -0.5],
+        blending: 0.5,
+        balance: 0.,
+        ..Default::default()
+    };
+    // Amount = 0 produces no curve.
+    assert!(ChannelCurves::for_local(&grading, 0.).is_none());
+    // Neutral grading (even with non-default dormant values) produces no curve.
+    assert!(
+        ChannelCurves::for_local(
+            &ColorGrading {
+                shadows: [0.5, 0., 0.],
+                blending: 0.9,
+                balance: -0.5,
+                ..Default::default()
+            },
+            1.
+        )
+        .is_none()
+    );
+
+    let c1 = ChannelCurves::for_local(&grading, 1.).unwrap();
+    let c_half = ChannelCurves::for_local(&grading, 0.5).unwrap();
+    let c2 = ChannelCurves::for_local(&grading, 2.).unwrap();
+    let mut saw_clamped = false;
+    for k in 0..c1.gain.len() {
+        for ch in 0..3 {
+            let g1 = c1.gain[k][ch];
+            assert!((c_half.gain[k][ch] - (1. + 0.5 * (g1 - 1.))).abs() < 1e-6);
+            let raw2 = 1. + 2. * (g1 - 1.);
+            if raw2 < 0. {
+                saw_clamped = true;
+                assert_eq!(c2.gain[k][ch], 0.);
+            } else {
+                assert!((c2.gain[k][ch] - raw2).abs() < 1e-6);
+            }
+        }
+    }
+    assert!(
+        saw_clamped,
+        "expected at least one gain < 0.5 to clamp at Amount=2"
+    );
+
+    // Verify weight w = 128/255 blends with the already-clamped Amount=2 gain.
+    let weights = MaskWeights::with_groups(
+        vec![[0.; 18]],
+        vec![Some(c2.clone())],
+        vec![0],
+        Arc::new(vec![128]),
+    );
+    let rgb = [0.05, 0.05, 0.05];
+    let got = weights.apply_grades(0, rgb);
+    let pro_in = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+    let w = 128. / 255.;
+    let pro_expected: [f32; 3] =
+        std::array::from_fn(|c| pro_in[c] + w * (c2.channel(c, pro_in[c]) - pro_in[c]));
+    let expected = crate::color::mul(crate::camera_profiles::PRO_TO_RGB, pro_expected);
+    for c in 0..3 {
+        assert!(
+            (got[c] - expected[c]).abs() < 1e-6,
+            "{got:?} vs {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn mask_color_grading_order_local_sat_bw_and_panel_switches() {
+    use crate::model::color_grading::ColorGrading;
+    use crate::model::panels::{Panel, PanelState};
+    let im = image(48, 32);
+    let mut base = Recipe::with_profiles(&im.metadata, &[]);
+    base.sharpening = 0.;
+    let full = |adjust: LocalAdjust| MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, -1.],
+            to: [0.5, -2.],
+        })],
+        adjust,
+        ..Default::default()
+    };
+    let grade_a = ColorGrading {
+        shadows: [210. / 360., 0.8, -0.5],
+        highlights: [30. / 360., 0.5, 0.4],
+        ..Default::default()
+    };
+    let grade_b = ColorGrading {
+        shadows: [40. / 360., 0.7, 0.6],
+        midtones: [150. / 360., 0.6, -0.3],
+        ..Default::default()
+    };
+    // 1. Multi-mask composition is sequential and non-commutative.
+    let mut ab = base.clone();
+    ab.masks = vec![
+        full(LocalAdjust {
+            grading: grade_a,
+            ..Default::default()
+        }),
+        full(LocalAdjust {
+            grading: grade_b,
+            ..Default::default()
+        }),
+    ];
+    let mut ba = base.clone();
+    ba.masks = vec![ab.masks[1].clone(), ab.masks[0].clone()];
+    let out_ab = crate::develop::render(&im, &ab.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let out_ba = crate::develop::render(&im, &ba.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let order_diff = out_ab
+        .pixels
+        .iter()
+        .flatten()
+        .zip(out_ba.pixels.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        order_diff > 0.01,
+        "mask Color Grading must apply sequentially in mask order (diff={order_diff})"
+    );
+
+    // 2. LocalSaturation = -100 runs BEFORE Mask Color Grading (tints desaturated pixels).
+    let mut sat_and_grade = base.clone();
+    sat_and_grade.masks = vec![full(LocalAdjust {
+        saturation: -1.,
+        grading: ColorGrading {
+            midtones: [210. / 360., 0.8, 0.],
+            ..Default::default()
+        },
+        ..Default::default()
+    })];
+    let out_sat =
+        crate::develop::render(&im, &sat_and_grade.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let chroma = out_sat
+        .pixels
+        .iter()
+        .map(|p| (p[2] - p[0]).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        chroma > 0.05,
+        "Mask Color Grading must tint pixels after LocalSaturation=-100 (max B-R={chroma})"
+    );
+
+    // 3. Panel::ColorGrading Off leaves Mask Color Grading ON; Panel::Masks Off turns it OFF.
+    let mut with_grade = base.clone();
+    with_grade.masks = vec![full(LocalAdjust {
+        grading: grade_a,
+        ..Default::default()
+    })];
+    let mut split_off = with_grade.clone();
+    split_off.panels.set(Panel::ColorGrading, PanelState::Off);
+    let mut masks_off = with_grade.clone();
+    masks_off.panels.set(Panel::Masks, PanelState::Off);
+
+    let r_plain = crate::develop::render(&im, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let r_on =
+        crate::develop::render(&im, &with_grade.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let r_split_off =
+        crate::develop::render(&im, &split_off.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let r_masks_off =
+        crate::develop::render(&im, &masks_off.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    assert_eq!(r_on.pixels, r_split_off.pixels);
+    assert_eq!(r_plain.pixels, r_masks_off.pixels);
+    assert_ne!(r_on.pixels, r_plain.pixels);
+
+    // 4. Black & White without global grading is still tinted by Mask Color Grading.
+    let mut bw = base;
+    bw.effects.monochrome = true;
+    let bw_plain = crate::develop::render(&im, &bw.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    bw.masks = vec![full(LocalAdjust {
+        grading: ColorGrading {
+            midtones: [40. / 360., 0.8, 0.],
+            ..Default::default()
+        },
+        ..Default::default()
+    })];
+    let bw_graded = crate::develop::render(&im, &bw.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let bw_tint = bw_graded
+        .pixels
+        .iter()
+        .map(|p| (p[0] - p[2]).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        bw_tint > 0.05,
+        "B&W mask grading must tint gray ({bw_tint})"
+    );
+    assert_ne!(bw_plain.pixels, bw_graded.pixels);
+}
+
+#[test]
+fn stage_cache_reuses_mask_weights_on_color_grading_edits() {
+    use crate::model::color_grading::ColorGrading;
+    let im = Arc::new(image(64, 48));
+    let mut r = Recipe::with_profiles(&im.metadata, &[]);
+    r.sharpening = 0.;
+    r.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.5],
+            to: [1., 0.5],
+        })],
+        adjust: LocalAdjust {
+            grading: ColorGrading {
+                shadows: [210. / 360., 0.5, 0.],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let toned = crate::develop::pipeline::Toned {
+        image: im.clone(),
+        untextured: None,
+        scale: 1.,
+        measured: None,
+        unretouched: None,
+        signed_measured: None,
+        measures: None,
+        measure_crop: None,
+    };
+    let filters = crate::develop::filters::ResolvedFilters::none();
+    let g = Geometry::new(&im, &r, 0);
+    let region = [0, 0, g.width, g.height];
+    let mut cache = crate::develop::stage_cache::StageCache::default();
+    let mut retouch = crate::develop::retouch::RetouchCache::default();
+    let mut backend = crate::develop::preview_renderer::Backend::default();
+    let mut notices = Vec::new();
+    let mut stages = crate::develop::preview_renderer::Stages {
+        cache: &mut cache,
+        retouch: &mut retouch,
+        backend: &mut backend,
+        display: None,
+        hdr: None,
+        hdr_marks: None,
+        measure_crop: None,
+        threshold: None,
+        judging: false,
+        judge_only: false,
+        histogram: false,
+        filters: &filters,
+        filter_notices: &mut notices,
+    };
+    let w1 = crate::develop::pipeline::mask_weights(
+        &toned,
+        &r,
+        &filters,
+        &g,
+        region,
+        0.,
+        None,
+        Some(&mut stages),
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .unwrap();
+    let p1 = w1.packed();
+    assert!(w1.has_grades());
+
+    // Editing the mask's Color Grading must reuse the cached weight and packed buffers.
+    r.masks[0].adjust.grading.shadows = [40. / 360., 0.8, 0.2];
+    let w2 = crate::develop::pipeline::mask_weights(
+        &toned,
+        &r,
+        &filters,
+        &g,
+        region,
+        0.,
+        None,
+        Some(&mut stages),
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .unwrap();
+    let p2 = w2.packed();
+    assert!(Arc::ptr_eq(&w1.data, &w2.data));
+    assert!(Arc::ptr_eq(&p1, &p2));
+    assert_ne!(w1.grades, w2.grades);
+}

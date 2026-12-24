@@ -132,6 +132,21 @@ pub struct Case {
     /// A look profile from `looks/`, applied at a Profile Amount.
     #[serde(default)]
     pub look: Option<CaseLook>,
+    /// Mask corrections emitted as `crs:MaskGroupBasedCorrections`.
+    #[serde(default)]
+    pub masks: Vec<CaseMask>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct CaseMask {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `"full"` (full-frame linear gradient, default) or `"half"` (full-frame
+    /// paint mask with `MaskValue="0.5"`).
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -203,6 +218,36 @@ impl Case {
                 xml += &format!("<rdf:li>{p}</rdf:li>");
             }
             xml += &format!("</rdf:Seq></crs:{name}>");
+        }
+        if !self.masks.is_empty() {
+            xml += "<crs:MaskGroupBasedCorrections><rdf:Seq>";
+            for (idx, mask) in self.masks.iter().enumerate() {
+                let name = mask
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("Mask {}", idx + 1));
+                xml += &format!(
+                    r#"<rdf:li><rdf:Description crs:What="Correction" crs:CorrectionActive="true" crs:CorrectionName="{name}""#
+                );
+                if !mask.settings.contains_key("CorrectionAmount") {
+                    xml += r#" crs:CorrectionAmount="1""#;
+                }
+                for (k, v) in &mask.settings {
+                    xml += &format!(r#" crs:{k}="{v}""#);
+                }
+                xml += "><crs:CorrectionMasks><rdf:Seq>";
+                match mask.shape.as_deref().unwrap_or("full") {
+                    "full" => {
+                        xml += r#"<rdf:li crs:What="Mask/Gradient" crs:MaskActive="true" crs:MaskBlendMode="0" crs:MaskInverted="false" crs:MaskValue="1" crs:ZeroX="0.5" crs:ZeroY="-2" crs:FullX="0.5" crs:FullY="-1"/>"#;
+                    }
+                    "half" => {
+                        xml += r#"<rdf:li><rdf:Description crs:What="Mask/Paint" crs:MaskActive="true" crs:MaskBlendMode="0" crs:MaskInverted="false" crs:MaskValue="0.5" crs:Radius="0.5" crs:Flow="1" crs:CenterWeight="1"><crs:Dabs><rdf:Seq><rdf:li>d 0.200000 0.200000</rdf:li><rdf:li>d 0.800000 0.200000</rdf:li><rdf:li>d 0.800000 0.800000</rdf:li><rdf:li>d 0.200000 0.800000</rdf:li><rdf:li>d 0.500000 0.500000</rdf:li></rdf:Seq></crs:Dabs></rdf:Description></rdf:li>"#;
+                    }
+                    other => panic!("unsupported case mask shape: {other}"),
+                }
+                xml += "</rdf:Seq></crs:CorrectionMasks></rdf:Description></rdf:li>";
+            }
+            xml += "</rdf:Seq></crs:MaskGroupBasedCorrections>";
         }
         xml + "</rdf:Description></rdf:RDF></x:xmpmeta>"
     }

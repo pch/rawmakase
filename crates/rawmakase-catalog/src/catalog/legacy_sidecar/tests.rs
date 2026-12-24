@@ -276,3 +276,46 @@ fn import_takes_the_edit_and_its_bitmaps_from_one_store() -> Result<()> {
     );
     Ok(())
 }
+
+/// Legacy sidecars must record the full recipe's schema before splitting masks
+/// out into the companion file, so mask-dependent schemas like mask Color
+/// Grading are preserved in the envelope.
+#[test]
+fn mask_color_grading_preserves_schema_in_legacy_sidecar() -> Result<()> {
+    use crate::model::color_grading::ColorGrading;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    use crate::model::saved_format::MASK_COLOR_GRADING_SCHEMA;
+    let d = tempfile::tempdir()?;
+    let raw = d.path().join("graded.ARW");
+    fs::write(&raw, b"fixture")?;
+    let store = d.path().join("store");
+    let mut r = Recipe::default();
+    r.masks.push(MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.],
+            to: [0.5, 0.5],
+        })],
+        adjust: LocalAdjust {
+            grading: ColorGrading {
+                shadows: [210. / 360., 0.4, -0.1],
+                blending: 0.7,
+                balance: -0.25,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let p = save(&raw, &r, &ExportOptions::default(), &store)?;
+    let v: serde_json::Value = serde_json::from_reader(File::open(&p)?)?;
+    assert_eq!(
+        (v["schema"].as_u64(), v["pipeline"].as_u64()),
+        (
+            Some(u64::from(MASK_COLOR_GRADING_SCHEMA)),
+            Some(u64::from(MASK_COLOR_GRADING_SCHEMA)),
+        )
+    );
+    assert_eq!(load(&raw, Some(store.as_ref()))?.unwrap().recipe, r);
+    Ok(())
+}

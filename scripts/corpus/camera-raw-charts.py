@@ -105,6 +105,43 @@ def xmp(base, case, extra):
     xml += '>' + look
     for name, points in sorted(case.get('curves', {}).items()):
         xml += f'<crs:{name}><rdf:Seq>' + ''.join(f'<rdf:li>{p}</rdf:li>' for p in points) + f'</rdf:Seq></crs:{name}>'
+    masks = case.get('masks', [])
+    if masks:
+        xml += '<crs:MaskGroupBasedCorrections><rdf:Seq>'
+        for idx, mask in enumerate(masks):
+            name = mask.get('name', f'Mask {idx + 1}')
+            settings = dict(mask.get('settings', {}))
+            if 'CorrectionAmount' not in settings:
+                settings['CorrectionAmount'] = '1'
+            attrs = ' '.join(f'crs:{k}="{settings[k]}"' for k in sorted(settings))
+            shape = mask.get('shape', 'full')
+            if shape == 'full':
+                shape_xml = (
+                    '<rdf:li crs:What="Mask/Gradient" crs:MaskActive="true" crs:MaskBlendMode="0"'
+                    ' crs:MaskInverted="false" crs:MaskValue="1"'
+                    ' crs:ZeroX="0.5" crs:ZeroY="-2" crs:FullX="0.5" crs:FullY="-1"/>'
+                )
+            elif shape == 'half':
+                shape_xml = (
+                    '<rdf:li><rdf:Description crs:What="Mask/Paint" crs:MaskActive="true" crs:MaskBlendMode="0"'
+                    ' crs:MaskInverted="false" crs:MaskValue="0.5" crs:Radius="0.5" crs:Flow="1" crs:CenterWeight="1">'
+                    '<crs:Dabs><rdf:Seq>'
+                    '<rdf:li>d 0.200000 0.200000</rdf:li>'
+                    '<rdf:li>d 0.800000 0.200000</rdf:li>'
+                    '<rdf:li>d 0.800000 0.800000</rdf:li>'
+                    '<rdf:li>d 0.200000 0.800000</rdf:li>'
+                    '<rdf:li>d 0.500000 0.500000</rdf:li>'
+                    '</rdf:Seq></crs:Dabs></rdf:Description></rdf:li>'
+                )
+            else:
+                raise ValueError(f'unsupported case mask shape: {shape}')
+            xml += (
+                f'<rdf:li><rdf:Description crs:What="Correction" crs:CorrectionActive="true"'
+                f' crs:CorrectionName="{name}" {attrs}>'
+                f'<crs:CorrectionMasks><rdf:Seq>{shape_xml}</rdf:Seq></crs:CorrectionMasks>'
+                '</rdf:Description></rdf:li>'
+            )
+        xml += '</rdf:Seq></crs:MaskGroupBasedCorrections>'
     return xml + '</rdf:Description></rdf:RDF></x:xmpmeta>'
 
 
@@ -197,7 +234,8 @@ def main():
         if CAMERA_RAW_PLIST.exists() else '?'
     for chart, rendered in planned.items():
         path = out_dir / f'{chart}.json'
-        existing = json.loads(path.read_text())['cases'] if path.exists() else {}
+        prior = json.loads(path.read_text()) if path.exists() else {}
+        existing = prior.get('cases', {})
         for name, tiff in rendered:
             if not tiff.exists():
                 print(f'  missing render: {chart} / {name}', file=sys.stderr)
@@ -205,12 +243,21 @@ def main():
             existing[name] = patch_values(tiff, layout['patches'])
             if not args.keep_tiffs:
                 tiff.unlink()
-        about = {
-            'what': 'Camera Raw render of each case: mean encoded sRGB (16-bit) per patch, in layout.json order.',
-            'camera_raw': version.split()[0],
-            'profile': extra.get('CameraProfile', 'Embedded (DNG color matrices)'),
-            'rendered': datetime.date.today().isoformat(),
-        }
+        cr_ver = version.split()[0]
+        today = datetime.date.today().isoformat()
+        if args.cases and 'about' in prior:
+            about = dict(prior['about'])
+            tag = ', '.join(args.cases)
+            note = f'{tag}* (Camera Raw {cr_ver}) {today}' if cr_ver != about.get('camera_raw') else f'{tag}* {today}'
+            prev = about.get('rendered', '')
+            about['rendered'] = f'{prev}; {note}' if prev else note
+        else:
+            about = {
+                'what': 'Camera Raw render of each case: mean encoded sRGB (16-bit) per patch, in layout.json order.',
+                'camera_raw': cr_ver,
+                'profile': extra.get('CameraProfile', 'Embedded (DNG color matrices)'),
+                'rendered': today,
+            }
         write_patch_file(path, about, existing)
         print(f'  {path.relative_to(ROOT) if path.is_relative_to(ROOT) else path}: {len(existing)} cases')
     if not args.keep_tiffs and not args.work:

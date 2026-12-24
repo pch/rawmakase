@@ -5380,3 +5380,133 @@ fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn mask_color_grading_imports_from_xmp_and_lightroom_lua() -> Result<()> {
+    use crate::model::color_grading::ColorGrading;
+    let m = Metadata {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+
+    // 1. Full 14-key XMP MaskGroupBasedCorrections + omitted Blending default + edge cases.
+    let body = r#"<c:MaskGroupBasedCorrections><r:Seq>
+        <r:li><r:Description c:What="Correction" c:CorrectionName="Grade" c:CorrectionAmount="1.5"
+            c:LocalColorGradeShadowHue="210" c:LocalColorGradeShadowSat="40" c:LocalColorGradeShadowLum="-20"
+            c:LocalColorGradeMidtoneHue="35" c:LocalColorGradeMidtoneSat="25" c:LocalColorGradeMidtoneLum="10"
+            c:LocalColorGradeHighlightHue="50" c:LocalColorGradeHighlightSat="60" c:LocalColorGradeHighlightLum="15"
+            c:LocalColorGradeGlobalHue="300" c:LocalColorGradeGlobalSat="10" c:LocalColorGradeGlobalLum="-5"
+            c:LocalColorGradeBlending="75" c:LocalColorGradeBalance="-30">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.5" c:ZeroY="0.8" c:FullX="0.5" c:FullY="0.2"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+        <r:li><r:Description c:What="Correction" c:CorrectionName="Edges"
+            c:LocalColorGradeShadowHue="-1e-9" c:LocalColorGradeShadowSat="150" c:LocalColorGradeShadowLum="-150"
+            c:LocalColorGradeMidtoneHue="-0" c:LocalColorGradeMidtoneSat="-10" c:LocalColorGradeMidtoneLum="120"
+            c:LocalColorGradeHighlightHue="360" c:LocalColorGradeHighlightSat="0" c:LocalColorGradeHighlightLum="-0"
+            c:LocalColorGradeGlobalHue="-30" c:LocalColorGradeGlobalSat="50" c:LocalColorGradeGlobalLum="0"
+            c:LocalColorGradeBalance="180">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.2" c:ZeroY="0.5" c:FullX="0.8" c:FullY="0.5"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+    </r:Seq></c:MaskGroupBasedCorrections>
+    <c:GradientBasedCorrections><r:Seq>
+        <r:li><r:Description c:What="Correction" c:LocalColorGradeShadowHue="180" c:LocalColorGradeShadowSat="30">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.5" c:ZeroY="0.9" c:FullX="0.5" c:FullY="0.1"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+    </r:Seq></c:GradientBasedCorrections>"#;
+    let preset = parse(
+        Path::new("mask-grade.xmp"),
+        &xml(r#"c:Exposure2012="0""#, body),
+    )?;
+    let r = preset.apply(&Recipe::default(), &m, &[], None, &none)?;
+    r.validate()?;
+    assert_eq!(r.masks.len(), 3);
+
+    let g0 = &r.masks[0];
+    assert_eq!(g0.amount, 1.5);
+    assert_eq!(
+        g0.adjust.grading,
+        ColorGrading {
+            shadows: [210. / 360., 0.4, -0.2],
+            midtones: [35. / 360., 0.25, 0.1],
+            highlights: [50. / 360., 0.6, 0.15],
+            global: [300. / 360., 0.1, -0.05],
+            blending: 0.75,
+            balance: -0.3,
+        }
+    );
+
+    // Omitted LocalColorGradeBlending defaults to 0.5; edge hues, clamping and -0 normalize cleanly.
+    let g1 = &r.masks[1].adjust.grading;
+    assert!(g1.shadows[0].is_finite() && (0. ..=1.).contains(&g1.shadows[0]));
+    assert_eq!(g1.shadows[1], 1.0);
+    assert_eq!(g1.shadows[2], -1.0);
+    assert!(g1.midtones[0] == 0. && g1.midtones[0].is_sign_positive());
+    assert!(g1.midtones[1] == 0. && g1.midtones[1].is_sign_positive());
+    assert_eq!(g1.midtones[2], 1.0);
+    assert!(g1.highlights[0] == 0. && g1.highlights[0].is_sign_positive());
+    assert!(g1.highlights[2] == 0. && g1.highlights[2].is_sign_positive());
+    assert!((g1.global[0] - 330. / 360.).abs() < 1e-6);
+    assert_eq!(g1.global[1], 0.5);
+    assert_eq!(g1.blending, 0.5);
+    assert_eq!(g1.balance, 1.0);
+
+    // Legacy GradientBasedCorrections also parses LocalColorGrade* keys.
+    assert_eq!(r.masks[2].adjust.grading.shadows, [0.5, 0.3, 0.]);
+    assert_eq!(r.masks[2].adjust.grading.blending, 0.5);
+
+    // 2. Lightroom catalog Lua table (`lr_develop::convert_develop`).
+    let lua = r#"s = {
+        ProcessVersion = "15.4",
+        MaskGroupBasedCorrections = {
+            {
+                What = "Correction",
+                CorrectionActive = true,
+                CorrectionName = "Lua Grade",
+                CorrectionAmount = 0.75,
+                LocalColorGradeShadowHue = 220,
+                LocalColorGradeShadowSat = 50,
+                LocalColorGradeShadowLum = -10,
+                LocalColorGradeHighlightHue = 45,
+                LocalColorGradeHighlightSat = 30,
+                LocalColorGradeBalance = -25,
+                CorrectionMasks = {
+                    {
+                        What = "Mask/Gradient",
+                        MaskActive = true,
+                        MaskBlendMode = 0,
+                        ZeroX = 0.5,
+                        ZeroY = 0.8,
+                        FullX = 0.5,
+                        FullY = 0.2,
+                    },
+                },
+            },
+        },
+    }"#;
+    let (lua_recipe, warnings) = crate::lr_develop::convert_develop(lua, &m, &[], None)?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    lua_recipe.validate()?;
+    assert_eq!(lua_recipe.masks.len(), 1);
+    assert_eq!(lua_recipe.masks[0].name, "Lua Grade");
+    assert_eq!(lua_recipe.masks[0].amount, 0.75);
+    assert_eq!(
+        lua_recipe.masks[0].adjust.grading,
+        ColorGrading {
+            shadows: [220. / 360., 0.5, -0.1],
+            midtones: [0.; 3],
+            highlights: [45. / 360., 0.3, 0.],
+            global: [0.; 3],
+            blending: 0.5,
+            balance: -0.25,
+        }
+    );
+    Ok(())
+}

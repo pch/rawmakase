@@ -560,3 +560,96 @@ fn shots_dockable_mask_palette() {
         );
     }
 }
+
+#[test]
+fn shots_mask_color_grading() {
+    use crate::app::develop::panels::color_grading::GradingView;
+    use crate::model::color_grading::{ColorGrading, Region};
+
+    let edited_grading = ColorGrading {
+        shadows: [210. / 360., 0.55, -0.2],
+        midtones: [35. / 360., 0.3, 0.1],
+        highlights: [50. / 360., 0.45, 0.15],
+        global: [300. / 360., 0.2, -0.05],
+        blending: 0.7,
+        balance: -0.25,
+    };
+
+    let collapse_others = |ctx: &egui::Context| {
+        for i in 0..4 {
+            super::MaskTool::set_group_collapsed(ctx, i, true);
+        }
+    };
+
+    // 1. 3-Way default (explicitly expanded on a fresh mask).
+    drawer_after(
+        "mask-panel-grading-3way-default",
+        1060.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = vec![group("Sky", vec![linear()])];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::ThreeWay;
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                    crate::app::ui::widgets::expanded_sections_id(),
+                )
+                .insert(super::MASK_COLOR_GRADING_SECTION_KEY.to_string());
+            });
+            h.run_steps(2);
+        },
+    );
+
+    // 2. 3-Way edited (opens automatically, shows active dot + Reset button).
+    drawer_after(
+        "mask-panel-grading-3way-edited",
+        1060.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::ThreeWay;
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+
+    // 3. Single-wheel view (Shadows).
+    drawer_after(
+        "mask-panel-grading-single-shadows",
+        980.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::Single(Region::Shadows);
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+
+    // 4. Global wheel view.
+    drawer_after(
+        "mask-panel-grading-global",
+        980.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::Single(Region::Global);
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+}

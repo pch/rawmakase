@@ -2289,15 +2289,16 @@ fn rgb_table_in_space(linear: vec3<f32>) -> vec3<f32> {
     return out;
 }
 // color_grade_curves::ChannelCurves::channel: channel `c` of linear ProPhoto RGB
-// through its gain curve.
-fn grade_channel(c: i32, v: f32) -> f32 {
-    let bins = u32(p(P_GRADE + 1u));
-    let base = offset(P_GRADE);
-    let f = powf(clamp(v, 0.0, 1.0), 1.0 / 2.2) * f32(bins - 1u);
-    let i = min(u32(f), bins - 2u);
+// through the gain curve stored at `base` (`GRADE_SAMPLES` RGB triples).
+fn grade_channel_at(base: i32, c: i32, v: f32) -> f32 {
+    let f = powf(clamp(v, 0.0, 1.0), 1.0 / 2.2) * f32(GRADE_SAMPLES - 1u);
+    let i = min(u32(f), GRADE_SAMPLES - 2u);
     let t = f - f32(i);
     let g = table(base + i32(i) * 3 + c) * (1.0 - t) + table(base + i32(i + 1u) * 3 + c) * t;
     return v * g;
+}
+fn grade_channel(c: i32, v: f32) -> f32 {
+    return grade_channel_at(offset(P_GRADE), c, v);
 }
 // ChannelCurves::apply_hdr: each channel graded in `to_hdr_domain`, whose 1 is
 // HDR_GRADE_TOP; above it the gain at it. Linear ProPhoto, not negative, in and out.
@@ -2325,18 +2326,46 @@ fn grade_hdr(pro: vec3<f32>) -> vec3<f32> {
 }
 // color_grade_curves::ChannelCurves: a gain curve per channel of linear ProPhoto RGB.
 fn grade(rgb: vec3<f32>) -> vec3<f32> {
-    let bins = u32(p(P_GRADE + 1u));
     let base = offset(P_GRADE);
     let q = RGB_TO_PRO * rgb;
-    var out: vec3<f32>;
-    for (var c = 0; c < 3; c++) {
-        let f = powf(clamp(q[c], 0.0, 1.0), 1.0 / 2.2) * f32(bins - 1u);
-        let i = min(u32(f), bins - 2u);
-        let t = f - f32(i);
-        let g = table(base + i32(i) * 3 + c) * (1.0 - t) + table(base + i32(i + 1u) * 3 + c) * t;
-        out[c] = q[c] * g;
-    }
+    let out = vec3(
+        grade_channel_at(base, 0, q.x),
+        grade_channel_at(base, 1, q.y),
+        grade_channel_at(base, 2, q.z),
+    );
     return PRO_TO_RGB * out;
+}
+// MaskWeights::apply_grades: sequential per-mask Color Grading in linear ProPhoto RGB.
+fn mask_grade(rgb: vec3<f32>, i: u32) -> vec3<f32> {
+    let n = u32(p(P_MASKS));
+    let words = u32(p(P_MASK_WORDS));
+    let offsets = offset(P_MASK_GRADES);
+    var any_grade = false;
+    for (var g = 0u; g < n; g++) {
+        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
+        if byte > 0u && i32(table(offsets + i32(g))) >= 0 {
+            any_grade = true;
+            break;
+        }
+    }
+    if !any_grade {
+        return rgb;
+    }
+    var q = RGB_TO_PRO * rgb;
+    for (var g = 0u; g < n; g++) {
+        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
+        if byte > 0u {
+            let curve_base = i32(table(offsets + i32(g)));
+            if curve_base >= 0 {
+                let w = f32(byte) / 255.0;
+                for (var c = 0; c < 3; c++) {
+                    let v = q[c];
+                    q[c] = v + w * (grade_channel_at(curve_base, c, v) - v);
+                }
+            }
+        }
+    }
+    return PRO_TO_RGB * q;
 }
 fn srgb_to_lab(q: vec3<f32>) -> vec3<f32> {
     let a = vec3(
@@ -2643,21 +2672,32 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     if V_COLOR && offset(P_POINT) >= 0 {
         rgb = point_colors(rgb);
     }
-    // Black & white: the gray first, then a look's table and grading tone it, as
-    // `black_white_stage` (#1187).
+    // Black & white: the gray first, then a look's table, global grading and
+    // mask Color Grading tone it, as `black_white_stage` (#1187).
     let black_white = V_COLOR && offset(P_GRAY_GRID) >= 0;
     if !black_white {
+        if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
+            var lab = srgb_to_lab(rgb);
+            let angle = radians(delta[L_HUE]);
+            let k = max(1.0 + delta[L_SATURATION], 0.0);
+            let a = lab.y;
+            let b = lab.z;
+            lab.y = (a * cos(angle) - b * sin(angle)) * k;
+            lab.z = (a * sin(angle) + b * cos(angle)) * k;
+            rgb = lab_to_srgb(lab);
+        }
         rgb = toning(rgb);
+        if V_MASKS && masked && offset(P_MASK_GRADES) >= 0 {
+            rgb = mask_grade(rgb, i);
+        }
     }
-    let needs_lab = ((V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0))
-        || (V_COLOR && p(P_ADJUST) != 0.0)
-        || black_white;
+    let needs_lab = (V_COLOR && p(P_ADJUST) != 0.0) || black_white;
     // When no Oklab adjustment runs and `rgb` lies strictly inside `[0.0001, 0.985]^3`,
     // Oklab `L` is mathematically guaranteed inside `(0.04, 0.999) ⊂ [0, 1]`, so
     // `lab_to_srgb(clamp_L(srgb_to_lab(rgb))) == rgb`.
     if needs_lab || any(rgb < vec3(0.0001)) || any(rgb > vec3(0.985)) {
         var lab = srgb_to_lab(rgb);
-        if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
+        if black_white && (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
             let angle = radians(delta[L_HUE]);
             let k = max(1.0 + delta[L_SATURATION], 0.0);
             let a = lab.y;
@@ -2671,8 +2711,16 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             lab.x = clamp(lab.x, 0.0, 1.0);
         }
         rgb = lab_to_srgb(lab);
-        if black_white && (offset(P_GRADE) >= 0 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)) {
-            lab = srgb_to_lab(toning(rgb));
+        if black_white
+            && (offset(P_GRADE) >= 0
+                || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)
+                || (V_MASKS && masked && offset(P_MASK_GRADES) >= 0))
+        {
+            rgb = toning(rgb);
+            if V_MASKS && masked && offset(P_MASK_GRADES) >= 0 {
+                rgb = mask_grade(rgb, i);
+            }
+            lab = srgb_to_lab(rgb);
             lab.x = clamp(lab.x, 0.0, 1.0);
             rgb = lab_to_srgb(lab);
         }

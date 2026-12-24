@@ -958,6 +958,50 @@
         0.252,
         0.772
       ],
+      "mask-grading-after-global": [
+        0.33,
+        0.76
+      ],
+      "mask-grading-amount-200": [
+        0.55,
+        1.34
+      ],
+      "mask-grading-amount-50": [
+        0.3,
+        0.82
+      ],
+      "mask-grading-bw": [
+        0.45,
+        1.46
+      ],
+      "mask-grading-enable-split-false": [
+        0.28,
+        0.82
+      ],
+      "mask-grading-half-weight": [
+        0.3,
+        0.82
+      ],
+      "mask-grading-half-weight-amount-200": [
+        0.51,
+        1.19
+      ],
+      "mask-grading-local-sat-100": [
+        3.77,
+        12.16
+      ],
+      "mask-grading-shadows-h210": [
+        0.28,
+        0.82
+      ],
+      "mask-grading-three-way": [
+        0.42,
+        0.89
+      ],
+      "mask-grading-two-masks": [
+        0.69,
+        1.95
+      ],
       "mixer-all-hue+50": [
         0.269,
         0.79

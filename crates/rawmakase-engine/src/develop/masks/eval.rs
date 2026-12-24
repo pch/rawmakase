@@ -4,6 +4,7 @@ use super::LocalDelta;
 use super::brush::{self, Raster};
 use super::range::{self, RangeInput};
 use crate::develop::Geometry;
+use crate::develop::color_grade_curves::ChannelCurves;
 use crate::develop::masks::local::LocalDeltas;
 use crate::model::image_frame::ImageFrame;
 use crate::model::image_frame::LongEdge;
@@ -24,6 +25,7 @@ use std::sync::{Arc, Weak};
 /// masks' deltas.
 pub(crate) struct MaskWeights {
     pub(crate) deltas: Vec<LocalDelta>,
+    pub(crate) grades: Vec<Option<ChannelCurves>>,
     pub(crate) group_indices: Vec<usize>,
     pub(crate) data: Arc<Vec<u8>>,
     packed: Arc<std::sync::OnceLock<Arc<Vec<u32>>>>,
@@ -31,20 +33,56 @@ pub(crate) struct MaskWeights {
 impl MaskWeights {
     #[cfg(test)]
     pub(crate) fn new(deltas: Vec<LocalDelta>, data: Arc<Vec<u8>>) -> Self {
-        let group_indices = (0..deltas.len()).collect();
-        Self::with_groups(deltas, group_indices, data)
+        let n = deltas.len();
+        let group_indices = (0..n).collect();
+        Self::with_groups(deltas, vec![None; n], group_indices, data)
     }
     pub(crate) fn with_groups(
         deltas: Vec<LocalDelta>,
+        grades: Vec<Option<ChannelCurves>>,
         group_indices: Vec<usize>,
         data: Arc<Vec<u8>>,
     ) -> Self {
         Self {
             deltas,
+            grades,
             group_indices,
             data,
             packed: Default::default(),
         }
+    }
+    /// Whether any active mask carries Color Grading curves.
+    pub(crate) fn has_grades(&self) -> bool {
+        self.grades.iter().any(Option::is_some)
+    }
+    /// Applies every graded active mask's Color Grading sequentially in mask
+    /// order, in linear ProPhoto RGB, blending each mask linearly by its weight.
+    pub(crate) fn apply_grades(&self, pixel: usize, rgb: [f32; 3]) -> [f32; 3] {
+        let n = self.grades.len();
+        if n == 0 {
+            return rgb;
+        }
+        let w = &self.data[pixel * n..(pixel + 1) * n];
+        if !self
+            .grades
+            .iter()
+            .zip(w)
+            .any(|(g, &byte)| g.is_some() && byte > 0)
+        {
+            return rgb;
+        }
+        let mut p = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+        for (curve, &byte) in self.grades.iter().zip(w) {
+            if byte > 0
+                && let Some(curve) = curve
+            {
+                let weight = byte as f32 / 255.;
+                for (c, v) in p.iter_mut().enumerate() {
+                    *v += weight * (curve.channel(c, *v) - *v);
+                }
+            }
+        }
+        crate::color::mul(crate::camera_profiles::PRO_TO_RGB, p)
     }
     pub(crate) fn groups(&self) -> usize {
         self.deltas.len()
@@ -126,28 +164,35 @@ impl MaskWeights {
             .len()
             .checked_div(n)
             .map_or(0, |pixels| pixels * n.div_ceil(4) * 4);
-        self.data.len() + packed + n * super::local::LEN * 4
+        self.data.len()
+            + packed
+            + n * super::local::LEN * 4
+            + self.grades.len() * std::mem::size_of::<Option<ChannelCurves>>()
     }
-    /// The same weights with the active masks' current slider values and current
-    /// `Recipe::masks` indices, which may have changed since the weights were made
-    /// (for example after hiding and deleting an earlier mask). Returns `None` on
-    /// active-count mismatch so the caller recomputes safely rather than panicking.
+    /// The same weights with the active masks' current slider values, Color
+    /// Grading curves and current `Recipe::masks` indices, which may have
+    /// changed since the weights were made (for example after hiding and
+    /// deleting an earlier mask). Returns `None` on active-count mismatch so
+    /// the caller recomputes safely rather than panicking.
     pub(crate) fn with_deltas(
         &self,
         masks: &[MaskGroup],
         filters: &crate::develop::filters::ResolvedFilters,
     ) -> Option<Self> {
         let mut deltas = Vec::with_capacity(self.groups());
+        let mut grades = Vec::with_capacity(self.groups());
         let mut group_indices = Vec::with_capacity(self.groups());
         for (idx, m) in super::active_masks(masks, filters) {
             group_indices.push(idx);
             deltas.push(m.adjust.delta(m.amount));
+            grades.push(ChannelCurves::for_local(&m.adjust.grading, m.amount));
         }
         if deltas.len() != self.groups() {
             return None;
         }
         Some(Self {
             deltas,
+            grades,
             group_indices,
             data: self.data.clone(),
             packed: self.packed.clone(),
@@ -266,6 +311,7 @@ pub(crate) struct Weigher {
     groups: Vec<Group>,
     group_indices: Vec<usize>,
     deltas: Vec<LocalDelta>,
+    grades: Vec<Option<ChannelCurves>>,
     ranges: bool,
 }
 impl Weigher {
@@ -300,6 +346,7 @@ impl Weigher {
         let mut groups = Vec::new();
         let mut group_indices = Vec::new();
         let mut deltas = Vec::new();
+        let mut grades = Vec::new();
         for (i, m) in masks.iter().enumerate() {
             let chosen = match selection {
                 Selection::Active(filters) => {
@@ -374,6 +421,10 @@ impl Weigher {
             });
             group_indices.push(i);
             deltas.push(m.adjust.delta(m.amount));
+            grades.push(match selection {
+                Selection::Active(_) => ChannelCurves::for_local(&m.adjust.grading, m.amount),
+                Selection::One(_) => None,
+            });
         }
         let ranges = masks
             .iter()
@@ -383,6 +434,7 @@ impl Weigher {
             groups,
             group_indices,
             deltas,
+            grades,
             ranges,
         }
     }
@@ -494,6 +546,7 @@ impl Weigher {
         }
         MaskWeights::with_groups(
             self.deltas.clone(),
+            self.grades.clone(),
             self.group_indices.clone(),
             Arc::new(data),
         )
