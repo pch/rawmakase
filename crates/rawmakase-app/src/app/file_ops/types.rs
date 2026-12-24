@@ -100,6 +100,10 @@ pub struct ScanSummary {
     /// Every scanned or listed path that is already in the catalog at its exact
     /// location on this computer, mapped to its master `PhotoId`.
     pub in_catalog: std::collections::HashMap<PathBuf, crate::catalog::PhotoId>,
+    /// True when explicit paths opened for file import turned out off the UI
+    /// thread to all be directories (for example a folder named `trip.dng`),
+    /// so the caller should route them through Add Photo Folder instead.
+    pub all_directories: bool,
 }
 
 /// A scan's answer, once every [`FoundSome`] of it was sent.

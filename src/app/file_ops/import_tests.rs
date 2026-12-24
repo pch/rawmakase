@@ -1943,13 +1943,28 @@ fn switching_add_to_copy_mid_scan_rescans_and_preserves_selection() -> anyhow::R
     std::fs::write(&sel, b"one")?;
     std::fs::write(folder.join("two.ARW"), b"two")?;
 
-    e.file_ops.import_reader = Some(dated_reader(&[]));
+    // Hold the initial `selected_only` read on a bounded barrier so the scan
+    // is deterministically still in flight (`Scan::Reading`) when we click Copy.
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Arc::new(Mutex::new(wait));
+    let gate = std::sync::atomic::AtomicBool::new(true);
+    e.file_ops.import_reader = Some(Arc::new(move |path: &Path| {
+        if gate.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = wait.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        let minute = name.bytes().map(u32::from).sum::<u32>() % 60;
+        Ok(NameFields {
+            captured: Some(format!("2026-04-24T10:{minute:02}:00.000")),
+            ..Default::default()
+        })
+    }));
     e.file_ops.import_settings.destination = Some(dest);
     e.open(sel);
     assert!(e.file_ops.import_open());
     assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Add);
-    // Click the actual "Copy" segmented button before settling the scan
-    // (while `rows` is still empty).
+    // Click the actual "Copy" segmented button while the scan is still reading
+    // (and `rows` is still empty).
     let ctx = e.context.clone();
     ctx.enable_accesskit();
     let mut copy_pos = None;
@@ -1981,6 +1996,14 @@ fn switching_add_to_copy_mid_scan_rescans_and_preserves_selection() -> anyhow::R
             break;
         }
     }
+    assert!(
+        e.file_ops.import_scanning(),
+        "initial selected_only scan must still be in flight before clicking Copy"
+    );
+    assert!(
+        e.file_ops.import_add_rows().is_empty(),
+        "rows must still be empty when clicking Copy mid-scan"
+    );
     let pos = copy_pos.expect("Copy button in header");
     let click = vec![
         eframe::egui::Event::PointerMoved(pos),
@@ -1998,6 +2021,7 @@ fn switching_add_to_copy_mid_scan_rescans_and_preserves_selection() -> anyhow::R
         },
     ];
     frame(&mut e, click);
+    let _ = release.send(());
     assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Copy);
     settle(&mut e);
     // Every row has full source metadata (`has_source == true`), Copy mode is
@@ -2202,6 +2226,7 @@ fn opening_same_folder_under_different_spellings_produces_no_duplicate_rows() ->
     std::fs::write(&one, b"one")?;
     std::fs::write(shoot.join("two.ARW"), b"two")?;
 
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut paths = vec![one, two];
     #[cfg(unix)]
     {
@@ -2229,5 +2254,161 @@ fn opening_same_folder_under_different_spellings_produces_no_duplicate_rows() ->
         "unexpected skip warning: {}",
         e.core.messages.line()
     );
+    Ok(())
+}
+
+/// Dropping a directory whose name happens to end in a photo extension
+/// (for example `trip.dng`) is detected off the UI thread and routed through
+/// Add Photo Folder like any other folder drop.
+#[test]
+fn dropping_folder_with_photo_extension_adds_folder_to_library() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let folder = d.path().join("trip.dng");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("inside.ARW"), b"raw inside")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.dropped(vec![folder]);
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        let ctx = e.context.clone();
+        e.events(&ctx);
+        frame(&mut e, Vec::new());
+        if !e.file_ops.import_open()
+            && !e.core.activity.is_busy()
+            && e.core.library.as_ref().unwrap().session.photos().len() == 2
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!e.file_ops.import_open());
+    assert_eq!(e.core.library.as_ref().unwrap().session.photos().len(), 2);
+    Ok(())
+}
+
+/// Checking a top-level sibling that was initially listed via `read_dir` reads
+/// its capture time on a worker before Add duplicate planning, so a distinct
+/// photo sharing filename + byte size with an existing catalog photo (but a
+/// different capture time) is not falsely blocked as a `NameAndSize` duplicate.
+#[test]
+fn checking_listed_sibling_reads_capture_time_before_duplicate_check() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    // Add `IMG.ARW` with capture time T1 and exact byte length 16 to the catalog.
+    let existing_dir = d.path().join("existing");
+    std::fs::create_dir(&existing_dir)?;
+    let existing_file = existing_dir.join("IMG.ARW");
+    std::fs::write(&existing_file, b"0123456789abcdef")?;
+    let loc = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    {
+        let mut cat = crate::catalog_environment::catalogs().open(&loc)?;
+        let req = crate::catalog::AddImportRequest {
+            files: vec![crate::catalog::AddImportFile {
+                path: existing_file,
+                captured: Some("2026-01-01T10:00:00.000".into()),
+                size: Some(16),
+                identity: None,
+            }],
+            root_folder: Some(existing_dir),
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        cat.execute_add_import(&req, rawmakase_cancel::Cancel::NEVER)?;
+    }
+
+    // Create a second folder with `first.ARW` and sibling `IMG.ARW` of the same
+    // byte length (16) but a *different* capture time T2.
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir(&shoot)?;
+    let first = shoot.join("first.ARW");
+    let sib = shoot.join("IMG.ARW");
+    std::fs::write(&first, b"first raw bytes!")?;
+    std::fs::write(&sib, b"fedcba9876543210")?;
+
+    e.file_ops.import_reader = Some(Arc::new(|path: &Path| {
+        let captured = if path.ends_with("IMG.ARW") {
+            Some("2026-06-15T18:30:00.000".into())
+        } else {
+            Some("2026-06-15T18:00:00.000".into())
+        };
+        Ok(NameFields {
+            captured,
+            ..Default::default()
+        })
+    }));
+    e.open(first);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    // Sibling starts unread (`has_source == false`).
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![
+            ("IMG.ARW".into(), false, false, false),
+            ("first.ARW".into(), true, false, true),
+        ]
+    );
+    // Checking the sibling reads its capture time T2 on a worker before
+    // planning, so T2 != T1 and both photos plan cleanly with `will_add: true`.
+    e.file_ops.import_check("IMG.ARW", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let plan = e.file_ops.import_add_plan().expect("add plan").expect("ok");
+    assert_eq!(
+        plan.add_count(),
+        2,
+        "distinct capture time must not be blocked: {plan:?}"
+    );
+    Ok(())
+}
+
+/// Unchecking an earlier matching file invalidates selection-dependent
+/// `Duplicate::InImport` on the remaining file so it becomes importable again.
+#[test]
+fn unchecking_earlier_in_import_duplicate_restores_remaining_photo() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let f1 = d.path().join("f1");
+    let f2 = d.path().join("f2");
+    std::fs::create_dir_all(&f1)?;
+    std::fs::create_dir_all(&f2)?;
+    let p1 = f1.join("same.ARW");
+    let p2 = f2.join("same.ARW");
+    std::fs::write(&p1, b"identical-123456")?;
+    std::fs::write(&p2, b"identical-123456")?;
+
+    // Both files report the same capture time + filename + size.
+    e.file_ops.import_reader = Some(Arc::new(|_| {
+        Ok(NameFields {
+            captured: Some("2026-05-01T12:00:00.000".into()),
+            ..Default::default()
+        })
+    }));
+    e.open_paths(vec![p1.clone(), p2.clone()]);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let plan_both = e.file_ops.import_add_plan().expect("plan").expect("ok");
+    assert_eq!(plan_both.add_count(), 1);
+    assert_eq!(
+        plan_both.photos[1].duplicate,
+        Some(crate::catalog::file_ops::Duplicate::InImport)
+    );
+
+    // Unchecking the first copy restores eligibility for the second copy.
+    e.file_ops.import_check_path(&p1, false);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let plan_second = e.file_ops.import_add_plan().expect("plan").expect("ok");
+    assert_eq!(plan_second.add_count(), 1);
+    assert_eq!(plan_second.photos[0].source, p2);
+    assert!(plan_second.photos[0].will_add);
     Ok(())
 }

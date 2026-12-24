@@ -80,7 +80,13 @@ struct Row {
     source: Option<ImportSource>,
     /// Master photo id if this exact path is already in the catalog.
     in_catalog: Option<PhotoId>,
+    /// Suspected duplicate against the catalog (or full-scan Copy-mode
+    /// `InImport`).
     duplicate: Option<Duplicate>,
+    /// Selection-dependent `Duplicate::InImport` from the latest Add plan;
+    /// cleared whenever checks change so unchecking an earlier match restores
+    /// eligibility for the remaining file.
+    add_in_import: bool,
     checked: bool,
 }
 
@@ -197,6 +203,11 @@ pub(super) struct Importing {
     add_planned: Option<AddPlanned>,
     /// In-flight in-place Add plan request.
     add_planning: Option<(u64, AddInputs, Instant)>,
+    /// Cancellation token for on-demand metadata reads of newly checked
+    /// `Found::Listed` siblings.
+    listed_reads: Arc<AtomicBool>,
+    /// Paths of `Found::Listed` siblings currently being read on a worker.
+    reading_listed: HashSet<PathBuf>,
 }
 
 /// What an in-place Add plan is made from.
@@ -325,8 +336,13 @@ impl Row {
     /// never re-added in Add mode, and suspected duplicates are greyed out
     /// while Don't Import Suspected Duplicates is on.
     fn importable(&self, mode: ImportMode, skip_duplicates: bool) -> bool {
-        if mode == ImportMode::Add && self.in_catalog.is_some() {
-            return false;
+        if mode == ImportMode::Add {
+            if self.in_catalog.is_some() {
+                return false;
+            }
+            // In Add mode, selection-dependent `Duplicate::InImport` is tracked
+            // separately in `add_in_import` and recomputed from checked rows.
+            return !(skip_duplicates && self.duplicate.is_some_and(|d| d != Duplicate::InImport));
         }
         !(skip_duplicates && self.duplicate.is_some())
     }
@@ -445,6 +461,12 @@ impl Importing {
         if checked.is_empty() {
             return None;
         }
+        // Wait until any newly checked `Found::Listed` sibling finishes
+        // reading its metadata on the worker so duplicate checks compare real
+        // capture times instead of falling back to `(name, size)`.
+        if checked.iter().any(|&i| self.rows[i].source.is_none()) {
+            return None;
+        }
         let keywords = crate::app::library::parse_keywords(&s.keywords).ok()?;
         let root_folder = if self.extra_folders.is_empty() {
             s.source.clone()
@@ -495,6 +517,7 @@ impl Importing {
                         path: row.path.clone(),
                         captured: row.source.as_ref().and_then(|s| s.captured.clone()),
                         size: row.source.as_ref().map(|s| s.file.identity.size),
+                        identity: row.source.as_ref().map(|s| s.file.identity.clone()),
                     }
                 })
                 .collect(),
@@ -522,15 +545,26 @@ impl Importing {
         }
     }
 
+    /// Clears selection-dependent `Duplicate::InImport` badges when the user's
+    /// checked set changes in Add mode.
+    fn clear_add_in_import(&mut self) {
+        for row in &mut self.rows {
+            row.add_in_import = false;
+        }
+    }
+
     /// Marks suspected duplicates and already-in-catalog photos found during
-    /// Add planning.
+    /// Add planning, keeping selection-dependent `InImport` flags separate from
+    /// catalog-derived duplicates so unchecking an earlier match restores the
+    /// remaining photo.
     fn mark_add_duplicates(&mut self, plan: &AddImportPlan) {
+        self.clear_add_in_import();
         for photo in &plan.photos {
             if let Some(row) = self.rows.iter_mut().find(|r| r.path == photo.source) {
-                if let Some(found) = photo.duplicate
-                    && row.duplicate.is_none()
-                {
-                    row.duplicate = Some(found);
+                match photo.duplicate {
+                    Some(Duplicate::InImport) => row.add_in_import = true,
+                    Some(found) if row.duplicate.is_none() => row.duplicate = Some(found),
+                    _ => {}
                 }
                 if photo.already_in_catalog && row.in_catalog.is_none() {
                     row.in_catalog = Some(PhotoId(0));
@@ -675,6 +709,54 @@ impl Importing {
         }
     }
 
+    /// Starts off-UI-thread metadata reads for any checked `Found::Listed`
+    /// siblings that don't have full `ImportSource` yet.
+    fn read_checked_listed(
+        &mut self,
+        events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
+        wake: &crate::app::shell::host::Wake,
+    ) {
+        if self.settings.mode != ImportMode::Add || !matches!(self.scan, Scan::Done) {
+            return;
+        }
+        let skip = self.settings.skip_duplicates;
+        let missing: Vec<PathBuf> = (self.rows.iter())
+            .filter(|r| {
+                r.checked
+                    && r.source.is_none()
+                    && r.importable(ImportMode::Add, skip)
+                    && !self.reading_listed.contains(&r.path)
+            })
+            .map(|r| r.path.clone())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        for p in &missing {
+            self.reading_listed.insert(p.clone());
+        }
+        scan::read_listed(
+            self.generation,
+            missing,
+            self.reader.clone(),
+            self.listed_reads.clone(),
+            events.clone(),
+            wake.clone(),
+        );
+    }
+
+    /// Whether any checked importable row in Add mode is still waiting for its
+    /// on-demand metadata read.
+    fn has_checked_unscanned(&self) -> bool {
+        if self.settings.mode != ImportMode::Add || !matches!(self.scan, Scan::Done) {
+            return false;
+        }
+        let skip = self.settings.skip_duplicates;
+        self.rows
+            .iter()
+            .any(|r| r.checked && r.source.is_none() && r.importable(ImportMode::Add, skip))
+    }
+
     /// The photo files listed and not read yet.
     fn waiting(&self) -> &[PathBuf] {
         match &self.scan {
@@ -748,6 +830,8 @@ impl Importing {
             cancel.store(true, Ordering::Relaxed);
         }
         self.stopped.stop(&mut self.thumbnails);
+        self.stopped.stop(&mut self.listed_reads);
+        self.reading_listed.clear();
     }
 
     /// The checked photos' count and total known bytes (companions included),
@@ -883,6 +967,8 @@ impl Editor {
             open_single_in_develop: None,
             add_planned: None,
             add_planning: None,
+            listed_reads: Arc::default(),
+            reading_listed: HashSet::new(),
         };
         // The folder last imported from is scanned at once: listing the
         // drives can wait on a stalled network mount.
@@ -981,6 +1067,8 @@ impl Editor {
             open_single_in_develop,
             add_planned: None,
             add_planning: None,
+            listed_reads: Arc::default(),
+            reading_listed: HashSet::new(),
         };
         dialog.rescan(&self.core.tx, &self.core.wake);
         #[cfg(test)]
@@ -1024,7 +1112,43 @@ impl Editor {
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
-        if found.generation != d.generation || !matches!(d.scan, Scan::Reading { .. }) {
+        if found.generation != d.generation {
+            return;
+        }
+        // On-demand metadata read for a newly checked `Found::Listed` sibling
+        // after the initial scan finished.
+        if matches!(d.scan, Scan::Done) {
+            let mut updated = false;
+            for f in found.found {
+                match f {
+                    Found::Photo(mut source) => {
+                        source.fields.decimal = d.decimal;
+                        let path = source.file.path.clone();
+                        d.reading_listed.remove(&path);
+                        if let Some(row) = d.rows.iter_mut().find(|r| r.path == path) {
+                            row.source = Some(*source);
+                            updated = true;
+                        }
+                    }
+                    Found::Unreadable { path, why } => {
+                        d.reading_listed.remove(&path);
+                        if let Some(row) = d.rows.iter_mut().find(|r| r.path == path) {
+                            row.checked = false;
+                            updated = true;
+                        }
+                        if !d.unreadable.iter().any(|(p, _)| p == &path) {
+                            d.unreadable.push((path, why));
+                        }
+                    }
+                    Found::Listed(_) => {}
+                }
+            }
+            if updated {
+                self.plan_import();
+            }
+            return;
+        }
+        if !matches!(d.scan, Scan::Reading { .. }) {
             return;
         }
         for f in found.found {
@@ -1050,6 +1174,7 @@ impl Editor {
                         source: Some(*source),
                         in_catalog: None,
                         duplicate: None,
+                        add_in_import: false,
                         checked,
                     });
                 }
@@ -1059,6 +1184,7 @@ impl Editor {
                         source: None,
                         in_catalog: None,
                         duplicate: None,
+                        add_in_import: false,
                         checked: false,
                     });
                 }
@@ -1089,7 +1215,24 @@ impl Editor {
             Ok(ScanSummary {
                 duplicates,
                 in_catalog,
+                all_directories,
             }) => {
+                // Pure folder drops whose directory names happen to carry a
+                // photo extension (for example `trip.dng`) are detected off
+                // the UI thread by the scan worker and handed off to Add Photo
+                // Folder so they behave identically to every other folder drop.
+                if all_directories
+                    && let Some(dirs) = d.selected_only.take()
+                    && !dirs.is_empty()
+                {
+                    self.file_ops.state = State::Idle;
+                    if dirs.len() == 1 {
+                        self.add_folder_to_library(dirs.into_iter().next().unwrap());
+                    } else {
+                        self.add_folders_to_library(dirs);
+                    }
+                    return;
+                }
                 // If a single file was opened from outside the Library and
                 // turns out (e.g. through a symlink) to already be in the
                 // catalog, preserve RAWmakase's direct-to-Develop behavior.
@@ -1145,7 +1288,10 @@ impl Editor {
                 let is_add = d.settings.mode == ImportMode::Add;
                 for row in &mut d.rows {
                     if row.source.is_some() {
-                        row.duplicate = dup_iter.next().flatten();
+                        match dup_iter.next().flatten() {
+                            Some(Duplicate::InImport) if is_add => row.add_in_import = true,
+                            other => row.duplicate = other,
+                        }
                     }
                     if let Some(&id) = in_catalog.get(&row.path) {
                         row.in_catalog = Some(id);
@@ -1284,9 +1430,14 @@ impl Editor {
 
     fn plan_add_import(&mut self) {
         let now = self.now();
+        let (events, wake) = (self.core.tx.clone(), self.core.wake.clone());
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
         };
+        if d.has_checked_unscanned() {
+            d.read_checked_listed(&events, &wake);
+            return;
+        }
         let Some(inputs) = d.add_inputs() else {
             return;
         };
@@ -2096,8 +2247,13 @@ impl Editor {
         }
         if rescan {
             d.rescan(&events, &wake);
-        } else if !shown.need_thumbnails.is_empty() {
-            d.request_thumbnails(shown.need_thumbnails, &events, &wake);
+        } else {
+            if !shown.need_thumbnails.is_empty() {
+                d.request_thumbnails(shown.need_thumbnails, &events, &wake);
+            }
+            if d.has_checked_unscanned() {
+                d.read_checked_listed(&events, &wake);
+            }
         }
         if shown.edit {
             let template = d.settings.naming.name_template();
@@ -2557,8 +2713,10 @@ fn source_section(
             let skip = d.settings.skip_duplicates;
             if ui.small_button("Uncheck All").clicked() {
                 d.rows.iter_mut().for_each(|r| r.checked = false);
+                d.clear_add_in_import();
             }
             if ui.small_button("Check All").clicked() {
+                d.clear_add_in_import();
                 for r in &mut d.rows {
                     if r.importable(mode, skip) {
                         if !r.checked && !d.textures.contains_key(&r.path) {
@@ -2655,11 +2813,19 @@ fn photos_section(
                     ui.horizontal_wrapped(|ui| {
                         let mode = d.settings.mode;
                         let skip = d.settings.skip_duplicates;
+                        let mut any_toggled = false;
                         for row in &mut d.rows {
+                            let before = row.checked;
                             let texture = d.textures.get(&row.path);
                             if cell(ui, palette, row, texture, mode, skip) && texture.is_none() {
                                 shown.need_thumbnails.push(row.path.clone());
                             }
+                            if row.checked != before {
+                                any_toggled = true;
+                            }
+                        }
+                        if any_toggled {
+                            d.clear_add_in_import();
                         }
                         for path in d.waiting() {
                             waiting_cell(ui, palette, path, d.textures.get(path));
@@ -2798,6 +2964,7 @@ fn cell(
             .color(palette.tone(tone))
     };
     let in_catalog = mode == ImportMode::Add && row.in_catalog.is_some();
+    let add_dup_twice = mode == ImportMode::Add && skip_duplicates && row.add_in_import;
     let undated_copy =
         mode == ImportMode::Copy && row.source.as_ref().is_some_and(|s| s.captured.is_none());
     let mark = if in_catalog {
@@ -2807,6 +2974,8 @@ fn cell(
             Some(Duplicate::InImport) => "Suspected duplicate (twice here)",
             _ => "Suspected duplicate",
         })
+    } else if add_dup_twice {
+        Some("Suspected duplicate (twice here)")
     } else if undated_copy {
         Some("Dated by its file")
     } else {
@@ -3611,10 +3780,21 @@ impl super::FileOps {
     }
     /// Checks or unchecks the photo named `name`.
     pub(in crate::app) fn import_check(&mut self, name: &str, checked: bool) {
-        let row = (self.importing().rows.iter_mut())
+        let d = self.importing();
+        let row = (d.rows.iter_mut())
             .find(|r| r.path.file_name() == Some(std::ffi::OsStr::new(name)))
             .expect("no such photo");
         row.checked = checked;
+        d.clear_add_in_import();
+    }
+    /// Checks or unchecks the photo at `path`.
+    pub(in crate::app) fn import_check_path(&mut self, path: &Path, checked: bool) {
+        let d = self.importing();
+        let row = (d.rows.iter_mut())
+            .find(|r| r.path == path)
+            .expect("no such photo path");
+        row.checked = checked;
+        d.clear_add_in_import();
     }
     /// The photos listed, by name: checked to be imported (not greyed
     /// out), suspected duplicate, dated.
@@ -3688,7 +3868,7 @@ impl super::FileOps {
     }
     pub(in crate::app) fn import_scanning(&self) -> bool {
         matches!(&self.state, State::Importing(d) if matches!(d.scan, Scan::Reading { .. }))
-            || matches!(&self.state, State::Importing(d) if !d.planning.is_empty() || d.add_planning.is_some())
+            || matches!(&self.state, State::Importing(d) if !d.planning.is_empty() || d.add_planning.is_some() || d.has_checked_unscanned())
     }
     /// How many plans are under way.
     pub(in crate::app) fn import_plans_under_way(&mut self) -> usize {
@@ -3774,6 +3954,7 @@ mod layout_tests {
                 source: None,
                 in_catalog: Some(existing_id),
                 duplicate: None,
+                add_in_import: false,
                 checked: false,
             }];
         }
@@ -3959,6 +4140,7 @@ mod shots_tests {
                 }),
                 in_catalog: None,
                 duplicate: (done && i >= 10).then_some(Duplicate::InCatalog),
+                add_in_import: false,
                 checked: true,
             });
             // A thumbnail in the card's shape, lighter by its place.
@@ -4057,6 +4239,7 @@ mod shots_tests {
                 }),
                 in_catalog,
                 duplicate,
+                add_in_import: false,
                 checked: checked && in_catalog.is_none(),
             });
             if scanned {

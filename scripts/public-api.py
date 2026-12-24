@@ -61,13 +61,16 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # (`Filters::edit`, `LibraryLayout::edit`, `LibraryCore::{note_edited,
 # read_edits}`), a community profile's follow-up question
 # (`profile_download_state::CameraDefault`, `Downloads::applied`, `Listed::uses`),
-# and preview-first Library Loupe, Auto Standard Preview Size, and stand-in
-# loading timing (`StandardPreviewSize`, `AUTO_STANDARD_SIZE_RANGE`,
+# preview-first Library Loupe, Auto Standard Preview Size, and stand-in loading
+# timing (`StandardPreviewSize`, `AUTO_STANDARD_SIZE_RANGE`,
 # `PreviewBuilds::{set_display_long_edge, display_long_edge,
 # resolved_standard_size}`, `Document::load_elapsed`, `LoupeStored`,
 # `LibraryCore::{loupe_active_developed, loupe_stored_mut, forget_loupe_stored,
-# has_unsaved_edit}`), which the app reads across the crate boundary.
-APP_ITEM_BUDGET = 4372
+# has_unsaved_edit}`), and Import Photos in-place Add mode (`ImportMode`,
+# `ImportCopySettings::mode`, `AddImportPlanned`, `ScanSummary`, `Found::Listed`,
+# `Event::{AddImportPlanned, AddImportDone}`, `scan::{Source::{folders,
+# selected_only}, read_listed}`), which the app reads across the crate boundary.
+APP_ITEM_BUDGET = 4385
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

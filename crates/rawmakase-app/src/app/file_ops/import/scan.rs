@@ -161,6 +161,16 @@ fn scan(
     mut sent: impl FnMut(Vec<Found>),
 ) -> Option<Result<ScanSummary, String>> {
     let cancelled = || source.cancel.load(Ordering::Relaxed);
+    if let Some(selected) = &source.selected_only
+        && !selected.is_empty()
+        && selected.iter().all(|p| p.is_dir())
+    {
+        return Some(Ok(ScanSummary {
+            duplicates: Vec::new(),
+            in_catalog: HashMap::new(),
+            all_directories: true,
+        }));
+    }
     let mut files = Vec::new();
     let mut folders = Vec::new();
     if source.folders.len() == 1
@@ -241,6 +251,7 @@ fn scan(
         return Some(Ok(ScanSummary {
             duplicates: Vec::new(),
             in_catalog: HashMap::new(),
+            all_directories: false,
         }));
     };
     if cancelled() {
@@ -439,6 +450,7 @@ fn summarize_catalog(
     Ok(ScanSummary {
         duplicates,
         in_catalog,
+        all_directories: false,
     })
 }
 
@@ -696,6 +708,42 @@ pub fn thumbnails(
             in_order(&photos, readers, &cancelled, read, |_| {});
         },
         // A thumbnail that can't be read is left blank.
+        |_, _| {},
+    );
+}
+
+/// Reads metadata ([`ImportSource`]) for newly checked top-level siblings that
+/// were initially listed via `read_dir` without opening their bytes on disk.
+/// Sends [`Event::ImportFound`] batches for `generation` until `cancel` is set.
+pub fn read_listed(
+    generation: u64,
+    photos: Vec<PathBuf>,
+    reader: FileReader,
+    cancel: Arc<AtomicBool>,
+    events: Sender<Event>,
+    wake: crate::app::shell::host::Wake,
+) {
+    let repaint = wake.clone();
+    crate::app::task::spawn(
+        events,
+        wake,
+        move |events| {
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let n_readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
+            let read = |path: &PathBuf| read_photo(path, &reader);
+            in_order(&photos, n_readers, &cancelled, read, |found| {
+                if events
+                    .send(Event::ImportFound(Box::new(FoundSome {
+                        generation,
+                        found,
+                    })))
+                    .is_err()
+                {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                repaint();
+            });
+        },
         |_, _| {},
     );
 }

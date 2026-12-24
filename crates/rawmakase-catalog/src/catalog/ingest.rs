@@ -98,6 +98,9 @@ pub struct AddImportFile {
     pub captured: Option<String>,
     /// File size already read by the scan, if any.
     pub size: Option<u64>,
+    /// File identity read by the scan, when available: validated against the
+    /// live file before reusing cached `captured` / `size`.
+    pub identity: Option<crate::storage::Identity>,
 }
 /// Everything an in-place Import Photos ("Add") plan or run needs, captured
 /// once when requested.
@@ -309,7 +312,12 @@ enum AddPlace {
 /// [`Catalog::execute_add_import`].
 struct PreparedAddImport {
     plan: AddImportPlan,
-    to_add: Vec<(PathBuf, AddPlace, Option<String>)>,
+    to_add: Vec<(
+        PathBuf,
+        AddPlace,
+        Option<String>,
+        Option<crate::storage::Identity>,
+    )>,
 }
 
 impl Catalog {
@@ -666,10 +674,24 @@ impl Catalog {
             outcome.stopped = true;
             return Ok(outcome);
         }
-        let files_with_meta: Vec<(PathBuf, (AddPlace, Option<String>))> = prepared
+        struct PlannedAddMeta {
+            place: AddPlace,
+            captured: Option<String>,
+            identity: Option<crate::storage::Identity>,
+        }
+        let files_with_meta: Vec<(PathBuf, PlannedAddMeta)> = prepared
             .to_add
             .into_iter()
-            .map(|(canon, place, captured)| (canon, (place, captured)))
+            .map(|(canon, place, captured, identity)| {
+                (
+                    canon,
+                    PlannedAddMeta {
+                        place,
+                        captured,
+                        identity,
+                    },
+                )
+            })
             .collect();
         let mut photos =
             self.read_new_photos_cancelling(files_with_meta, &request.defaults, cancel);
@@ -678,7 +700,20 @@ impl Catalog {
             return Ok(outcome);
         }
         for photo in &mut photos {
-            if let Some(captured) = &photo.place.1 {
+            // Re-validate the scanned file identity against the live file
+            // before trusting cached scan capture facts: if the file was
+            // replaced while Import Photos was open, drop the stale capture
+            // time so the background reader fills the replacement's real EXIF.
+            let identity_valid = match &photo.place.identity {
+                Some(expected) => {
+                    crate::storage::Identity::read(&photo.file).ok().as_ref() == Some(expected)
+                }
+                None => true,
+            };
+            if !identity_valid {
+                photo.place.captured = None;
+            }
+            if let Some(captured) = &photo.place.captured {
                 photo.facts.exif_captured = Some(Some(captured.clone()));
                 photo.facts.read_again = true;
             }
@@ -706,7 +741,7 @@ impl Catalog {
                     ));
                     continue;
                 }
-                let (root, logical) = match &photo.place.0 {
+                let (root, logical) = match &photo.place.place {
                     AddPlace::Folder(root, logical) => (*root, logical.clone()),
                     AddPlace::NewRoot(root_path, logical) => {
                         let root = match new_roots.get(root_path) {
@@ -740,7 +775,7 @@ impl Catalog {
                         id
                     }
                 };
-                let captured = photo.place.1.clone();
+                let captured = photo.place.captured.clone();
                 let file = photo.file.clone();
                 let (id, read) = writer.insert(w, photo, fid, batch_id)?;
                 if let Some(captured) = captured {
@@ -810,6 +845,7 @@ impl Catalog {
             place: AddPlace,
             captured: Option<String>,
             size: Option<u64>,
+            identity: Option<crate::storage::Identity>,
         }
         let mut candidates: Vec<AddCandidate> = Vec::new();
         for f in &request.files {
@@ -876,11 +912,29 @@ impl Catalog {
                 });
                 continue;
             }
+            // Validate scanned identity before reusing cached capture time / size.
+            let (captured, size, verified_identity) = match &f.identity {
+                Some(expected) => {
+                    if crate::storage::Identity::read(&canon).ok().as_ref() == Some(expected) {
+                        (
+                            f.captured.clone(),
+                            f.size
+                                .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len())),
+                            Some(expected.clone()),
+                        )
+                    } else {
+                        (None, std::fs::metadata(&canon).ok().map(|m| m.len()), None)
+                    }
+                }
+                None => (
+                    f.captured.clone(),
+                    f.size
+                        .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len())),
+                    None,
+                ),
+            };
             match matcher.place(parent, chosen, &request.choices) {
                 Matched::Place(Place::Folder(root, logical)) => {
-                    let size = f
-                        .size
-                        .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
                     let idx = plan.photos.len();
                     plan.photos.push(PlannedAddPhoto {
                         source: f.path.clone(),
@@ -893,8 +947,9 @@ impl Catalog {
                         index: idx,
                         canon,
                         place: AddPlace::Folder(root, logical),
-                        captured: f.captured.clone(),
+                        captured,
                         size,
+                        identity: verified_identity,
                     });
                 }
                 Matched::Place(Place::New(logical)) => {
@@ -911,9 +966,6 @@ impl Catalog {
                         });
                         continue;
                     }
-                    let size = f
-                        .size
-                        .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
                     // When an enclosing `root_folder` holds an existing catalog
                     // root below it, pick the shallowest free ancestor below
                     // `chosen` so we never create a nested enclosing root.
@@ -946,8 +998,9 @@ impl Catalog {
                         index: idx,
                         canon,
                         place: AddPlace::NewRoot(chosen_root, logical),
-                        captured: f.captured.clone(),
+                        captured,
                         size,
+                        identity: verified_identity,
                     });
                 }
                 Matched::Conflict(conflict) => {
@@ -1019,6 +1072,7 @@ impl Catalog {
                 canon,
                 place,
                 captured,
+                identity,
                 ..
             } = c;
             if is_known {
@@ -1048,7 +1102,7 @@ impl Catalog {
                 });
                 continue;
             }
-            to_add.push((canon, place, captured));
+            to_add.push((canon, place, captured, identity));
         }
         // Collapse any surviving planned new root that sits strictly beneath
         // another surviving planned new root in this batch into a logical
@@ -1056,7 +1110,7 @@ impl Catalog {
         // pull surviving descendants into an unneeded ancestor root.
         let mut planned_roots: Vec<PathBuf> = to_add
             .iter()
-            .filter_map(|(_, place, _)| match place {
+            .filter_map(|(_, place, _, _)| match place {
                 AddPlace::NewRoot(root, _) => Some(root.clone()),
                 AddPlace::Folder(..) => None,
             })
@@ -1073,7 +1127,7 @@ impl Catalog {
             }
         }
         let mut new_roots = BTreeSet::new();
-        for (_, place, _) in &mut to_add {
+        for (_, place, _, _) in &mut to_add {
             if let AddPlace::NewRoot(root_path, logical) = place {
                 if let Some(shallow) = collapsed_roots
                     .iter()
@@ -2286,6 +2340,7 @@ mod tests {
                 path: selected.clone(),
                 captured: Some("2026-05-01T12:00:00.000".into()),
                 size: Some(12),
+                identity: None,
             }],
             root_folder: Some(archive.clone()),
             choices: Vec::new(),
@@ -2376,11 +2431,13 @@ mod tests {
                     path: a,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
                 super::AddImportFile {
                     path: b,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
             ],
             root_folder: None,
@@ -2416,6 +2473,7 @@ mod tests {
                 path: raw,
                 captured: None,
                 size: None,
+                identity: None,
             }],
             root_folder: Some(folder),
             choices: Vec::new(),
@@ -2535,6 +2593,7 @@ mod tests {
                 path: new_photo,
                 captured: None,
                 size: None,
+                identity: None,
             }],
             root_folder: Some(archive.clone()),
             choices: Vec::new(),
@@ -2554,6 +2613,7 @@ mod tests {
                 path: top_in_archive,
                 captured: None,
                 size: None,
+                identity: None,
             }],
             root_folder: None,
             choices: Vec::new(),
@@ -2591,11 +2651,13 @@ mod tests {
                     path: top,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
                 super::AddImportFile {
                     path: nested,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
             ],
             root_folder: None,
@@ -2653,11 +2715,13 @@ mod tests {
                     path: reserved_top,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
                 super::AddImportFile {
                     path: valid_sub,
                     captured: None,
                     size: None,
+                    identity: None,
                 },
             ],
             root_folder: None,
@@ -2717,11 +2781,13 @@ mod tests {
                     path: a_file,
                     captured: Some("2026:05:01 10:00:00".into()),
                     size: Some(15),
+                    identity: None,
                 },
                 super::AddImportFile {
                     path: b_file,
                     captured: Some("2026:05:01 10:00:00".into()),
                     size: Some(15),
+                    identity: None,
                 },
             ],
             root_folder: None,
@@ -2736,6 +2802,45 @@ mod tests {
             plan.photos[1].will_add && plan.photos[1].duplicate.is_none(),
             "later valid photo must not be falsely marked as Duplicate::InImport: {:?}",
             plan.photos[1]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn add_import_discards_stale_capture_time_when_file_changes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("shoot");
+        std::fs::create_dir(&folder)?;
+        let raw = folder.join("shot.ARW");
+        std::fs::write(&raw, b"original payload v1")?;
+        let scanned_id = crate::storage::Identity::read(&raw)?;
+
+        // Replace the file on disk after scanning while Import Photos is open.
+        std::fs::write(&raw, b"replaced payload with different bytes and length v2")?;
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let req = super::AddImportRequest {
+            files: vec![super::AddImportFile {
+                path: raw,
+                captured: Some("2020-01-01T00:00:00.000".into()),
+                size: Some(scanned_id.size),
+                identity: Some(scanned_id),
+            }],
+            root_folder: Some(folder),
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let outcome = catalog.execute_add_import(&req, super::Cancel::NEVER)?;
+        assert_eq!(outcome.added.len(), 1);
+        let photos = catalog.photos()?;
+        assert_eq!(photos.len(), 1);
+        assert!(
+            photos[0].captured.is_empty(),
+            "replaced file must not inherit stale scanned capture time: {:?}",
+            photos[0].captured
         );
         Ok(())
     }

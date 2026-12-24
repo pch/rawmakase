@@ -772,7 +772,7 @@ impl Editor {
 
     /// Adds multiple dropped folders recursively and selects their combined
     /// scope in the Library.
-    fn add_folders_to_library(&mut self, paths: Vec<PathBuf>) {
+    pub(in crate::app) fn add_folders_to_library(&mut self, paths: Vec<PathBuf>) {
         let mut folders: Vec<PathBuf> = Vec::new();
         for path in paths {
             let folder = path.canonicalize().unwrap_or(path);
@@ -881,7 +881,7 @@ impl Editor {
         self.open_paths(vec![path]);
     }
     /// Adds a single dropped folder to the catalog and selects it in the Library.
-    fn add_folder_to_library(&mut self, path: PathBuf) {
+    pub(in crate::app) fn add_folder_to_library(&mut self, path: PathBuf) {
         let folder = path.canonicalize().unwrap_or(path);
         let name = folder
             .file_name()
