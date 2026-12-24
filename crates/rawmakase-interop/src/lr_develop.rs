@@ -847,10 +847,7 @@ fn apply_accepted(
             }
         }
     };
-    let has_auto_wb = accepted
-        .settings
-        .get("WhiteBalance")
-        .is_some_and(|wb| wb == "Auto");
+    let has_auto_wb = accepted.auto_white_balance_pending(m);
     let has_auto_tone = crate::xmp::boolean(&accepted.settings, "AutoTone")
         .ok()
         .flatten()

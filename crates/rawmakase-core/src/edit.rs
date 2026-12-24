@@ -440,8 +440,11 @@ impl Photo {
     /// translating pre-2012 tone controls on photo sidecars, and preserving
     /// `CameraProfile` when an enhanced `Look` is missing. Unsupported spots,
     /// masks or settings — such as `heal_patchmatch` spots, AI masks, unknown
-    /// settings or missing profiles — are left out and listed in
-    /// [`Applied::skipped`] while the remaining settings apply.
+    /// settings or a profile this camera lacks with no stand-in — are left out
+    /// and listed in [`Applied::skipped`] while the remaining settings apply. A
+    /// profile stood in for one this camera lacks is named in
+    /// [`Applied::substitute`], as [`Photo::apply_settings`] and
+    /// [`Photo::apply_preset`] name it.
     ///
     /// [`ErrorKind::Invalid`](crate::ErrorKind::Invalid) for an image that is
     /// not this photo's decode or when the resulting recipe does not validate.

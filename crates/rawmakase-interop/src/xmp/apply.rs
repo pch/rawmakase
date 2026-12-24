@@ -648,6 +648,26 @@ impl Preset {
         Ok(())
     }
 
+    /// Whether these settings ask for an Auto white balance measurement on `m`
+    /// (as opposed to carrying Lightroom's resolved values in photo settings).
+    pub(crate) fn auto_white_balance_pending(&self, m: &Metadata) -> bool {
+        let v = &self.settings;
+        if v.get("WhiteBalance").map(String::as_str) != Some("Auto") {
+            return false;
+        }
+        if !self.photo_settings {
+            return true;
+        }
+        if m.is_rendered() {
+            !["IncrementalTemperature", "IncrementalTint"]
+                .iter()
+                .any(|key| v.contains_key(*key))
+        } else {
+            !(matches!(number(v, "Temperature"), Ok(Some(_)))
+                && matches!(number(v, "Tint"), Ok(Some(_))))
+        }
+    }
+
     /// The note for white balance these settings carry that photo `m` ignores:
     /// Kelvin Temperature and Tint, and the named modes they stand for, apply to RAW
     /// files only, as in Lightroom. [`Preset::apply`] leaves it out without

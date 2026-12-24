@@ -5185,6 +5185,7 @@ fn legacy_tone_keys_are_ignored_on_explicit_process_version_2012_and_refused_oth
 /// crop isolates usable pixels on a frame whose uncropped average would fail,
 /// Auto WB succeeds on the crop.
 #[test]
+#[allow(clippy::approx_constant)] // Exact camera matrix coefficients, not mathematical constants.
 fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
     struct CropSensitiveMeasures {
         fail_when_cropped: bool,
@@ -5212,7 +5213,17 @@ fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
     }
 
     let none = crate::lens::lensfun::installed::Handle::none();
-    let m = Metadata::default();
+    let m = Metadata {
+        make: "Fujifilm".into(),
+        model: "X100F".into(),
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.5235],
+        ],
+        ..Default::default()
+    };
     let base = Recipe::default();
     let preset = parse_photo_settings(
         Path::new("crop-wb.xmp"),
@@ -5255,17 +5266,41 @@ fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
         out.skipped
     );
 
-    // 2. Uncropped frame fails Auto WB, accepted crop succeeds -> keep both crop
-    // and Auto WB with no warning.
+    // 2. Uncropped frame fails Auto WB, accepted crop succeeds -> even on the
+    // slow path (forced here by an unsupported Glow key), keep both crop and
+    // Auto WB without a WB warning.
+    let slow_ok_crop_preset = parse_photo_settings(
+        Path::new("crop-wb-slow.xmp"),
+        &xml(
+            r#"c:ProcessVersion="15.4"
+               c:HasCrop="True"
+               c:CropLeft="0.2"
+               c:CropTop="0.2"
+               c:CropRight="0.8"
+               c:CropBottom="0.8"
+               c:WhiteBalance="Auto"
+               c:AutoTone="True"
+               c:Exposure2012="-999999"
+               c:Glow="25""#,
+            "",
+        ),
+    )?;
     let ok_crop = CropSensitiveMeasures {
         fail_when_cropped: false,
     };
-    let out =
-        crate::lr_develop::apply_settings_lenient(&preset, &base, &m, &[], Some(&ok_crop), &none)?;
+    let out = crate::lr_develop::apply_settings_lenient(
+        &slow_ok_crop_preset,
+        &base,
+        &m,
+        &[],
+        Some(&ok_crop),
+        &none,
+    )?;
     assert!((out.recipe.crop[0] - 0.2).abs() < 1e-5);
     assert_eq!(out.recipe.temperature, 6200.);
     assert!((out.recipe.exposure - 0.75).abs() < 1e-5);
-    assert!(out.skipped.is_empty(), "{:?}", out.skipped);
+    assert_eq!(out.skipped.len(), 1, "{:?}", out.skipped);
+    assert!(out.skipped[0].contains("Glow"), "{:?}", out.skipped);
 
     // 3. Pre-2012 sidecar with pending Auto Tone and dormant Exposure2012="0"
     // must report `measures_photo() == true` so callers decode before applying.
@@ -5292,5 +5327,56 @@ fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
         ),
     )?;
     assert!(!legacy_resolved.measures_photo());
+
+    // 4. Resolved WhiteBalance="Auto" (carrying saved Temperature/Tint) must
+    // be preserved when pending Auto Tone fails, even if Auto Tone would have
+    // succeeded at the base white balance.
+    struct ToneFailsAtSavedWb;
+    impl PhotoMeasures for ToneFailsAtSavedWb {
+        fn auto_tone(&self, base: &Recipe) -> Result<Recipe> {
+            if (base.temperature - 6200.).abs() < 1. {
+                anyhow::bail!("auto tone failed at saved WB");
+            }
+            let mut r = base.clone();
+            r.exposure = 0.5;
+            Ok(r)
+        }
+        fn auto_white_balance(&self, base: &Recipe) -> Result<Recipe> {
+            Ok(base.clone())
+        }
+        fn auto_gray_mix(&self, _: &Recipe, _: &Metadata) -> [f32; 8] {
+            FakeMeasures::MIX
+        }
+    }
+    let resolved_wb_auto_tone = parse_photo_settings(
+        Path::new("resolved-wb-auto-tone.xmp"),
+        &xml(
+            r#"c:ProcessVersion="15.4"
+               c:WhiteBalance="Auto"
+               c:Temperature="6200"
+               c:Tint="8"
+               c:AutoTone="True"
+               c:Exposure2012="-999999""#,
+            "",
+        ),
+    )?;
+    let out = crate::lr_develop::apply_settings_lenient(
+        &resolved_wb_auto_tone,
+        &base,
+        &m,
+        &[],
+        Some(&ToneFailsAtSavedWb),
+        &none,
+    )?;
+    assert_eq!(out.recipe.temperature, 6200.);
+    assert_eq!(out.recipe.tint, 8.);
+    assert_eq!(out.recipe.exposure, base.exposure);
+    assert!(
+        out.skipped
+            .iter()
+            .any(|w| w.contains("auto tone failed at saved WB")),
+        "{:?}",
+        out.skipped
+    );
     Ok(())
 }
