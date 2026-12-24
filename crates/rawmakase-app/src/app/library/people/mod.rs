@@ -1134,7 +1134,15 @@ impl People {
     }
     /// A scan still under way for `generation` that reads nothing.
     pub fn scan_running_for_tests(&mut self, generation: u64) {
-        self.scan = Some(scan::Scan::running(generation));
+        self.scan = Some(scan::Scan::running(generation, Vec::new()));
+    }
+    /// A scan still under way for `generation` that couldn't read `photos` and goes
+    /// on to others.
+    pub fn scan_skipped_and_running_for_tests(&mut self, photos: Vec<PhotoId>, generation: u64) {
+        self.scan = Some(scan::Scan::running(
+            generation,
+            vec![scan::Read::Skipped(photos)],
+        ));
     }
     /// A scan that couldn't read `photos` and ended, as if it had run for
     /// `generation`.

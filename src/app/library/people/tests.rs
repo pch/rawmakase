@@ -1188,6 +1188,37 @@ fn an_offer_doesnt_wait_for_older_photos_being_scanned() -> Result<()> {
     Ok(())
 }
 
+/// An offer comes once the scan under way is done with the import's photos, while
+/// it goes on with older ones: the photos it has read count as scanned before the
+/// list of photos to scan is read again.
+#[test]
+fn an_offer_comes_while_the_scan_that_read_the_import_goes_on() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    // Every photo is still to scan when the scan starts: the import's first.
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute_batch("DELETE FROM face_scans")?;
+    library.resume_finding_people();
+    assert_eq!(library.people_todo_for_tests().len(), 6);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_skipped_and_running_for_tests(ids[..2].to_vec(), generation);
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(library.people.scanning_for_tests(), "the scan goes on");
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
 /// An offer waits while grouping can't write its answer, rather than take the
 /// import's faces, not grouped yet, for faces with nothing to name.
 #[test]

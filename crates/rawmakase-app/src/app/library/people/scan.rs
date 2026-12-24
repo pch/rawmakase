@@ -124,11 +124,14 @@ impl Scan {
         }
     }
 
-    /// A scan still under way that reads nothing, for the tests: an older backlog
-    /// being scanned.
+    /// A scan still under way that has read `reads` and goes on, for the tests: an
+    /// older backlog being scanned.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn running(generation: u64) -> Self {
+    pub(crate) fn running(generation: u64, reads: Vec<Read>) -> Self {
         let (tx, rx) = channel();
+        for read in reads {
+            let _ = tx.send(read);
+        }
         // Kept open, so the scan never reads as ended.
         std::mem::forget(tx);
         Self {
