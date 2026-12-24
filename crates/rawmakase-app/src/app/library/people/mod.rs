@@ -140,6 +140,8 @@ pub struct People {
 struct Offer {
     photos: HashSet<PhotoId>,
     ready: Option<usize>,
+    /// When the faces are read again after the catalog couldn't give them.
+    again_at: Option<std::time::Instant>,
 }
 
 /// How many times grouping is started again after its thread is lost.
@@ -231,6 +233,7 @@ impl LibraryCore {
             (self.finds_people() && self.names_people_after_import()).then(|| Offer {
                 photos: photos.iter().copied().collect(),
                 ready: None,
+                again_at: None,
             });
     }
 
@@ -252,6 +255,7 @@ impl LibraryCore {
         self.people.offer = Some(Offer {
             photos: photos.iter().copied().collect(),
             ready: Some(with_faces),
+            again_at: None,
         });
     }
 
@@ -274,9 +278,18 @@ impl LibraryCore {
         // photos left to scan say whether they are. Grouping's last answer must
         // have been written: faces it failed to group aren't faces with nothing to
         // name.
+        // A save that failed leaves photos counted as tried without their faces.
+        let later = self
+            .people
+            .offer
+            .as_ref()
+            .and_then(|o| o.again_at)
+            .is_some_and(|at| std::time::Instant::now() < at);
         if !waiting
+            || later
             || folder_change
             || self.people.reloads > 0
+            || self.people.save_failing
             || self.people.worker.as_ref().is_none_or(worker::Worker::busy)
         {
             return;
@@ -287,13 +300,21 @@ impl LibraryCore {
         let (Some(todo), Some(offer)) = (&self.people.todo, &self.people.offer) else {
             return;
         };
-        if todo.iter().any(|(id, _)| offer.photos.contains(id)) {
+        // The list is read again only once a scan ends: a photo a scan under way
+        // has saved, or couldn't read, is done with.
+        if todo
+            .iter()
+            .any(|(id, _)| offer.photos.contains(id) && !self.people.tried.contains(id))
+        {
             return;
         }
         let photos = offer.photos.clone();
         let model = FACES.key();
         // Read so a failure says so, rather than read as no faces: the offer waits.
         let Ok((faces, people)) = self.read_offer_faces(&model) else {
+            if let Some(offer) = &mut self.people.offer {
+                offer.again_at = Some(std::time::Instant::now() + TODO_AGAIN);
+            }
             return;
         };
         // The faces the People view shows for the import: one in a group, or a
@@ -311,6 +332,7 @@ impl LibraryCore {
         self.people.offer = (!with_faces.is_empty()).then(|| Offer {
             photos,
             ready: Some(with_faces.len()),
+            again_at: None,
         });
     }
 
@@ -444,6 +466,7 @@ impl LibraryCore {
             self.people.read_again_at,
             self.people.todo_again_at,
             self.people.on_again_at,
+            self.people.offer.as_ref().and_then(|o| o.again_at),
         ]
         .into_iter()
         .flatten()
@@ -1131,6 +1154,12 @@ impl People {
             generation,
             Some(deletions),
         ));
+    }
+    /// The offer's faces are read again at the next poll, its wait over.
+    pub fn offer_read_again_now_for_tests(&mut self) {
+        if let Some(offer) = &mut self.offer {
+            offer.again_at = None;
+        }
     }
     /// A scan still under way for `generation` that reads nothing.
     pub fn scan_running_for_tests(&mut self, generation: u64) {

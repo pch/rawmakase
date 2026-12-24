@@ -1272,7 +1272,11 @@ fn an_offer_waits_while_the_faces_cant_be_read() -> Result<()> {
         library.people_offer_photos().is_some(),
         "dropped on a failed read"
     );
+    // Read again after a while, not on every frame.
     library.people.fail_face_reads = false;
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None);
+    library.people.offer_read_again_now_for_tests();
     library.poll_people(None, false, false);
     assert_eq!(library.people_offer(), Some(2));
     Ok(())
