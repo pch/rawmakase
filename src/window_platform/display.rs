@@ -446,9 +446,9 @@ mod windows {
             ..Default::default()
         };
         // SAFETY: as above.
-        (unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0)
-            // In thousandths of 80 cd/m².
-            .then(|| white.SDRWhiteLevel as f32 / 1000. * 80.)
+        let ok = unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0;
+        // In thousandths of 80 cd/m².
+        ok.then_some(white.SDRWhiteLevel as f32 / 1000. * 80.)
     }
 
     fn active_paths() -> Option<Vec<DISPLAYCONFIG_PATH_INFO>> {
