@@ -14,7 +14,9 @@
 //! held until the outcome is applied. Background reads stop, and Read
 //! Metadata from Files is cancelled, so no read lands on a photo whose id a
 //! removal frees or whose file a move takes. The plan is made on a worker,
-//! confirmed in a dialog where Cancel has the focus, run on a worker with
+//! confirmed in a dialog where Cancel has the focus (except for operations
+//! already asked for, or Lightroom's direct Remove from Catalog and Move to
+//! Trash when none of the files need Delete Permanently…), run on a worker with
 //! its own connection, and what it did is read back from the journal: the
 //! same after success, an error, a panic or a lost thread. The open photo
 //! follows its file when it moved.
@@ -336,10 +338,13 @@ enum State {
     },
     /// Run on a worker, for `photos`, which may all be gone or moved when
     /// what it did can't be read back; `cancel` stops it between photos.
+    /// `skipped` holds the refusal reasons of photos left out during
+    /// planning, so direct runs still report what stayed behind.
     Running {
         batch: BatchId,
         catalog: CatalogLocation,
         photos: Vec<PhotoId>,
+        skipped: Vec<String>,
         cancel: Arc<AtomicBool>,
         verb: Verb,
         progress: Progress,
@@ -534,10 +539,19 @@ impl FileOps {
             panic!("nothing to confirm");
         };
         let batch = plan.batch().clone();
+        let skipped = if matches!(verb, Verb::Remove | Verb::Trash) {
+            plan.skipped()
+                .iter()
+                .map(|s| s.reason.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.state = State::Running {
             batch: batch.clone(),
             catalog,
             photos: plan.photos(),
+            skipped,
             cancel: Default::default(),
             verb,
             progress: Progress {
@@ -1432,14 +1446,14 @@ fn shared_line(lines: &mut Vec<String>, s: &file_ops::Summary) {
 }
 
 /// How a finished operation is reported: stopped or left unfinished is a
-/// failure, items it left as they were a warning.
-fn outcome_level(outcome: &Outcome) -> Level {
+/// failure, items it left as they were (or skipped when planning) a warning.
+fn outcome_level(outcome: &Outcome, skipped: &[String]) -> Level {
     let unfinished =
         |r: &ItemResult| matches!(r, ItemResult::NeedsRecovery(_) | ItemResult::Interrupted);
     let left = |r: &ItemResult| matches!(r, ItemResult::Unchanged(_) | ItemResult::Kept);
     if outcome.stopped.is_some() || outcome.items.iter().any(|i| unfinished(&i.result)) {
         Level::Failure
-    } else if outcome.items.iter().any(|i| left(&i.result)) {
+    } else if !skipped.is_empty() || outcome.items.iter().any(|i| left(&i.result)) {
         Level::Warning
     } else {
         Level::Done
@@ -1448,7 +1462,7 @@ fn outcome_level(outcome: &Outcome) -> Level {
 
 /// The top bar after a run: "Removed 3 photos from the catalog", with
 /// what was left and why.
-fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
+fn summary_of(outcome: &Outcome, verb: &Verb, skipped: &[String]) -> String {
     let count = |f: fn(&ItemResult) -> bool| -> usize {
         outcome.items.iter().filter(|i| f(&i.result)).count()
     };
@@ -1601,7 +1615,7 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
         ),
         Verb::Create { name, .. } => format!("Made folder {name}"),
     };
-    let left: Vec<String> = outcome
+    let mut left: Vec<String> = outcome
         .items
         .iter()
         .filter_map(|i| match &i.result {
@@ -1620,6 +1634,7 @@ fn summary_of(outcome: &Outcome, verb: &Verb) -> String {
             ItemResult::Interrupted => Some("interrupted".into()),
         })
         .collect();
+    left.extend(skipped.iter().cloned());
     // Several folders' summary, a folder moved onto a drive's and a merge's
     // name what was left of them themselves.
     let said = match verb {
@@ -1861,8 +1876,9 @@ fn merged_away(
 
 impl Editor {
     /// Remove from Catalog for `photos` (⌥Delete, the thumbnail menu):
-    /// saves what is open, keeps the catalog quiet and plans it, then asks.
-    /// Nothing is held when the save fails.
+    /// saves what is open, keeps the catalog quiet and plans it, then runs
+    /// directly without asking, as in Lightroom. Nothing is held when the
+    /// save fails.
     pub(in crate::app) fn request_photo_removal(&mut self, photos: Vec<PhotoId>) {
         if !photos.is_empty() {
             self.request_file_op(FileOp::RemoveFromCatalog { photos }, None, Verb::Remove);
@@ -1914,8 +1930,10 @@ impl Editor {
         );
     }
 
-    /// Move to Trash for `photos` (⌘⌥⇧Delete), offering Delete
-    /// Permanently… for those on a drive with no Trash.
+    /// Move to Trash for `photos` (⌘⌥⇧Delete, the thumbnail menu): runs
+    /// directly without asking when none of the photos are on a drive with
+    /// no Trash, as in Lightroom; otherwise asks and offers Delete
+    /// Permanently… for those that are.
     pub(in crate::app) fn request_photo_trash(&mut self, photos: Vec<PhotoId>) {
         if !photos.is_empty() {
             let permanent = FileOp::DeletePhotos {
@@ -2053,6 +2071,9 @@ impl Editor {
             move |tx| {
                 let planned = wait_for_sidecar_idle(pause_gate.as_deref())
                     .and_then(|()| {
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(file_ops::FileOpError::Cancelled.to_string());
+                        }
                         crate::catalog_environment::catalogs()
                             .open(&location)
                             .map_err(|e| format!("{e:#}"))
@@ -2149,10 +2170,25 @@ impl Editor {
     /// folder made with nothing moving into it was asked for already, by
     /// New Folder Inside…'s Create.
     pub(in crate::app) fn file_op_planned(&mut self, planned: Result<Planned, String>) {
-        let State::Planning { catalog, verb, .. } = std::mem::take(&mut self.file_ops.state) else {
+        let State::Planning {
+            catalog,
+            verb,
+            cancel,
+            ..
+        } = std::mem::take(&mut self.file_ops.state)
+        else {
             return;
         };
         if !self.showing_catalog(&catalog) {
+            self.release_files();
+            return;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let why = match planned {
+                Err(e) => e,
+                Ok(_) => file_ops::FileOpError::Cancelled.to_string(),
+            };
+            self.core.messages.fail(format!("{}: {why}", verb.failed()));
             self.release_files();
             return;
         }
@@ -2206,11 +2242,15 @@ impl Editor {
                     .library
                     .as_ref()
                     .map_or(0, |l| l.session.generation());
-                // Asked already: by Create, or by Rename Folder…'s Rename.
-                let asked = matches!(
+                // Run directly without a confirmation sheet when the dialog
+                // already asked (Create, Rename Folder…), or for Lightroom's
+                // direct photo actions: Remove from Catalog (⌥Delete) and
+                // Move to Trash (⌘⌥⇧Delete) when none of the files need
+                // Delete Permanently….
+                let direct = matches!(
                     verb,
-                    Verb::Create { moving: false, .. } | Verb::RenameFolder { .. }
-                );
+                    Verb::Create { moving: false, .. } | Verb::RenameFolder { .. } | Verb::Remove
+                ) || (verb == Verb::Trash && permanent.is_none());
                 self.file_ops.state = State::Confirming {
                     plan: Box::new(plan),
                     // None of the files can go: Remove from Catalog alone.
@@ -2220,7 +2260,7 @@ impl Editor {
                     generation,
                     verb,
                 };
-                if asked {
+                if direct {
                     self.confirm_file_op();
                 }
             }
@@ -2372,6 +2412,14 @@ impl Editor {
             return;
         }
         let batch = plan.batch().clone();
+        let skipped = if matches!(verb, Verb::Remove | Verb::Trash) {
+            plan.skipped()
+                .iter()
+                .map(|s| s.reason.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
         #[cfg(test)]
         let cancel = Arc::new(AtomicBool::new(self.file_ops.stop_first));
         #[cfg(not(test))]
@@ -2380,6 +2428,7 @@ impl Editor {
             batch: batch.clone(),
             catalog: catalog.clone(),
             photos: plan.photos(),
+            skipped,
             cancel: cancel.clone(),
             verb,
             progress: Progress {
@@ -2429,6 +2478,7 @@ impl Editor {
             batch: running,
             catalog,
             photos,
+            skipped,
             cancel,
             verb,
             progress,
@@ -2441,6 +2491,7 @@ impl Editor {
                 batch: running,
                 catalog,
                 photos,
+                skipped,
                 cancel,
                 verb,
                 progress,
@@ -2478,8 +2529,8 @@ impl Editor {
                 return;
             }
         };
-        let summary = summary_of(&outcome, &verb);
-        match outcome_level(&outcome) {
+        let summary = summary_of(&outcome, &verb, &skipped);
+        match outcome_level(&outcome, &skipped) {
             Level::Failure => self.core.messages.fail(summary),
             Level::Warning => self.core.messages.warn(summary),
             _ => self.core.messages.done(summary),

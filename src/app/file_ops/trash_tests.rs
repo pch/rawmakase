@@ -144,25 +144,29 @@ fn a_missing_file_can_only_be_removed_from_the_catalog() -> anyhow::Result<()> {
 }
 
 #[test]
-fn command_option_shift_delete_asks_only_to_trash() -> anyhow::Result<()> {
+fn command_option_shift_delete_and_the_menu_trash_directly() -> anyhow::Result<()> {
     let (d, mut e, trash) = editor(&["a.RAF", "b.RAF"])?;
-    let a = id(&e, "a.RAF");
+    std::fs::write(d.path().join("photos/a.RAF.xmp"), b"sidecar")?;
+    let (a, b) = (id(&e, "a.RAF"), id(&e, "b.RAF"));
     select(&mut e, &[a]);
     tap(&mut e, Key::Delete, TRASH_KEYS);
     settle(&mut e);
-    let (title, lines, actions) = e.file_ops.question().expect("it asks");
-    assert_eq!(title, "Move “a.RAF” to the Trash?");
-    assert_eq!(actions, ["Move to Trash"]);
-    assert!(
-        lines.iter().any(|l| l.contains("1 file goes to the Trash")),
-        "{lines:?}"
-    );
-    tap(&mut e, Key::Tab, Modifiers::NONE);
-    tap(&mut e, Key::Enter, Modifiers::NONE);
-    settle(&mut e);
+    assert!(!e.file_ops.confirming(), "⌘⌥⇧Delete asks nothing");
     assert!(trash.join("a.RAF").is_file());
+    assert!(
+        trash.join("a.RAF.xmp").is_file(),
+        "its sidecar goes with it"
+    );
     assert!(!d.path().join("photos/a.RAF").exists());
-    assert_eq!(ids_left(&e), vec![id(&e, "b.RAF")]);
+    assert_eq!(ids_left(&e), vec![b]);
+    assert_eq!(e.core.messages.line(), "Moved 1 photo to the Trash");
+    e.request_photo_trash(vec![b]);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming(), "Move to Trash asks nothing");
+    assert!(trash.join("b.RAF").is_file());
+    assert!(!d.path().join("photos/b.RAF").exists());
+    assert!(ids_left(&e).is_empty());
+    assert_eq!(e.core.messages.line(), "Moved 1 photo to the Trash");
     Ok(())
 }
 
@@ -185,7 +189,7 @@ fn edits_are_said_to_be_lost_with_a_trashed_photo() -> anyhow::Result<()> {
         crate::catalog::HistoryUpdate::Keep,
     )?;
     select(&mut e, &[a]);
-    tap(&mut e, Key::Delete, TRASH_KEYS);
+    tap(&mut e, Key::Delete, Modifiers::NONE);
     settle(&mut e);
     let (_, lines, _) = e.file_ops.question().expect("it asks");
     assert!(
@@ -244,9 +248,7 @@ fn a_volume_with_no_trash_keeps_the_file_and_the_photo() -> anyhow::Result<()> {
     select(&mut e, &[a]);
     tap(&mut e, Key::Delete, TRASH_KEYS);
     settle(&mut e);
-    tap(&mut e, Key::Tab, Modifiers::NONE);
-    tap(&mut e, Key::Enter, Modifiers::NONE);
-    settle(&mut e);
+    assert!(!e.file_ops.confirming());
     assert!(!e.core.activity.is_busy());
     assert!(d.path().join("photos/a.RAF").is_file());
     assert_eq!(ids_left(&e).len(), 2);
@@ -281,9 +283,7 @@ fn the_open_photo_trashed_in_develop_is_closed() -> anyhow::Result<()> {
     frame(&mut e, Vec::new());
     tap(&mut e, Key::Delete, TRASH_KEYS);
     settle(&mut e);
-    tap(&mut e, Key::Tab, Modifiers::NONE);
-    tap(&mut e, Key::Enter, Modifiers::NONE);
-    settle(&mut e);
+    assert!(!e.file_ops.confirming());
     assert!(trash.join("a.RAF").is_file());
     assert_eq!(e.core.document.catalog_photo, None);
     Ok(())
@@ -336,13 +336,11 @@ fn delete_says_what_each_choice_takes_when_some_files_cant_go() -> anyhow::Resul
     Ok(())
 }
 
-/// Trashes the Loupe's photo with ⌘⌥⇧Delete and confirms.
+/// Trashes the Loupe's photo with ⌘⌥⇧Delete directly.
 fn trash_in_loupe(e: &mut Editor) {
     tap(e, Key::Delete, TRASH_KEYS);
     settle(e);
-    tap(e, Key::Tab, Modifiers::NONE);
-    tap(e, Key::Enter, Modifiers::NONE);
-    settle(e);
+    assert!(!e.file_ops.confirming());
 }
 
 #[test]
@@ -350,8 +348,8 @@ fn the_loupe_shows_the_next_photo_after_its_photo_is_trashed() -> anyhow::Result
     let (d, mut e, trash) = editor(&["a.RAF", "b.RAF", "c.RAF"])?;
     let (a, b, c) = (id(&e, "a.RAF"), id(&e, "b.RAF"), id(&e, "c.RAF"));
     // a is missing on disk while [a, b] are selected with b active: Move to
-    // Trash skips a and trashes b; the surviving selected photo a does not
-    // stand in for b, and the Loupe moves on to c (#1105).
+    // Trash skips a and trashes b directly; the surviving selected photo a
+    // does not stand in for b, and the Loupe moves on to c (#1105).
     std::fs::remove_file(d.path().join("photos/a.RAF"))?;
     select(&mut e, &[a, b]);
     let mut library = e.library_host().unwrap();
@@ -538,19 +536,160 @@ fn move_to_trash_on_a_drive_without_a_trash_asks_to_delete_permanently() -> anyh
 }
 
 #[test]
-fn photos_a_trash_takes_are_never_offered_for_deleting_permanently() -> anyhow::Result<()> {
-    let (_d, mut e, _trash) = editor(&["a.RAF"])?;
+fn move_to_trash_reports_photos_skipped_during_planning() -> anyhow::Result<()> {
+    let (d, mut e, trash) = editor(&["a.RAF", "b.RAF"])?;
+    let (a, b) = (id(&e, "a.RAF"), id(&e, "b.RAF"));
+    std::fs::remove_file(d.path().join("photos/a.RAF"))?;
+    select(&mut e, &[a, b]);
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(trash.join("b.RAF").is_file());
+    assert_eq!(ids_left(&e), vec![a]);
+    assert!(
+        e.core
+            .messages
+            .line()
+            .starts_with("Moved 1 photo to the Trash · 1 photo left:"),
+        "{}",
+        e.core.messages.line()
+    );
+    assert_eq!(e.core.messages.level(), Level::Warning);
+    Ok(())
+}
+
+#[test]
+fn move_to_trash_with_some_photos_on_a_drive_without_a_trash_still_asks() -> anyhow::Result<()> {
+    struct MixedTrash {
+        dir: PathBuf,
+    }
+    impl MixedTrash {
+        fn on_share(path: &Path) -> bool {
+            path.parent()
+                .and_then(Path::file_name)
+                .is_some_and(|name| name == "share")
+        }
+    }
+    impl Trash for MixedTrash {
+        fn trash(&self, path: &Path) -> Result<TrashReceipt, TrashError> {
+            if Self::on_share(path) {
+                return Err(TrashError::Unsupported);
+            }
+            let location = self.dir.join(path.file_name().unwrap());
+            std::fs::rename(path, &location).map_err(|e| TrashError::Failed(e.to_string()))?;
+            Ok(TrashReceipt { location })
+        }
+        fn supports(&self, path: &Path) -> TrashSupport {
+            if Self::on_share(path) {
+                TrashSupport::No
+            } else {
+                TrashSupport::Yes
+            }
+        }
+    }
+    let d = tempfile::tempdir()?;
+    let local = d.path().join("local");
+    let share = d.path().join("share");
+    let trash = d.path().join("trash");
+    std::fs::create_dir_all(&local)?;
+    std::fs::create_dir_all(&share)?;
+    std::fs::create_dir_all(&trash)?;
+    std::fs::write(local.join("a.RAF"), b"fixture")?;
+    std::fs::write(share.join("b.RAF"), b"fixture")?;
+    let catalog_path = d.path().join("test.rawmakase");
+    let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+    catalog.add_folder(&local)?;
+    catalog.add_folder(&share)?;
+    drop(catalog);
+    let ctx = eframe::egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let library = crate::app::library::Library::load(&catalog_path, ctx)?;
+    e.set_library(library);
+    e.core.module = crate::app::Module::Library;
+    e.file_ops.trash = Arc::new(MixedTrash { dir: trash });
+    let (a, b) = (id(&e, "a.RAF"), id(&e, "b.RAF"));
+    select(&mut e, &[a, b]);
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    let (title, _, actions) = e.file_ops.question().expect("mixed no-trash still asks");
+    assert_eq!(title, "Move “a.RAF” to the Trash?");
+    assert_eq!(actions, ["Delete Permanently…", "Move to Trash"]);
+    assert!(local.join("a.RAF").is_file());
+    assert!(share.join("b.RAF").is_file());
+    // Choosing Delete Permanently… opens the second, red-warned confirmation.
+    tap(&mut e, Key::Tab, Modifiers::NONE);
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    let (title, _, actions) = e.file_ops.question().expect("permanent asks again");
+    assert_eq!(title, "Delete “b.RAF” permanently?");
+    assert_eq!(actions, ["Delete Permanently"]);
+    assert_eq!(e.file_ops.warning(), Some(PERMANENT_WARNING));
+    tap(&mut e, Key::Escape, Modifiers::NONE);
+    settle(&mut e);
+    assert!(local.join("a.RAF").is_file());
+    assert!(share.join("b.RAF").is_file());
+    // Choosing Move to Trash from the mixed prompt trashes only the local photo
+    // and leaves the no-Trash share photo untouched.
+    select(&mut e, &[a, b]);
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    tap(&mut e, Key::Tab, Modifiers::NONE);
+    tap(&mut e, Key::Tab, Modifiers::NONE);
+    tap(&mut e, Key::Enter, Modifiers::NONE);
+    settle(&mut e);
+    assert!(!local.join("a.RAF").exists());
+    assert!(share.join("b.RAF").is_file());
+    assert_eq!(ids_left(&e), vec![b]);
+    assert!(
+        e.core
+            .messages
+            .line()
+            .starts_with("Moved 1 photo to the Trash · 1 photo left:"),
+        "{}",
+        e.core.messages.line()
+    );
+    assert_eq!(e.core.messages.level(), Level::Warning);
+    Ok(())
+}
+
+#[test]
+fn stopping_while_planning_a_direct_trash_trashes_nothing() -> anyhow::Result<()> {
+    let (d, mut e, trash) = editor(&["a.RAF", "b.RAF"])?;
     let a = id(&e, "a.RAF");
     select(&mut e, &[a]);
-    for keys in [Modifiers::NONE, TRASH_KEYS] {
-        tap(&mut e, Key::Delete, keys);
-        settle(&mut e);
-        let (_, _, actions) = e.file_ops.question().expect("it asks");
-        assert!(!actions.contains(&"Delete Permanently…"), "{actions:?}");
-        assert_eq!(e.file_ops.warning(), None);
-        tap(&mut e, Key::Escape, Modifiers::NONE);
-        settle(&mut e);
-    }
+    e.file_ops.stop_planning = true;
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(!e.core.activity.is_busy());
+    assert!(d.path().join("photos/a.RAF").is_file());
+    assert!(!trash.join("a.RAF").exists());
+    assert_eq!(ids_left(&e).len(), 2);
+    assert_eq!(e.core.messages.line(), "Photos not removed: Stopped.");
+    Ok(())
+}
+
+#[test]
+fn photos_a_trash_takes_are_never_offered_for_deleting_permanently() -> anyhow::Result<()> {
+    let (_d, mut e, trash) = editor(&["a.RAF"])?;
+    let a = id(&e, "a.RAF");
+    select(&mut e, &[a]);
+    tap(&mut e, Key::Delete, Modifiers::NONE);
+    settle(&mut e);
+    let (_, _, actions) = e.file_ops.question().expect("it asks");
+    assert!(!actions.contains(&"Delete Permanently…"), "{actions:?}");
+    assert_eq!(e.file_ops.warning(), None);
+    tap(&mut e, Key::Escape, Modifiers::NONE);
+    settle(&mut e);
+    tap(&mut e, Key::Delete, TRASH_KEYS);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(trash.join("a.RAF").is_file());
     Ok(())
 }
 

@@ -1633,7 +1633,7 @@ impl LibraryCore {
         }
     }
     /// Move to Trash for `ids` (⌘⌥⇧Delete, the thumbnail menu), whatever is
-    /// shown, for the editor to confirm.
+    /// shown.
     pub fn request_trash(&mut self, ids: Vec<PhotoId>) {
         if !ids.is_empty() {
             self.ask(outbox::Request::File(FileRequest::Trash(ids)));
@@ -1669,7 +1669,7 @@ impl LibraryCore {
             .collect()
     }
     /// Remove from Catalog for `ids` (⌥Delete, the thumbnail menu), whatever
-    /// is shown, for the editor to confirm.
+    /// is shown.
     pub fn request_removal(&mut self, ids: Vec<PhotoId>) {
         if !ids.is_empty() {
             self.ask(outbox::Request::File(FileRequest::Remove(ids)));

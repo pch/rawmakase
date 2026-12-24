@@ -1162,11 +1162,11 @@ pub(in crate::app) fn photo_menu(
             ui.close();
         }
         menu_separator(ui);
-        if menu_item(ui, "Remove from Catalog…", REMOVE_SHORTCUT, true, false) {
+        if menu_item(ui, "Remove from Catalog", REMOVE_SHORTCUT, true, false) {
             action = Some(PhotoAction::Remove);
             ui.close();
         }
-        if menu_item(ui, "Move to Trash…", TRASH_SHORTCUT, true, false) {
+        if menu_item(ui, "Move to Trash", TRASH_SHORTCUT, true, false) {
             action = Some(PhotoAction::Trash);
             ui.close();
         }

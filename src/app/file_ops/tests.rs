@@ -172,20 +172,71 @@ fn a_held_key_does_nothing_until_released_and_tab_then_return_removes() -> anyho
 }
 
 #[test]
-fn option_delete_and_the_menu_ask_the_same() -> anyhow::Result<()> {
-    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
+fn option_delete_and_the_menu_remove_directly() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     select(&mut e, &ids[..1]);
     tap(&mut e, Key::Delete, Modifiers::ALT);
     settle(&mut e);
-    assert_eq!(e.file_ops.summary().map(|s| s.photos), Some(1));
-    tap(&mut e, Key::Escape, Modifiers::NONE);
-    settle(&mut e);
+    assert!(!e.file_ops.confirming(), "Option+Delete asks nothing");
+    assert_eq!(ids_left(&e), [ids[1]]);
+    assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
+    assert_eq!(e.core.messages.line(), "Removed 1 photo from the catalog");
     e.request_photo_removal(vec![ids[1]]);
     settle(&mut e);
-    assert_eq!(
-        e.file_ops.summary().map(|s| s.names.clone()),
-        Some(vec!["b.RAF".into()])
-    );
+    assert!(!e.file_ops.confirming(), "Remove from Catalog asks nothing");
+    assert!(ids_left(&e).is_empty());
+    assert!(d.path().join("photos/b.RAF").is_file(), "the file stays");
+    assert_eq!(e.core.messages.line(), "Removed 1 photo from the catalog");
+    Ok(())
+}
+
+#[test]
+fn stopping_while_planning_a_direct_removal_removes_nothing() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    // Cancelled before the planning worker runs: nothing is removed.
+    e.file_ops.stop_planning = true;
+    e.request_photo_removal(vec![ids[0]]);
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(!e.core.activity.is_busy());
+    assert_eq!(ids_left(&e), ids);
+    assert_eq!(e.core.messages.line(), "Photos not removed: Stopped.");
+    // Even if a plan already finished before stop() landed on the UI thread,
+    // file_op_planned honours cancel and does not start execution.
+    e.file_ops.stop_planning = false;
+    let plan = file_ops::plan(
+        e.core.library.as_ref().unwrap().session.catalog(),
+        FileOp::RemoveFromCatalog {
+            photos: vec![ids[0]],
+        },
+    )?;
+    let catalog = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    assert!(e.core.activity.begin_file_change());
+    e.file_ops.state = State::Planning {
+        catalog,
+        verb: Verb::Remove,
+        cancel: Arc::new(AtomicBool::new(false)),
+        hashing: Default::default(),
+    };
+    e.file_ops.stop();
+    e.file_op_planned(Ok(Planned {
+        plan,
+        trash: None,
+        permanent: None,
+    }));
+    settle(&mut e);
+    assert!(!e.file_ops.confirming());
+    assert!(!e.core.activity.is_busy());
+    assert_eq!(ids_left(&e), ids);
+    assert_eq!(e.core.messages.line(), "Photos not removed: Stopped.");
     Ok(())
 }
 
@@ -266,7 +317,7 @@ fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Resu
     assert!(!e.file_ops.confirming());
     assert!(!e.core.activity.is_busy());
     assert!(e.core.document.edit.save_state().needs_save());
-    // Once it can be saved, it is, before anything is asked.
+    // Once it can be saved, it is, before anything is removed.
     e.core
         .library
         .as_ref()
@@ -277,7 +328,8 @@ fn the_open_edit_is_saved_first_and_a_failed_save_asks_nothing() -> anyhow::Resu
         .execute_batch("DROP TRIGGER fail_save")?;
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
-    assert!(e.file_ops.confirming());
+    assert!(!e.file_ops.confirming());
+    assert_eq!(ids_left(&e), [ids[1]]);
     assert!(!e.core.document.edit.save_state().needs_save());
     Ok(())
 }
@@ -297,8 +349,6 @@ fn removing_the_open_photo_closes_it_and_forgets_it() -> anyhow::Result<()> {
     e.sync_undo();
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
-    e.confirm_file_op();
-    settle(&mut e);
     assert_eq!(
         e.core.document.catalog_photo, None,
         "nothing can save into it"
@@ -313,7 +363,7 @@ fn removing_the_open_photo_closes_it_and_forgets_it() -> anyhow::Result<()> {
 #[test]
 fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     // The run happens, but its thread reports only that it stopped.
     let (batch, plan) = e.file_ops.take_confirmed_for_tests();
@@ -342,7 +392,7 @@ fn the_outcome_is_read_from_the_journal_even_when_the_worker_stopped() -> anyhow
 #[test]
 fn an_outcome_for_another_catalog_is_dropped() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     let (batch, _plan) = e.file_ops.take_confirmed_for_tests();
     // Another catalog is open now.
@@ -357,7 +407,7 @@ fn an_outcome_for_another_catalog_is_dropped() -> anyhow::Result<()> {
 #[test]
 fn closing_waits_for_a_file_operation() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     assert!(e.file_ops.confirming());
     assert!(e.quitting_would_cut_off_work());
@@ -416,8 +466,6 @@ fn a_file_operation_stops_read_metadata_from_files() -> anyhow::Result<()> {
         e.core.library.as_ref().unwrap().messages.line()
     );
     settle(&mut e);
-    e.confirm_file_op();
-    settle(&mut e);
     // Nothing it read lands afterwards.
     for _ in 0..20 {
         frame(&mut e, Vec::new());
@@ -461,7 +509,7 @@ fn what_files_said_before_the_catalog_was_read_again_is_dropped() -> anyhow::Res
 fn background_reads_stay_stopped_until_the_catalog_is_let_go() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let generation = e.core.library.as_ref().unwrap().session.generation();
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     assert!(e.file_ops.confirming());
     // What read before is dropped when it comes back.
@@ -490,8 +538,6 @@ fn a_load_of_the_open_photo_under_way_is_dropped_when_it_is_removed() -> anyhow:
     let (loading, _) = e.core.document.start_load();
     e.request_photo_removal(vec![ids[0]]);
     settle(&mut e);
-    e.confirm_file_op();
-    settle(&mut e);
     assert!(
         !e.core.document.load_counts(loading),
         "its result must not bring it back"
@@ -505,7 +551,7 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     e.core.document.catalog_photo = Some(ids[0]);
     e.core.document.opened_at(d.path().join("photos/a.RAF"));
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     let (batch, plan) = e.file_ops.take_confirmed_for_tests();
     let location = e
@@ -538,23 +584,25 @@ fn an_unreadable_outcome_forgets_every_photo_that_may_be_gone() -> anyhow::Resul
 
 #[test]
 fn remove_from_catalog_always_means_the_catalog_even_in_a_collection() -> anyhow::Result<()> {
-    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
     let library = e.core.library.as_mut().unwrap();
     library.toggle_quick(&ids)?;
     library.show_quick()?;
     select(&mut e, &ids[..1]);
-    // ⌥Delete in the Quick Collection asks to remove from the catalog.
+    // ⌥Delete in the Quick Collection removes directly from the catalog.
     tap(&mut e, Key::Delete, Modifiers::ALT);
     settle(&mut e);
-    assert_eq!(e.file_ops.summary().map(|s| s.photos), Some(1));
-    assert_eq!(quick_count(&e), 2, "the collection is not changed");
+    assert!(!e.file_ops.confirming());
+    assert_eq!(ids_left(&e), [ids[1]]);
+    assert_eq!(quick_count(&e), 1);
+    assert!(d.path().join("photos/a.RAF").is_file(), "the file stays");
     Ok(())
 }
 
 #[test]
 fn a_plan_confirmed_for_a_catalog_no_longer_shown_is_not_run() -> anyhow::Result<()> {
     let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     let (_d2, other, _) = editor_with_catalog(&["x.RAF"])?;
     e.core.library = other.core.library;
@@ -582,7 +630,7 @@ fn close_request() -> egui::RawInput {
 #[test]
 fn closing_stops_a_running_removal_and_close_anyway_closes() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     // Running, as far as the app knows (its worker not started).
     let _ = e.file_ops.take_confirmed_for_tests();
@@ -612,7 +660,7 @@ fn closing_stops_a_running_removal_and_close_anyway_closes() -> anyhow::Result<(
 #[test]
 fn direct_on_exit_stops_a_running_file_operation() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
-    e.request_photo_removal(vec![ids[0]]);
+    e.request_photo_delete(vec![ids[0]], false);
     settle(&mut e);
     let _ = e.file_ops.take_confirmed_for_tests();
     assert!(!e.file_ops.stopping());
@@ -626,7 +674,7 @@ fn direct_on_exit_stops_a_running_file_operation() -> anyhow::Result<()> {
 #[test]
 fn stop_asks_the_run_to_stop_between_photos() -> anyhow::Result<()> {
     let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF"])?;
-    e.request_photo_removal(ids.clone());
+    e.request_photo_delete(ids.clone(), false);
     settle(&mut e);
     // Stopped before the worker looks: it removes nothing.
     e.file_ops.stop_first = true;
