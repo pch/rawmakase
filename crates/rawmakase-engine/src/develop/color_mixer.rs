@@ -1654,10 +1654,7 @@ mod tests {
         }
 
         // Neutrals and black stay exact across all Hue, Saturation and Luminance extremes.
-        let mut all_extreme = [[0.; 3]; 8];
-        for b in &mut all_extreme {
-            *b = [1., -0.74, -0.8];
-        }
+        let all_extreme = [[1., -0.74, -0.8]; 8];
         let hsl = RawHsl::new(all_extreme).unwrap();
         assert_eq!(hsl.apply([0.; 3]), [0.; 3]);
         for level in [0.02, 0.18, 0.7] {
@@ -1681,10 +1678,7 @@ mod tests {
         }
 
         // All bands at -100 converge to exact `L_smooth` gray.
-        let mut all_neg = [[0.; 3]; 8];
-        for b in &mut all_neg {
-            b[1] = -1.;
-        }
+        let all_neg = [[0., -1., 0.]; 8];
         let p = [0.2466, 0.1049, 0.0580]; // H = 15° (t = 0.25 -> L_smooth = L + 3/128 * C)
         let gray = RawHsl::new(all_neg).unwrap().apply(p);
         let expected_l = 0.5 * (0.2466 + 0.0580) + 0.25 * (0.2466 - 0.0580) * 0.25 * 0.75 * 0.5;
