@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// Folder name under `<local_data>/models/` for the v7 `r26-dual-v7` pack.
 pub const DIR_NAME: &str = "film-dust-r26-dual-v7";
+/// Display title shown in the desktop model download card.
+pub const TITLE: &str = "film-dust v7 (r26-dual-v7)";
 /// Release URL prefix for the pinned v7 pack on GitHub Releases.
 pub const RELEASE_BASE: &str = "https://github.com/gradusnikov/film-dust/releases/download/v0.7.0";
 /// Fallback mirror URL prefix for the pinned v7 pack on Hugging Face.
@@ -92,5 +94,13 @@ mod tests {
             assert!(fb.ends_with(file.name), "{fb}");
         }
         assert_eq!(megabytes(), 13);
+        let variant = DIR_NAME
+            .strip_prefix("film-dust-")
+            .expect("DIR_NAME starts with film-dust-");
+        assert!(TITLE.contains(variant), "{TITLE}");
+        assert!(
+            ATTRIBUTION.contains(TITLE.trim_end_matches(')')),
+            "{ATTRIBUTION} does not match {TITLE}"
+        );
     }
 }

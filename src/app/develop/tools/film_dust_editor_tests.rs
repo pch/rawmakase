@@ -221,6 +221,10 @@ fn visible_for_monochrome_and_colour_negative() {
             "switch should appear for {film:?}"
         );
         assert!(
+            has_label_containing(&shown, rawmakase_dust::pack::TITLE),
+            "download card title should match the pinned pack for {film:?}"
+        );
+        assert!(
             has_label_containing(&shown, "Accept and download"),
             "download card should appear before model install for {film:?}"
         );
@@ -896,7 +900,7 @@ fn shots_film_dust() {
         draw_drawer,
     );
 
-    // 5. Refused (>2% covered).
+    // 5. Refused (>10% covered).
     crate::app::ui::shots::shot(
         "film-dust-refused-too-much",
         egui::Vec2::new(340., 600.),

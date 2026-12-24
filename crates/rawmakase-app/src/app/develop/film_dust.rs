@@ -82,7 +82,7 @@ fn pinned(opened: &Pack) -> Result<(), String> {
 }
 
 /// Runs AI dust detection on `image` (and `scan`, its file, when known, for exact
-/// SilverFast scanner samples), computes SciPy-exact local grain contrast on all
+/// SilverFast scanner samples), computes mask-aware local grain contrast on all
 /// candidate pixels ≥ `CANDIDATE_FLOOR`, and prepares the resulting sparse
 /// [`DustMap`] for `mask_assets` ([`Detected::map`]).
 pub fn detect_on_image(
