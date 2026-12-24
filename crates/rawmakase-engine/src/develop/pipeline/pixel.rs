@@ -42,6 +42,9 @@ pub(super) fn process_pixel_at(
     if let Some(hdr) = &lut.hdr {
         return hdr.finish(scene, r, lut, local.map(|l| l.delta));
     }
+    if lut.output == PixelOutput::MixerInput && !lut.rendered_tone && !r.hdr.is_active() {
+        return profile_hsl_input(scene, r, lut);
+    }
     let rgb = profile_stage(scene, r, lut, vignette_pos);
     color_stage(rgb, r, lut, local.map(|l| l.delta))
 }
@@ -282,11 +285,11 @@ fn auto_basis(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
     });
     mul(crate::camera_profiles::RGB_TO_PRO, mul(FROM_2020, wide))
 }
-/// S4: RAW SDR Saturation, the profile's look tables, RAW SDR Vibrance, Color Priority
-/// post-crop vignette (when active) and the profile's tone curve, from linear ProPhoto RGB
-/// to linear sRGB-primaries display RGB. Without a profile, a scene-referred shoulder
-/// anchored at 18% middle gray, on luminance. A print ([`CurveSet::print`]) gets neither
-/// curve.
+/// S4: RAW SDR Saturation, the profile's look tables, RAW SDR Vibrance, RAW SDR HSL,
+/// Color Priority post-crop vignette (when active) and the profile's tone curve, from
+/// linear ProPhoto RGB to linear sRGB-primaries display RGB. Without a profile, a
+/// scene-referred shoulder anchored at 18% middle gray, on luminance. A print
+/// ([`CurveSet::print`]) gets neither curve.
 pub(super) fn profile_stage(
     pro: [f32; 3],
     r: &Recipe,
@@ -300,6 +303,7 @@ pub(super) fn profile_stage(
         .zip(vignette_pos);
     let between = |p: [f32; 3]| {
         let p = lut.raw_vibrance.as_ref().map_or(p, |v| v.apply(p));
+        let p = lut.raw_hsl.as_ref().map_or(p, |h| h.apply(p));
         match cp_vignette {
             Some((v, [nx, ny])) => {
                 let (q, mask) = v.radial(nx, ny);
@@ -325,6 +329,29 @@ pub(super) fn profile_stage(
             rgb.map(|v| v * (x / (x + 0.82)) / y)
         }
     }
+}
+/// Linear ProPhoto RGB entering RAW SDR HSL: after RAW SDR Saturation, the
+/// profile's look tables and RAW SDR Vibrance, before
+/// [`crate::develop::color_mixer::RawHsl`] and the profile's tone curve, so the
+/// Targeted Adjustment Tool reads the color HSL actually sees even after a
+/// strong HSL hue or saturation edit.
+fn profile_hsl_input(pro: [f32; 3], r: &Recipe, lut: &CurveSet) -> [f32; 3] {
+    let pro = crate::develop::color_mixer::apply_raw_saturation(pro, lut.raw_saturation);
+    let mut input = pro;
+    let mut capture = |p: [f32; 3]| {
+        let p = lut.raw_vibrance.as_ref().map_or(p, |v| v.apply(p));
+        input = p;
+        p
+    };
+    match &r.profile {
+        Some(profile) => {
+            let _ = profile.finish_without_tone(pro, capture);
+        }
+        None => {
+            let _ = capture(pro);
+        }
+    }
+    input
 }
 /// The tone curves, the color mixer and Point Color: linear display RGB as Point
 /// Color leaves it, and Visualize Range's selection.
@@ -502,8 +529,10 @@ pub(crate) enum PixelOutput {
     /// mask's tone and Levels, before the parametric and point curves. The Tone
     /// Curve's Targeted Adjustment Tool samples its luma, and its histogram counts it.
     CurveInput,
-    /// Linear ProPhoto RGB where the color mixer works, after the tone curves: what
-    /// the Color Mixer's Targeted Adjustment Tool samples.
+    /// Linear ProPhoto RGB where the color mixer works (before `RawHsl` and
+    /// `ProfileToneCurve` on RAW SDR — including an HDR edit's SDR rendition
+    /// sampled by `targeted_sample` — and after the tone curves on rendered SDR):
+    /// what the Color Mixer's Targeted Adjustment Tool samples.
     MixerInput,
     /// Oklab where the color controls and the black & white mix take a color's hue
     /// to weigh their bands.

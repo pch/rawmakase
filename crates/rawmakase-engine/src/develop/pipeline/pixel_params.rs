@@ -56,10 +56,13 @@ pub(crate) mod slot {
         LOOK: 5,
         ENH: 5,
         ENH_CURVE: 1,
-        // RAW SDR Saturation (applied before `LOOK`/`ENH`) and pre-tone-curve Vibrance
-        // grid offset (applied after `LOOK`/`ENH`, before `TONE`), or 0 / -1.
+        // RAW SDR Saturation (applied before `LOOK`/`ENH`), pre-tone-curve Vibrance
+        // grid offset (applied after `LOOK`/`ENH`, before `TONE`), and pre-tone-curve
+        // HSL `[sliders_offset, pos_sat_table_offset, lum_table_offset]` (applied
+        // after `RAW_VIBRANCE`, before `TONE`), or 0 / -1.
         RAW_SATURATION: 1,
         RAW_VIBRANCE: 1,
+        RAW_HSL: 3,
         // An HDR master's look channel curves (`tone::LookChannels`): their samples,
         // or -1 each.
         ENH_CHANNELS: 3,
@@ -855,6 +858,32 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         None => -1.,
     };
     p.set(slot::RAW_VIBRANCE, &[raw_vibrance]);
+    let raw_hsl = match &lut.raw_hsl {
+        Some(h) => {
+            let sliders = p.push(h.hsl.iter().flatten().copied());
+            let pos_sat = if h.has_pos_sat {
+                p.push(
+                    crate::develop::color_mixer::RawHsl::pos_sat_table()
+                        .iter()
+                        .copied(),
+                )
+            } else {
+                -1.
+            };
+            let lum = if h.has_lum {
+                p.push(
+                    crate::develop::color_mixer::RawHsl::lum_table()
+                        .iter()
+                        .copied(),
+                )
+            } else {
+                -1.
+            };
+            [sliders, pos_sat, lum]
+        }
+        None => [-1.; 3],
+    };
+    p.set(slot::RAW_HSL, &raw_hsl);
     p.set(slot::ENH_CHANNELS, &[-1.; 3]);
     p.set(slot::TONE, &[static_tables.tone]);
     p.set(slot::TONE_COUNT, &[static_tables.tone_count]);
