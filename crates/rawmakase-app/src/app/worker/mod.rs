@@ -131,13 +131,17 @@ pub enum Event {
     ImportScanned(Box<crate::app::file_ops::types::Scanned>),
     /// One of the scan's photos' thumbnails.
     ImportThumbnail(Box<crate::app::file_ops::types::Thumbnail>),
-    /// A plan of Import Photos' choices.
+    /// A plan of Import Photos' choices (Copy mode).
     ImportPlanned(Box<crate::app::file_ops::types::ImportPlanned>),
-    /// Import Photos' run `.0` ended, its thread's report of it.
+    /// A plan of Import Photos' choices (Add mode).
+    AddImportPlanned(Box<crate::app::file_ops::types::AddImportPlanned>),
+    /// Import Photos' Copy run `.0` ended, its thread's report of it.
     ImportDone(
         u64,
         Box<Result<crate::catalog::file_ops::ImportOutcome, String>>,
     ),
+    /// Import Photos' Add run `.0` ended, its thread's report of it.
+    AddImportDone(u64, Box<Result<crate::catalog::AddImportOutcome, String>>),
     /// A file operation's run ended, its thread's report of it.
     FileOpDone(
         crate::catalog::file_ops::BatchId,

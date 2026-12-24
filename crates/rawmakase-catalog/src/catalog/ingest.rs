@@ -90,6 +90,85 @@ pub(in crate::catalog) struct Inserted {
     /// Files left out because an unresolved Import Photos will publish them.
     pub importing: Vec<PathBuf>,
 }
+/// One photo file requested for an in-place Import Photos ("Add") run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddImportFile {
+    pub path: PathBuf,
+    /// Capture time already read by the scan, if any.
+    pub captured: Option<String>,
+    /// File size already read by the scan, if any.
+    pub size: Option<u64>,
+}
+/// Everything an in-place Import Photos ("Add") plan or run needs, captured
+/// once when requested.
+#[derive(Clone, Debug)]
+pub struct AddImportRequest {
+    /// The checked photo files to add in place, in their original locations.
+    pub files: Vec<AddImportFile>,
+    /// Optional chosen source folder when browsing a folder (with or without
+    /// subfolders): unplaced directories below it share this folder as one new
+    /// root. When `None` (for example, files opened from multiple folders),
+    /// each unplaced parent directory becomes its own root.
+    pub root_folder: Option<PathBuf>,
+    /// Answers to ambiguous catalog folder locations on this computer.
+    pub choices: Vec<Choice>,
+    /// Preferences' metadata defaults and Stack Camera Bursts.
+    pub defaults: super::NewPhotoDefaults,
+    /// Apply During Import metadata (Creator, Copyright, Keywords).
+    pub apply: super::file_ops::ImportMetadata,
+    /// Don't Import Suspected Duplicates.
+    pub skip_duplicates: bool,
+}
+/// One photo in an [`AddImportPlan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedAddPhoto {
+    pub source: PathBuf,
+    /// Whether this photo will be added in place.
+    pub will_add: bool,
+    /// Already in the catalog at this exact path.
+    pub already_in_catalog: bool,
+    /// Suspected duplicate (when checked against catalog signatures or earlier
+    /// files in the same import).
+    pub duplicate: Option<super::file_ops::Duplicate>,
+    /// Why this photo will not be added, if skipped.
+    pub skipped: Option<String>,
+}
+/// What an in-place Import Photos ("Add") run will do, for the dialog preview.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddImportPlan {
+    pub photos: Vec<PlannedAddPhoto>,
+    /// Why nothing can be added (for example, invalid keywords).
+    pub refused: Option<String>,
+    /// First unresolved catalog-location ambiguity, if any.
+    pub ambiguous: Option<Ambiguity>,
+    /// New root folders that will be added to the catalog.
+    pub new_roots: Vec<PathBuf>,
+}
+impl AddImportPlan {
+    /// Whether this plan can run: nothing refused or ambiguous, and at least
+    /// one photo to add.
+    pub fn can_run(&self) -> bool {
+        self.refused.is_none() && self.ambiguous.is_none() && self.photos.iter().any(|p| p.will_add)
+    }
+    /// How many photos this plan will add.
+    pub fn add_count(&self) -> usize {
+        self.photos.iter().filter(|p| p.will_add).count()
+    }
+}
+/// What an in-place Import Photos ("Add") run did.
+#[derive(Debug, Default)]
+pub struct AddImportOutcome {
+    /// The catalog ids of the photos added, in insertion order.
+    pub added: Vec<PhotoId>,
+    /// The canonical paths of the photos added, matching [`Self::added`].
+    pub added_paths: Vec<PathBuf>,
+    /// Files skipped with the reason why.
+    pub skipped: Vec<(PathBuf, String)>,
+    /// Sidecars that could not be read or were ignored.
+    pub report: super::SidecarReport,
+    /// Whether the run was cancelled before writing to the catalog.
+    pub stopped: bool,
+}
 /// Why [`Catalog::import_files`] didn't add a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileRefusal {
@@ -219,6 +298,18 @@ pub(in crate::catalog) enum Place {
     Folder(RootId, String),
     /// A folder of the root the added folder becomes, by logical path.
     New(String),
+}
+/// Where one file in an in-place Add import goes in the catalog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AddPlace {
+    Folder(RootId, String),
+    NewRoot(PathBuf, String),
+}
+/// Read-only preparation for [`Catalog::plan_add_import`] and
+/// [`Catalog::execute_add_import`].
+struct PreparedAddImport {
+    plan: AddImportPlan,
+    to_add: Vec<(PathBuf, AddPlace, Option<String>)>,
 }
 
 impl Catalog {
@@ -460,6 +551,480 @@ impl Catalog {
         };
         (result.added, result.report) = (added, report);
         Ok(Some(result))
+    }
+    /// Which of `paths` are already in this catalog at their exact location on
+    /// this computer, returning each matching master [`PhotoId`] (or `None`
+    /// when not in the catalog). Canonicalizes each unique parent directory at
+    /// most once and reads the catalog in a single snapshot.
+    pub fn known_paths(&self, paths: &[PathBuf]) -> Result<Vec<Option<PhotoId>>> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let matcher = Matcher::new(self)?;
+        let mut canon_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut placed_dirs: HashMap<PathBuf, Vec<(RootId, String)>> = HashMap::new();
+        for path in paths {
+            let Some(parent) = path.parent() else {
+                continue;
+            };
+            let canon_dir = canon_dirs
+                .entry(parent.to_path_buf())
+                .or_insert_with(|| {
+                    parent
+                        .canonicalize()
+                        .unwrap_or_else(|_| parent.to_path_buf())
+                })
+                .clone();
+            placed_dirs.entry(canon_dir.clone()).or_insert_with(|| {
+                match matcher.place(&canon_dir, &canon_dir, &[]) {
+                    Matched::Place(Place::Folder(root, logical)) => vec![(root, logical)],
+                    Matched::Ambiguous(options) => {
+                        let mut targets = Vec::new();
+                        for opt in options {
+                            if let Matched::Place(Place::Folder(root, logical)) = matcher.place(
+                                &canon_dir,
+                                &canon_dir,
+                                &[Choice {
+                                    options: vec![opt.clone()],
+                                    chosen: opt.clone(),
+                                }],
+                            ) {
+                                targets.push((root, logical));
+                            } else {
+                                targets.push((opt.root, opt.relative));
+                            }
+                        }
+                        targets
+                    }
+                    Matched::Place(Place::New(_)) | Matched::Conflict(_) => Vec::new(),
+                }
+            });
+        }
+        self.db.snapshot(|s| {
+            let mut result = Vec::with_capacity(paths.len());
+            for path in paths {
+                let id = match path
+                    .parent()
+                    .and_then(|p| canon_dirs.get(p))
+                    .and_then(|dir| placed_dirs.get(dir))
+                {
+                    Some(targets) => {
+                        let mut found = None;
+                        for (root, logical) in targets {
+                            if let Some(id) = known_photo_id(s, *root, logical, path)? {
+                                found = Some(id);
+                                break;
+                            }
+                        }
+                        found
+                    }
+                    None => None,
+                };
+                result.push(id);
+            }
+            Ok(result)
+        })
+    }
+    /// Plans an in-place Import Photos ("Add") run without modifying the
+    /// catalog or touching any subfolders on disk.
+    pub fn plan_add_import(&self, request: &AddImportRequest) -> Result<AddImportPlan> {
+        let prepared = self.prepare_add_import(request)?;
+        Ok(prepared.plan)
+    }
+    /// Executes an in-place Import Photos ("Add") run: adds only the requested
+    /// files in their original locations, applying [`AddImportRequest::apply`]
+    /// metadata and [`AddImportRequest::defaults`] in one transaction and one
+    /// import batch. Never walks subfolders or copies/renames files.
+    pub fn execute_add_import(
+        &mut self,
+        request: &AddImportRequest,
+        cancel: Cancel<'_>,
+    ) -> Result<AddImportOutcome> {
+        if cancel.is_cancelled() {
+            return Ok(AddImportOutcome {
+                stopped: true,
+                ..Default::default()
+            });
+        }
+        let prepared = self.prepare_add_import(request)?;
+        if let Some(refused) = prepared.plan.refused {
+            anyhow::bail!("{refused}");
+        }
+        if let Some(ambiguous) = prepared.plan.ambiguous {
+            anyhow::bail!(
+                "Choose which folder of the catalog {} is",
+                ambiguous.directories[0].display()
+            );
+        }
+        let mut outcome = AddImportOutcome::default();
+        for photo in &prepared.plan.photos {
+            if !photo.will_add {
+                let why = photo
+                    .skipped
+                    .clone()
+                    .unwrap_or_else(|| "Not imported.".into());
+                outcome.skipped.push((photo.source.clone(), why));
+            }
+        }
+        if prepared.to_add.is_empty() {
+            return Ok(outcome);
+        }
+        if cancel.is_cancelled() {
+            outcome.stopped = true;
+            return Ok(outcome);
+        }
+        let files_with_meta: Vec<(PathBuf, (AddPlace, Option<String>))> = prepared
+            .to_add
+            .into_iter()
+            .map(|(canon, place, captured)| (canon, (place, captured)))
+            .collect();
+        let mut photos = self.read_new_photos(files_with_meta, &request.defaults);
+        if cancel.is_cancelled() {
+            outcome.stopped = true;
+            return Ok(outcome);
+        }
+        for photo in &mut photos {
+            if let Some(captured) = &photo.place.1 {
+                photo.facts.exif_captured = Some(Some(captured.clone()));
+                photo.facts.read_again = true;
+            }
+        }
+        let computer = self.opener.computer.id.clone();
+        let apply = &request.apply;
+        let stack_bursts = request.defaults.stack_bursts();
+        let written = self.write_new_photos(|w, writer| {
+            let reserved = super::file_ops::reserved_for_import(w, &computer)?;
+            let mut batch: Option<i64> = None;
+            let mut new_roots: HashMap<PathBuf, RootId> = HashMap::new();
+            let mut folders: HashMap<(RootId, String), FolderId> = HashMap::new();
+            let mut added = Vec::new();
+            let mut added_paths = Vec::new();
+            let mut skipped = Vec::new();
+            let mut report = super::SidecarReport::default();
+            for photo in photos {
+                let is_reserved =
+                    reserved.contains(&super::sidecar::caseless(photo.file.as_os_str()));
+                if is_reserved {
+                    skipped.push((
+                        photo.file,
+                        "Being imported by Import Photos; finish or recover that import first."
+                            .into(),
+                    ));
+                    continue;
+                }
+                let (root, logical) = match &photo.place.0 {
+                    AddPlace::Folder(root, logical) => (*root, logical.clone()),
+                    AddPlace::NewRoot(root_path, logical) => {
+                        let root = match new_roots.get(root_path) {
+                            Some(id) => *id,
+                            None => {
+                                let id: RootId = w.insert_returning_id(
+                                    sql!("INSERT INTO roots(original_path) VALUES(?) RETURNING id"),
+                                    &[&root_path.to_string_lossy()],
+                                )?;
+                                new_roots.insert(root_path.clone(), id);
+                                id
+                            }
+                        };
+                        (root, logical.clone())
+                    }
+                };
+                if known(w, root, &logical, &photo.file)? {
+                    skipped.push((photo.file, "Already in catalog".into()));
+                    continue;
+                }
+                let batch_id = match batch {
+                    Some(id) => id,
+                    None => *batch.insert(new_batch(w, ImportKind::Add)?),
+                };
+                let key = (root, logical);
+                let fid = match folders.get(&key) {
+                    Some(id) => *id,
+                    None => {
+                        let id = folder_id(w, key.0, &key.1)?;
+                        folders.insert(key, id);
+                        id
+                    }
+                };
+                let captured = photo.place.1.clone();
+                let file = photo.file.clone();
+                let (id, read) = writer.insert(w, photo, fid, batch_id)?;
+                if let Some(captured) = captured {
+                    fill_capture_times(w, &[(id, captured)])?;
+                }
+                super::descriptive::apply_import(
+                    w,
+                    id,
+                    &apply.creator,
+                    &apply.copyright,
+                    &apply.keywords,
+                )?;
+                report.add(read);
+                added.push(id);
+                added_paths.push(file);
+            }
+            if stack_bursts
+                && !added.is_empty()
+                && let Some(batch_id) = batch
+            {
+                w.execute(
+                    sql!("INSERT INTO import_burst_stacks(batch, seconds) VALUES(?, ?)"),
+                    &[&batch_id, &IMPORT_BURST_SECONDS],
+                )?;
+            }
+            Ok((added, added_paths, skipped, report))
+        })?;
+        outcome.added = written.0;
+        outcome.added_paths = written.1;
+        outcome.skipped.extend(written.2);
+        outcome.report = written.3;
+        Ok(outcome)
+    }
+    /// Shared read-only planning logic for [`Self::plan_add_import`] and
+    /// [`Self::execute_add_import`].
+    fn prepare_add_import(&self, request: &AddImportRequest) -> Result<PreparedAddImport> {
+        let mut plan = AddImportPlan::default();
+        if let Some(why) = super::file_ops::keyword_problem(&request.apply.keywords) {
+            plan.refused = Some(why);
+            plan.photos = request
+                .files
+                .iter()
+                .map(|f| PlannedAddPhoto {
+                    source: f.path.clone(),
+                    will_add: false,
+                    already_in_catalog: false,
+                    duplicate: None,
+                    skipped: None,
+                })
+                .collect();
+            return Ok(PreparedAddImport {
+                plan,
+                to_add: Vec::new(),
+            });
+        }
+        let canon_root = request
+            .root_folder
+            .as_deref()
+            .map(|r| r.canonicalize().unwrap_or_else(|_| r.to_path_buf()));
+        let matcher = Matcher::new(self)?;
+        let mut ambiguous: BTreeMap<Vec<FolderLocation>, Vec<PathBuf>> = BTreeMap::new();
+        let mut seen_canon: BTreeSet<PathBuf> = BTreeSet::new();
+        // Candidate photo ready for catalog checks in `plan.photos[index]`.
+        struct AddCandidate {
+            index: usize,
+            canon: PathBuf,
+            place: AddPlace,
+            captured: Option<String>,
+            size: Option<u64>,
+        }
+        let mut candidates: Vec<AddCandidate> = Vec::new();
+        for f in &request.files {
+            let canon = match f.path.canonicalize() {
+                Ok(c) if c.is_file() => c,
+                _ => {
+                    plan.photos.push(PlannedAddPhoto {
+                        source: f.path.clone(),
+                        will_add: false,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: Some("The file isn't there any more.".into()),
+                    });
+                    continue;
+                }
+            };
+            if !crate::storage::is_photo(&canon) {
+                plan.photos.push(PlannedAddPhoto {
+                    source: f.path.clone(),
+                    will_add: false,
+                    already_in_catalog: false,
+                    duplicate: None,
+                    skipped: Some("Not a supported photo file.".into()),
+                });
+                continue;
+            }
+            let Some(parent) = canon.parent() else {
+                plan.photos.push(PlannedAddPhoto {
+                    source: f.path.clone(),
+                    will_add: false,
+                    already_in_catalog: false,
+                    duplicate: None,
+                    skipped: Some("The file isn't in a folder.".into()),
+                });
+                continue;
+            };
+            let chosen = match &canon_root {
+                Some(root) if canon.starts_with(root) => root.as_path(),
+                _ => parent,
+            };
+            let hidden = crate::storage::is_hidden(&canon)
+                || canon.strip_prefix(chosen).is_ok_and(|inside| {
+                    inside
+                        .iter()
+                        .any(|part| crate::storage::is_hidden(Path::new(part)))
+                });
+            if hidden {
+                plan.photos.push(PlannedAddPhoto {
+                    source: f.path.clone(),
+                    will_add: false,
+                    already_in_catalog: false,
+                    duplicate: None,
+                    skipped: Some("Hidden files are not imported.".into()),
+                });
+                continue;
+            }
+            if !seen_canon.insert(canon.clone()) {
+                plan.photos.push(PlannedAddPhoto {
+                    source: f.path.clone(),
+                    will_add: false,
+                    already_in_catalog: false,
+                    duplicate: None,
+                    skipped: Some("Already listed in this import.".into()),
+                });
+                continue;
+            }
+            match matcher.place(parent, chosen, &request.choices) {
+                Matched::Place(Place::Folder(root, logical)) => {
+                    let size = f
+                        .size
+                        .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
+                    let idx = plan.photos.len();
+                    plan.photos.push(PlannedAddPhoto {
+                        source: f.path.clone(),
+                        will_add: true,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: None,
+                    });
+                    candidates.push(AddCandidate {
+                        index: idx,
+                        canon,
+                        place: AddPlace::Folder(root, logical),
+                        captured: f.captured.clone(),
+                        size,
+                    });
+                }
+                Matched::Place(Place::New(logical)) => {
+                    let size = f
+                        .size
+                        .or_else(|| std::fs::metadata(&canon).ok().map(|m| m.len()));
+                    let chosen_root = chosen.to_path_buf();
+                    let idx = plan.photos.len();
+                    plan.photos.push(PlannedAddPhoto {
+                        source: f.path.clone(),
+                        will_add: true,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: None,
+                    });
+                    candidates.push(AddCandidate {
+                        index: idx,
+                        canon,
+                        place: AddPlace::NewRoot(chosen_root, logical),
+                        captured: f.captured.clone(),
+                        size,
+                    });
+                }
+                Matched::Conflict(conflict) => {
+                    plan.photos.push(PlannedAddPhoto {
+                        source: f.path.clone(),
+                        will_add: false,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: Some(conflict.message()),
+                    });
+                }
+                Matched::Ambiguous(options) => {
+                    let entry = ambiguous.entry(options).or_default();
+                    let dir = parent.to_path_buf();
+                    if !entry.contains(&dir) {
+                        entry.push(dir);
+                    }
+                    plan.photos.push(PlannedAddPhoto {
+                        source: f.path.clone(),
+                        will_add: false,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: Some("Choose which folder of the catalog this belongs to.".into()),
+                    });
+                }
+            }
+        }
+        if let Some((options, directories)) = ambiguous.into_iter().next() {
+            plan.ambiguous = Some(Ambiguity {
+                directories,
+                options,
+            });
+            return Ok(PreparedAddImport {
+                plan,
+                to_add: Vec::new(),
+            });
+        }
+        let computer = self.opener.computer.id.clone();
+        let dup_check_files: Vec<(PathBuf, Option<String>, Option<u64>)> = candidates
+            .iter()
+            .map(|c| (c.canon.clone(), c.captured.clone(), c.size))
+            .collect();
+        let (known_flags, reserved, dups) = self.db.snapshot(|s| {
+            let reserved = super::file_ops::reserved_for_import(s, &computer)?;
+            let mut known_flags = Vec::with_capacity(candidates.len());
+            for c in &candidates {
+                let is_known = match &c.place {
+                    AddPlace::Folder(root, logical) => known(s, *root, logical, &c.canon)?,
+                    AddPlace::NewRoot(..) => false,
+                };
+                known_flags.push(is_known);
+            }
+            let dups = if request.skip_duplicates {
+                super::file_ops::suspected_duplicates_for_files(s, &dup_check_files)?
+            } else {
+                vec![None; candidates.len()]
+            };
+            Ok((known_flags, reserved, dups))
+        })?;
+        let mut to_add = Vec::new();
+        let mut new_roots = BTreeSet::new();
+        for ((c, is_known), dup) in candidates.into_iter().zip(known_flags).zip(dups) {
+            let AddCandidate {
+                index: idx,
+                canon,
+                place,
+                captured,
+                ..
+            } = c;
+            if is_known {
+                let row = &mut plan.photos[idx];
+                row.will_add = false;
+                row.already_in_catalog = true;
+                row.skipped = Some("Already in catalog".into());
+                continue;
+            }
+            if reserved.contains(&super::sidecar::caseless(canon.as_os_str())) {
+                let row = &mut plan.photos[idx];
+                row.will_add = false;
+                row.skipped = Some(
+                    "Being imported by Import Photos; finish or recover that import first.".into(),
+                );
+                continue;
+            }
+            if let Some(dup) = dup {
+                let row = &mut plan.photos[idx];
+                row.will_add = false;
+                row.duplicate = Some(dup);
+                row.skipped = Some(match dup {
+                    super::file_ops::Duplicate::InImport => {
+                        "Suspected duplicate (twice here)".into()
+                    }
+                    _ => "Suspected duplicate".into(),
+                });
+                continue;
+            }
+            if let AddPlace::NewRoot(root_path, _) = &place {
+                new_roots.insert(root_path.clone());
+            }
+            to_add.push((canon, place, captured));
+        }
+        plan.new_roots = new_roots.into_iter().collect();
+        Ok(PreparedAddImport { plan, to_add })
     }
     /// Where the directories of `files`, found below the `chosen` folder, go
     /// in the catalog (see `import_folder`).
@@ -1060,16 +1625,27 @@ pub(in crate::catalog) fn known(
     logical: &str,
     file: &Path,
 ) -> Result<bool> {
+    Ok(known_photo_id(r, root, logical, file)?.is_some())
+}
+
+/// The master photo id (or virtual copy if no master exists) at `file` in the
+/// folder at `logical` of `root`, if the catalog has it.
+fn known_photo_id(
+    r: &impl Reads,
+    root: RootId,
+    logical: &str,
+    file: &Path,
+) -> Result<Option<PhotoId>> {
     let filename = file.file_name().unwrap_or_default().to_string_lossy();
-    let found: Option<i64> = r.read_optional(
+    r.read_optional(
         sql!(
-            "SELECT 1 FROM photos WHERE filename=? AND folder IN
+            "SELECT id FROM photos WHERE filename=? AND folder IN
              (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
-              WHERE f.root=? AND p.path=?)"
+              WHERE f.root=? AND p.path=?)
+             ORDER BY master_id IS NOT NULL, id LIMIT 1"
         ),
         &[&filename, &root, &logical],
-    )?;
-    Ok(found.is_some())
+    )
 }
 
 /// `result`, unless the database failed: what one photo's files hold that
@@ -1583,5 +2159,170 @@ mod tests {
         // The others stop once it unwinds, after the panic hook (a backtrace
         // can take a while), long before the 2.5 s the rest would take.
         assert!(reads.load(Ordering::SeqCst) < 1000, "{reads:?}");
+    }
+
+    #[test]
+    fn add_import_adds_only_selected_file_without_scanning_siblings_or_subfolders()
+    -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("archive");
+        let nested = archive.join("2025/trip");
+        std::fs::create_dir_all(&nested)?;
+        let selected = archive.join("root_a.ARW");
+        let sibling = archive.join("root_b.ARW");
+        let deep = nested.join("deep.ARW");
+        std::fs::write(&selected, b"selected raw")?;
+        std::fs::write(&sibling, b"sibling raw")?;
+        std::fs::write(&deep, b"deep raw")?;
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let req = super::AddImportRequest {
+            files: vec![super::AddImportFile {
+                path: selected.clone(),
+                captured: Some("2026-05-01T12:00:00.000".into()),
+                size: Some(12),
+            }],
+            root_folder: Some(archive.clone()),
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: super::super::file_ops::ImportMetadata {
+                creator: "Ada".into(),
+                copyright: "© Ada".into(),
+                keywords: vec![vec!["Archive".into()], vec!["Places".into(), "Lab".into()]],
+            },
+            skip_duplicates: true,
+        };
+        let plan = catalog.plan_add_import(&req)?;
+        assert!(plan.can_run());
+        assert_eq!(plan.add_count(), 1);
+        assert_eq!(plan.new_roots, vec![archive.canonicalize()?]);
+
+        let outcome = catalog.execute_add_import(&req, super::Cancel::NEVER)?;
+        assert!(!outcome.stopped);
+        assert_eq!(outcome.added.len(), 1);
+        assert!(outcome.skipped.is_empty());
+
+        let photos = catalog.photos()?;
+        assert_eq!(photos.len(), 1);
+        assert_eq!(photos[0].filename, "root_a.ARW");
+        assert_eq!(photos[0].captured, "2026-05-01T12:00:00.000");
+        let meta = catalog.descriptive(outcome.added[0])?;
+        assert_eq!(
+            meta.creator,
+            Some(crate::metadata::Value::Set(vec!["Ada".into()]))
+        );
+        assert_eq!(
+            match meta.copyright {
+                Some(crate::metadata::Value::Set(langs)) =>
+                    langs.default_text().map(str::to_string),
+                _ => None,
+            },
+            Some("© Ada".into())
+        );
+        let kws: Vec<String> = catalog
+            .keywords(outcome.added[0])?
+            .into_iter()
+            .map(|k| k.name)
+            .collect();
+        assert!(kws.contains(&"Archive".to_string()), "{kws:?}");
+        assert!(kws.contains(&"Lab".to_string()), "{kws:?}");
+        assert_eq!(catalog.folders()?.len(), 1);
+        assert_eq!(catalog.previous_import()?, outcome.added);
+
+        // Exact-path check finds only the added photo, not siblings or nested.
+        let known = catalog.known_paths(&[selected, sibling, deep])?;
+        assert_eq!(known, vec![Some(outcome.added[0]), None, None]);
+
+        // Planning the same file again marks it already_in_catalog even with
+        // skip_duplicates turned off.
+        let mut req_again = req.clone();
+        req_again.skip_duplicates = false;
+        let plan_again = catalog.plan_add_import(&req_again)?;
+        assert!(!plan_again.can_run());
+        assert!(plan_again.photos[0].already_in_catalog);
+        assert_eq!(
+            plan_again.photos[0].skipped.as_deref(),
+            Some("Already in catalog")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn add_import_across_multiple_folders_adds_all_in_one_batch() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let f1 = dir.path().join("trip1");
+        let f2 = dir.path().join("trip2");
+        std::fs::create_dir_all(f1.join("sub"))?;
+        std::fs::create_dir_all(f2.join("sub"))?;
+        let a = f1.join("a.ARW");
+        let b = f2.join("b.ARW");
+        std::fs::write(&a, b"raw a")?;
+        std::fs::write(f1.join("sib1.ARW"), b"sib1")?;
+        std::fs::write(f1.join("sub/nested1.ARW"), b"n1")?;
+        std::fs::write(&b, b"raw b")?;
+        std::fs::write(f2.join("sib2.ARW"), b"sib2")?;
+        std::fs::write(f2.join("sub/nested2.ARW"), b"n2")?;
+
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let req = super::AddImportRequest {
+            files: vec![
+                super::AddImportFile {
+                    path: a,
+                    captured: None,
+                    size: None,
+                },
+                super::AddImportFile {
+                    path: b,
+                    captured: None,
+                    size: None,
+                },
+            ],
+            root_folder: None,
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let plan = catalog.plan_add_import(&req)?;
+        assert!(plan.can_run());
+        assert_eq!(plan.add_count(), 2);
+        assert_eq!(plan.new_roots.len(), 2);
+
+        let outcome = catalog.execute_add_import(&req, super::Cancel::NEVER)?;
+        assert_eq!(outcome.added.len(), 2);
+        assert_eq!(catalog.photos()?.len(), 2);
+        assert_eq!(catalog.previous_import()?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn add_import_respects_cancel_and_never_writes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder)?;
+        let raw = folder.join("a.ARW");
+        std::fs::write(&raw, b"raw")?;
+        let catalog_path = dir.path().join("test.rawmakase");
+        let mut catalog = super::Catalog::create(&catalog_path)?;
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+        let req = super::AddImportRequest {
+            files: vec![super::AddImportFile {
+                path: raw,
+                captured: None,
+                size: None,
+            }],
+            root_folder: Some(folder),
+            choices: Vec::new(),
+            defaults: Default::default(),
+            apply: Default::default(),
+            skip_duplicates: true,
+        };
+        let outcome = catalog.execute_add_import(&req, super::Cancel::new(&cancel))?;
+        assert!(outcome.stopped);
+        assert!(outcome.added.is_empty());
+        assert!(catalog.photos()?.is_empty());
+        Ok(())
     }
 }

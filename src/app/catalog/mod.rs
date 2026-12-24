@@ -11,13 +11,13 @@ use eframe::egui;
 use std::path::PathBuf;
 
 /// What waits for the next catalog: the place the session left the Library in, to go back
-/// to once the session's catalog opens, and a photo from outside the Library, to open once
-/// its catalog is ready, adding its folder first. Each is used up by the catalog that
+/// to once the session's catalog opens, and photo(s)/folder(s) from outside the Library,
+/// to open once its catalog is ready. Each is used up by the catalog that
 /// arrives as the rules below say, not by whoever comes next.
 #[derive(Default)]
 pub(in crate::app) struct Waiting {
     restore: Option<Restore>,
-    photo: Option<PendingPhoto>,
+    pending: Option<Vec<PathBuf>>,
 }
 
 /// The launch place waiting for the session's catalog, and whether recovery
@@ -27,25 +27,15 @@ pub(in crate::app) struct Restore {
     pub(in crate::app) clear_selection: bool,
 }
 
-/// A photo from outside the Library, to open once the catalog is ready.
-struct PendingPhoto {
-    path: PathBuf,
-    /// Its folder has been added to the catalog already; if the photo is still
-    /// not there, it could not be added.
-    folder_added: bool,
-}
-
-/// What to do with the photo waiting for its catalog, now that one is here.
+/// What to do with the pending open once a catalog arrives.
 #[derive(Debug, PartialEq)]
 pub(in crate::app) enum NextPhoto {
     /// Nothing was waiting.
     Nothing,
-    /// It is in the catalog: open it.
+    /// Single path already in the catalog: open it in Develop.
     Open(PhotoId),
-    /// Not yet: add its folder, then look again.
-    AddFolder(PathBuf),
-    /// Its folder was added and it is still not there: give up, saying so.
-    CouldNotAdd(PathBuf),
+    /// One or more paths to route now that the catalog is ready.
+    OpenPaths(Vec<PathBuf>),
 }
 
 impl Waiting {
@@ -56,7 +46,7 @@ impl Waiting {
                 place,
                 clear_selection: false,
             }),
-            photo: None,
+            pending: None,
         }
     }
     /// Waiting to open the session's catalog in Library Grid with no photo
@@ -67,27 +57,24 @@ impl Waiting {
                 place,
                 clear_selection: true,
             }),
-            photo: None,
+            pending: None,
         }
     }
-    /// `path` opens once the catalog opening now is ready, its folder added first.
+    /// `path` opens once the catalog opening now is ready.
+    #[cfg(test)]
     pub(in crate::app) fn open_once_ready(&mut self, path: PathBuf) {
-        self.photo = Some(PendingPhoto {
-            path,
-            folder_added: false,
-        });
+        self.open_once_ready_paths(vec![path]);
     }
-    /// `path` opens once its folder, being added now, is in the catalog.
-    pub(in crate::app) fn open_once_added(&mut self, path: PathBuf) {
-        self.photo = Some(PendingPhoto {
-            path,
-            folder_added: true,
-        });
+    /// `paths` open once the catalog opening now is ready.
+    pub(in crate::app) fn open_once_ready_paths(&mut self, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            self.pending = Some(paths);
+        }
     }
-    /// Whether a photo waits for its catalog.
+    /// Whether a photo or path waits for its catalog.
     #[cfg(test)]
     pub(in crate::app) fn photo_waits(&self) -> bool {
-        self.photo.is_some()
+        self.pending.is_some()
     }
     /// Whether the place to go back to still waits.
     #[cfg(test)]
@@ -99,25 +86,26 @@ impl Waiting {
     pub(in crate::app) fn take_restore(&mut self) -> Option<Restore> {
         self.restore.take()
     }
-    /// For the catalog that arrived: what the waiting photo needs, `listed` saying where
-    /// the catalog has a photo's file. It no longer waits, unless its folder is to be added.
+    /// For the catalog that arrived: what the waiting paths need, `listed`
+    /// saying where the catalog already has a photo's file.
     pub(in crate::app) fn next_photo(
         &mut self,
         listed: impl Fn(&std::path::Path) -> Option<PhotoId>,
     ) -> NextPhoto {
-        let Some(PendingPhoto { path, folder_added }) = self.photo.take() else {
+        let Some(paths) = self.pending.take() else {
             return NextPhoto::Nothing;
         };
-        match listed(&path) {
-            Some(id) => NextPhoto::Open(id),
-            None if !folder_added => NextPhoto::AddFolder(path),
-            None => NextPhoto::CouldNotAdd(path),
+        if paths.len() == 1
+            && let Some(id) = listed(&paths[0])
+        {
+            return NextPhoto::Open(id);
         }
+        NextPhoto::OpenPaths(paths)
     }
-    /// A catalog operation failed: the photo waiting for it no longer does; the place to
+    /// A catalog operation failed: what waited for it no longer does; the place to
     /// go back to still waits for the next catalog.
     pub(in crate::app) fn failed(&mut self) {
-        self.photo = None;
+        self.pending = None;
     }
 }
 
@@ -674,32 +662,93 @@ impl Editor {
             },
         );
     }
-    /// What was dropped onto the window: one photo opens in Develop as
-    /// [`Self::open`] does; several photos and folders have their folders
-    /// added, all at once; a catalog among them is opened instead.
+    /// What was dropped onto the window or passed on the command line:
+    /// - a catalog file opens that catalog;
+    /// - one or more folders add those folders to the Library (preserving
+    ///   RAWmakase's folder-drop workflow);
+    /// - a single photo already in the open catalog opens directly in Develop;
+    /// - uncataloged photo file(s) open Import Photos in in-place `Add` mode
+    ///   with `Include Subfolders` unchecked and only the selected file(s)
+    ///   checked, never recursively scanning parent folders or subfolders.
     pub(in crate::app) fn dropped(&mut self, paths: Vec<PathBuf>) {
-        let catalog = paths.iter().find(|p| {
+        self.open_paths(paths);
+    }
+
+    /// Routes external paths (CLI launch, file manager open, or drag-and-drop).
+    pub(in crate::app) fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if let Some(idx) = paths.iter().position(|p| {
             p.extension()
                 .is_some_and(|e| e == "rawmakase" || e == "lrcat")
-        });
-        if let Some(catalog) = catalog {
-            self.open(catalog.clone());
+        }) {
+            let mut rest = paths;
+            let catalog = rest.remove(idx);
+            let is_rawmakase = catalog.extension().is_some_and(|e| e == "rawmakase");
+            self.open(catalog);
+            if is_rawmakase && !rest.is_empty() && self.core.activity.is_dialog() {
+                self.waiting.open_once_ready_paths(rest);
+            }
             return;
         }
-        if paths.len() == 1 {
-            self.open(paths[0].clone());
+        if self.core.library.is_none() {
+            if self.core.activity.is_dialog() {
+                self.waiting.open_once_ready_paths(paths);
+            } else {
+                let message = if paths.len() == 1 {
+                    let name = paths[0].file_name().unwrap_or_default().to_string_lossy();
+                    format!("Open or create a catalog to edit {name}")
+                } else {
+                    "Open or create a catalog to add photos".into()
+                };
+                self.core.messages.warn(message);
+            }
             return;
         }
+        // Pure string check first: never call `is_dir` on photo files (avoids
+        // blocking the UI thread on slow network shares).
+        let all_folders = paths
+            .iter()
+            .all(|p| !crate::storage::is_photo(p) && p.is_dir());
+        if all_folders {
+            if paths.len() == 1 {
+                self.add_folder_to_library(paths.into_iter().next().unwrap());
+            } else {
+                self.add_folders_to_library(paths);
+            }
+            return;
+        }
+        // Fast zero-I/O check: a single photo already at its exact path in the
+        // open catalog opens straight into Develop.
+        if paths.len() == 1
+            && let Some(id) = self.exact_catalog_photo_at(&paths[0])
+        {
+            self.core.module = Module::Library;
+            self.develop_catalog_photo(id);
+            return;
+        }
+        let photo_files: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| crate::storage::is_photo(p))
+            .collect();
+        if photo_files.is_empty() {
+            self.core.messages.warn("No supported photo files to open");
+            return;
+        }
+        if self.core.activity.is_importing() && !self.ready_for_catalog() {
+            return;
+        }
+        let open_single = (photo_files.len() == 1).then(|| photo_files[0].clone());
+        self.request_import_for_files(photo_files, open_single);
+    }
+
+    /// Adds multiple dropped folders recursively and selects their combined
+    /// scope in the Library.
+    fn add_folders_to_library(&mut self, paths: Vec<PathBuf>) {
         let mut folders: Vec<PathBuf> = Vec::new();
         for path in paths {
-            let path = path.canonicalize().unwrap_or(path);
-            let folder = if path.is_dir() {
-                path
-            } else if let Some(parent) = path.parent() {
-                parent.to_path_buf()
-            } else {
-                continue;
-            };
+            let folder = path.canonicalize().unwrap_or(path);
             if !folders.contains(&folder) {
                 folders.push(folder);
             }
@@ -800,63 +849,36 @@ impl Editor {
             },
         );
     }
-    /// Adds a photo from outside the Library (dropped on the window or passed
-    /// on the command line) by adding its folder to the catalog, then opens it
-    /// in Develop. A folder is added itself, and the Library shows it.
+    /// Opens a single external path (photo or folder).
     pub(in crate::app) fn add_to_library(&mut self, path: PathBuf) {
-        let path = path.canonicalize().unwrap_or(path);
-        let name = path
+        self.open_paths(vec![path]);
+    }
+    /// Adds a single dropped folder to the catalog and selects it in the Library.
+    fn add_folder_to_library(&mut self, path: PathBuf) {
+        let folder = path.canonicalize().unwrap_or(path);
+        let name = folder
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let is_folder = path.is_dir();
-        let listed = (!is_folder).then(|| self.catalog_photo_at(&path)).flatten();
-        if listed.is_none() && self.core.activity.is_importing() && !self.ready_for_catalog() {
+        if self.core.activity.is_importing() && !self.ready_for_catalog() {
             return;
         }
         self.core.module = Module::Library;
-        if let Some(id) = listed {
-            self.develop_catalog_photo(id);
-            return;
-        }
         let Some(current) = self
             .core
             .library
             .as_ref()
             .map(|l| l.session.catalog().location().clone())
         else {
-            if self.core.activity.is_dialog() {
-                // The catalog is still opening; add the photo once it is ready.
-                self.waiting.open_once_ready(path);
-            } else {
-                self.core
-                    .messages
-                    .warn(format!("Open or create a catalog to edit {name}"));
-            }
             return;
-        };
-        let folder = if is_folder {
-            path.clone()
-        } else {
-            let Some(parent) = path.parent() else {
-                return;
-            };
-            parent.to_path_buf()
         };
         if !self.ready_for_catalog() || !self.core.activity.begin_folder_change() {
             return;
         }
-        if is_folder {
-            self.core
-                .messages
-                .note(format!("Adding {name} to the Library…"));
-        } else {
-            self.waiting.open_once_added(path);
-            self.core
-                .messages
-                .note(format!("Adding {name}'s folder to the Library…"));
-        }
+        self.core
+            .messages
+            .note(format!("Adding {name} to the Library…"));
         let tx = self.core.tx.clone();
         crate::app::task::spawn(
             tx,
@@ -877,32 +899,39 @@ impl Editor {
                     );
                     let mut ready =
                         ReadyCatalog::new(crate::catalog_session::CatalogSession::open(&current)?);
-                    // Says why the photo wasn't added when its folder is linked elsewhere.
                     folder_added(&mut ready.messages, &added.report, &added.conflicts);
                     Ok(ready)
                 })()
                 .map(Box::new)
                 .map_err(|e| format!("{e:#}"));
-                let event = if is_folder {
-                    let source = result
-                        .as_ref()
-                        .map(|ready| {
-                            crate::app::library::sidebar::added_folder_keys_of(
-                                &ready.opened.session,
-                                &[folder],
-                            )
-                        })
-                        .unwrap_or_default();
-                    Event::FoldersAdded { result, source }
-                } else {
-                    Event::CatalogReady(result)
-                };
-                let _ = tx.send(event);
+                let source = result
+                    .as_ref()
+                    .map(|ready| {
+                        crate::app::library::sidebar::added_folder_keys_of(
+                            &ready.opened.session,
+                            &[folder],
+                        )
+                    })
+                    .unwrap_or_default();
+                let _ = tx.send(Event::FoldersAdded { result, source });
             },
             |tx, error| {
                 let _ = tx.send(Event::CatalogReady(Err(error)));
             },
         );
+    }
+    /// In-memory exact-path lookup with zero filesystem I/O (prefers master
+    /// over virtual copy).
+    fn exact_catalog_photo_at(&self, path: &std::path::Path) -> Option<PhotoId> {
+        self.core
+            .library
+            .as_ref()?
+            .session
+            .photos()
+            .iter()
+            .filter(|p| p.path == path)
+            .min_by_key(|p| p.master.is_some())
+            .map(|p| p.id)
     }
     /// The catalog photo stored at `path`, if any: its master rather than
     /// a virtual copy.
@@ -923,28 +952,16 @@ impl Editor {
             .min_by_key(|p| p.master.is_some())
             .map(|p| p.id)
     }
-    /// Opens the photo waiting to be added once the catalog is ready, adding
-    /// its folder first if that has not happened yet.
+    /// Opens the pending paths waiting for the catalog once it is ready.
     pub(in crate::app) fn open_pending_photo(&mut self) {
         // Looked up against the catalog while `waiting` is out, and back before acting.
         let mut waiting = std::mem::take(&mut self.waiting);
-        let next = waiting.next_photo(|path| self.catalog_photo_at(path));
+        let next = waiting.next_photo(|path| self.exact_catalog_photo_at(path));
         self.waiting = waiting;
         match next {
             NextPhoto::Nothing => {}
             NextPhoto::Open(id) => self.develop_catalog_photo(id),
-            NextPhoto::AddFolder(path) => self.add_to_library(path),
-            NextPhoto::CouldNotAdd(path) => {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                // Adding its folder may have said why (linked elsewhere).
-                let text: String = match self.core.library.as_ref().map(|l| l.messages.line()) {
-                    Some(why) if !why.is_empty() => {
-                        format!("{name} could not be added to the Library · {why}")
-                    }
-                    _ => format!("{name} could not be added to the Library"),
-                };
-                self.core.messages.fail(text);
-            }
+            NextPhoto::OpenPaths(paths) => self.open_paths(paths),
         }
     }
     pub(in crate::app) fn develop_catalog_photo(&mut self, id: PhotoId) {

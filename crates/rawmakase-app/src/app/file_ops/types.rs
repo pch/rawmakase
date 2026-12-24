@@ -64,10 +64,21 @@ pub struct ImportPlanned {
     pub plan: Result<ImportPlan, String>,
 }
 
+/// A plan of Import Photos' in-place Add choices, back from its worker.
+pub struct AddImportPlanned {
+    pub dialog: u64,
+    pub request: u64,
+    pub reader: Option<crate::catalog::Catalog>,
+    pub plan: Result<crate::catalog::AddImportPlan, String>,
+}
+
 /// What an Import Photos scan found at one path.
 #[derive(Clone, Debug)]
 pub enum Found {
     Photo(Box<ImportSource>),
+    /// A top-level sibling photo listed by directory read when opening
+    /// explicit files in Add mode, without reading its file bytes on disk.
+    Listed(PathBuf),
     /// A photo file or folder that can't be read, with why.
     Unreadable {
         path: PathBuf,
@@ -82,12 +93,21 @@ pub struct FoundSome {
     pub found: Vec<Found>,
 }
 
+/// Summary sent once an Import Photos scan finishes.
+pub struct ScanSummary {
+    /// The suspected duplicate of each `Found::Photo` sent, in their order.
+    pub duplicates: Vec<Option<Duplicate>>,
+    /// Every scanned or listed path that is already in the catalog at its exact
+    /// location on this computer, mapped to its master `PhotoId`.
+    pub in_catalog: std::collections::HashMap<PathBuf, crate::catalog::PhotoId>,
+}
+
 /// A scan's answer, once every [`FoundSome`] of it was sent.
 pub struct Scanned {
     pub generation: u64,
-    /// The suspected duplicate of each photo it sent, in their order; why
-    /// it couldn't scan when the source can't be read.
-    pub result: Result<Vec<Option<Duplicate>>, String>,
+    /// The duplicate flags and exact-path catalog membership; why it couldn't
+    /// scan when the source can't be read.
+    pub result: Result<ScanSummary, String>,
 }
 
 /// The thumbnail of the photo file at `path`; `None` when it has none that

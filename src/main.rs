@@ -28,8 +28,8 @@ struct DesktopRender {
 struct Args {
     #[command(subcommand)]
     command: Option<Command>,
-    /// A RAWmakase catalog to open, or a photo to add to the last catalog and edit
-    path: Option<PathBuf>,
+    /// A RAWmakase catalog to open, or photo(s) or folder(s) to open with the last catalog
+    paths: Vec<PathBuf>,
 }
 #[derive(Subcommand)]
 enum Command {
@@ -821,7 +821,7 @@ fn main() -> Result<()> {
         None => {
             #[cfg(feature = "egui")]
             {
-                let run = rawmakase::app::run(a.path, launch, libraries.clone());
+                let run = rawmakase::app::run(a.paths, launch, libraries.clone());
                 #[cfg(windows)]
                 if let Err(e) = &run {
                     show_error(e);
@@ -830,7 +830,7 @@ fn main() -> Result<()> {
             }
             #[cfg(not(feature = "egui"))]
             {
-                let _ = a.path;
+                let _ = a.paths;
                 anyhow::bail!(
                     "This binary was built without the `egui` desktop UI feature; \
                      pass a CLI subcommand or rebuild with `--features egui`."
@@ -1588,5 +1588,29 @@ mod tests {
             let cli = Args::try_parse_from(&args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
             assert!(matches!(cli.command, Some(Command::Control(_))), "{args:?}");
         }
+    }
+
+    /// Launching the desktop binary accepts zero, one, or multiple positional
+    /// paths (e.g. from `%F` in the desktop entry) without breaking subcommands.
+    #[test]
+    fn desktop_cli_accepts_multiple_positional_paths() {
+        let empty = Args::try_parse_from(["rawmakase"]).unwrap();
+        assert!(empty.command.is_none());
+        assert!(empty.paths.is_empty());
+
+        let one = Args::try_parse_from(["rawmakase", "a.ARW"]).unwrap();
+        assert!(one.command.is_none());
+        assert_eq!(one.paths, vec![PathBuf::from("a.ARW")]);
+
+        let many = Args::try_parse_from(["rawmakase", "a.ARW", "b.ARW", "c.ARW"]).unwrap();
+        assert!(many.command.is_none());
+        assert_eq!(
+            many.paths,
+            vec![
+                PathBuf::from("a.ARW"),
+                PathBuf::from("b.ARW"),
+                PathBuf::from("c.ARW"),
+            ]
+        );
     }
 }

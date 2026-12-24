@@ -3,14 +3,20 @@ use crate::app::testing::*;
 use crate::app::*;
 
 #[test]
-fn a_photo_from_outside_the_library_is_added_and_opened() -> anyhow::Result<()> {
+fn a_photo_from_outside_the_library_opens_import_add_and_does_not_scan_subfolders()
+-> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("photos.rawmakase");
     crate::catalog::Catalog::create(&path)?;
-    let outside = dir.path().join("outside");
-    std::fs::create_dir(&outside)?;
-    let raw = outside.join("photo.ARW");
+    let archive = dir.path().join("archive");
+    let nested = archive.join("2025/trip");
+    std::fs::create_dir_all(&nested)?;
+    let raw = archive.join("photo.ARW");
+    let sibling = archive.join("sibling.ARW");
+    let deep = nested.join("deep.ARW");
     std::fs::write(&raw, b"identity fixture")?;
+    std::fs::write(&sibling, b"sibling fixture")?;
+    std::fs::write(&deep, b"deep fixture")?;
     let ctx = egui::Context::default();
     let mut editor = Editor::with_context(
         &ctx,
@@ -19,22 +25,51 @@ fn a_photo_from_outside_the_library_is_added_and_opened() -> anyhow::Result<()> 
         None,
     );
     editor.set_library(library::Library::load(&path, ctx.clone())?);
-    // As if dropped on the window.
+    // Opening an uncataloged photo routes into Import Photos (Add mode) instead
+    // of silently scanning its parent folder and subfolders.
     editor.open(raw.clone());
+    assert!(editor.file_ops.import_open());
+    assert_eq!(
+        editor.file_ops.import_mode(),
+        crate::app::file_ops::ImportMode::Add
+    );
+    assert!(!editor.file_ops.import_settings_mut().subfolders);
+
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.waiting.photo_waits() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    while (editor.file_ops.import_scanning() || editor.file_ops.import_running())
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        editor.events(&ctx);
+    }
+    // Only top-level photos appear; nested subfolders are never scanned. Only
+    // the opened file is checked, and the unchecked sibling was not read on disk.
+    assert_eq!(
+        editor.file_ops.import_add_rows(),
+        vec![
+            ("photo.ARW".into(), true, false, true),
+            ("sibling.ARW".into(), false, false, false),
+        ]
+    );
+    // Confirming Import adds ONLY the selected photo and opens it in Develop.
+    editor.press_import();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.file_ops.import_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
         editor.events(&ctx);
     }
     let raw = raw.canonicalize()?;
-    let id = editor
+    let photos = editor
         .core
         .library
         .as_ref()
-        .and_then(|l| l.session.photos().iter().find(|p| p.path == raw))
-        .map(|p| p.id);
-    assert!(id.is_some(), "the photo's folder was added to the catalog");
-    assert_eq!(editor.core.document.catalog_photo, id);
+        .unwrap()
+        .session
+        .photos()
+        .to_vec();
+    assert_eq!(photos.len(), 1, "only the selected file enters the catalog");
+    assert_eq!(photos[0].path, raw);
+    assert_eq!(editor.core.document.catalog_photo, Some(photos[0].id));
     assert!(editor.core.module == Module::Develop);
     Ok(())
 }
@@ -246,9 +281,32 @@ fn dropping_several_folders_adds_each_of_them() -> anyhow::Result<()> {
     settle_catalog(&mut editor, &ctx);
     assert_eq!(names(&editor), ["h.ARW", "t.ARW"]);
 
-    // Two photos of one folder add it once, and open neither in Develop.
+    // Dropping two uncataloged photos routes into Import Photos (Add mode)
+    // with only those two checked, leaving subfolders and siblings untouched.
+    std::fs::write(card.join("c3.ARW"), b"card 3")?;
+    std::fs::create_dir_all(card.join("nested"))?;
+    std::fs::write(card.join("nested/deep.ARW"), b"deep")?;
     editor.dropped(vec![card.join("c1.ARW"), card.join("c2.ARW")]);
-    settle_catalog(&mut editor, &ctx);
+    assert!(editor.file_ops.import_open());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.file_ops.import_scanning() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        editor.events(&ctx);
+    }
+    assert_eq!(
+        editor.file_ops.import_add_rows(),
+        vec![
+            ("c1.ARW".into(), true, false, true),
+            ("c2.ARW".into(), true, false, true),
+            ("c3.ARW".into(), false, false, false),
+        ]
+    );
+    editor.press_import();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.file_ops.import_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        editor.events(&ctx);
+    }
     assert_eq!(names(&editor), ["c1.ARW", "c2.ARW", "h.ARW", "t.ARW"]);
     let library = editor.core.library.as_ref().unwrap();
     let mut shown: Vec<_> = library
@@ -721,8 +779,9 @@ fn the_catalog_status_goes_when_its_result_arrives() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// A photo opened while the catalog is still opening waits for it, then has its folder
-/// added (a second catalog arriving) and opens.
+/// A photo opened while the catalog is still opening waits for it, then opens
+/// Import Photos (Add mode) once the catalog is ready and opens in Develop
+/// after Import is confirmed.
 #[test]
 fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -744,9 +803,17 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
     editor.open(raw.clone());
     assert!(editor.waiting.photo_waits());
     editor.catalog_ready(Ok(library::Library::load(&path, ctx.clone())?.core));
+    assert!(!editor.waiting.photo_waits());
+    assert!(editor.file_ops.import_open());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while editor.waiting.photo_waits() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    while editor.file_ops.import_scanning() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        editor.events(&ctx);
+    }
+    editor.press_import();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while editor.file_ops.import_running() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
         editor.events(&ctx);
     }
     let raw = raw.canonicalize()?;
@@ -758,24 +825,7 @@ fn a_photo_opened_while_the_catalog_opens_waits_then_is_added_and_opened() -> an
         .map(|p| p.id);
     assert!(id.is_some());
     assert_eq!(editor.core.document.catalog_photo, id);
-    Ok(())
-}
-
-/// A photo whose folder was added but which is still not in the catalog is given up,
-/// with a message, without adding the folder again.
-#[test]
-fn a_photo_still_missing_once_its_folder_is_added_is_given_up() -> anyhow::Result<()> {
-    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
-    e.waiting
-        .open_once_added(d.path().join("photos/missing.RAF"));
-    e.catalog_ready(Ok(reread(&d)));
-    assert!(!e.waiting.photo_waits());
-    assert!(!e.core.activity.is_busy());
-    assert!(
-        e.core.messages.line().contains("could not be added"),
-        "{}",
-        e.core.messages.line()
-    );
+    assert!(editor.core.module == Module::Develop);
     Ok(())
 }
 

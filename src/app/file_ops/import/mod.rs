@@ -27,7 +27,9 @@
 //! The choices are kept for the next import (`import-copy.json`) once
 //! Import is asked for.
 use super::State;
-use super::types::{Drive, Found, FoundSome, ImportPlanned, Pick, Scanned, Thumbnail};
+use super::types::{
+    AddImportPlanned, Drive, Found, FoundSome, ImportPlanned, Pick, ScanSummary, Scanned, Thumbnail,
+};
 use crate::app::Editor;
 use crate::app::export::naming::editor::{NameEditor, Outcome as EditorOutcome};
 use crate::app::export::naming::menu::{self, Choice as NamingChoice};
@@ -41,11 +43,14 @@ use crate::catalog::file_ops::{
     self, DateFolders, Duplicate, ExtensionCase, ImportMetadata, ImportOutcome, ImportPlan,
     ImportRequest, ImportSource, ImportStep, Organize, Outcome, Recovery,
 };
-use crate::catalog::{CatalogLocation, Choice, NewPhotoDefaults, PhotoId};
+use crate::catalog::{
+    AddImportFile, AddImportOutcome, AddImportPlan, AddImportRequest, CatalogLocation, Choice,
+    NewPhotoDefaults, PhotoId,
+};
 use crate::export_settings::{Decimal, NameContext, NameTemplate};
 use eframe::egui::{self, Vec2};
 use rawmakase_cancel::Cancel;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -56,7 +61,7 @@ mod stalls;
 use rawmakase_app::app::file_ops::import::scan;
 use rawmakase_app::app::file_ops::import::settings;
 pub(in crate::app) use scan::FileReader;
-pub(in crate::app) use settings::ImportCopySettings;
+pub(in crate::app) use settings::{ImportCopySettings, ImportMode};
 pub(super) use stalls::Stopped;
 use stalls::{Copying, NO_ANSWER, Reads, lock};
 
@@ -68,7 +73,13 @@ fn next_task() -> u64 {
 
 /// One photo the scan found.
 struct Row {
-    source: ImportSource,
+    path: PathBuf,
+    /// Full scan metadata (`Some` when fully read; `None` for top-level
+    /// siblings listed via `read_dir` in `selected_only` mode without reading
+    /// their bytes on disk).
+    source: Option<ImportSource>,
+    /// Master photo id if this exact path is already in the catalog.
+    in_catalog: Option<PhotoId>,
     duplicate: Option<Duplicate>,
     checked: bool,
 }
@@ -165,9 +176,47 @@ pub(super) struct Importing {
     /// The source is the folder last imported from, not one chosen here: a
     /// card found among the drives takes its place.
     remembered_source: bool,
+    /// When opened from multi-folder external file open/drop, holds all parent
+    /// folders being browsed (empty for normal single-folder mode).
+    extra_folders: Vec<PathBuf>,
+    /// When opened for explicit files from the file manager/CLI/drop, only
+    /// these files are read on disk while top-level siblings are listed via
+    /// `read_dir` without opening their file bytes.
+    selected_only: Option<Vec<PathBuf>>,
+    /// Paths to keep checked across a rescan (for example when switching
+    /// Add → Copy or toggling Include Subfolders after opening explicit files).
+    preserve_checked: Option<HashSet<PathBuf>>,
+    /// Opened from an external file open / drop rather than Import Photos…:
+    /// committing preserves the user's previously saved source & subfolders.
+    opened_for_files: bool,
+    /// When a single file was opened from the file manager / CLI / drop: if
+    /// already in the catalog (via symlink), opens it straight in Develop; if
+    /// the user imports only that single file in Add mode, opens it in Develop.
+    open_single_in_develop: Option<PathBuf>,
+    /// Latest in-place Add plan.
+    add_planned: Option<AddPlanned>,
+    /// In-flight in-place Add plan request.
+    add_planning: Option<(u64, AddInputs, Instant)>,
 }
 
-/// What a plan is made from: the scan, the photos checked in it (by their
+/// What an in-place Add plan is made from.
+#[derive(Clone, Debug, PartialEq)]
+struct AddInputs {
+    scan: u64,
+    root_folder: Option<PathBuf>,
+    checked: Vec<usize>,
+    apply: ImportMetadata,
+    skip_duplicates: bool,
+    choices: Vec<Choice>,
+}
+
+struct AddPlanned {
+    inputs: AddInputs,
+    plan: Result<AddImportPlan, String>,
+    again: Option<Instant>,
+}
+
+/// What a Copy plan is made from: the scan, the photos checked in it (by their
 /// place in it), and where and how they go.
 #[derive(Clone, Debug, PartialEq)]
 struct Inputs {
@@ -207,7 +256,22 @@ fn plan_again(plan: &ImportPlan, now: Instant, took: Duration) -> Option<Instant
     (stopped && plan.ambiguous.is_none()).then(|| now + PLAN_AGAIN.max(took * SHOW_SHARE))
 }
 
-/// Import Photos running, with its dialog for a plan to confirm again.
+/// In-place Add import running on a worker.
+pub(super) struct RunningAddImport {
+    run: u64,
+    catalog: CatalogLocation,
+    cancel: Arc<AtomicBool>,
+    photos: usize,
+    open_single_in_develop: Option<PathBuf>,
+}
+
+impl RunningAddImport {
+    pub(super) fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Import Photos (Copy) running, with its dialog for a plan to confirm again.
 pub(super) struct RunningImport {
     dialog: Box<Importing>,
     inputs: Inputs,
@@ -257,33 +321,96 @@ const SHOW_EVERY: Duration = Duration::from_millis(500);
 const SHOW_SHARE: u32 = 20;
 
 impl Row {
-    /// Whether it can be imported: not a suspected duplicate while Don't
-    /// Import Suspected Duplicates is on (Lightroom greys those out).
-    fn importable(&self, skip_duplicates: bool) -> bool {
+    /// Whether it can be imported in `mode`: already-cataloged exact paths are
+    /// never re-added in Add mode, and suspected duplicates are greyed out
+    /// while Don't Import Suspected Duplicates is on.
+    fn importable(&self, mode: ImportMode, skip_duplicates: bool) -> bool {
+        if mode == ImportMode::Add && self.in_catalog.is_some() {
+            return false;
+        }
         !(skip_duplicates && self.duplicate.is_some())
+    }
+    /// Known size on disk (companions included), when scanned.
+    fn size_bytes(&self) -> Option<u64> {
+        self.source.as_ref().map(|s| {
+            s.file.identity.size + s.companions.iter().map(|c| c.identity.size).sum::<u64>()
+        })
     }
 }
 
+/// Deepest common ancestor directory of `folders`, if all share one.
+fn common_ancestor(folders: &[PathBuf]) -> Option<PathBuf> {
+    let first = folders.first()?;
+    let mut prefix: Vec<_> = first.components().collect();
+    for folder in &folders[1..] {
+        let comps: Vec<_> = folder.components().collect();
+        let common = prefix
+            .iter()
+            .zip(&comps)
+            .take_while(|(a, b)| a == b)
+            .count();
+        prefix.truncate(common);
+        if prefix.is_empty() {
+            return None;
+        }
+    }
+    Some(prefix.into_iter().collect())
+}
+
 impl Importing {
-    /// What is chosen now, when there is anything to plan: a scan read,
-    /// a destination, a photo checked that can be imported, keywords that
+    /// All folders currently scanned by this dialog.
+    fn source_folders(&self) -> Vec<PathBuf> {
+        if !self.extra_folders.is_empty() {
+            self.extra_folders.clone()
+        } else {
+            self.settings.source.iter().cloned().collect()
+        }
+    }
+
+    /// Source root for Copy mode (`ByOriginalFolders`).
+    fn copy_source_root(&self) -> Option<PathBuf> {
+        if self.extra_folders.is_empty() {
+            self.settings.source.clone()
+        } else {
+            common_ancestor(&self.extra_folders).or_else(|| self.extra_folders.first().cloned())
+        }
+    }
+
+    /// Paths of every currently checked row, for preserving selection across a
+    /// rescan.
+    fn checked_paths(&self) -> HashSet<PathBuf> {
+        self.rows
+            .iter()
+            .filter(|r| r.checked)
+            .map(|r| r.path.clone())
+            .collect()
+    }
+
+    /// Whether any row was only listed via `read_dir` without reading its full
+    /// `ImportSource` on disk.
+    fn has_unscanned_rows(&self) -> bool {
+        self.rows.iter().any(|r| r.source.is_none())
+    }
+
+    /// What is chosen now for Copy mode, when there is anything to plan: a scan
+    /// read, a destination, a photo checked that can be imported, keywords that
     /// read.
     fn inputs(&self) -> Option<Inputs> {
-        if !matches!(self.scan, Scan::Done) {
+        if self.settings.mode != ImportMode::Copy || !matches!(self.scan, Scan::Done) {
             return None;
         }
         let s = &self.settings;
         let checked: Vec<usize> = (self.rows.iter().enumerate())
-            .filter(|(_, r)| r.checked && r.importable(s.skip_duplicates))
+            .filter(|(_, r)| r.checked && r.importable(ImportMode::Copy, s.skip_duplicates))
             .map(|(i, _)| i)
             .collect();
-        if checked.is_empty() {
+        if checked.is_empty() || checked.iter().any(|&i| self.rows[i].source.is_none()) {
             return None;
         }
         let keywords = crate::app::library::parse_keywords(&s.keywords).ok()?;
         Some(Inputs {
             scan: self.generation,
-            source: s.source.clone()?,
+            source: self.copy_source_root()?,
             checked,
             destination: s.destination.clone()?,
             subfolder: match s.into_subfolder {
@@ -304,11 +431,45 @@ impl Importing {
         })
     }
 
-    /// The engine's request for `inputs`: the photos checked.
+    /// What is chosen now for Add mode, when there is anything to plan: a scan
+    /// read, a photo checked that can be added, keywords that read.
+    fn add_inputs(&self) -> Option<AddInputs> {
+        if self.settings.mode != ImportMode::Add || !matches!(self.scan, Scan::Done) {
+            return None;
+        }
+        let s = &self.settings;
+        let checked: Vec<usize> = (self.rows.iter().enumerate())
+            .filter(|(_, r)| r.checked && r.importable(ImportMode::Add, s.skip_duplicates))
+            .map(|(i, _)| i)
+            .collect();
+        if checked.is_empty() {
+            return None;
+        }
+        let keywords = crate::app::library::parse_keywords(&s.keywords).ok()?;
+        let root_folder = if self.extra_folders.is_empty() {
+            s.source.clone()
+        } else {
+            None
+        };
+        Some(AddInputs {
+            scan: self.generation,
+            root_folder,
+            checked,
+            apply: ImportMetadata {
+                creator: s.creator.trim().to_string(),
+                copyright: s.copyright.trim().to_string(),
+                keywords,
+            },
+            skip_duplicates: s.skip_duplicates,
+            choices: self.choices.clone(),
+        })
+    }
+
+    /// The engine's Copy request for `inputs`: the photos checked.
     fn request(&self, inputs: &Inputs) -> ImportRequest {
         ImportRequest {
             sources: (inputs.checked.iter())
-                .map(|&i| self.rows[i].source.clone())
+                .filter_map(|&i| self.rows[i].source.clone())
                 .collect(),
             source: inputs.source.clone(),
             destination: inputs.destination.clone(),
@@ -317,6 +478,27 @@ impl Importing {
             naming: inputs.naming.clone(),
             shoot_name: inputs.shoot_name.clone(),
             extensions: inputs.extensions,
+            choices: inputs.choices.clone(),
+            defaults: self.defaults.clone(),
+            apply: inputs.apply.clone(),
+            skip_duplicates: inputs.skip_duplicates,
+        }
+    }
+
+    /// The catalog's Add request for `inputs`: the photos checked.
+    fn add_request(&self, inputs: &AddInputs) -> AddImportRequest {
+        AddImportRequest {
+            files: (inputs.checked.iter())
+                .map(|&i| {
+                    let row = &self.rows[i];
+                    AddImportFile {
+                        path: row.path.clone(),
+                        captured: row.source.as_ref().and_then(|s| s.captured.clone()),
+                        size: row.source.as_ref().map(|s| s.file.identity.size),
+                    }
+                })
+                .collect(),
+            root_folder: inputs.root_folder.clone(),
             choices: inputs.choices.clone(),
             defaults: self.defaults.clone(),
             apply: inputs.apply.clone(),
@@ -333,27 +515,66 @@ impl Importing {
                 && let Some(row) = self
                     .rows
                     .iter_mut()
-                    .find(|r| r.duplicate.is_none() && r.source.file.path == photo.source)
+                    .find(|r| r.duplicate.is_none() && r.path == photo.source)
             {
                 row.duplicate = Some(found);
             }
         }
     }
 
-    /// The plan of what is chosen now, once it is in.
+    /// Marks suspected duplicates and already-in-catalog photos found during
+    /// Add planning.
+    fn mark_add_duplicates(&mut self, plan: &AddImportPlan) {
+        for photo in &plan.photos {
+            if let Some(row) = self.rows.iter_mut().find(|r| r.path == photo.source) {
+                if let Some(found) = photo.duplicate
+                    && row.duplicate.is_none()
+                {
+                    row.duplicate = Some(found);
+                }
+                if photo.already_in_catalog && row.in_catalog.is_none() {
+                    row.in_catalog = Some(PhotoId(0));
+                    row.checked = false;
+                }
+            }
+        }
+    }
+
+    /// The Copy plan of what is chosen now, once it is in.
     fn current(&self) -> Option<&Planned> {
         let inputs = self.inputs()?;
         self.planned.as_ref().filter(|p| p.inputs == inputs)
     }
 
-    /// The plan Import would run: in, for what is chosen, and runnable.
+    /// The Copy plan Import would run: in, for what is chosen, and runnable.
     fn runnable(&self) -> Option<&ImportPlan> {
         self.current()
             .and_then(|p| p.plan.as_ref().ok())
             .filter(|p| p.can_run())
     }
 
-    /// Scans `settings.source` (cancelling a scan under way), forgetting
+    /// The Add plan of what is chosen now, once it is in.
+    fn add_current(&self) -> Option<&AddPlanned> {
+        let inputs = self.add_inputs()?;
+        self.add_planned.as_ref().filter(|p| p.inputs == inputs)
+    }
+
+    /// The Add plan Import would run: in, for what is chosen, and runnable.
+    fn add_runnable(&self) -> Option<&AddImportPlan> {
+        self.add_current()
+            .and_then(|p| p.plan.as_ref().ok())
+            .filter(|p| p.can_run())
+    }
+
+    /// Whether the Import button can run in the active mode.
+    fn can_import(&self) -> bool {
+        match self.settings.mode {
+            ImportMode::Copy => self.runnable().is_some(),
+            ImportMode::Add => self.add_runnable().is_some(),
+        }
+    }
+
+    /// Scans `source_folders()` (cancelling a scan under way), forgetting
     /// what the last one found.
     fn rescan(
         &mut self,
@@ -367,13 +588,16 @@ impl Importing {
         self.unreadable.clear();
         self.textures.clear();
         self.planned = None;
+        self.add_planned = None;
+        self.add_planning = None;
         self.changed = false;
         self.choices.clear();
         self.generation = next_task();
-        let Some(folder) = self.settings.source.clone() else {
+        let folders = self.source_folders();
+        if folders.is_empty() {
             self.scan = Scan::None;
             return;
-        };
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         let progress = scan::Progress::default();
         self.scan = Scan::Reading {
@@ -384,8 +608,9 @@ impl Importing {
         scan::start(
             scan::Source {
                 generation: self.generation,
-                folder,
+                folders,
                 subfolders: self.settings.subfolders,
+                selected_only: self.selected_only.clone(),
                 catalog: self.catalog.clone(),
                 reader: stalls::timed(
                     self.reader.clone(),
@@ -411,9 +636,33 @@ impl Importing {
     ) {
         self.stopped.stop(&mut self.thumbnails);
         let missing: Vec<PathBuf> = (self.rows.iter())
-            .map(|r| &r.source.file.path)
+            .filter(|r| r.source.is_some() || r.checked)
+            .map(|r| &r.path)
             .filter(|path| !self.textures.contains_key(*path))
             .cloned()
+            .collect();
+        if !missing.is_empty() {
+            scan::thumbnails(
+                self.generation,
+                missing,
+                self.thumbnails.clone(),
+                events.clone(),
+                wake.clone(),
+            );
+        }
+    }
+
+    /// Requests thumbnails for specific paths (for example, a sibling checked
+    /// in Add mode).
+    fn request_thumbnails(
+        &self,
+        paths: Vec<PathBuf>,
+        events: &std::sync::mpsc::Sender<crate::app::worker::Event>,
+        wake: &crate::app::shell::host::Wake,
+    ) {
+        let missing: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| !self.textures.contains_key(p))
             .collect();
         if !missing.is_empty() {
             scan::thumbnails(
@@ -501,39 +750,46 @@ impl Importing {
         self.stopped.stop(&mut self.thumbnails);
     }
 
-    /// The checked photos' count and bytes, companions included.
-    fn checked(&self) -> (usize, u64) {
+    /// The checked photos' count and total known bytes (companions included),
+    /// plus whether every checked photo has a known size.
+    fn checked(&self) -> (usize, u64, bool) {
+        let mode = self.settings.mode;
         let skip = self.settings.skip_duplicates;
-        let rows = (self.rows.iter()).filter(|r| r.checked && r.importable(skip));
-        rows.fold((0, 0), |(n, bytes), r| {
-            let size = r.source.file.identity.size
-                + r.source
-                    .companions
-                    .iter()
-                    .map(|c| c.identity.size)
-                    .sum::<u64>();
-            (n + 1, bytes + size)
+        let rows = (self.rows.iter()).filter(|r| r.checked && r.importable(mode, skip));
+        rows.fold((0, 0, true), |(n, bytes, all_sized), r| {
+            match r.size_bytes() {
+                Some(size) => (n + 1, bytes + size, all_sized),
+                None => (n + 1, bytes, false),
+            }
         })
     }
 
     /// The first checked photo named by `template`, for the editor's
     /// Example, with Import # as the plan has it.
     fn example(&self, template: &NameTemplate) -> (String, Vec<String>) {
-        let Some(row) = self.rows.iter().find(|r| r.checked).or(self.rows.first()) else {
+        let Some(row) = self
+            .rows
+            .iter()
+            .find(|r| r.checked && r.source.is_some())
+            .or_else(|| self.rows.iter().find(|r| r.source.is_some()))
+        else {
             return Default::default();
         };
-        let path = &row.source.file.path;
+        let Some(source) = row.source.as_ref() else {
+            return Default::default();
+        };
+        let path = &source.file.path;
         let number = self
             .planned
             .as_ref()
             .and_then(|p| p.plan.as_ref().ok())
             .map_or(1, |p| p.number);
         let fields = crate::export_settings::NameFields {
-            captured: row.source.date().map(str::to_string),
+            captured: source.date().map(str::to_string),
             original_name: path.file_name().map(|n| n.to_string_lossy().into_owned()),
             import_number: Some(number),
             shoot_name: Some(self.settings.shoot_name.trim().to_string()),
-            ..row.source.fields.clone()
+            ..source.fields.clone()
         };
         // As the plan counts them: the photos imported.
         let total = self.checked().0.max(1);
@@ -620,6 +876,13 @@ impl Editor {
             changed: false,
             picking: false,
             remembered_source: true,
+            extra_folders: Vec::new(),
+            selected_only: None,
+            preserve_checked: None,
+            opened_for_files: false,
+            open_single_in_develop: None,
+            add_planned: None,
+            add_planning: None,
         };
         // The folder last imported from is scanned at once: listing the
         // drives can wait on a stalled network mount.
@@ -627,6 +890,101 @@ impl Editor {
             dialog.rescan(&self.core.tx, &self.core.wake);
         }
         // Tests choose their sources: this computer's drives are no part of them.
+        #[cfg(test)]
+        let attached = Vec::new;
+        #[cfg(not(test))]
+        let attached = crate::platform::volume::attached;
+        scan::list_volumes(
+            dialog.id,
+            attached,
+            self.core.tx.clone(),
+            self.core.wake.clone(),
+        );
+        self.file_ops.state = State::Importing(Box::new(dialog));
+    }
+
+    /// Opens Import Photos in in-place Add mode for explicit `files` opened
+    /// from the file manager, CLI, or drag-and-drop: `Include Subfolders` is
+    /// forced unchecked, subfolders are never scanned, and only `files` start
+    /// checked (siblings in their parent folder(s) are shown dimmed and
+    /// unchecked without reading their file bytes).
+    pub(in crate::app) fn request_import_for_files(
+        &mut self,
+        files: Vec<PathBuf>,
+        open_single_in_develop: Option<PathBuf>,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        if self.core.activity.is_busy() || !matches!(self.file_ops.state, State::Idle) {
+            self.core.messages.warn("Finish what is running first");
+            return;
+        }
+        let Some(catalog) = self
+            .core
+            .library
+            .as_ref()
+            .map(|l| l.session.catalog().location().clone())
+        else {
+            self.core
+                .messages
+                .warn("Open or create a catalog to import photos");
+            return;
+        };
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for file in &files {
+            if let Some(parent) = file.parent() {
+                let parent = parent.to_path_buf();
+                if !folders.contains(&parent) {
+                    folders.push(parent);
+                }
+            }
+        }
+        let mut settings = self.remembered_import();
+        settings.mode = ImportMode::Add;
+        settings.subfolders = false;
+        settings.source = folders.first().cloned();
+        let extra_folders = if folders.len() > 1 {
+            folders
+        } else {
+            Vec::new()
+        };
+        let mut dialog = Importing {
+            id: next_task(),
+            catalog,
+            settings,
+            defaults: self.import_defaults(),
+            decimal: Decimal(crate::platform::locale::decimal_separator()),
+            drives: None,
+            generation: next_task(),
+            scan: Scan::None,
+            rows: Vec::new(),
+            answered: 0,
+            reads: Arc::default(),
+            unreadable: Vec::new(),
+            textures: HashMap::new(),
+            thumbnails: Arc::default(),
+            stopped: self.file_ops.stopped.clone(),
+            reader: self.import_reader(),
+            lenses: self.core.libraries.lenses.clone(),
+            editor: None,
+            saved: Library::load(),
+            choices: Vec::new(),
+            planned: None,
+            planning: Vec::new(),
+            catalog_reader: None,
+            changed: false,
+            picking: false,
+            remembered_source: false,
+            extra_folders,
+            selected_only: Some(files),
+            preserve_checked: None,
+            opened_for_files: true,
+            open_single_in_develop,
+            add_planned: None,
+            add_planning: None,
+        };
+        dialog.rescan(&self.core.tx, &self.core.wake);
         #[cfg(test)]
         let attached = Vec::new;
         #[cfg(not(test))]
@@ -662,8 +1020,8 @@ impl Editor {
         }
     }
 
-    /// The scan of the source shown found more: its photos are listed,
-    /// checked, as it reads them. What an earlier scan found is dropped.
+    /// The scan of the source shown found more: its photos are listed as it
+    /// reads them. What an earlier scan found is dropped.
     pub(in crate::app) fn import_found(&mut self, found: FoundSome) {
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
@@ -683,10 +1041,27 @@ impl Editor {
                     // The region's number format, as Rename Photos names
                     // with it.
                     source.fields.decimal = d.decimal;
+                    let path = source.file.path.clone();
+                    let checked = match (&d.selected_only, &d.preserve_checked) {
+                        (Some(_), _) => true,
+                        (None, Some(set)) => set.contains(&path),
+                        (None, None) => true,
+                    };
                     d.rows.push(Row {
-                        source: *source,
+                        path,
+                        source: Some(*source),
+                        in_catalog: None,
                         duplicate: None,
-                        checked: true,
+                        checked,
+                    });
+                }
+                Found::Listed(path) => {
+                    d.rows.push(Row {
+                        path,
+                        source: None,
+                        in_catalog: None,
+                        duplicate: None,
+                        checked: false,
                     });
                 }
                 Found::Unreadable { path, why } => d.unreadable.push((path, why)),
@@ -694,9 +1069,9 @@ impl Editor {
         }
     }
 
-    /// The source was scanned: its photos' suspected duplicates are marked,
-    /// and the choices planned. A scan of an earlier source is dropped; one
-    /// that failed lists nothing.
+    /// The source was scanned: its photos' suspected duplicates and exact-path
+    /// catalog membership are marked, and the choices planned. A scan of an
+    /// earlier source is dropped; one that failed lists nothing.
     pub(in crate::app) fn import_scanned(&mut self, scanned: Scanned) {
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
@@ -705,10 +1080,36 @@ impl Editor {
             return;
         }
         match scanned.result {
-            Ok(duplicates) => {
-                for (row, duplicate) in d.rows.iter_mut().zip(duplicates) {
-                    row.duplicate = duplicate;
+            Ok(ScanSummary {
+                duplicates,
+                in_catalog,
+            }) => {
+                // If a single file was opened from outside the Library and
+                // turns out (e.g. through a symlink) to already be in the
+                // catalog, preserve RAWmakase's direct-to-Develop behavior.
+                if let Some(opened) = &d.open_single_in_develop
+                    && let Some(&photo_id) = in_catalog.get(opened).or_else(|| {
+                        d.rows
+                            .iter()
+                            .find(|r| r.checked)
+                            .and_then(|r| in_catalog.get(&r.path))
+                    })
+                {
+                    self.file_ops.state = State::Idle;
+                    self.develop_catalog_photo(photo_id);
+                    return;
                 }
+                let mut dup_iter = duplicates.into_iter();
+                for row in &mut d.rows {
+                    if row.source.is_some() {
+                        row.duplicate = dup_iter.next().flatten();
+                    }
+                    if let Some(&id) = in_catalog.get(&row.path) {
+                        row.in_catalog = Some(id);
+                        row.checked = false;
+                    }
+                }
+                d.preserve_checked = None;
                 d.unreadable.sort_by(|a, b| a.0.cmp(&b.0));
                 d.scan = Scan::Done;
             }
@@ -717,6 +1118,7 @@ impl Editor {
                 d.textures.clear();
                 d.rows.clear();
                 d.unreadable.clear();
+                d.preserve_checked = None;
                 d.scan = Scan::Failed(why);
             }
         }
@@ -747,11 +1149,20 @@ impl Editor {
         }
     }
 
-    /// Plans what the dialog's choices are now on a worker, unless that is
-    /// planned or another plan is under way: its choices are planned once
-    /// that one is in. A plan that can't run is made again every so often, and
-    /// shown until the new one is in.
+    /// Plans what the dialog's choices are now on a worker, dispatching by
+    /// Copy vs Add mode.
     fn plan_import(&mut self) {
+        let mode = match &self.file_ops.state {
+            State::Importing(d) => d.settings.mode,
+            _ => return,
+        };
+        match mode {
+            ImportMode::Copy => self.plan_copy_import(),
+            ImportMode::Add => self.plan_add_import(),
+        }
+    }
+
+    fn plan_copy_import(&mut self) {
         let now = self.now();
         let State::Importing(d) = &mut self.file_ops.state else {
             return;
@@ -826,6 +1237,119 @@ impl Editor {
         );
     }
 
+    fn plan_add_import(&mut self) {
+        let now = self.now();
+        let State::Importing(d) = &mut self.file_ops.state else {
+            return;
+        };
+        let Some(inputs) = d.add_inputs() else {
+            return;
+        };
+        if d.add_planning.is_some() {
+            return;
+        }
+        let elsewhere = d.picking || d.editor.is_some();
+        if let Some(planned) = d.add_current() {
+            match planned.again {
+                Some(_) if elsewhere => return,
+                Some(at) if at <= now => {}
+                Some(at) => {
+                    self.schedule_at(at);
+                    return;
+                }
+                None => return,
+            }
+        }
+        let request = next_task();
+        d.add_planning = Some((request, inputs.clone(), now));
+        #[cfg(test)]
+        if self.file_ops.hold_plans {
+            return;
+        }
+        let (dialog, location) = (d.id, d.catalog.clone());
+        let add_request = d.add_request(&inputs);
+        let reader = d.catalog_reader.take();
+        crate::app::task::spawn(
+            self.core.tx.clone(),
+            self.core.wake.clone(),
+            move |tx| {
+                let catalog = match reader {
+                    Some(catalog) => Ok(catalog),
+                    None => crate::catalog_environment::catalogs()
+                        .open(&location)
+                        .map_err(|e| format!("{e:#}")),
+                };
+                let done = match catalog {
+                    Ok(catalog) => AddImportPlanned {
+                        dialog,
+                        request,
+                        plan: catalog
+                            .plan_add_import(&add_request)
+                            .map_err(|e| format!("{e:#}")),
+                        reader: Some(catalog),
+                    },
+                    Err(e) => AddImportPlanned {
+                        dialog,
+                        request,
+                        plan: Err(e),
+                        reader: None,
+                    },
+                };
+                let _ = tx.send(crate::app::worker::Event::AddImportPlanned(Box::new(done)));
+            },
+            move |tx, message| {
+                let failed = AddImportPlanned {
+                    dialog,
+                    request,
+                    plan: Err(message),
+                    reader: None,
+                };
+                let _ = tx.send(crate::app::worker::Event::AddImportPlanned(Box::new(
+                    failed,
+                )));
+            },
+        );
+    }
+
+    /// An in-place Add plan came back from its worker.
+    pub(in crate::app) fn add_import_planned(&mut self, done: AddImportPlanned) {
+        let now = self.now();
+        let State::Importing(d) = &mut self.file_ops.state else {
+            return;
+        };
+        if d.id != done.dialog {
+            return;
+        }
+        let Some((req_id, inputs, asked)) = d.add_planning.take() else {
+            return;
+        };
+        if req_id != done.request {
+            d.add_planning = Some((req_id, inputs, asked));
+            return;
+        }
+        d.catalog_reader = done.reader;
+        if let Ok(plan) = &done.plan
+            && inputs.scan == d.generation
+        {
+            d.mark_add_duplicates(plan);
+        }
+        let took = now.saturating_duration_since(asked);
+        let again = done.plan.as_ref().ok().and_then(|plan| {
+            let left_out = |p: &crate::catalog::PlannedAddPhoto| {
+                !p.will_add && !p.already_in_catalog && p.duplicate.is_none()
+            };
+            let stopped = !plan.can_run() || plan.photos.iter().any(left_out);
+            (stopped && plan.ambiguous.is_none() && plan.photos.iter().any(left_out))
+                .then(|| now + PLAN_AGAIN.max(took * SHOW_SHARE))
+        });
+        d.add_planned = Some(AddPlanned {
+            inputs,
+            again,
+            plan: done.plan,
+        });
+        self.plan_import();
+    }
+
     /// A plan of the dialog's choices came back: it is shown, unless the
     /// dialog it was for is gone; what was chosen meanwhile is planned next.
     pub(in crate::app) fn import_planned(&mut self, done: ImportPlanned) {
@@ -866,6 +1390,17 @@ impl Editor {
     /// Import: runs the plan shown for what is chosen, once the open edit is
     /// saved, holding the catalog until the run is over.
     fn run_import(&mut self) {
+        let mode = match &self.file_ops.state {
+            State::Importing(d) => d.settings.mode,
+            _ => return,
+        };
+        match mode {
+            ImportMode::Copy => self.run_copy_import(),
+            ImportMode::Add => self.run_add_import(),
+        }
+    }
+
+    fn run_copy_import(&mut self) {
         let State::Importing(mut d) = std::mem::take(&mut self.file_ops.state) else {
             return;
         };
@@ -897,11 +1432,12 @@ impl Editor {
         // Plans in flight come back while the run holds the dialog and are
         // dropped: forgotten now, or a dialog shown again would wait on them.
         d.planning.clear();
+        d.add_planning = None;
         let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
         if let Some(library) = &mut self.core.library {
             library.suspend_background_reads();
         }
-        if let Err(e) = self.remember_import(&d.settings) {
+        if let Err(e) = self.remember_import(&d.settings, d.opened_for_files) {
             self.core.messages.warn(format!(
                 "Import Photos' choices not kept for next time: {e}"
             ));
@@ -1237,6 +1773,170 @@ impl Editor {
         self.release_files();
     }
 
+    /// Runs an in-place Add import on a worker, saving the open edit first and
+    /// holding the catalog until the add transaction completes.
+    fn run_add_import(&mut self) {
+        let State::Importing(mut d) = std::mem::take(&mut self.file_ops.state) else {
+            return;
+        };
+        let (Some(inputs), Some(plan)) = (d.add_inputs(), d.add_runnable().cloned()) else {
+            self.file_ops.state = State::Importing(d);
+            return;
+        };
+        if !self.showing_catalog(&d.catalog) {
+            return;
+        }
+        if self.core.activity.is_busy() {
+            self.core.messages.warn("Finish what is running first");
+            self.file_ops.state = State::Importing(d);
+            return;
+        }
+        if !self.flush() {
+            self.core
+                .messages
+                .fail("The open photo's edit could not be saved; nothing was imported");
+            self.file_ops.state = State::Importing(d);
+            return;
+        }
+        if !self.core.activity.begin_file_change() {
+            self.file_ops.state = State::Importing(d);
+            return;
+        }
+        d.planning.clear();
+        d.add_planning = None;
+        let pause_gate = self.core.library.as_ref().map(|l| l.sidecar_pause_gate());
+        if let Some(library) = &mut self.core.library {
+            library.suspend_background_reads();
+        }
+        if let Err(e) = self.remember_import(&d.settings, d.opened_for_files) {
+            self.core.messages.warn(format!(
+                "Import Photos' choices not kept for next time: {e}"
+            ));
+        }
+        d.stopped.stop(&mut d.thumbnails);
+        let request = d.add_request(&inputs);
+        let run = next_task();
+        #[cfg(test)]
+        let cancel = Arc::new(AtomicBool::new(self.file_ops.stop_first));
+        #[cfg(not(test))]
+        let cancel: Arc<AtomicBool> = Default::default();
+        let photos = plan.add_count();
+        let location = d.catalog.clone();
+        let open_single_in_develop = d.open_single_in_develop.clone();
+        drop(d);
+        self.file_ops.state = State::AddImportRunning(Box::new(RunningAddImport {
+            run,
+            catalog: location.clone(),
+            cancel: cancel.clone(),
+            photos,
+            open_single_in_develop,
+        }));
+        #[cfg(test)]
+        let panics = self.file_ops.import_panics;
+        crate::app::task::spawn(
+            self.core.tx.clone(),
+            self.core.wake.clone(),
+            move |tx| {
+                #[cfg(test)]
+                assert!(!panics, "the import's worker panicked");
+                let done = super::wait_for_sidecar_idle(pause_gate.as_deref())
+                    .and_then(|()| {
+                        crate::catalog_environment::catalogs()
+                            .open(&location)
+                            .map_err(|e| format!("{e:#}"))
+                    })
+                    .and_then(|mut catalog| {
+                        catalog
+                            .execute_add_import(&request, Cancel::new(&cancel))
+                            .map_err(|e| format!("{e:#}"))
+                    });
+                let _ = tx.send(crate::app::worker::Event::AddImportDone(
+                    run,
+                    Box::new(done),
+                ));
+            },
+            move |tx, message| {
+                let _ = tx.send(crate::app::worker::Event::AddImportDone(
+                    run,
+                    Box::new(Err(message)),
+                ));
+            },
+        );
+    }
+
+    /// The in-place Add import ended, failed, or its worker panicked.
+    pub(in crate::app) fn add_import_done(
+        &mut self,
+        run: u64,
+        done: Result<AddImportOutcome, String>,
+    ) {
+        let State::AddImportRunning(running) = std::mem::take(&mut self.file_ops.state) else {
+            return;
+        };
+        if running.run != run {
+            self.file_ops.state = State::AddImportRunning(running);
+            return;
+        }
+        let RunningAddImport {
+            catalog,
+            open_single_in_develop,
+            ..
+        } = *running;
+        if !self.showing_catalog(&catalog) {
+            self.release_files();
+            return;
+        }
+        match done {
+            Ok(outcome) => {
+                let count = outcome.added.len();
+                let open_id =
+                    (open_single_in_develop.is_some() && count == 1).then(|| outcome.added[0]);
+                if count > 0 {
+                    self.show_imported(&outcome.added, open_id.is_none());
+                }
+                let mut text = if outcome.stopped {
+                    "Import stopped; nothing was added".to_string()
+                } else {
+                    format!("Added {} to the catalog", plural(count, "photo", "photos"))
+                };
+                if let Some((first, why)) = outcome.skipped.first() {
+                    let name = first.file_name().unwrap_or_default().to_string_lossy();
+                    text.push_str(&format!(
+                        " · {} not added: {name}, {why}",
+                        plural(outcome.skipped.len(), "photo", "photos")
+                    ));
+                }
+                let mut detail: Vec<String> = outcome
+                    .skipped
+                    .iter()
+                    .map(|(path, why)| format!("Not added {}: {why}", path.display()))
+                    .collect();
+                for (path, why) in &outcome.report.unreadable {
+                    detail.push(format!("Sidecar not read {}: {why}", path.display()));
+                }
+                let detail = detail.join("\n");
+                if outcome.stopped {
+                    self.core.messages.warn(text);
+                } else if count == 0 && !outcome.skipped.is_empty() {
+                    self.core.messages.fail_with_detail(text, detail);
+                } else if !outcome.skipped.is_empty() || !outcome.report.unreadable.is_empty() {
+                    self.core.messages.warn_with_detail(text, detail);
+                } else {
+                    self.core.messages.done(text);
+                }
+                self.release_files();
+                if let Some(id) = open_id {
+                    self.develop_catalog_photo(id);
+                }
+            }
+            Err(e) => {
+                self.reread_all();
+                self.core.messages.fail(format!("Import failed: {e}"));
+                self.release_files();
+            }
+        }
+    }
+
     /// The Filename Template Editor over Import Photos, offering Import #
     /// too; Done makes its template the dialog's.
     fn import_editor_window(&mut self, ctx: &egui::Context) {
@@ -1289,13 +1989,35 @@ impl Editor {
         if let Some(source) = shown.source.take() {
             d.settings.source = Some(source);
             d.remembered_source = false;
+            d.extra_folders.clear();
+            d.selected_only = None;
+            d.preserve_checked = None;
+            d.opened_for_files = false;
+            d.open_single_in_develop = None;
             rescan = true;
         }
+        if shown.mode_changed {
+            d.choices.clear();
+            d.changed = false;
+            // Switching Add -> Copy when siblings were only listed via read_dir
+            // needs full ImportSource metadata; rescan preserving checked rows.
+            if d.settings.mode == ImportMode::Copy && d.has_unscanned_rows() {
+                d.preserve_checked = Some(d.checked_paths());
+                d.selected_only = None;
+                rescan = true;
+            }
+        }
         if shown.subfolders_changed {
+            if d.selected_only.is_some() {
+                d.preserve_checked = Some(d.checked_paths());
+                d.selected_only = None;
+            }
             rescan = true;
         }
         if rescan {
             d.rescan(&events, &wake);
+        } else if !shown.need_thumbnails.is_empty() {
+            d.request_thumbnails(shown.need_thumbnails, &events, &wake);
         }
         if shown.edit {
             let template = d.settings.naming.name_template();
@@ -1380,6 +2102,11 @@ impl Editor {
             Pick::Source => {
                 d.settings.source = Some(folder);
                 d.remembered_source = false;
+                d.extra_folders.clear();
+                d.selected_only = None;
+                d.preserve_checked = None;
+                d.opened_for_files = false;
+                d.open_single_in_develop = None;
                 d.rescan(&events, &wake);
             }
             Pick::Destination => {
@@ -1405,7 +2132,11 @@ struct Shown {
     choose_destination: bool,
     /// An attached drive picked as the source.
     source: Option<PathBuf>,
+    mode_changed: bool,
     subfolders_changed: bool,
+    /// Paths whose thumbnails should be loaded on demand (e.g. a sibling
+    /// checked in Add mode).
+    need_thumbnails: Vec<PathBuf>,
     edit: bool,
     /// A choice changed that the plan shown since the run doesn't follow.
     changed_choice: bool,
@@ -1541,11 +2272,38 @@ fn draw(
     let body = (screen.height() - 2. * space::HUGE - 200.).clamp(380., 640.);
     ui.set_width(width);
     crate::app::ui::widgets::name_dialog(ui, "Import Photos");
-    ui.label(
-        egui::RichText::new("Import Photos")
-            .size(text::TITLE)
-            .color(palette.tone(Tone::STRONG)),
-    );
+    // Top bar: title on the left, Copy | Add mode switcher, and target summary
+    // aligned on one row (matching Lightroom Classic's Import header).
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("Import Photos")
+                .size(text::TITLE)
+                .color(palette.tone(Tone::STRONG)),
+        );
+        ui.add_space(space::XL);
+        if widgets::segmented(
+            ui,
+            &mut d.settings.mode,
+            &[(ImportMode::Copy, "Copy"), (ImportMode::Add, "Add")],
+            132.,
+        ) {
+            shown.mode_changed = true;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let target = match d.settings.mode {
+                ImportMode::Add => format!(
+                    "To {} · add in place without moving files",
+                    d.catalog.name()
+                ),
+                ImportMode::Copy => "Copy photos to a new location and add to catalog".into(),
+            };
+            ui.label(
+                egui::RichText::new(target)
+                    .size(text::LABEL)
+                    .color(palette.tone(Tone::MUTED)),
+            );
+        });
+    });
     ui.add_space(space::XL);
     let photos_width = width - SETTINGS_WIDTH - space::XXL;
     ui.horizontal_top(|ui| {
@@ -1601,6 +2359,30 @@ fn draw(
     footer(ui, d, palette, shown);
 }
 
+/// What the source menu shows for the current source: multi-folder summary when
+/// opened from files across several folders, else the card/drive or folder path.
+fn current_source_label(d: &Importing) -> Option<String> {
+    if d.extra_folders.len() > 1 {
+        let names: Vec<String> = d
+            .extra_folders
+            .iter()
+            .take(3)
+            .map(|p| {
+                p.file_name()
+                    .map_or_else(|| pretty_path(p), |n| n.to_string_lossy().into_owned())
+            })
+            .collect();
+        let more = d.extra_folders.len().saturating_sub(names.len());
+        let list = if more > 0 {
+            format!("{}, +{more}", names.join(", "))
+        } else {
+            names.join(", ")
+        };
+        return Some(format!("{} folders ({list})", d.extra_folders.len()));
+    }
+    d.settings.source.as_deref().map(|s| source_label(d, s))
+}
+
 /// What the source menu shows for `source`: the card's or drive's name when
 /// it is one, else the folder.
 fn source_label(d: &Importing, source: &Path) -> String {
@@ -1622,7 +2404,7 @@ fn source_section(
 ) {
     field(ui, palette, "From", |ui| {
         ui.horizontal(|ui| {
-            let current = d.settings.source.as_deref().map(|s| source_label(d, s));
+            let current = current_source_label(d);
             let menu_width = ui.available_width() - CHOOSE_WIDTH - ui.spacing().item_spacing.x;
             // In a scope, so Choose… beside it keeps a button's look, as
             // Destination's does.
@@ -1643,7 +2425,8 @@ fn source_section(
                                     for drive in drives {
                                         let folder =
                                             drive.card.clone().unwrap_or(drive.mount.clone());
-                                        let on = d.settings.source.as_ref() == Some(&folder);
+                                        let on = d.extra_folders.is_empty()
+                                            && d.settings.source.as_ref() == Some(&folder);
                                         if ui.selectable_label(on, &drive.name).clicked() {
                                             shown.source = Some(folder);
                                         }
@@ -1690,19 +2473,28 @@ fn source_section(
             return;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mode = d.settings.mode;
+            let skip = d.settings.skip_duplicates;
             if ui.small_button("Uncheck All").clicked() {
                 d.rows.iter_mut().for_each(|r| r.checked = false);
             }
             if ui.small_button("Check All").clicked() {
-                d.rows.iter_mut().for_each(|r| r.checked = true);
+                for r in &mut d.rows {
+                    if r.importable(mode, skip) {
+                        if !r.checked && !d.textures.contains_key(&r.path) {
+                            shown.need_thumbnails.push(r.path.clone());
+                        }
+                        r.checked = true;
+                    }
+                }
             }
-            let (count, bytes) = d.checked();
+            let (count, bytes, all_sized) = d.checked();
             let mut line = format!(
                 "{count} of {} checked",
                 plural(d.rows.len(), "photo", "photos")
             );
             // Nothing checked has no size; the formatter would round it up.
-            if count > 0 {
+            if count > 0 && all_sized && bytes > 0 {
                 line.push_str(&format!(" · {}", super::size(bytes)));
             }
             note(ui, line, palette.tone(Tone::LABEL));
@@ -1781,10 +2573,13 @@ fn photos_section(
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(space::L, space::L);
                     ui.horizontal_wrapped(|ui| {
+                        let mode = d.settings.mode;
                         let skip = d.settings.skip_duplicates;
                         for row in &mut d.rows {
-                            let texture = d.textures.get(&row.source.file.path);
-                            cell(ui, palette, row, texture, skip);
+                            let texture = d.textures.get(&row.path);
+                            if cell(ui, palette, row, texture, mode, skip) && texture.is_none() {
+                                shown.need_thumbnails.push(row.path.clone());
+                            }
                         }
                         for path in d.waiting() {
                             waiting_cell(ui, palette, path, d.textures.get(path));
@@ -1881,23 +2676,22 @@ fn waiting_cell(
     cell_caption(ui, below).label(text);
 }
 
-/// A photo's thumbnail and checkbox, with what marks it: a suspected
-/// duplicate is greyed out, with no checkbox, while `skip_duplicates`, as in
-/// Lightroom. A second line says what marks the photo.
+/// A photo's thumbnail and checkbox, with what marks it: in Add mode an
+/// already-cataloged exact path is greyed out with no checkbox; a suspected
+/// duplicate is greyed out with no checkbox while `skip_duplicates`, as in
+/// Lightroom. Returns `true` when the photo was just checked by the user.
 fn cell(
     ui: &mut egui::Ui,
     palette: &crate::app::ui::theme::Palette,
     row: &mut Row,
     texture: Option<&egui::TextureHandle>,
+    mode: ImportMode,
     skip_duplicates: bool,
-) {
+) -> bool {
+    let was_checked = row.checked;
     let (thumb, below) = cell_room(ui);
-    let response = ui.interact(
-        thumb,
-        ui.id().with(&row.source.file.path),
-        egui::Sense::click(),
-    );
-    let importable = row.importable(skip_duplicates);
+    let response = ui.interact(thumb, ui.id().with(&row.path), egui::Sense::click());
+    let importable = row.importable(mode, skip_duplicates);
     let dimmed = !importable || !row.checked;
     paint_thumbnail(ui, palette, thumb, texture, dimmed);
     if importable && response.hovered() {
@@ -1911,7 +2705,9 @@ fn cell(
     if response.clicked() && importable {
         row.checked = !row.checked;
     }
-    let name = (row.source.file.path.file_name())
+    let name = row
+        .path
+        .file_name()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
@@ -1921,19 +2717,25 @@ fn cell(
             .size(text::SMALL)
             .color(palette.tone(tone))
     };
-    let mark = if !importable {
+    let in_catalog = mode == ImportMode::Add && row.in_catalog.is_some();
+    let undated_copy =
+        mode == ImportMode::Copy && row.source.as_ref().is_some_and(|s| s.captured.is_none());
+    let mark = if in_catalog {
+        Some("Already in catalog")
+    } else if !importable {
         Some(match row.duplicate {
             Some(Duplicate::InImport) => "Suspected duplicate (twice here)",
             _ => "Suspected duplicate",
         })
-    } else if row.source.captured.is_none() {
+    } else if undated_copy {
         Some("Dated by its file")
     } else {
         None
     };
     ui.allocate_ui(Vec2::new(CELL_EDGE, size::ROW), |ui| {
         if importable {
-            ui.checkbox(&mut row.checked, text(&name, Tone::SOFT))
+            let label_tone = if row.checked { Tone::SOFT } else { Tone::MUTED };
+            ui.checkbox(&mut row.checked, text(&name, label_tone))
                 .on_hover_text(&name);
         } else {
             ui.label(text(&name, Tone::DISABLED)).on_hover_text(&name);
@@ -1941,17 +2743,20 @@ fn cell(
     });
     if let Some(mark) = mark {
         let label = ui.label(text(mark, Tone::FAINT));
-        if row.source.captured.is_none() && importable {
+        if in_catalog {
+            label.on_hover_text("This file is already in the catalog at this path.");
+        } else if undated_copy && importable {
             label.on_hover_text(
                 "It has no capture time: its file's modification date files and names it",
             );
         }
     }
+    !was_checked && row.checked
 }
 
 /// Destination, File Handling, File Renaming and Apply During Import, as
-/// Lightroom's Import has them, with Destination first: nothing imports
-/// until it is chosen.
+/// Lightroom's Import has them. In Add mode, Destination and File Renaming are
+/// hidden because files stay where they are.
 fn settings_section(
     ui: &mut egui::Ui,
     d: &mut Importing,
@@ -1960,84 +2765,86 @@ fn settings_section(
 ) {
     let before = (d.settings.clone(), d.choices.clone());
     let full = ui.available_width();
-    caption(ui, palette, "Destination");
-    field(ui, palette, "To", |ui| {
-        ui.horizontal(|ui| {
-            let (to, placeholder) = match d.settings.destination.as_deref() {
-                Some(path) => (pretty_path(path), false),
-                None => ("No folder chosen".to_string(), true),
-            };
-            let width = full - CHOOSE_WIDTH - ui.spacing().item_spacing.x;
-            path_box(ui, palette, &to, placeholder, width);
-            if field_button(ui, "Choose…", CHOOSE_WIDTH).clicked() {
-                shown.choose_destination = true;
-            }
+    let is_copy = d.settings.mode == ImportMode::Copy;
+    if is_copy {
+        caption(ui, palette, "Destination");
+        field(ui, palette, "To", |ui| {
+            ui.horizontal(|ui| {
+                let (to, placeholder) = match d.settings.destination.as_deref() {
+                    Some(path) => (pretty_path(path), false),
+                    None => ("No folder chosen".to_string(), true),
+                };
+                let width = full - CHOOSE_WIDTH - ui.spacing().item_spacing.x;
+                path_box(ui, palette, &to, placeholder, width);
+                if field_button(ui, "Choose…", CHOOSE_WIDTH).clicked() {
+                    shown.choose_destination = true;
+                }
+            });
         });
-    });
-    ui.add_space(space::M);
-    ui.checkbox(&mut d.settings.into_subfolder, "Into Subfolder");
-    if d.settings.into_subfolder {
-        ui.add_space(space::XS);
-        text_field(
-            ui,
-            &mut d.settings.subfolder,
-            "Subfolder name",
-            "Subfolder name",
-        );
-    }
-    let shown_organize = |o: &Organize| match o {
-        Organize::ByOriginalFolders => "By original folders",
-        Organize::ByDate(_) => "By date",
-        Organize::IntoOneFolder => "Into one folder",
-    };
-    let date = match &d.settings.organize {
-        Organize::ByDate(format) => *format,
-        _ => DateFolders::YearThenDate,
-    };
-    field(ui, palette, "Organize", |ui| {
-        crate::app::ui::widgets::named_menu(
-            widgets::dropdown(ui, "import-organize")
-                .width(full)
-                .selected_text(shown_organize(&d.settings.organize))
-                .show_ui(ui, |ui| {
-                    for o in [
-                        Organize::ByOriginalFolders,
-                        Organize::ByDate(date),
-                        Organize::IntoOneFolder,
-                    ] {
-                        let on = std::mem::discriminant(&o)
-                            == std::mem::discriminant(&d.settings.organize);
-                        if ui.selectable_label(on, shown_organize(&o)).clicked() && !on {
-                            d.settings.organize = o;
-                        }
-                    }
-                }),
-            "Organize",
-        );
-    });
-    if let Organize::ByDate(format) = &mut d.settings.organize {
-        let today = today();
-        field(ui, palette, "Date Format", |ui| {
+        ui.add_space(space::M);
+        ui.checkbox(&mut d.settings.into_subfolder, "Into Subfolder");
+        if d.settings.into_subfolder {
+            ui.add_space(space::XS);
+            text_field(
+                ui,
+                &mut d.settings.subfolder,
+                "Subfolder name",
+                "Subfolder name",
+            );
+        }
+        let shown_organize = |o: &Organize| match o {
+            Organize::ByOriginalFolders => "By original folders",
+            Organize::ByDate(_) => "By date",
+            Organize::IntoOneFolder => "Into one folder",
+        };
+        let date = match &d.settings.organize {
+            Organize::ByDate(format) => *format,
+            _ => DateFolders::YearThenDate,
+        };
+        field(ui, palette, "Organize", |ui| {
             crate::app::ui::widgets::named_menu(
-                widgets::dropdown(ui, "import-date-format")
+                widgets::dropdown(ui, "import-organize")
                     .width(full)
-                    .selected_text(format.label(&today))
+                    .selected_text(shown_organize(&d.settings.organize))
                     .show_ui(ui, |ui| {
-                        for (i, group) in DateFolders::GROUPS.iter().enumerate() {
-                            if i > 0 {
-                                ui.separator();
-                            }
-                            for &f in *group {
-                                ui.selectable_value(format, f, f.label(&today));
+                        for o in [
+                            Organize::ByOriginalFolders,
+                            Organize::ByDate(date),
+                            Organize::IntoOneFolder,
+                        ] {
+                            let on = std::mem::discriminant(&o)
+                                == std::mem::discriminant(&d.settings.organize);
+                            if ui.selectable_label(on, shown_organize(&o)).clicked() && !on {
+                                d.settings.organize = o;
                             }
                         }
                     }),
-                "Date Format",
+                "Organize",
             );
         });
+        if let Organize::ByDate(format) = &mut d.settings.organize {
+            let today = today();
+            field(ui, palette, "Date Format", |ui| {
+                crate::app::ui::widgets::named_menu(
+                    widgets::dropdown(ui, "import-date-format")
+                        .width(full)
+                        .selected_text(format.label(&today))
+                        .show_ui(ui, |ui| {
+                            for (i, group) in DateFolders::GROUPS.iter().enumerate() {
+                                if i > 0 {
+                                    ui.separator();
+                                }
+                                for &f in *group {
+                                    ui.selectable_value(format, f, f.label(&today));
+                                }
+                            }
+                        }),
+                    "Date Format",
+                );
+            });
+        }
+        section_gap(ui, palette);
     }
-
-    section_gap(ui, palette);
     caption(ui, palette, "File Handling");
     ui.add_space(space::S);
     ui.checkbox(
@@ -2048,100 +2855,116 @@ fn settings_section(
         "Photos already in the catalog (by their original name, capture time and size) \
          are greyed out and not imported",
     );
+    if !is_copy {
+        ui.add_space(space::XS);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(
+                    "Photos are added at their current paths. Files already in the catalog at the \
+                     same path are always skipped.",
+                )
+                .size(text::SMALL)
+                .color(palette.tone(Tone::FAINT)),
+            )
+            .wrap(),
+        );
+    }
 
-    section_gap(ui, palette);
-    caption(ui, palette, "File Renaming");
-    ui.add_space(space::S);
-    ui.checkbox(&mut d.settings.rename, "Rename Files");
-    if d.settings.rename {
-        field(ui, palette, "Template", |ui| {
-            let s = &mut d.settings.naming;
-            let combo = widgets::dropdown(ui, "import-naming").width(full);
-            match menu::combo(
-                ui,
-                combo,
-                "Template",
-                s.naming,
-                s.tokens.as_deref(),
-                &d.saved,
-                true,
-            ) {
-                Some(NamingChoice::Preset(naming)) => s.choose_naming(naming),
-                Some(NamingChoice::Tokens(tokens)) => s.choose_tokens(&tokens),
-                Some(NamingChoice::Edit) => shown.edit = true,
-                None => {}
+    if is_copy {
+        section_gap(ui, palette);
+        caption(ui, palette, "File Renaming");
+        ui.add_space(space::S);
+        ui.checkbox(&mut d.settings.rename, "Rename Files");
+        if d.settings.rename {
+            field(ui, palette, "Template", |ui| {
+                let s = &mut d.settings.naming;
+                let combo = widgets::dropdown(ui, "import-naming").width(full);
+                match menu::combo(
+                    ui,
+                    combo,
+                    "Template",
+                    s.naming,
+                    s.tokens.as_deref(),
+                    &d.saved,
+                    true,
+                ) {
+                    Some(NamingChoice::Preset(naming)) => s.choose_naming(naming),
+                    Some(NamingChoice::Tokens(tokens)) => s.choose_tokens(&tokens),
+                    Some(NamingChoice::Edit) => shown.edit = true,
+                    None => {}
+                }
+            });
+            let template = d.settings.naming.name_template();
+            if template.uses_text() {
+                field(ui, palette, "Custom Text", |ui| {
+                    text_field(ui, &mut d.settings.naming.custom_text, "Custom Text", "")
+                });
             }
-        });
-        let template = d.settings.naming.name_template();
-        if template.uses_text() {
-            field(ui, palette, "Custom Text", |ui| {
-                text_field(ui, &mut d.settings.naming.custom_text, "Custom Text", "")
+            if template.uses_shoot() {
+                field(ui, palette, "Shoot Name", |ui| {
+                    text_field(ui, &mut d.settings.shoot_name, "Shoot Name", "")
+                });
+            }
+            // Start Number and Extensions share a row: both are short.
+            let half = (full - ui.spacing().item_spacing.x) / 2.;
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(half, FIELD * 2.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(half);
+                        field(ui, palette, "Start Number", |ui| {
+                            ui.add_enabled_ui(template.uses_sequence(), |ui| {
+                                widgets::named(
+                                    ui.add_sized(
+                                        Vec2::new(half, FIELD),
+                                        egui::DragValue::new(&mut d.settings.naming.start_number)
+                                            .range(0..=999_999),
+                                    ),
+                                    "Start Number",
+                                )
+                            })
+                        });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(half, FIELD * 2.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(half);
+                        field(ui, palette, "Extensions", |ui| {
+                            let shown_case = |c: ExtensionCase| match c {
+                                ExtensionCase::Lowercase => "Lowercase",
+                                ExtensionCase::Uppercase => "Uppercase",
+                                ExtensionCase::LeaveAsIs => "Leave as-is",
+                            };
+                            crate::app::ui::widgets::named_menu(
+                                widgets::dropdown(ui, "import-extensions")
+                                    .width(half)
+                                    .selected_text(shown_case(d.settings.extensions))
+                                    .show_ui(ui, |ui| {
+                                        for c in [
+                                            ExtensionCase::Lowercase,
+                                            ExtensionCase::Uppercase,
+                                            ExtensionCase::LeaveAsIs,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut d.settings.extensions,
+                                                c,
+                                                shown_case(c),
+                                            );
+                                        }
+                                    }),
+                                "Extensions",
+                            );
+                        });
+                    },
+                );
             });
-        }
-        if template.uses_shoot() {
-            field(ui, palette, "Shoot Name", |ui| {
-                text_field(ui, &mut d.settings.shoot_name, "Shoot Name", "")
-            });
-        }
-        // Start Number and Extensions share a row: both are short.
-        let half = (full - ui.spacing().item_spacing.x) / 2.;
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(half, FIELD * 2.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(half);
-                    field(ui, palette, "Start Number", |ui| {
-                        ui.add_enabled_ui(template.uses_sequence(), |ui| {
-                            widgets::named(
-                                ui.add_sized(
-                                    Vec2::new(half, FIELD),
-                                    egui::DragValue::new(&mut d.settings.naming.start_number)
-                                        .range(0..=999_999),
-                                ),
-                                "Start Number",
-                            )
-                        })
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(half, FIELD * 2.),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(half);
-                    field(ui, palette, "Extensions", |ui| {
-                        let shown_case = |c: ExtensionCase| match c {
-                            ExtensionCase::Lowercase => "Lowercase",
-                            ExtensionCase::Uppercase => "Uppercase",
-                            ExtensionCase::LeaveAsIs => "Leave as-is",
-                        };
-                        crate::app::ui::widgets::named_menu(
-                            widgets::dropdown(ui, "import-extensions")
-                                .width(half)
-                                .selected_text(shown_case(d.settings.extensions))
-                                .show_ui(ui, |ui| {
-                                    for c in [
-                                        ExtensionCase::Lowercase,
-                                        ExtensionCase::Uppercase,
-                                        ExtensionCase::LeaveAsIs,
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut d.settings.extensions,
-                                            c,
-                                            shown_case(c),
-                                        );
-                                    }
-                                }),
-                            "Extensions",
-                        );
-                    });
-                },
-            );
-        });
-        if let Some((sample, _)) = d.rename_sample() {
-            ui.add_space(space::S);
-            note(ui, format!("Sample: {sample}"), palette.tone(Tone::MUTED));
+            if let Some((sample, _)) = d.rename_sample() {
+                ui.add_space(space::S);
+                note(ui, format!("Sample: {sample}"), palette.tone(Tone::MUTED));
+            }
         }
     }
 
@@ -2190,13 +3013,17 @@ fn today() -> String {
     }
 }
 
-/// Where each photo goes, as planned, and what stops the import.
+/// Where each photo goes (Copy mode) or how it is added in place (Add mode).
 fn preview_section(
     ui: &mut egui::Ui,
     d: &mut Importing,
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
+    if d.settings.mode == ImportMode::Add {
+        add_preview_section(ui, d, palette, shown);
+        return;
+    }
     caption(ui, palette, "Where They Go");
     ui.add_space(space::XS);
     if !matches!(d.scan, Scan::Done) || d.rows.is_empty() {
@@ -2211,8 +3038,13 @@ fn preview_section(
         return;
     }
     let skip = d.settings.skip_duplicates;
-    if !d.rows.iter().any(|r| r.checked && r.importable(skip)) {
-        let all_duplicates = !d.rows.is_empty() && d.rows.iter().all(|r| !r.importable(skip));
+    if !d
+        .rows
+        .iter()
+        .any(|r| r.checked && r.importable(ImportMode::Copy, skip))
+    {
+        let all_duplicates =
+            !d.rows.is_empty() && d.rows.iter().all(|r| !r.importable(ImportMode::Copy, skip));
         let text = match all_duplicates {
             true => {
                 "Every photo here is a suspected duplicate: turn off Don't Import Suspected \
@@ -2337,6 +3169,140 @@ fn preview_section(
     }
 }
 
+/// Preview section for in-place Add mode: shows catalog placement, any
+/// ambiguity choices, conflicts, or why Import is disabled.
+fn add_preview_section(
+    ui: &mut egui::Ui,
+    d: &mut Importing,
+    palette: &crate::app::ui::theme::Palette,
+    shown: &mut Shown,
+) {
+    caption(ui, palette, "In Catalog");
+    ui.add_space(space::XS);
+    if !matches!(d.scan, Scan::Done) || d.rows.is_empty() {
+        return;
+    }
+    let skip = d.settings.skip_duplicates;
+    if !d
+        .rows
+        .iter()
+        .any(|r| r.checked && r.importable(ImportMode::Add, skip))
+    {
+        let all_in_catalog = !d.rows.is_empty() && d.rows.iter().all(|r| r.in_catalog.is_some());
+        let all_blocked =
+            !d.rows.is_empty() && d.rows.iter().all(|r| !r.importable(ImportMode::Add, skip));
+        let text = if all_in_catalog {
+            "Every photo here is already in the catalog."
+        } else if all_blocked {
+            "Every remaining photo is a suspected duplicate: turn off Don't Import Suspected \
+             Duplicates to add them anyway."
+        } else {
+            "Check the photos to add to the catalog."
+        };
+        note(ui, text, palette.tone(Tone::MUTED));
+        return;
+    }
+    if crate::app::library::parse_keywords(&d.settings.keywords).is_err() {
+        note(ui, "Correct the keywords to continue.", palette.warning());
+        return;
+    }
+    let Some(planned) = d.add_current() else {
+        note(ui, "Checking catalog folders…", palette.tone(Tone::MUTED));
+        return;
+    };
+    let plan = match &planned.plan {
+        Ok(plan) => plan,
+        Err(e) => {
+            note(ui, format!("Nothing can be added: {e}"), palette.warning());
+            return;
+        }
+    };
+    if let Some(refused) = &plan.refused {
+        note(
+            ui,
+            format!("Nothing can be added: {refused}"),
+            palette.warning(),
+        );
+    }
+    if let Some(ambiguity) = plan.ambiguous.clone() {
+        let shown_dirs: Vec<String> = ambiguity
+            .directories
+            .iter()
+            .take(3)
+            .map(|p| pretty_path(p))
+            .collect();
+        note(
+            ui,
+            format!(
+                "{} matches more than one folder of the catalog on this computer. Choose the one these photos belong to:",
+                shown_dirs.join(", ")
+            ),
+            palette.warning(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for option in &ambiguity.options {
+                let label = if option.relative.is_empty() {
+                    format!("Root {} ({})", option.root, pretty_path(&option.path))
+                } else {
+                    format!("{} in root {}", option.relative, option.root)
+                };
+                if ui.button(label).clicked() {
+                    d.choices.push(Choice {
+                        options: ambiguity.options.clone(),
+                        chosen: option.clone(),
+                    });
+                    shown.changed_choice = true;
+                }
+            }
+        });
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("import-add-preview")
+        .max_height((ui.available_height() - FIELD).max(0.))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for photo in &plan.photos {
+                let name = photo
+                    .source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let folder = photo.source.parent().map(pretty_path).unwrap_or_default();
+                ui.horizontal(|ui| {
+                    note(ui, name.to_string(), palette.tone(Tone::SECONDARY));
+                    note(ui, "·", palette.tone(Tone::DISABLED));
+                    if photo.will_add {
+                        note(ui, format!("stays in {folder}"), palette.tone(Tone::TEXT));
+                    } else if let Some(why) = &photo.skipped {
+                        note(ui, format!("not added: {why}"), palette.warning());
+                    } else {
+                        note(ui, "not added", palette.warning());
+                    }
+                });
+            }
+        });
+    if !plan.new_roots.is_empty() {
+        let roots: Vec<String> = plan
+            .new_roots
+            .iter()
+            .take(3)
+            .map(|r| pretty_path(r))
+            .collect();
+        let more = plan.new_roots.len().saturating_sub(roots.len());
+        let label = if plan.new_roots.len() == 1 {
+            "New catalog folder"
+        } else {
+            "New catalog folders"
+        };
+        let mut text = format!("{label}: {}", roots.join(", "));
+        if more > 0 {
+            text.push_str(&format!(" and {more} more"));
+        }
+        note(ui, text, palette.tone(Tone::MUTED));
+    }
+}
+
 /// The totals and what an import does on the left; Cancel and Import on the
 /// right, as Export has them.
 fn footer(
@@ -2345,26 +3311,47 @@ fn footer(
     palette: &crate::app::ui::theme::Palette,
     shown: &mut Shown,
 ) {
-    let can_import = d.runnable().is_some();
-    let plan = d.current().and_then(|p| p.plan.as_ref().ok());
-    let totals = plan.map(|plan| {
-        let photos = plan
-            .photos
-            .iter()
-            .filter(|p| p.destination.is_some())
-            .count();
-        let mut line = format!(
-            "{} · {} · {} free there",
-            plural(photos, "photo", "photos"),
-            super::size(plan.bytes),
-            super::size(plan.available)
-        );
-        let short = plan.refused.is_none() && plan.bytes > plan.available;
-        if short {
-            line.push_str(" · not enough space");
-        }
-        (line, short)
-    });
+    let can_import = d.can_import();
+    let is_add = d.settings.mode == ImportMode::Add;
+    let totals = if is_add {
+        d.add_current()
+            .and_then(|p| p.plan.as_ref().ok())
+            .map(|plan| {
+                let photos = plan.add_count();
+                let (_, bytes, all_sized) = d.checked();
+                let mut line = format!("{} · added in place", plural(photos, "photo", "photos"));
+                if photos > 0 && all_sized && bytes > 0 {
+                    line.push_str(&format!(" · {}", super::size(bytes)));
+                }
+                (line, false)
+            })
+    } else {
+        let plan = d.current().and_then(|p| p.plan.as_ref().ok());
+        plan.map(|plan| {
+            let photos = plan
+                .photos
+                .iter()
+                .filter(|p| p.destination.is_some())
+                .count();
+            let mut line = format!(
+                "{} · {} · {} free there",
+                plural(photos, "photo", "photos"),
+                super::size(plan.bytes),
+                super::size(plan.available)
+            );
+            let short = plan.refused.is_none() && plan.bytes > plan.available;
+            if short {
+                line.push_str(" · not enough space");
+            }
+            (line, short)
+        })
+    };
+    let subtitle = if is_add {
+        "The photos stay in their current folders; nothing is copied, moved, or renamed."
+    } else {
+        "The photos are copied and checked; the originals stay where they are. \
+         You can cull and edit each one as soon as it is copied."
+    };
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().button_padding = button::DIALOG;
@@ -2391,12 +3378,7 @@ fn footer(
                     };
                     note(ui, line, color);
                 }
-                note(
-                    ui,
-                    "The photos are copied and checked; the originals stay where they are. \
-                     You can cull and edit each one as soon as it is copied.",
-                    palette.tone(Tone::FAINT),
-                );
+                note(ui, subtitle, palette.tone(Tone::FAINT));
             });
         });
     });
@@ -2411,15 +3393,28 @@ impl Editor {
         ImportCopySettings::load()
     }
     /// Keeps Import Photos' choices for the next one: what is imported now
-    /// doesn't depend on it, so a failure is only said.
-    fn remember_import(&mut self, settings: &ImportCopySettings) -> Result<(), String> {
+    /// doesn't depend on it, so a failure is only said. When opened for
+    /// explicit external files, preserves the previously saved source folder
+    /// and subfolder preference so opening a file on a network share does not
+    /// make a later `Import Photos…` scan that share.
+    fn remember_import(
+        &mut self,
+        settings: &ImportCopySettings,
+        opened_for_files: bool,
+    ) -> Result<(), String> {
+        let mut to_save = settings.clone();
+        if opened_for_files {
+            let previous = self.remembered_import();
+            to_save.source = previous.source;
+            to_save.subfolders = previous.subfolders;
+        }
         #[cfg(test)]
         {
-            self.file_ops.import_settings = settings.clone();
+            self.file_ops.import_settings = to_save;
             Ok(())
         }
         #[cfg(not(test))]
-        settings.save().map_err(|e| format!("{e:#}"))
+        to_save.save().map_err(|e| format!("{e:#}"))
     }
     /// What photos imported get of Preferences, as Add Folder gives them;
     /// the catalog's opener reads their files.
@@ -2440,25 +3435,41 @@ impl Editor {
 
     /// The top bar's text while an import runs; `None` when none does.
     pub(super) fn import_progress(&self) -> Option<(String, bool)> {
-        let State::ImportRunning(r) = &self.file_ops.state else {
-            return None;
-        };
-        let stopping = r.cancel.load(Ordering::Relaxed);
-        let text = if stopping {
-            "Stopping after the photo under way…".to_string()
-        } else {
-            // The photos shown and the count go together.
-            let waiting = match lock(&r.copies).stuck_on(Instant::now()) {
-                Some((photo, waited)) => format!(" · waiting {} s for {photo}", waited.as_secs()),
-                None => "…".to_string(),
-            };
-            format!(
-                "Importing {} of {}{waiting}",
-                (r.decided + 1).min(r.photos),
-                plural(r.photos, "photo", "photos")
-            )
-        };
-        Some((text, !stopping))
+        match &self.file_ops.state {
+            State::ImportRunning(r) => {
+                let stopping = r.cancel.load(Ordering::Relaxed);
+                let text = if stopping {
+                    "Stopping after the photo under way…".to_string()
+                } else {
+                    // The photos shown and the count go together.
+                    let waiting = match lock(&r.copies).stuck_on(Instant::now()) {
+                        Some((photo, waited)) => {
+                            format!(" · waiting {} s for {photo}", waited.as_secs())
+                        }
+                        None => "…".to_string(),
+                    };
+                    format!(
+                        "Importing {} of {}{waiting}",
+                        (r.decided + 1).min(r.photos),
+                        plural(r.photos, "photo", "photos")
+                    )
+                };
+                Some((text, !stopping))
+            }
+            State::AddImportRunning(r) => {
+                let stopping = r.cancel.load(Ordering::Relaxed);
+                let text = if stopping {
+                    "Stopping import…".to_string()
+                } else {
+                    format!(
+                        "Adding {} to the catalog…",
+                        plural(r.photos, "photo", "photos")
+                    )
+                };
+                Some((text, !stopping))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -2493,11 +3504,15 @@ impl super::FileOps {
     pub(in crate::app) fn import_run(&self) -> Option<u64> {
         match &self.state {
             State::ImportRunning(running) => Some(running.run),
+            State::AddImportRunning(running) => Some(running.run),
             _ => None,
         }
     }
     pub(in crate::app) fn import_running(&self) -> bool {
-        matches!(self.state, State::ImportRunning(_))
+        matches!(
+            self.state,
+            State::ImportRunning(_) | State::AddImportRunning(_)
+        )
     }
     pub(in crate::app) fn close_import_for_test(&mut self) {
         self.state = State::Idle;
@@ -2511,10 +3526,13 @@ impl super::FileOps {
     pub(in crate::app) fn import_settings_mut(&mut self) -> &mut ImportCopySettings {
         &mut self.importing().settings
     }
+    pub(in crate::app) fn import_mode(&mut self) -> ImportMode {
+        self.importing().settings.mode
+    }
     /// Checks or unchecks the photo named `name`.
     pub(in crate::app) fn import_check(&mut self, name: &str, checked: bool) {
         let row = (self.importing().rows.iter_mut())
-            .find(|r| r.source.file.path.file_name() == Some(std::ffi::OsStr::new(name)))
+            .find(|r| r.path.file_name() == Some(std::ffi::OsStr::new(name)))
             .expect("no such photo");
         row.checked = checked;
     }
@@ -2522,15 +3540,33 @@ impl super::FileOps {
     /// out), suspected duplicate, dated.
     pub(in crate::app) fn import_rows(&mut self) -> Vec<(String, bool, bool, bool)> {
         let d = self.importing();
+        let mode = d.settings.mode;
         let skip = d.settings.skip_duplicates;
         (d.rows.iter())
             .map(|r| {
-                let name = r.source.file.path.file_name().unwrap().to_string_lossy();
+                let name = r.path.file_name().unwrap().to_string_lossy();
                 (
                     name.into_owned(),
-                    r.checked && r.importable(skip),
+                    r.checked && r.importable(mode, skip),
                     r.duplicate.is_some(),
-                    r.source.captured.is_some(),
+                    r.source.as_ref().is_some_and(|s| s.captured.is_some()),
+                )
+            })
+            .collect()
+    }
+    /// The photos listed in Add mode: (name, checked & importable, already_in_catalog, has_source).
+    pub(in crate::app) fn import_add_rows(&mut self) -> Vec<(String, bool, bool, bool)> {
+        let d = self.importing();
+        let mode = d.settings.mode;
+        let skip = d.settings.skip_duplicates;
+        (d.rows.iter())
+            .map(|r| {
+                let name = r.path.file_name().unwrap().to_string_lossy();
+                (
+                    name.into_owned(),
+                    r.checked && r.importable(mode, skip),
+                    r.in_catalog.is_some(),
+                    r.source.is_some(),
                 )
             })
             .collect()
@@ -2545,29 +3581,26 @@ impl super::FileOps {
     pub(in crate::app) fn import_thumbnails(&mut self) -> Vec<String> {
         let d = self.importing();
         (d.rows.iter())
-            .filter(|r| d.textures.contains_key(&r.source.file.path))
-            .map(|r| {
-                r.source
-                    .file
-                    .path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
+            .filter(|r| d.textures.contains_key(&r.path))
+            .map(|r| r.path.file_name().unwrap().to_string_lossy().into_owned())
             .collect()
     }
     pub(in crate::app) fn import_unreadable(&mut self) -> Vec<(PathBuf, String)> {
         self.importing().unreadable.clone()
     }
-    /// The engine's request for what is chosen now.
+    /// The engine's Copy request for what is chosen now.
     pub(in crate::app) fn import_request(&mut self) -> Option<ImportRequest> {
         let d = self.importing();
         Some(d.request(&d.inputs()?))
     }
-    /// The plan shown for what is chosen now, once it is in.
+    /// The Copy plan shown for what is chosen now, once it is in.
     pub(in crate::app) fn import_plan(&mut self) -> Option<anyhow::Result<ImportPlan>> {
         let plan = self.importing().current()?.plan.clone();
+        Some(plan.map_err(anyhow::Error::msg))
+    }
+    /// The Add plan shown for what is chosen now, once it is in.
+    pub(in crate::app) fn import_add_plan(&mut self) -> Option<anyhow::Result<AddImportPlan>> {
+        let plan = self.importing().add_current()?.plan.clone();
         Some(plan.map_err(anyhow::Error::msg))
     }
     pub(in crate::app) fn import_changed(&mut self) -> bool {
@@ -2575,7 +3608,7 @@ impl super::FileOps {
     }
     pub(in crate::app) fn import_scanning(&self) -> bool {
         matches!(&self.state, State::Importing(d) if matches!(d.scan, Scan::Reading { .. }))
-            || matches!(&self.state, State::Importing(d) if !d.planning.is_empty())
+            || matches!(&self.state, State::Importing(d) if !d.planning.is_empty() || d.add_planning.is_some())
     }
     /// How many plans are under way.
     pub(in crate::app) fn import_plans_under_way(&mut self) -> usize {
@@ -2616,6 +3649,108 @@ mod layout_tests {
             assert_eq!(*ui.style(), before);
         });
         output.textures_delta.clear();
+    }
+
+    /// Pins key Import Photos layout and Add-mode UI invariants via AccessKit:
+    /// the header title and Copy/Add mode switcher share a vertical midpoint,
+    /// Add mode hides Destination and File Renaming while keeping File Handling
+    /// and Apply During Import, and Import is disabled when every photo is
+    /// already in the catalog.
+    #[test]
+    fn add_mode_header_aligns_and_hides_copy_only_controls() {
+        use crate::app::testing::centre;
+        use egui::accesskit::Role;
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        let photo = archive.join("root_a.ARW");
+        std::fs::write(&photo, b"raw fixture").unwrap();
+        let catalog_path = dir.path().join("photos.rawmakase");
+        crate::catalog::Catalog::create(&catalog_path)
+            .unwrap()
+            .add_folder(&archive)
+            .unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        let library = crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
+        let existing_id = library.session.photos()[0].id;
+        e.set_library(library);
+        e.onboarding.visible = false;
+        e.file_ops.import_settings.mode = ImportMode::Add;
+        e.file_ops.import_settings.source = Some(archive);
+        e.file_ops.import_settings.subfolders = false;
+        e.request_import();
+        {
+            let State::Importing(d) = &mut e.file_ops.state else {
+                panic!("not open");
+            };
+            d.stop_reads();
+            d.scan = Scan::Done;
+            d.rows = vec![Row {
+                path: photo,
+                source: None,
+                in_catalog: Some(existing_id),
+                duplicate: None,
+                checked: false,
+            }];
+        }
+
+        let mut update = None;
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200., 820.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| e.import_window(ui.ctx()),
+            );
+            output.textures_delta.clear();
+            update = output.platform_output.accesskit_update;
+        }
+        let tree = update.expect("accesskit tree");
+        let find = |label: &str| {
+            tree.nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.label() == Some(label) || n.value() == Some(label))
+                .cloned()
+        };
+        let title = find("Import Photos").expect("Import Photos title");
+        let copy_btn = find("Copy").expect("Copy segment");
+        let add_btn = find("Add").expect("Add segment");
+        assert!(
+            (centre(&title).y - centre(&copy_btn).y).abs() <= 2.5,
+            "title y={} vs Copy y={}",
+            centre(&title).y,
+            centre(&copy_btn).y
+        );
+        assert!(
+            (centre(&copy_btn).y - centre(&add_btn).y).abs() <= 1.0,
+            "Copy y={} vs Add y={}",
+            centre(&copy_btn).y,
+            centre(&add_btn).y
+        );
+        // Copy-only sections are hidden in Add mode.
+        assert!(find("Into Subfolder").is_none());
+        assert!(find("Rename Files").is_none());
+        // Add-mode sections are present.
+        assert!(find("Don't Import Suspected Duplicates").is_some());
+        assert!(find("Creator").is_some());
+        assert!(find("Keywords").is_some());
+        // Every photo is already in catalog -> Import button is disabled.
+        let import_btn = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::Button && n.label() == Some("Import"))
+            .expect("Import button");
+        assert!(import_btn.is_disabled());
     }
 }
 
@@ -2731,7 +3866,8 @@ mod shots_tests {
             let file = file_ops::scan_file(&path).unwrap();
             let captured = Some(format!("2026-11-09T22:{:02}:00.000", 10 + i));
             d.rows.push(Row {
-                source: ImportSource {
+                path: path.clone(),
+                source: Some(ImportSource {
                     file,
                     companions: Vec::new(),
                     captured: captured.clone(),
@@ -2740,7 +3876,8 @@ mod shots_tests {
                         captured,
                         ..Default::default()
                     },
-                },
+                }),
+                in_catalog: None,
                 duplicate: (done && i >= 10).then_some(Duplicate::InCatalog),
                 checked: true,
             });
@@ -2773,6 +3910,138 @@ mod shots_tests {
                 name,
                 egui::Vec2::new(1200., 820.),
                 move |e, ctx| reading(e, ctx, &path, shown, state),
+                |e, ctx| e.import_window(ctx),
+            );
+        }
+    }
+
+    fn setup_add_shot(e: &mut Editor, ctx: &egui::Context, dir: &Path, kind: &str) {
+        let archive = dir.join("NAS_Archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("home.DNG"), b"fixture").unwrap();
+        let catalog = dir.join("Photos.rawmakase");
+        crate::catalog::Catalog::create(&catalog)
+            .unwrap()
+            .add_folder(&photos)
+            .unwrap();
+        let library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
+        e.set_library(library);
+        e.onboarding.visible = false;
+        e.file_ops.import_settings.mode = ImportMode::Add;
+        e.file_ops.import_settings.subfolders = false;
+        e.file_ops.import_settings.source = (kind != "empty").then(|| archive.clone());
+        e.request_import();
+        let State::Importing(d) = &mut e.file_ops.state else {
+            panic!("not open");
+        };
+        d.stop_reads();
+        if kind == "empty" {
+            d.scan = Scan::None;
+            return;
+        }
+        d.scan = Scan::Done;
+        let files = [
+            "DSC04101.ARW",
+            "DSC04102.ARW",
+            "DSC04103.ARW",
+            "DSC04104.ARW",
+            "DSC04105.ARW",
+            "DSC04106.ARW",
+        ];
+        for (i, fname) in files.iter().enumerate() {
+            let p = archive.join(fname);
+            std::fs::write(&p, b"fixture raw payload").unwrap();
+            let file = file_ops::scan_file(&p).unwrap();
+            let checked = match kind {
+                "file-manager" => i == 0,
+                "all-in-catalog" => false,
+                _ => i < 4,
+            };
+            let in_catalog = match kind {
+                "all-in-catalog" => Some(PhotoId(i as i64 + 1)),
+                "file-manager" => (i == 5).then_some(PhotoId(99)),
+                _ => (i == 4).then_some(PhotoId(50)),
+            };
+            let duplicate = (kind == "typical" && i == 5).then_some(Duplicate::InCatalog);
+            let scanned = kind != "file-manager" || i == 0;
+            d.rows.push(Row {
+                path: p.clone(),
+                source: scanned.then(|| ImportSource {
+                    file,
+                    companions: Vec::new(),
+                    captured: Some(format!("2026-11-09T18:{:02}:00.000", 10 + i)),
+                    modified: Some(format!("2026-11-09T18:{:02}:00.000", 10 + i)),
+                    fields: Default::default(),
+                }),
+                in_catalog,
+                duplicate,
+                checked: checked && in_catalog.is_none(),
+            });
+            if scanned {
+                let shade = 75 + (i as u8) * 16;
+                let image = egui::ColorImage::new(
+                    [240, 160],
+                    vec![egui::Color32::from_gray(shade); 240 * 160],
+                );
+                let texture =
+                    ctx.load_texture(format!("add-shot-{i}"), image, egui::TextureOptions::LINEAR);
+                d.textures.insert(p, texture);
+            }
+        }
+        if kind == "typical" {
+            d.settings.creator = "Jane Doe".into();
+            d.settings.copyright = "© 2026 Jane Doe".into();
+            d.settings.keywords = "Archive, Places > Kyoto".into();
+        }
+        if kind == "error" {
+            d.settings.keywords = "Places > ".into();
+            return;
+        }
+        if let Some(inputs) = d.add_inputs() {
+            let plan = AddImportPlan {
+                photos: inputs
+                    .checked
+                    .iter()
+                    .map(|&idx| crate::catalog::PlannedAddPhoto {
+                        source: d.rows[idx].path.clone(),
+                        will_add: true,
+                        already_in_catalog: false,
+                        duplicate: None,
+                        skipped: None,
+                    })
+                    .collect(),
+                refused: None,
+                ambiguous: None,
+                new_roots: vec![archive],
+            };
+            d.add_planned = Some(AddPlanned {
+                inputs,
+                plan: Ok(plan),
+                again: None,
+            });
+        }
+    }
+
+    #[test]
+    fn shots_of_import_photos_add_mode() {
+        if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+            return;
+        }
+        for (name, kind) in [
+            ("import-add-empty", "empty"),
+            ("import-add-typical", "typical"),
+            ("import-add-from-file-manager", "file-manager"),
+            ("import-add-all-in-catalog", "all-in-catalog"),
+            ("import-add-error", "error"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().to_path_buf();
+            shot(
+                name,
+                egui::Vec2::new(1200., 820.),
+                move |e, ctx| setup_add_shot(e, ctx, &path, kind),
                 |e, ctx| e.import_window(ctx),
             );
         }

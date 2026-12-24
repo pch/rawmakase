@@ -348,7 +348,7 @@ impl Editor {
 impl Editor {
     pub(crate) fn new(
         cc: &eframe::CreationContext<'_>,
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
         session: crate::app::preferences::session::Session,
         launch: crate::updates::Launch,
         libraries: crate::libraries::Libraries,
@@ -408,7 +408,7 @@ impl Editor {
         };
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
-            path,
+            paths,
             session,
             Some(crate::environment::data_dir().join("session.json")),
             render_backend,
@@ -458,9 +458,18 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
     ) -> Self {
+        Self::with_context_paths(ctx, path.into_iter().collect(), session, session_file)
+    }
+    #[cfg(test)]
+    fn with_context_paths(
+        ctx: &egui::Context,
+        paths: Vec<PathBuf>,
+        session: crate::app::preferences::session::Session,
+        session_file: Option<PathBuf>,
+    ) -> Self {
         let mut editor = Self::with_backend(
             ctx,
-            path,
+            paths,
             session,
             session_file,
             worker::RenderBackend::Cpu,
@@ -483,7 +492,7 @@ impl Editor {
     }
     fn with_backend(
         ctx: &egui::Context,
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
@@ -815,14 +824,11 @@ impl Editor {
         if skipped_last_photo {
             let _ = app.save_session();
         }
-        let opening_cli_photo = path
-            .as_ref()
-            .is_some_and(|p| p.extension().is_none_or(|e| e != "rawmakase"));
-        let opening_catalog = path
-            .as_ref()
-            .is_some_and(|p| p.extension().is_some_and(|e| e == "rawmakase"))
-            || last.is_some()
-            || first_catalog;
+        let cli_catalog = paths
+            .iter()
+            .position(|p| p.extension().is_some_and(|e| e == "rawmakase"));
+        let opening_cli_photo = !paths.is_empty() && cli_catalog.is_none();
+        let opening_catalog = cli_catalog.is_some() || last.is_some() || first_catalog;
         if skipped_restore && !opening_cli_photo {
             app.core.messages.warn(if opening_catalog {
                 "RAWmakase did not close cleanly: opened in Grid view without restoring the last photo"
@@ -831,18 +837,22 @@ impl Editor {
             });
         }
         // A catalog passed on the command line opens instead of the last one;
-        // a photo passed there is added to the last catalog.
-        match path {
-            Some(path) if path.extension().is_some_and(|e| e == "rawmakase") => app.open(path),
-            path => {
-                if let Some(last) = last {
-                    app.open(last);
-                } else if first_catalog {
-                    app.open_default_catalog(ctx);
-                }
-                if let Some(path) = path {
-                    app.open(path);
-                }
+        // photo(s) passed there open against the last (or passed) catalog.
+        if let Some(idx) = cli_catalog {
+            let mut rest = paths;
+            let catalog = rest.remove(idx);
+            app.open(catalog);
+            if !rest.is_empty() {
+                app.open_paths(rest);
+            }
+        } else {
+            if let Some(last) = last {
+                app.open(last);
+            } else if first_catalog {
+                app.open_default_catalog(ctx);
+            }
+            if !paths.is_empty() {
+                app.open_paths(paths);
             }
         }
         app
@@ -1147,16 +1157,16 @@ fn windows_window_icon() -> Option<egui::IconData> {
 /// is an error, and every panic is recorded in the crash log; see
 /// [`crash_log`](shell::crash_log).
 pub fn run(
-    path: Option<PathBuf>,
+    paths: Vec<PathBuf>,
     launch: crate::updates::Launch,
     libraries: crate::libraries::Libraries,
 ) -> anyhow::Result<()> {
     crate::app::shell::crash_log::install();
-    crate::app::shell::crash_log::run_catching(|| run_window(path, launch, libraries))
+    crate::app::shell::crash_log::run_catching(|| run_window(paths, launch, libraries))
 }
 
 fn run_window(
-    path: Option<PathBuf>,
+    paths: Vec<PathBuf>,
     launch: crate::updates::Launch,
     libraries: crate::libraries::Libraries,
 ) -> anyhow::Result<()> {
@@ -1210,7 +1220,7 @@ fn run_window(
                 // The event loop has built the app menu by now.
                 crate::window_platform::quit::through_close_guard(cc);
                 #[allow(unused_mut)]
-                let mut editor = Editor::new(cc, path, session, launch, libraries);
+                let mut editor = Editor::new(cc, paths, session, launch, libraries);
                 #[cfg(target_os = "macos")]
                 {
                     let ctx = cc.egui_ctx.clone();

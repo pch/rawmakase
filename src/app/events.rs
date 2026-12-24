@@ -83,7 +83,9 @@ impl Editor {
                 Event::ImportScanned(scanned) => self.import_scanned(*scanned),
                 Event::ImportThumbnail(thumbnail) => self.import_thumbnail(*thumbnail),
                 Event::ImportPlanned(planned) => self.import_planned(*planned),
+                Event::AddImportPlanned(planned) => self.add_import_planned(*planned),
                 Event::ImportDone(run, done) => self.import_done(run, *done),
+                Event::AddImportDone(run, done) => self.add_import_done(run, *done),
                 Event::FileOpsRecovered(catalog, recovered) => {
                     self.file_ops_recovered(catalog, *recovered)
                 }

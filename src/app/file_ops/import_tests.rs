@@ -1596,3 +1596,290 @@ fn photos_recovery_imports_are_listed() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Add mode adds selected photos in place with no destination folder required,
+/// applies Creator/Copyright/Keywords, leaves originals where they are, and
+/// shows Previous Import.
+#[test]
+fn add_mode_imports_selected_files_in_place_with_metadata_and_no_destination() -> anyhow::Result<()>
+{
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let archive = d.path().join("archive");
+    std::fs::create_dir_all(archive.join("nested"))?;
+    let p1 = archive.join("IMG_1.RAF");
+    let p2 = archive.join("IMG_2.RAF");
+    let deep = archive.join("nested/DEEP.RAF");
+    std::fs::write(&p1, b"raw one")?;
+    std::fs::write(&p2, b"raw two")?;
+    std::fs::write(&deep, b"deep raw")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.file_ops.import_settings.mode = super::import::ImportMode::Add;
+    e.file_ops.import_settings.subfolders = false;
+    e.file_ops.import_settings.destination = None;
+    e.request_import();
+    e.import_source(&archive);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Add);
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![
+            ("IMG_1.RAF".into(), true, false, true),
+            ("IMG_2.RAF".into(), true, false, true),
+        ]
+    );
+    e.file_ops.import_check("IMG_2.RAF", false);
+    {
+        let settings = e.file_ops.import_settings_mut();
+        settings.creator = "Ada".into();
+        settings.copyright = "© Ada".into();
+        settings.keywords = "Archive, Places > Lab".into();
+    }
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let plan = e
+        .file_ops
+        .import_add_plan()
+        .expect("add plan ready")
+        .expect("add plan ok");
+    assert!(plan.can_run());
+    assert_eq!(plan.add_count(), 1);
+
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    let library = e.core.library.as_ref().unwrap();
+    let mut names: Vec<_> = library
+        .session
+        .photos()
+        .iter()
+        .map(|p| p.filename.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["IMG_1.RAF", "a.RAF"]);
+    assert!(library.filters.previous_import);
+    let added = library
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "IMG_1.RAF")
+        .unwrap();
+    assert_eq!(added.path, p1.canonicalize()?);
+    let meta = library.session.catalog().descriptive(added.id)?;
+    assert_eq!(
+        meta.creator,
+        Some(crate::metadata::Value::Set(vec!["Ada".into()]))
+    );
+    Ok(())
+}
+
+/// In Add mode, files already in the catalog at that exact path are marked
+/// already_in_catalog and cannot be checked or re-added even when Don't Import
+/// Suspected Duplicates is turned off.
+#[test]
+fn add_mode_marks_already_cataloged_files_unselectable_even_without_skip_duplicates()
+-> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let photos_dir = d.path().join("photos");
+    std::fs::write(photos_dir.join("new.RAF"), b"brand new")?;
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.file_ops.import_settings.mode = super::import::ImportMode::Add;
+    e.file_ops.import_settings.skip_duplicates = false;
+    e.request_import();
+    e.import_source(&photos_dir);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![
+            ("a.RAF".into(), false, true, true),
+            ("new.RAF".into(), true, false, true),
+        ]
+    );
+    // Attempting to check the already-cataloged photo has no effect on importability.
+    e.file_ops.import_check("a.RAF", true);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    let plan = e.file_ops.import_add_plan().expect("add plan").expect("ok");
+    assert_eq!(plan.add_count(), 1);
+    assert_eq!(
+        plan.photos[0].source.file_name().unwrap().to_string_lossy(),
+        "new.RAF"
+    );
+    Ok(())
+}
+
+/// Switching between Copy and Add preserves the user's checked files.
+#[test]
+fn switching_between_copy_and_add_preserves_checked_selection() -> anyhow::Result<()> {
+    let (_d, mut e, _, _library) = open_dialog(&["IMG_1.RAF", "IMG_2.RAF", "IMG_3.RAF"])?;
+    e.file_ops.import_check("IMG_2.RAF", false);
+    assert_eq!(
+        e.file_ops
+            .import_rows()
+            .into_iter()
+            .map(|(n, c, _, _)| (n, c))
+            .collect::<Vec<_>>(),
+        vec![
+            ("IMG_1.RAF".into(), true),
+            ("IMG_2.RAF".into(), false),
+            ("IMG_3.RAF".into(), true),
+        ]
+    );
+    e.file_ops.import_settings_mut().mode = super::import::ImportMode::Add;
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert_eq!(
+        e.file_ops
+            .import_add_rows()
+            .into_iter()
+            .map(|(n, c, _, _)| (n, c))
+            .collect::<Vec<_>>(),
+        vec![
+            ("IMG_1.RAF".into(), true),
+            ("IMG_2.RAF".into(), false),
+            ("IMG_3.RAF".into(), true),
+        ]
+    );
+    e.file_ops.import_settings_mut().mode = super::import::ImportMode::Copy;
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert_eq!(
+        e.file_ops
+            .import_rows()
+            .into_iter()
+            .map(|(n, c, _, _)| (n, c))
+            .collect::<Vec<_>>(),
+        vec![
+            ("IMG_1.RAF".into(), true),
+            ("IMG_2.RAF".into(), false),
+            ("IMG_3.RAF".into(), true),
+        ]
+    );
+    Ok(())
+}
+
+/// Opening multiple uncataloged files across different folders routes into Add
+/// mode with Include Subfolders off, never scans subfolders, reads only the
+/// selected files on disk, and adds only those files in one Previous Import
+/// batch.
+#[test]
+fn opening_multiple_files_across_folders_never_scans_subfolders_and_adds_only_selected()
+-> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let f1 = d.path().join("shoot1");
+    let f2 = d.path().join("shoot2");
+    std::fs::create_dir_all(f1.join("sub1"))?;
+    std::fs::create_dir_all(f2.join("sub2"))?;
+    let s1 = f1.join("one.ARW");
+    let s2 = f2.join("two.ARW");
+    std::fs::write(&s1, b"selected 1")?;
+    std::fs::write(f1.join("sib1.ARW"), b"sib 1")?;
+    std::fs::write(f1.join("sub1/deep1.ARW"), b"deep 1")?;
+    std::fs::write(&s2, b"selected 2")?;
+    std::fs::write(f2.join("sib2.ARW"), b"sib 2")?;
+    std::fs::write(f2.join("sub2/deep2.ARW"), b"deep 2")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open_paths(vec![s1, s2]);
+    assert!(e.file_ops.import_open());
+    assert_eq!(e.file_ops.import_mode(), super::import::ImportMode::Add);
+    assert!(!e.file_ops.import_settings_mut().subfolders);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+
+    // Top-level siblings are listed without reading their bytes (`has_source = false`);
+    // nested subfolders are absent.
+    assert_eq!(
+        e.file_ops.import_add_rows(),
+        vec![
+            ("one.ARW".into(), true, false, true),
+            ("sib1.ARW".into(), false, false, false),
+            ("sib2.ARW".into(), false, false, false),
+            ("two.ARW".into(), true, false, true),
+        ]
+    );
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+
+    let library = e.core.library.as_ref().unwrap();
+    let mut names: Vec<_> = library
+        .session
+        .photos()
+        .iter()
+        .map(|p| p.filename.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["a.RAF", "one.ARW", "two.ARW"]);
+    assert!(library.filters.previous_import);
+    assert_eq!(library.shown().len(), 2);
+    Ok(())
+}
+
+/// Cancellation and worker panic in Add mode both release busy/file state and
+/// leave the catalog clean.
+#[test]
+fn add_mode_cancel_and_worker_panic_clear_busy_state() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let folder = d.path().join("more");
+    std::fs::create_dir(&folder)?;
+    let raw = folder.join("b.ARW");
+    std::fs::write(&raw, b"raw b")?;
+
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    // Cancel before worker writes.
+    e.file_ops.stop_first = true;
+    e.open(raw.clone());
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert_eq!(
+        e.core.library.as_ref().unwrap().session.photos().len(),
+        1,
+        "cancelled Add import wrote nothing"
+    );
+    assert!(
+        e.core.messages.line().contains("stopped"),
+        "{}",
+        e.core.messages.line()
+    );
+
+    // Worker panic also clears busy state.
+    e.file_ops.stop_first = false;
+    e.file_ops.import_panics = true;
+    e.open(raw);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    e.press_import();
+    settle(&mut e);
+    assert!(let_go(&e));
+    assert_eq!(e.core.library.as_ref().unwrap().session.photos().len(), 1);
+    Ok(())
+}
+
+/// Opening a single already-cataloged file through a symlink closes Import
+/// Photos automatically after the off-UI-thread scan recognizes it and opens
+/// the photo directly in Develop.
+#[cfg(unix)]
+#[test]
+fn opening_single_already_cataloged_file_via_symlink_opens_directly_in_develop()
+-> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let alias_dir = d.path().join("alias");
+    std::os::unix::fs::symlink(d.path().join("photos"), &alias_dir)?;
+    let symlinked = alias_dir.join("a.RAF");
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    e.open(symlinked);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(!e.file_ops.import_open());
+    assert_eq!(e.core.document.catalog_photo, Some(ids[0]));
+    assert!(e.core.module == crate::app::Module::Develop);
+    Ok(())
+}
