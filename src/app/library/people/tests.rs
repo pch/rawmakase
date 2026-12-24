@@ -3760,3 +3760,262 @@ fn the_magnifier_places_eyes_only_through_the_edit_rendered() -> Result<()> {
     );
     Ok(())
 }
+
+/// On an online stored-preview Loupe photo, Track Eyes must wait for the
+/// Loupe's own preview (or an edited thumbnail) instead of placing edited-crop
+/// eye coordinates onto an uncropped grid fallback thumbnail.
+#[test]
+fn online_stored_loupe_track_eyes_waits_for_own_preview_before_placing() -> Result<()> {
+    use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews, Stamp};
+    let (d, path, id) = catalog_of_two_faces()?;
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    e.onboarding.visible = false;
+    e.core.module = crate::app::Module::Library;
+
+    // Seed the grid thumbnail cache with the unedited frame before applying a
+    // cropped, rotated edit so `fit` has an uncropped fallback texture while
+    // `has_edited_thumbnail(id)` is false.
+    let draw = |e: &mut Editor| -> Vec<String> {
+        fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = e.context.clone();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::Vec2::new(1200., 800.),
+                )),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut texts);
+        }
+        texts
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let _ = draw(&mut e);
+        let ready = e
+            .library_host_ref()
+            .and_then(|l| {
+                let p = l.photo(id)?;
+                l.texture(p).map(|_| ())
+            })
+            .is_some();
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "grid thumbnail never loaded"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.,
+        rotation: 1,
+        ..Default::default()
+    };
+    let identity = edit_photo(&mut e, id, &recipe)?;
+    // Warm `Placing` beforehand so edited eye coordinates for both faces are
+    // already cached; the only guard against misplacing them onto the unrotated
+    // fallback is the Loupe's own-preview check.
+    let shown = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300., 400.));
+    assert!(matches!(
+        eyes_over_render(&mut e, id, shown, &identity),
+        crate::app::view::magnifier::Eyes::Found { ref at, .. } if at.len() == 2
+    ));
+
+    // Store current Standard and 1:1 previews for the edit in a fresh cache.
+    let cache_path = d.path().join("previews.sqlite3");
+    let photo_path = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone();
+    let stamp = Stamp::read(&photo_path)?;
+    let mut cache = PreviewCache::open(&cache_path)?;
+    cache.store_sized(
+        &photo_path,
+        &identity,
+        PreviewKind::Standard,
+        &stamp,
+        2048,
+        &image::RgbImage::from_pixel(300, 400, image::Rgb([180, 180, 180])),
+    )?;
+    cache.store_sized(
+        &photo_path,
+        &identity,
+        PreviewKind::OneToOne,
+        &stamp,
+        0,
+        &image::RgbImage::from_pixel(600, 800, image::Rgb([160, 160, 160])),
+    )?;
+    e.core.preview_builds.previews = Previews::new(cache_path.clone());
+    e.library_ui
+        .as_mut()
+        .unwrap()
+        .set_loupe_previews_for_tests(e.core.wake.clone(), Previews::new(cache_path));
+
+    {
+        let mut library = e.library_host().unwrap();
+        assert!(!library.has_edited_thumbnail(id));
+        library.select(Some(id));
+        library.open_loupe();
+    }
+    e.view.magnifier.on = true;
+    e.view
+        .magnifier
+        .set_mode(crate::app::view::magnifier::Mode::Eyes);
+
+    // While reads are suspended, `own` stays false and only the unrotated grid
+    // fallback is drawn: Track Eyes must wait (`Eyes::Placing`), neither
+    // placing the edited eye coordinates ("1 of 2" / "2 of 2") nor showing a
+    // missing-eyes error tab.
+    e.core.library.as_mut().unwrap().reads_suspended = true;
+    let texts = draw(&mut e);
+    assert!(!e.library_ui.as_ref().unwrap().loupe_lens_loaded_for_tests());
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t == "1 of 2" || t == "2 of 2" || t.contains("Eyes")),
+        "Track Eyes must wait cleanly without placing or flashing an error tab: {texts:?}"
+    );
+
+    // Once reads resume and the Loupe's own stored preview loads, Track Eyes
+    // places the edited eyes ("1 of 2" / "2 of 2") and loads the 1:1 lens.
+    e.core.library.as_mut().unwrap().reads_suspended = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let texts = loop {
+        let texts = draw(&mut e);
+        let ready = e
+            .library_host_ref()
+            .and_then(|l| l.loupe_texture_size_for_tests())
+            .is_some()
+            && e.library_ui
+                .as_ref()
+                .is_some_and(|ui| ui.loupe_lens_loaded_for_tests());
+        if ready {
+            break texts;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Track Eyes never loaded 1:1 lens after stored preview arrived"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(
+        texts.iter().any(|t| t == "1 of 2" || t == "2 of 2"),
+        "Track Eyes must place the edited faces once the stored preview loads: {texts:?}"
+    );
+    Ok(())
+}
+
+/// Stepping onto a stored 1:1 photo while zoomed in and before any texture is
+/// uploaded must keep Track Eyes waiting (`Eyes::Placing`), never flashing
+/// "Finding people is off".
+#[test]
+fn online_stored_loupe_zoomed_track_eyes_never_flashes_finding_people_off() -> Result<()> {
+    use crate::catalog::preview_cache::{PreviewCache, PreviewKind, Previews, Stamp};
+    let (d, path, id) = catalog_of_two_faces()?;
+    let ctx = egui::Context::default();
+    let mut e = editor_of(&path, &ctx)?;
+    e.onboarding.visible = false;
+    e.core.module = crate::app::Module::Library;
+
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.,
+        rotation: 1,
+        ..Default::default()
+    };
+    let identity = edit_photo(&mut e, id, &recipe)?;
+    let cache_path = d.path().join("previews.sqlite3");
+    let photo_path = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .photo(id)
+        .unwrap()
+        .path
+        .clone();
+    let stamp = Stamp::read(&photo_path)?;
+    let mut cache = PreviewCache::open(&cache_path)?;
+    cache.store_sized(
+        &photo_path,
+        &identity,
+        PreviewKind::Standard,
+        &stamp,
+        2048,
+        &image::RgbImage::from_pixel(300, 400, image::Rgb([180, 180, 180])),
+    )?;
+    cache.store_sized(
+        &photo_path,
+        &identity,
+        PreviewKind::OneToOne,
+        &stamp,
+        0,
+        &image::RgbImage::from_pixel(600, 800, image::Rgb([160, 160, 160])),
+    )?;
+    e.core.preview_builds.previews = Previews::new(cache_path.clone());
+    e.library_ui
+        .as_mut()
+        .unwrap()
+        .set_loupe_previews_for_tests(e.core.wake.clone(), Previews::new(cache_path));
+
+    {
+        let mut library = e.library_host().unwrap();
+        library.select(Some(id));
+        library.open_loupe();
+    }
+    e.view.zoom.on = true;
+    e.view.zoom.level = 1.0;
+    e.view.magnifier.on = true;
+    e.view
+        .magnifier
+        .set_mode(crate::app::view::magnifier::Mode::Eyes);
+    e.core.library.as_mut().unwrap().reads_suspended = true;
+
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1200., 800.),
+            )),
+            ..Default::default()
+        },
+        |ui| e.draw(ui),
+    );
+    output.textures_delta.clear();
+    let mut texts = Vec::new();
+    fn collect(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    for clipped in &output.shapes {
+        collect(&clipped.shape, &mut texts);
+    }
+    assert!(
+        !texts.iter().any(|t| t.contains("Finding people is off")),
+        "Track Eyes must not flash 'Finding people is off' while texture loads: {texts:?}"
+    );
+    Ok(())
+}
