@@ -2265,6 +2265,22 @@ mod scenarios {
                 "distinct CASEVIS.jpg must not be hidden by paired CASEVIS.JPG: {:?}",
                 plan8.additions
             );
+            let applied8 = f2.cat.apply_folder_sync(
+                &plan8,
+                &plan8.default_accepted(),
+                &|_| true,
+                None,
+                &Default::default(),
+            )?;
+            assert_eq!(applied8.added, 0);
+            assert!(
+                applied8
+                    .skipped
+                    .iter()
+                    .any(|s| s.path == cv_lower && s.reason.contains("paired sidecar")),
+                "case-variant conflict must be reported in skipped rather than silently dropped: {:?}",
+                applied8.skipped
+            );
         }
         Ok(())
     }

@@ -2122,5 +2122,49 @@ fn originals_protects_unicode_equivalent_paired_sidecars_without_ui_scan() -> Re
         b"camera-original-eszett-jpeg",
         "STRAẞE.JPG bytes must remain untouched"
     );
+
+    // A recorded sidecar that is absent when `Originals` initializes its cache
+    // and appears later (e.g. restored before a later photo commits) is still
+    // protected without re-reading the directory.
+    let f3 = fixture(&["first.dng", "second.dng"])?;
+    let mut photos3 = f3.batch_photos()?;
+    let dir3 = photos3[0].source.parent().unwrap().to_path_buf();
+    let unrelated = dir3.join("unrelated.jpg");
+    std::fs::write(&unrelated, b"earlier-export")?;
+    photos3[1].sidecars.push(dir3.join("second.JPG"));
+    let originals3 = super::Originals::new(&photos3);
+    assert!(
+        !originals3.contains(&unrelated)?,
+        "unrelated derivative remains overwritable"
+    );
+    let late_sidecar = dir3.join("SECOND.jpg");
+    std::fs::write(&late_sidecar, b"restored-camera-jpeg")?;
+    assert!(
+        originals3.contains(&late_sidecar)?,
+        "recorded sidecar appearing after cache init must still be protected"
+    );
+
+    // Even when a directory lacks read permission (search+write only on Unix),
+    // `Originals::contains` still protects a case-variant paired sidecar
+    // without calling `read_dir`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f4 = fixture(&["locked.dng"])?;
+        let mut photos4 = f4.batch_photos()?;
+        let dir4 = photos4[0].source.parent().unwrap().to_path_buf();
+        let locked_jpg = dir4.join("LOCKED.jpg");
+        std::fs::write(&locked_jpg, b"camera-jpeg-in-exec-only-dir")?;
+        photos4[0].sidecars.push(dir4.join("locked.JPG"));
+        let originals4 = super::Originals::new(&photos4);
+        let orig_mode = std::fs::metadata(&dir4)?.permissions().mode();
+        std::fs::set_permissions(&dir4, std::fs::Permissions::from_mode(0o300))?;
+        let protected = originals4.contains(&locked_jpg);
+        std::fs::set_permissions(&dir4, std::fs::Permissions::from_mode(orig_mode))?;
+        assert!(
+            protected?,
+            "case-variant paired sidecar must stay protected even without read permission on dir"
+        );
+    }
     Ok(())
 }

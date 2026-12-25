@@ -1203,7 +1203,20 @@ fn fold_sidecar_name(name: &std::ffi::OsStr) -> String {
 /// with the same template, say). Resolved once, as the first file is replaced.
 struct Originals<'a> {
     photos: &'a [BatchPhoto],
-    resolved: OnceLock<HashSet<PathBuf>>,
+    resolved: OnceLock<ResolvedOriginals>,
+}
+struct ResolvedOriginals {
+    /// Canonical paths of photo sources (and any symlinked paired sidecars
+    /// already present when first checked).
+    paths: HashSet<PathBuf>,
+    /// `(folder_key(dir), fold(name))` for every recorded paired sidecar,
+    /// protecting anything `spelled_otherwise` can redirect to without
+    /// requiring `read_dir` or initial sidecar presence.
+    sidecar_folded: HashSet<(String, String)>,
+    /// `(folder_key(dir), fold_sidecar_name(name))` for every recorded paired
+    /// sidecar, protecting Unicode-equivalent and case-folded siblings without
+    /// requiring `read_dir` or initial sidecar presence.
+    sidecar_caseless: HashSet<(String, String)>,
 }
 impl<'a> Originals<'a> {
     fn new(photos: &'a [BatchPhoto]) -> Self {
@@ -1214,67 +1227,55 @@ impl<'a> Originals<'a> {
     }
     /// Whether `file`, which exists, is one of them.
     fn contains(&self, file: &Path) -> Result<bool> {
-        let file = std::fs::canonicalize(file)?;
+        let canon = std::fs::canonicalize(file)?;
         let resolved = self.resolved.get_or_init(|| {
-            // A source or paired sidecar that can't be found isn't a file that
-            // could be replaced. On case-sensitive volumes, a paired sidecar
-            // may live under a different stem/extension case or Unicode form
-            // than `<master_stem>.<ext>` (e.g. `img_0001.CR3` + `IMG_0001.JPG`,
-            // `Straße.CR3` + `STRAẞE.JPG` / `STRASSE.JPG`, or NFC master + NFD
-            // JPEG), and `spelled_otherwise` may redirect a write to any `fold`
-            // sibling; protect every entry matching either `fold` or
-            // `fold_sidecar_name` in the sidecar's directory.
-            type DirIndex = (HashMap<String, Vec<PathBuf>>, HashMap<String, Vec<PathBuf>>);
-            let mut set = HashSet::new();
-            let mut dir_entries: HashMap<PathBuf, DirIndex> = HashMap::new();
+            // A source that can't be found isn't a file that could be replaced.
+            // Paired sidecar names are recorded independently of whether the
+            // file exists at first check (or whether its folder is readable)
+            // using `folder_key` plus both `fold` (matching
+            // `spelled_otherwise`) and `fold_sidecar_name` (matching
+            // `sidecar::caseless`, e.g. `img_0001.CR3` + `IMG_0001.JPG`,
+            // `Straße.CR3` + `STRAẞE.JPG` / `STRASSE.JPG`, or NFC + NFD).
+            let mut paths = HashSet::new();
+            let mut sidecar_folded = HashSet::new();
+            let mut sidecar_caseless = HashSet::new();
             for p in self.photos {
                 if let Ok(c) = std::fs::canonicalize(&p.source) {
-                    set.insert(c);
+                    paths.insert(c);
                 }
                 for sidecar in &p.sidecars {
                     if let Ok(c) = std::fs::canonicalize(sidecar) {
-                        set.insert(c);
+                        paths.insert(c);
                     }
                     if let Some(name) = sidecar.file_name() {
-                        let dir = crate::storage::parent_dir(sidecar).to_path_buf();
-                        let simple = fold(name);
-                        let caseless = fold_sidecar_name(name);
-                        let (by_fold, by_caseless) =
-                            dir_entries.entry(dir.clone()).or_insert_with(|| {
-                                let mut by_fold: HashMap<String, Vec<PathBuf>> = HashMap::new();
-                                let mut by_caseless: HashMap<String, Vec<PathBuf>> = HashMap::new();
-                                if let Ok(entries) = std::fs::read_dir(&dir) {
-                                    for entry in entries.flatten() {
-                                        let entry_name = entry.file_name();
-                                        let path = entry.path();
-                                        by_fold
-                                            .entry(fold(&entry_name))
-                                            .or_default()
-                                            .push(path.clone());
-                                        by_caseless
-                                            .entry(fold_sidecar_name(&entry_name))
-                                            .or_default()
-                                            .push(path);
-                                    }
-                                }
-                                (by_fold, by_caseless)
-                            });
-                        for entry_path in by_fold
-                            .get(&simple)
-                            .into_iter()
-                            .flatten()
-                            .chain(by_caseless.get(&caseless).into_iter().flatten())
-                        {
-                            if let Ok(c) = std::fs::canonicalize(entry_path) {
-                                set.insert(c);
-                            }
-                        }
+                        let dir_key = folder_key(crate::storage::parent_dir(sidecar));
+                        sidecar_folded.insert((dir_key.clone(), fold(name)));
+                        sidecar_caseless.insert((dir_key, fold_sidecar_name(name)));
                     }
                 }
             }
-            set
+            ResolvedOriginals {
+                paths,
+                sidecar_folded,
+                sidecar_caseless,
+            }
         });
-        Ok(resolved.contains(&file))
+        if resolved.paths.contains(&canon) {
+            return Ok(true);
+        }
+        let matches_sidecar = |p: &Path| {
+            let Some(name) = p.file_name() else {
+                return false;
+            };
+            let dir_key = folder_key(crate::storage::parent_dir(p));
+            resolved
+                .sidecar_folded
+                .contains(&(dir_key.clone(), fold(name)))
+                || resolved
+                    .sidecar_caseless
+                    .contains(&(dir_key, fold_sidecar_name(name)))
+        };
+        Ok(matches_sidecar(file) || matches_sidecar(&canon))
     }
 }
 

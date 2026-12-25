@@ -1659,8 +1659,8 @@ impl Catalog {
                 by_dir.entry(dir.to_path_buf()).or_default().push(file);
             }
         }
-        let mut paired_to_master: HashMap<PathBuf, PathBuf> = HashMap::new();
         let mut existing_attachments: Vec<ExistingAttachment> = Vec::new();
+        let mut pre_skipped: Vec<(PathBuf, String)> = Vec::new();
         type PlacedNewFile<'a> = (PathBuf, (&'a Place, Option<(PathBuf, String)>));
         let (new_files,): (Vec<PlacedNewFile<'_>>,) = self.db.snapshot(|s| {
             let mut new_files = Vec::new();
@@ -1686,6 +1686,18 @@ impl Catalog {
                             known_in_photos_or_sidecars(s, *root, logical, &file, &[])?
                         };
                         if already {
+                            if kind == ImportKind::Sync && !splits.contains_key(&file) {
+                                let dir_canon = dir.canonicalize().unwrap_or_else(|_| dir.clone());
+                                if known_photo_id_on_disk(s, *root, logical, &dir_canon, &file)?
+                                    .is_none()
+                                {
+                                    pre_skipped.push((
+                                        file,
+                                        "its name conflicts with a paired sidecar in the catalog"
+                                            .into(),
+                                    ));
+                                }
+                            }
                             continue;
                         }
                     }
@@ -1739,7 +1751,6 @@ impl Catalog {
                                 .cloned()
                                 .unwrap_or(existing_raw);
                             let jpeg_path = dir.join(&jpeg_name);
-                            paired_to_master.insert(jpeg_path.clone(), dir.join(&catalog_raw));
                             existing_attachments.push(ExistingAttachment {
                                 root: *root,
                                 logical: logical.clone(),
@@ -1764,7 +1775,6 @@ impl Catalog {
                             && let Some((_, ext)) = super::paired_sidecars::stem_and_ext(jpeg_name)
                         {
                             let jpeg_path = dir.join(jpeg_name);
-                            paired_to_master.insert(jpeg_path.clone(), file.clone());
                             new_files.push((file, (place, Some((jpeg_path, ext.to_string())))));
                             continue;
                         }
@@ -1816,7 +1826,7 @@ impl Catalog {
             let mut failed_split_masters: std::collections::HashSet<PhotoId> =
                 std::collections::HashSet::new();
             let mut importing = Vec::new();
-            let mut skipped = Vec::new();
+            let mut skipped = pre_skipped;
             let mut batch: Option<i64> = if batch_when_empty {
                 Some(new_batch(w, kind)?)
             } else {
@@ -1827,6 +1837,7 @@ impl Catalog {
             let mut dir_cache: HashMap<(RootId, String, PathBuf), DirPairingCache> = HashMap::new();
             let mut added = Vec::new();
             let mut sidecars_attached = Vec::new();
+            let mut paired_to_master: HashMap<PathBuf, PathBuf> = HashMap::new();
             let mut report = super::SidecarReport::default();
             for (photo, canon) in photos.into_iter().zip(canonical) {
                 let is_reserved = reserved
@@ -1912,6 +1923,20 @@ impl Catalog {
                         super::paired_sidecars::detach_ext_caseless(w, *raw_master, recorded_ext)?;
                     }
                 } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
+                    if kind == ImportKind::Sync {
+                        let dir_path = crate::storage::parent_dir(&photo.file);
+                        let dir_canon = dir_path
+                            .canonicalize()
+                            .unwrap_or_else(|_| dir_path.to_path_buf());
+                        if known_photo_id_on_disk(w, root, &logical, &dir_canon, &photo.file)?
+                            .is_none()
+                        {
+                            skipped.push((
+                                photo.file,
+                                "its name conflicts with a paired sidecar in the catalog".into(),
+                            ));
+                        }
+                    }
                     continue;
                 }
                 let batch_id = match batch {
@@ -1966,8 +1991,9 @@ impl Catalog {
                         if pairing.existing_raw_jpegs.iter().any(|(raw, jpeg)| {
                             super::paired_sidecars::same_name_caseless(raw, master_name)
                                 && super::paired_sidecars::same_name_caseless(jpeg, jpeg_name)
-                        }) {
-                            super::paired_sidecars::attach_ext(w, id, master_name, &ext)?;
+                        }) && super::paired_sidecars::attach_ext(w, id, master_name, &ext)?
+                        {
+                            paired_to_master.insert(jpeg_path, file.clone());
                         }
                     }
                 }
@@ -2029,6 +2055,8 @@ impl Catalog {
                         &att.ext,
                     )?
                 {
+                    let dir = crate::storage::parent_dir(&att.jpeg_path);
+                    paired_to_master.insert(att.jpeg_path.clone(), dir.join(&att.master_filename));
                     sidecars_attached.push(att.jpeg_path);
                 }
             }
