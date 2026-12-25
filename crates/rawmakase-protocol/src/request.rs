@@ -229,6 +229,45 @@ pub enum Request {
         #[serde(deserialize_with = "points")]
         points: Vec<[f32; 2]>,
     },
+    /// Sets, fits to an aspect ratio, or resets the open photo's crop
+    /// rectangle in normalized 0–1 coordinates of the straightened frame.
+    /// Exactly one of `rect`, `aspect` or `reset: true` must be provided;
+    /// `center` is valid only with `aspect`.
+    Crop {
+        /// Explicit `[left, top, right, bottom]` rectangle in 0–1, with each
+        /// side at least [`crate::crop::MINIMUM_SIZE`].
+        #[serde(
+            default,
+            deserialize_with = "crop_rect",
+            skip_serializing_if = "Option::is_none"
+        )]
+        rect: Option<[f32; 4]>,
+        /// Literal width-over-height ratio to fit the largest crop in the
+        /// frame, accepted as a positive number (`1.48`) or a `W:H` string
+        /// (`"148:100"`).
+        #[serde(
+            default,
+            deserialize_with = "crop_aspect",
+            skip_serializing_if = "Option::is_none"
+        )]
+        aspect: Option<f64>,
+        /// Optional `[x, y]` center in 0–1 for `aspect`, clamped so the
+        /// full-size fitted rectangle stays inside the frame.
+        #[serde(
+            default,
+            deserialize_with = "crop_center",
+            skip_serializing_if = "Option::is_none"
+        )]
+        center: Option<[f32; 2]>,
+        /// Reset the crop rectangle to `[0, 0, 1, 1]`, keeping straighten and
+        /// orientation unchanged.
+        #[serde(
+            default,
+            deserialize_with = "crop_reset",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        reset: bool,
+    },
     /// Sets a parameter to a value, finite as an `f32`.
     Set {
         /// A parameter's name, as `capabilities` lists it; a color band needs its
@@ -698,6 +737,64 @@ fn channel<'de, D: Deserializer<'de>>(d: D) -> Result<CurveChannel, D::Error> {
 }
 fn points<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[f32; 2]>, D::Error> {
     or(d, "points must be an array of [input, output] pairs")
+}
+fn crop_rect<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[f32; 4]>, D::Error> {
+    let Some(raw) = Option::<[f64; 4]>::deserialize(d)
+        .map_err(|_| D::Error::custom("rect must be [left, top, right, bottom] in 0..=1"))?
+    else {
+        return Ok(None);
+    };
+    if !raw.iter().all(|v| v.is_finite() && (0. ..=1.).contains(v)) {
+        return Err(D::Error::custom("rect coordinates must be in 0..=1"));
+    }
+    let rect = raw.map(|v| v as f32);
+    if rect[2] - rect[0] < crate::crop::MINIMUM_SIZE
+        || rect[3] - rect[1] < crate::crop::MINIMUM_SIZE
+    {
+        return Err(D::Error::custom(
+            "rect width and height must each be at least 0.01",
+        ));
+    }
+    Ok(Some(rect))
+}
+fn crop_aspect<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Number(f64),
+        Text(String),
+    }
+    let Some(raw) = Option::<Wire>::deserialize(d)
+        .map_err(|_| D::Error::custom("aspect must be a positive number or W:H ratio"))?
+    else {
+        return Ok(None);
+    };
+    let ratio = match raw {
+        Wire::Number(n) => {
+            if !n.is_finite() || n <= 0. || !(n as f32).is_finite() || (n as f32) <= 0. {
+                return Err(D::Error::custom(
+                    "aspect must be a positive number or W:H ratio",
+                ));
+            }
+            n
+        }
+        Wire::Text(text) => crate::crop::parse_aspect(&text).map_err(D::Error::custom)?,
+    };
+    Ok(Some(ratio))
+}
+fn crop_center<'de, D: Deserializer<'de>>(d: D) -> Result<Option<[f32; 2]>, D::Error> {
+    let Some(raw) = Option::<[f64; 2]>::deserialize(d)
+        .map_err(|_| D::Error::custom("center must be [x, y] in 0..=1"))?
+    else {
+        return Ok(None);
+    };
+    if !raw.iter().all(|v| v.is_finite() && (0. ..=1.).contains(v)) {
+        return Err(D::Error::custom("center coordinates must be in 0..=1"));
+    }
+    Ok(Some(raw.map(|v| v as f32)))
+}
+fn crop_reset<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    or(d, "reset must be a boolean")
 }
 fn color_space<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ColorSpace>, D::Error> {
     or(d, "color_space must be srgb, adobe-rgb or prophoto").map(Some)
@@ -1535,6 +1632,92 @@ mod tests {
             json!({"output_sharpening": {"media": "custom", "custom_threshold": 11}}),
         ] {
             assert!(parse(base(bad.clone())).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn crop_requests_and_aspect_strings_parse_and_validate() {
+        assert_eq!(
+            parse(json!({"cmd":"crop","rect":[0.1,0.2,0.8,0.9]})).unwrap(),
+            Request::Crop {
+                rect: Some([0.1, 0.2, 0.8, 0.9]),
+                aspect: None,
+                center: None,
+                reset: false,
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"crop","aspect":"148:100","center":[0.4,0.6]})).unwrap(),
+            Request::Crop {
+                rect: None,
+                aspect: Some(148. / 100.),
+                center: Some([0.4, 0.6]),
+                reset: false,
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"crop","aspect":1.5})).unwrap(),
+            Request::Crop {
+                rect: None,
+                aspect: Some(1.5),
+                center: None,
+                reset: false,
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"crop","reset":true,"rect":null,"aspect":null,"center":null}))
+                .unwrap(),
+            Request::Crop {
+                rect: None,
+                aspect: None,
+                center: None,
+                reset: true,
+            }
+        );
+        for (value, message) in [
+            (
+                json!({"cmd":"crop","rect":[-0.1,0.0,1.0,1.0]}),
+                "rect coordinates must be in 0..=1",
+            ),
+            (
+                json!({"cmd":"crop","rect":[0.5,0.0,0.505,1.0]}),
+                "at least 0.01",
+            ),
+            (
+                json!({"cmd":"crop","rect":[0.1,0.2,0.3]}),
+                "rect must be [left, top, right, bottom]",
+            ),
+            (
+                json!({"cmd":"crop","aspect":0}),
+                "aspect must be a positive number or W:H ratio",
+            ),
+            (
+                json!({"cmd":"crop","aspect":"148:0"}),
+                "aspect must be a positive number or W:H ratio",
+            ),
+            (
+                json!({"cmd":"crop","aspect":"3:2:1"}),
+                "aspect must be a positive number or W:H ratio",
+            ),
+            (
+                json!({"cmd":"crop","aspect":"-3:2"}),
+                "aspect must be a positive number or W:H ratio",
+            ),
+            (
+                json!({"cmd":"crop","aspect":"NaN"}),
+                "aspect must be a positive number or W:H ratio",
+            ),
+            (
+                json!({"cmd":"crop","aspect":"1:1","center":[1.2,0.5]}),
+                "center coordinates must be in 0..=1",
+            ),
+            (
+                json!({"cmd":"crop","reset":"yes"}),
+                "reset must be a boolean",
+            ),
+        ] {
+            let error = parse(value.clone()).unwrap_err();
+            assert!(error.contains(message), "{value}: {error}");
         }
     }
 }

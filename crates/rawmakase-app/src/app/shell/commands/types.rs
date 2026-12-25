@@ -224,6 +224,7 @@ pub enum Operation {
     Preset(PresetTarget),
     Set(Param, f32),
     Curve(CurveChannel, Vec<[f32; 2]>),
+    Crop(CropCommand),
     Adjust(Param, i32),
     ControlValue(Param, u8),
     Action(Action),
@@ -259,6 +260,22 @@ pub enum Operation {
     /// Runs an enabled extension's command, `<extension>/<command>`; answered
     /// once it is sent, not when it finishes.
     Extension(String),
+}
+
+/// What a `crop` command does to the open photo's crop rectangle.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CropCommand {
+    /// Set the normalized `[left, top, right, bottom]` crop rectangle in `0..=1`.
+    Rect([f32; 4]),
+    /// Fit the largest crop of literal width-over-height `aspect` in the frame,
+    /// centered at `center` (`[0.5, 0.5]` by default) and clamped inside `0..=1`.
+    Aspect {
+        aspect: f64,
+        center: Option<[f32; 2]>,
+    },
+    /// Reset the crop rectangle to `[0, 0, 1, 1]`, keeping straighten and
+    /// orientation unchanged.
+    Reset,
 }
 
 /// What a `wait` command waits for.

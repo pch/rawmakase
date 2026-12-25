@@ -286,6 +286,27 @@ struct ToneCurve {
     target: McpTarget,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[schemars(
+    inline,
+    description = "Literal width/height aspect ratio as a positive number (1.48) or W:H string (\"148:100\")."
+)]
+enum McpAspect {
+    Number(f64),
+    Text(String),
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Crop {
+    /// Explicit normalized [left, top, right, bottom] rectangle in 0–1 (each side at least 0.01). Provide either rect or aspect, not both.
+    rect: Option<[f32; 4]>,
+    /// Literal width/height aspect ratio to fit the largest crop in the frame, as a positive number (1.48) or W:H string ("148:100"). Provide either rect or aspect, not both.
+    aspect: Option<McpAspect>,
+    /// Optional normalized [x, y] center in 0–1 for aspect fitting (defaults to [0.5, 0.5]); clamped so the full-size fitted rectangle stays inside the frame.
+    center: Option<[f32; 2]>,
+    target: McpTarget,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 #[schemars(inline)]
 enum CurvePreset {
@@ -410,14 +431,14 @@ impl Server {
         }
     }
     #[tool(
-        description = "Read the app state, current photo, recipe revision, parameters, masks and loading/saving state.",
+        description = "Read the app state, current photo, recipe revision, parameters, crop rectangle, masks and loading/saving state.",
         annotations(read_only_hint = true)
     )]
     async fn get_state(&self) -> CallToolResult {
         self.send(Request::State, None).await
     }
     #[tool(
-        description = "Discover supported actions, parameter names, units, ranges and mask support.",
+        description = "Discover supported actions, parameter names, units, ranges, crop/curve limits and mask support.",
         annotations(read_only_hint = true)
     )]
     async fn get_capabilities(&self) -> CallToolResult {
@@ -561,6 +582,68 @@ impl Server {
         let request = Request::Curve {
             channel: p.channel.into(),
             points: p.points,
+        };
+        self.send(request, Some(p.target)).await
+    }
+    #[tool(
+        description = "Set the open photo's crop rectangle explicitly (rect) or fit the largest crop of a literal width/height aspect ratio (aspect, with optional center) in normalized 0–1 coordinates of the straightened frame, as one undo step. Read get_state crop before editing."
+    )]
+    async fn set_crop(&self, Parameters(p): Parameters<Crop>) -> CallToolResult {
+        if p.rect.is_some() == p.aspect.is_some() {
+            return error(
+                "invalid_request",
+                "set_crop requires either rect or aspect, not both",
+            );
+        }
+        if p.center.is_some() && p.aspect.is_none() {
+            return error("invalid_request", "center is only valid with aspect");
+        }
+        if let Some(rect) = p.rect
+            && !rect.iter().all(|v| v.is_finite())
+        {
+            return error("invalid_request", "rect coordinates must be finite numbers");
+        }
+        if let Some(center) = p.center
+            && !center.iter().all(|v| v.is_finite())
+        {
+            return error(
+                "invalid_request",
+                "center coordinates must be finite numbers",
+            );
+        }
+        let aspect = match p.aspect {
+            Some(McpAspect::Number(n)) => {
+                if !n.is_finite() || n <= 0. || !(n as f32).is_finite() || (n as f32) <= 0. {
+                    return error(
+                        "invalid_request",
+                        "aspect must be a positive number or W:H ratio",
+                    );
+                }
+                Some(n)
+            }
+            Some(McpAspect::Text(text)) => match rawmakase_protocol::crop::parse_aspect(&text) {
+                Ok(ratio) => Some(ratio),
+                Err(e) => return error("invalid_request", e),
+            },
+            None => None,
+        };
+        let request = Request::Crop {
+            rect: p.rect,
+            aspect,
+            center: p.center,
+            reset: false,
+        };
+        self.send(request, Some(p.target)).await
+    }
+    #[tool(
+        description = "Reset the open photo's crop rectangle to [0, 0, 1, 1] as one undo step, leaving straighten and orientation unchanged."
+    )]
+    async fn reset_crop(&self, Parameters(p): Parameters<Guarded>) -> CallToolResult {
+        let request = Request::Crop {
+            rect: None,
+            aspect: None,
+            center: None,
+            reset: true,
         };
         self.send(request, Some(p.target)).await
     }
@@ -1108,5 +1191,48 @@ mod tests {
         ] {
             assert!(build(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    /// set_crop accepts rect, numeric aspect, or W:H ratio string with optional center,
+    /// and both set_crop and reset_crop are exposed as tools.
+    #[test]
+    fn crop_tools_parse_rect_and_aspect_inputs() {
+        let target = json!({"photo_id": 1, "generation": 2, "revision": 3});
+        let rect: Crop = serde_json::from_value(json!({
+            "rect": [0.1, 0.2, 0.8, 0.9],
+            "target": target
+        }))
+        .unwrap();
+        assert_eq!(rect.rect, Some([0.1, 0.2, 0.8, 0.9]));
+        assert!(rect.aspect.is_none());
+
+        let ratio_str: Crop = serde_json::from_value(json!({
+            "aspect": "148:100",
+            "center": [0.4, 0.6],
+            "target": target
+        }))
+        .unwrap();
+        assert!(matches!(ratio_str.aspect, Some(McpAspect::Text(ref s)) if s == "148:100"));
+        assert_eq!(ratio_str.center, Some([0.4, 0.6]));
+
+        let ratio_num: Crop = serde_json::from_value(json!({
+            "aspect": 1.48,
+            "target": target
+        }))
+        .unwrap();
+        assert!(matches!(ratio_num.aspect, Some(McpAspect::Number(n)) if (n - 1.48).abs() < 1e-9));
+
+        assert!(
+            serde_json::from_value::<Crop>(json!({
+                "aspect": "148:100",
+                "unknown": true,
+                "target": target
+            }))
+            .is_err()
+        );
+
+        let tools = Server::tool_router().list_all();
+        assert!(tools.iter().any(|t| t.name == "set_crop"));
+        assert!(tools.iter().any(|t| t.name == "reset_crop"));
     }
 }

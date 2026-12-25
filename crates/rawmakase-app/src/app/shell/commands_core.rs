@@ -172,6 +172,7 @@ impl AppCore {
                 .flatten()
                 .map(|p| crate::presets::display_name(&p.name)),
             values,
+            crop: develop.then_some(recipe.crop),
             masks,
             tone_curve: Curves {
                 rgb: recipe.curve,

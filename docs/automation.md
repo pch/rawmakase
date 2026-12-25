@@ -118,6 +118,31 @@ Built-in presets are `curve:linear`, `curve:medium_contrast` and
 rawmakase control curve rgb 0,0 0.25,0.2 0.75,0.8 1,1
 ```
 
+The crop rectangle is reported in `state.crop` (and `rawmakase control get crop`)
+as `[left, top, right, bottom]` in normalized coordinates of the straightened
+frame (`null` outside Develop; usually 0–1, though an imported Lightroom crop
+that reaches past the frame can lie in −1…2). The `crop` command edits it as
+one undo step:
+
+```sh
+rawmakase control crop --aspect 148:100
+rawmakase control crop --aspect 16:9 --center 0.5 0.4
+rawmakase control crop --rect 0.1 0.1 0.9 0.9
+rawmakase control crop --reset
+```
+
+`--aspect` takes a literal width-over-height ratio (`148:100`, `16:9`, `1.48`)
+and fits the largest rectangle of that ratio inside the full straightened frame,
+centered at `[0.5, 0.5]` by default or clamped inside the frame around `--center`.
+`--rect` sets `[left, top, right, bottom]` directly in 0–1 with each side at
+least 0.01. `--reset` restores `[0, 0, 1, 1]` while keeping `straighten` and
+orientation unchanged. Malformed, out-of-range, or undersized rectangles and
+invalid aspect or center inputs are rejected locally by `rawmakase control` and
+fail with `invalid_request` over the JSON socket; photo-dependent aspect-fit
+failures (such as an aspect ratio too extreme for the minimum crop size) fail
+with `invalid_crop`, leaving the recipe unchanged. Crop commands are global
+only; masks do not support crop.
+
 Actions include `undo`, `redo`, `rating:3`, `pick`, `reject`, `label:red`,
 `treatment:bw`, `treatment:color`, `copy`, `paste`, `auto_tone`, `auto_white_balance`, `export_dialog`
 and `export_previous`; see `capabilities` for the complete list. Actions do not
@@ -296,6 +321,7 @@ use target guards for a sequence that must refer to the same edit.
 | `preset` | `id`, or `name` with optional `group`; optional `target` | `applied` preset and skipped settings |
 | `set` | `param`, finite `value`, optional `target` | Post-edit state |
 | `curve` | `channel`: `rgb`, `red`, `green` or `blue`; `points`: 2–32 normalized input/output pairs; optional `target` | Post-edit state |
+| `crop` | exactly one of `rect` (`[left, top, right, bottom]` in 0–1, width/height ≥ 0.01), `aspect` (positive number or `W:H` string, with optional `center`: `[x, y]` in 0–1), or `reset: true`; optional `target` | Post-edit state |
 | `turn` | `param`, integer `ticks` (−1000…1000), optional `target` | Post-edit state; grouped gesture |
 | `action` | named `action`, optional `target` | Post-action state |
 | `open` | catalog `id` or `name` | `opened` identity; `wait` for `loaded` |
