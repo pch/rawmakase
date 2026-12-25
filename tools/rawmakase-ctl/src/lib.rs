@@ -234,6 +234,41 @@ enum Command {
         #[arg(allow_negative_numbers = true)]
         ticks: i32,
     },
+    /// Set, fit to an aspect ratio, or reset the open photo's crop rectangle
+    /// (normalized 0..1 coordinates of the straightened frame)
+    #[command(group(
+        clap::ArgGroup::new("mode")
+            .required(true)
+            .args(["rect", "aspect", "reset"])
+    ))]
+    Crop {
+        /// Explicit [left, top, right, bottom] rectangle in 0..1
+        #[arg(
+            long,
+            value_delimiter = ',',
+            num_args = 1..=4,
+            allow_negative_numbers = true,
+            value_names = ["LEFT", "TOP", "RIGHT", "BOTTOM"],
+            conflicts_with_all = ["aspect", "center", "reset"]
+        )]
+        rect: Option<Vec<f32>>,
+        /// Fit the largest crop of this literal width:height ratio (e.g. 148:100 or 1.48)
+        #[arg(long, value_name = "W:H", conflicts_with_all = ["rect", "reset"])]
+        aspect: Option<String>,
+        /// Center point [x, y] in 0..1 for --aspect (defaults to 0.5 0.5)
+        #[arg(
+            long,
+            value_delimiter = ',',
+            num_args = 1..=2,
+            allow_negative_numbers = true,
+            value_names = ["X", "Y"],
+            requires = "aspect"
+        )]
+        center: Option<Vec<f32>>,
+        /// Reset the crop rectangle to [0, 0, 1, 1], keeping straighten and orientation
+        #[arg(long, conflicts_with_all = ["rect", "aspect", "center"])]
+        reset: bool,
+    },
     /// Turn a Loupedeck dial by name (Exposure, "Fader P3", control_dial) or CC number
     Dial {
         control: String,
@@ -710,6 +745,60 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
             param: slider.clone(),
             ticks: *ticks,
         }],
+        Command::Crop {
+            rect,
+            aspect,
+            center,
+            reset,
+        } => {
+            let rect = match rect {
+                Some(values) => {
+                    let [l, t, r, b]: [f32; 4] = values
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "--rect requires four numbers: LEFT TOP RIGHT BOTTOM")?;
+                    if ![l, t, r, b]
+                        .iter()
+                        .all(|v| v.is_finite() && (0. ..=1.).contains(v))
+                    {
+                        return Err("--rect coordinates must be finite numbers in 0..=1".into());
+                    }
+                    if r - l < rawmakase_protocol::crop::MINIMUM_SIZE
+                        || b - t < rawmakase_protocol::crop::MINIMUM_SIZE
+                    {
+                        return Err("--rect width and height must each be at least 0.01".into());
+                    }
+                    Some([l, t, r, b])
+                }
+                None => None,
+            };
+            let aspect = match aspect {
+                Some(text) => Some(rawmakase_protocol::crop::parse_aspect(text)?),
+                None => None,
+            };
+            let center = match center {
+                Some(values) => {
+                    let [x, y]: [f32; 2] = values
+                        .as_slice()
+                        .try_into()
+                        .map_err(|_| "--center requires two numbers: X Y")?;
+                    if ![x, y]
+                        .iter()
+                        .all(|v| v.is_finite() && (0. ..=1.).contains(v))
+                    {
+                        return Err("--center coordinates must be finite numbers in 0..=1".into());
+                    }
+                    Some([x, y])
+                }
+                None => None,
+            };
+            vec![Request::Crop {
+                rect,
+                aspect,
+                center,
+                reset: *reset,
+            }]
+        }
         Command::Dial { control, ticks } => {
             if ticks.unsigned_abs() > MAX_TICKS.unsigned_abs() {
                 return Err(format!("ticks must be within {MAX_TICKS}"));
@@ -1116,12 +1205,19 @@ pub fn run(cli: Cli) -> Result<(), String> {
                 "angle" => "straighten".into(),
                 name => name.to_owned(),
             };
-            match state["values"].get(&key) {
-                Some(value) => out!("{value}"),
-                None if state["mode"] != "develop" || state["photo"].is_null() => {
-                    return Err("no photo is open in Develop".into());
+            if key == "crop" {
+                match &state["crop"] {
+                    Value::Null => return Err("no photo is open in Develop".into()),
+                    value => out!("{value}"),
                 }
-                None => return Err(format!("unknown slider \"{slider}\"")),
+            } else {
+                match state["values"].get(&key) {
+                    Some(value) => out!("{value}"),
+                    None if state["mode"] != "develop" || state["photo"].is_null() => {
+                        return Err("no photo is open in Develop".into());
+                    }
+                    None => return Err(format!("unknown slider \"{slider}\"")),
+                }
             }
         }
         _ if cli.state => out!("{}", serde_json::to_string_pretty(&state).unwrap()),
@@ -1803,6 +1899,63 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(&bad).unwrap();
             assert!(requests(&cli.command).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn crop_commands_parse_rect_aspect_center_and_reset() {
+        let parse = |args: &[&str]| {
+            let mut full = vec!["rawmakase-ctl"];
+            full.extend_from_slice(args);
+            let cli = Cli::try_parse_from(full).unwrap();
+            requests(&cli.command)
+        };
+        assert_eq!(
+            parse(&["crop", "--aspect", "148:100"]).unwrap(),
+            [json!({"cmd": "crop", "aspect": 1.48})]
+        );
+        assert_eq!(
+            parse(&["crop", "--aspect", "16:9", "--center", "0.4", "0.6"]).unwrap(),
+            [json!({"cmd": "crop", "aspect": 16.0 / 9.0, "center": [0.4_f32, 0.6_f32]})]
+        );
+        assert_eq!(
+            parse(&["crop", "--aspect", "1.5", "--center", "0.25,0.75"]).unwrap(),
+            [json!({"cmd": "crop", "aspect": 1.5, "center": [0.25_f32, 0.75_f32]})]
+        );
+        assert_eq!(
+            parse(&["crop", "--rect", "0.1", "0.2", "0.8", "0.9"]).unwrap(),
+            [json!({"cmd": "crop", "rect": [0.1_f32, 0.2_f32, 0.8_f32, 0.9_f32]})]
+        );
+        assert_eq!(
+            parse(&["crop", "--rect", "0.1,0.2,0.8,0.9"]).unwrap(),
+            [json!({"cmd": "crop", "rect": [0.1_f32, 0.2_f32, 0.8_f32, 0.9_f32]})]
+        );
+        assert_eq!(
+            parse(&["crop", "--reset"]).unwrap(),
+            [json!({"cmd": "crop", "reset": true})]
+        );
+        // Invalid combinations are refused by clap.
+        for bad in [
+            &["crop"][..],
+            &["crop", "--rect", "0,0,1,1", "--aspect", "3:2"][..],
+            &["crop", "--aspect", "3:2", "--reset"][..],
+            &["crop", "--center", "0.5", "0.5"][..],
+            &["crop", "--reset", "--center", "0.5", "0.5"][..],
+        ] {
+            let mut full = vec!["rawmakase-ctl"];
+            full.extend_from_slice(bad);
+            assert!(Cli::try_parse_from(full).is_err(), "{bad:?}");
+        }
+        // Invalid values fail cleanly during request construction.
+        for bad in [
+            &["crop", "--rect", "0.1", "0.2", "0.8"][..],
+            &["crop", "--rect", "-0.1", "0", "1", "1"][..],
+            &["crop", "--rect", "0.5", "0", "0.505", "1"][..],
+            &["crop", "--aspect", "0:1"][..],
+            &["crop", "--aspect", "148:100", "--center", "0.5"][..],
+            &["crop", "--aspect", "148:100", "--center", "1.2", "0.5"][..],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
         }
     }
 }

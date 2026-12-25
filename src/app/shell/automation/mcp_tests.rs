@@ -252,6 +252,43 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     assert_eq!(code(&reply), None, "{reply}");
     assert!((e.core.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
     assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
+    assert_eq!(
+        reply["result"]["structuredContent"]["state"]["crop"],
+        json!([0.0, 0.0, 1.0, 1.0])
+    );
+
+    // Crop fit by aspect ratio and reset through MCP, each as one undo step.
+    let next_state = &reply["result"]["structuredContent"]["state"];
+    let target = json!({
+        "photo_id": next_state["photo_id"],
+        "generation": next_state["generation"],
+        "revision": next_state["revision"],
+    });
+    let crop = client.call("set_crop", json!({"aspect": "148:100", "target": target}));
+    let reply = pump(e, &client, &mut early, crop);
+    assert_eq!(code(&reply), None, "{reply}");
+    let fitted = e.core.document.edit.recipe().crop;
+    // a.png is 32x24 (4:3 = 1.333), so 148:100 trims top and bottom.
+    assert_eq!(fitted[0], 0.);
+    assert_eq!(fitted[2], 1.);
+    assert!(((fitted[2] - fitted[0]) * 32. / ((fitted[3] - fitted[1]) * 24.) - 1.48).abs() < 1e-5);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 2);
+
+    let next_state = &reply["result"]["structuredContent"]["state"];
+    let target = json!({
+        "photo_id": next_state["photo_id"],
+        "generation": next_state["generation"],
+        "revision": next_state["revision"],
+    });
+    let reset = client.call("reset_crop", json!({"target": target}));
+    let reply = pump(e, &client, &mut early, reset);
+    assert_eq!(code(&reply), None, "{reply}");
+    assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(
+        reply["result"]["structuredContent"]["state"]["crop"],
+        json!([0.0, 0.0, 1.0, 1.0])
+    );
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 3);
 
     // A wait parked: opening the second photo waits for it to load, which
     // it can't while only control requests run.

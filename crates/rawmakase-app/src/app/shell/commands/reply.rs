@@ -43,6 +43,9 @@ pub struct State {
     /// The develop preset last applied to the open photo, as the Presets panel names it.
     pub preset: Option<String>,
     pub values: BTreeMap<String, f64>,
+    /// Current crop rectangle `[left, top, right, bottom]` in normalized 0–1
+    /// coordinates of the straightened photo, or `None` outside Develop.
+    pub crop: Option<[f32; 4]>,
     pub masks: Vec<MaskState>,
     pub tone_curve: Curves,
     pub selected_mask: Option<usize>,
@@ -179,6 +182,7 @@ pub struct Capabilities {
     pub parameters: Vec<Parameter>,
     pub commands: &'static [&'static str],
     pub tone_curve: CurveCapabilities,
+    pub crop: CropCapabilities,
     pub target_fields: &'static [&'static str],
     pub completion: &'static str,
     pub headless: bool,
@@ -190,6 +194,13 @@ pub struct CurveCapabilities {
     pub coordinate_range: [u8; 2],
     pub minimum_input_spacing: f32,
     pub interpolation: &'static str,
+}
+#[derive(Debug, Serialize)]
+pub struct CropCapabilities {
+    pub format: &'static str,
+    pub coordinate_range: [u8; 2],
+    pub minimum_size: f32,
+    pub modes: [&'static str; 3],
 }
 #[derive(Debug, Serialize)]
 pub struct Parameter {

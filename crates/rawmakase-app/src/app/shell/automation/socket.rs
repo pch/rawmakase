@@ -4,7 +4,8 @@ use super::hub::{Input, Msg};
 use super::mapping::{parse_action, resolve};
 use crate::app::shell::commands::reply::Reply;
 use crate::app::shell::commands::types::{
-    self as commands, Command, Error, Operation, Param, PhotoTarget, PresetTarget, Target, Until,
+    self as commands, Command, CropCommand, Error, Operation, Param, PhotoTarget, PresetTarget,
+    Target, Until,
 };
 use crate::app::shell::host::Wake;
 use crate::app::task::lifecycle::Stopping;
@@ -170,6 +171,29 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
             _ => return Err(invalid("preset requires id or name")),
         }),
         Request::Curve { channel, points } => Operation::Curve(channel, points),
+        Request::Crop {
+            rect,
+            aspect,
+            center,
+            reset,
+        } => {
+            let modes = u8::from(rect.is_some()) + u8::from(aspect.is_some()) + u8::from(reset);
+            if modes != 1 {
+                return Err(invalid(
+                    "crop requires exactly one of rect, aspect or reset: true",
+                ));
+            }
+            if center.is_some() && aspect.is_none() {
+                return Err(invalid("center is only valid with aspect"));
+            }
+            Operation::Crop(if let Some(rect) = rect {
+                CropCommand::Rect(rect)
+            } else if let Some(aspect) = aspect {
+                CropCommand::Aspect { aspect, center }
+            } else {
+                CropCommand::Reset
+            })
+        }
         Request::Set { param: name, value } => Operation::Set(param(&name)?, value as f32),
         Request::Turn { param: name, ticks } => Operation::Adjust(param(&name)?, ticks),
         // An extension's command: `<extension>/<command>`, which no built-in
@@ -915,5 +939,46 @@ mod tests {
             MAX_CLIENTS + 1,
             "connections after panicking handlers must not be starved by leaked slots"
         );
+    }
+
+    #[test]
+    fn crop_messages_validate_modes_and_center() {
+        let parse = |body: Value| super::messages(&body);
+        let rect = parse(json!({"cmd": "crop", "rect": [0.1, 0.2, 0.8, 0.9]})).unwrap();
+        assert!(matches!(
+            rect.as_slice(),
+            [Msg::Command(Command { operation: Operation::Crop(CropCommand::Rect(r)), .. })]
+                if *r == [0.1, 0.2, 0.8, 0.9]
+        ));
+        let aspect =
+            parse(json!({"cmd": "crop", "aspect": "148:100", "center": [0.4, 0.6]})).unwrap();
+        assert!(matches!(
+            aspect.as_slice(),
+            [Msg::Command(Command {
+                operation: Operation::Crop(CropCommand::Aspect { aspect, center: Some(c) }),
+                ..
+            })] if (*aspect - 1.48).abs() < 1e-9 && *c == [0.4, 0.6]
+        ));
+        let reset = parse(json!({"cmd": "crop", "reset": true})).unwrap();
+        assert!(matches!(
+            reset.as_slice(),
+            [Msg::Command(Command {
+                operation: Operation::Crop(CropCommand::Reset),
+                ..
+            })]
+        ));
+        for bad in [
+            json!({"cmd": "crop"}),
+            json!({"cmd": "crop", "reset": false}),
+            json!({"cmd": "crop", "rect": [0.1, 0.1, 0.9, 0.9], "aspect": "3:2"}),
+            json!({"cmd": "crop", "aspect": "3:2", "reset": true}),
+            json!({"cmd": "crop", "rect": [0.1, 0.1, 0.9, 0.9], "center": [0.5, 0.5]}),
+            json!({"cmd": "crop", "reset": true, "center": [0.5, 0.5]}),
+        ] {
+            let Err(err) = parse(bad.clone()) else {
+                panic!("expected invalid_request: {bad}");
+            };
+            assert_eq!(err.code, "invalid_request", "{bad}");
+        }
     }
 }

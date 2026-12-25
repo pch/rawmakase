@@ -124,7 +124,7 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | Tool | What it does |
 | --- | --- |
 | `get_capabilities` | Lists parameter names, displayed units/ranges, supported actions and curve limits |
-| `get_state` | Reads current photo, generation/revision, values, curves, masks, loading and saving state |
+| `get_state` | Reads current photo, generation/revision, values, crop rectangle, curves, masks, loading and saving state |
 | `find_photos` | Searches catalog filenames and capture dates (`captured`: `2026-09-25`, `2026-09` or `2026`) with pagination |
 | `list_collections` | Lists collection sets, collections and smart collections with ids, parents and photo counts |
 | `create_collection_set` | Makes a collection set, at the top or in another set, and returns its id |
@@ -134,6 +134,8 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `open_photo` | Opens a catalog ID and waits up to 30 seconds for decoding |
 | `set_parameter` | Sets Basic, Detail (sharpening and manual noise reduction), `straighten`, or Color Mixer parameters |
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |
+| `set_crop` | Sets an explicit normalized `[left, top, right, bottom]` crop rectangle (`rect`) or fits the largest crop of a literal width/height ratio (`aspect`, with optional `center`), as one undo step |
+| `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
 | `list_presets` | Lists develop presets with ids, groups and how they fit the open photo |
 | `apply_preset` | Applies a develop preset by id or name as one undo step and reports skipped settings |
 | `apply_curve_preset` | Applies linear, medium-contrast or strong-contrast RGB curves, retaining the individual color channels |
@@ -155,6 +157,9 @@ values clamp to the allowed range.
 Curve points instead reject invalid coordinates: 2–32 `[input, output]` pairs,
 both values in 0–1, inputs increasing by at least 0.00049. Curves use the editor's
 natural cubic interpolation. They are global; masks do not support curves.
+`set_crop` uses normalized 0–1 coordinates of the straightened frame (`[left, top, right, bottom]`,
+width and height at least 0.01) or a literal width/height `aspect` (`"148:100"` or `1.48`)
+with an optional `[x, y]` `center` clamped inside the frame. Crop tools are global only.
 
 All editing tools require a `target` containing the latest `generation` and
 `revision`; include `photo_id` for catalog photos. Only parameter edits accept

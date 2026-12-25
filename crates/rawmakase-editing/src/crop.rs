@@ -768,6 +768,76 @@ pub fn chosen_aspect(shown: f32) -> f32 {
         .unwrap_or(ORIGINAL)
 }
 
+/// Validates an explicit normalized crop rectangle `[left, top, right, bottom]`
+/// within the straightened photo (`0..=1`), with each side at least
+/// [`Recipe::MIN_CROP_SIZE`].
+pub fn validate_rect(rect: [f32; 4]) -> Result<[f32; 4], &'static str> {
+    if !rect.iter().all(|v| v.is_finite() && (0. ..=1.).contains(v)) {
+        return Err("Crop coordinates must be finite numbers in 0..=1");
+    }
+    if rect[2] - rect[0] < MIN_SIZE || rect[3] - rect[1] < MIN_SIZE {
+        return Err("Crop width and height must each be at least 0.01");
+    }
+    Ok(rect)
+}
+
+/// Fits the largest crop rectangle of literal width-over-height `aspect` inside
+/// the full straightened photo `photo` (`[width, height]`), centered at
+/// `center` (`[0.5, 0.5]` by default). When `center` is near an edge, the
+/// full-size fitted rectangle is clamped inside `0..=1` rather than shrunk.
+///
+/// Unlike [`constraint`], `aspect` is always literal width over height in the
+/// photo's current orientation, so `148:100` is landscape and `100:148` is
+/// portrait regardless of whether the photo is landscape or portrait.
+pub fn fit_aspect_in_frame(
+    aspect: f64,
+    photo: [f32; 2],
+    center: Option<[f32; 2]>,
+) -> Result<[f32; 4], &'static str> {
+    if !aspect.is_finite() || aspect <= 0. {
+        return Err("Aspect ratio must be a finite positive number");
+    }
+    if !photo.iter().all(|v| v.is_finite() && *v > 0.) {
+        return Err("Photo dimensions must be finite and positive");
+    }
+    let [cx, cy] = match center {
+        Some(c) => {
+            if !c.iter().all(|v| v.is_finite() && (0. ..=1.).contains(v)) {
+                return Err("Crop center coordinates must be finite numbers in 0..=1");
+            }
+            [f64::from(c[0]), f64::from(c[1])]
+        }
+        None => [0.5, 0.5],
+    };
+    let norm_ratio = aspect * f64::from(photo[1]) / f64::from(photo[0]);
+    if !norm_ratio.is_finite() || norm_ratio <= 0. {
+        return Err("Aspect ratio must be a finite positive number");
+    }
+    let (w, h) = if (norm_ratio - 1.).abs() < 1e-6 {
+        (1., 1.)
+    } else if norm_ratio > 1. {
+        (1., 1. / norm_ratio)
+    } else {
+        (norm_ratio, 1.)
+    };
+    if (w as f32) < MIN_SIZE || (h as f32) < MIN_SIZE {
+        return Err("Aspect ratio is too extreme for the minimum crop size");
+    }
+    let span = |center: f64, size: f64| -> (f32, f32) {
+        if size >= 1. {
+            return (0., 1.);
+        }
+        let half = size / 2.;
+        let c = center.clamp(half, 1. - half);
+        let lo = (c - half).max(0.) as f32;
+        let hi = (c + half).min(1.) as f32;
+        (lo, hi)
+    };
+    let (left, right) = span(cx, w);
+    let (top, bottom) = span(cy, h);
+    validate_rect([left, top, right, bottom])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1536,5 +1606,75 @@ mod tests {
         // Anything else is its own ratio.
         let custom = aspect_shown([0., 0., 0.7, 1.], landscape);
         assert!((custom - 1.05).abs() < 1e-5, "{custom}");
+    }
+
+    #[test]
+    fn validate_rect_enforces_bounds_and_minimum_size() {
+        assert_eq!(
+            validate_rect([0.1, 0.2, 0.8, 0.9]),
+            Ok([0.1, 0.2, 0.8, 0.9])
+        );
+        assert_eq!(validate_rect([0., 0., 1., 1.]), Ok([0., 0., 1., 1.]));
+        for bad in [
+            [-0.1, 0., 1., 1.],
+            [0., 0., 1.1, 1.],
+            [0.5, 0., 0.5, 1.],
+            [0.5, 0., 0.505, 1.],
+            [0.6, 0.2, 0.4, 0.8],
+            [f32::NAN, 0., 1., 1.],
+            [0., 0., f32::INFINITY, 1.],
+        ] {
+            assert!(validate_rect(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn fit_aspect_in_frame_fits_centered_and_clamped_custom_centers() {
+        let landscape = [6000., 4000.];
+        // 148:100 on a 3:2 photo trims left and right symmetrically and keeps full height.
+        let postcard = fit_aspect_in_frame(148. / 100., landscape, None).unwrap();
+        assert_eq!(postcard[1], 0.);
+        assert_eq!(postcard[3], 1.);
+        assert_near(postcard[2] - postcard[0], 148. / 150., "postcard width");
+        assert_near((postcard[0] + postcard[2]) / 2., 0.5, "postcard center x");
+        let output_ratio = (postcard[2] - postcard[0]) * landscape[0]
+            / ((postcard[3] - postcard[1]) * landscape[1]);
+        assert_near(output_ratio, 1.48, "postcard output ratio");
+
+        // Exact photo ratio returns the full frame untouched.
+        assert_eq!(
+            fit_aspect_in_frame(1.5, landscape, None).unwrap(),
+            [0., 0., 1., 1.]
+        );
+
+        // Literal portrait ratio (100:148) on a landscape photo stays portrait.
+        let tall = fit_aspect_in_frame(100. / 148., landscape, None).unwrap();
+        assert_eq!(tall[1], 0.);
+        assert_eq!(tall[3], 1.);
+        let tall_ratio = (tall[2] - tall[0]) * landscape[0] / ((tall[3] - tall[1]) * landscape[1]);
+        assert_near(tall_ratio, 100. / 148., "portrait on landscape");
+
+        // Wider ratio (16:9) on a 3:2 photo trims top and bottom and honors a custom center.
+        let wide = fit_aspect_in_frame(16. / 9., landscape, Some([0.5, 0.45])).unwrap();
+        assert_eq!(wide[0], 0.);
+        assert_eq!(wide[2], 1.);
+        assert_near((wide[1] + wide[3]) / 2., 0.45, "wide center y");
+
+        // Center near an edge clamps the full-size box inside the frame.
+        let left_square = fit_aspect_in_frame(1., landscape, Some([0.1, 0.5])).unwrap();
+        assert_eq!(left_square[0], 0.);
+        assert_near(left_square[2], 2. / 3., "left-clamped square right");
+        assert_eq!(left_square[1], 0.);
+        assert_eq!(left_square[3], 1.);
+
+        // Invalid inputs and extreme aspect ratios are rejected.
+        assert!(fit_aspect_in_frame(0., landscape, None).is_err());
+        assert!(fit_aspect_in_frame(-1.5, landscape, None).is_err());
+        assert!(fit_aspect_in_frame(f64::NAN, landscape, None).is_err());
+        assert!(fit_aspect_in_frame(1000., landscape, None).is_err());
+        assert!(fit_aspect_in_frame(0.001, landscape, None).is_err());
+        assert!(fit_aspect_in_frame(1.5, [0., 4000.], None).is_err());
+        assert!(fit_aspect_in_frame(1.5, landscape, Some([-0.1, 0.5])).is_err());
+        assert!(fit_aspect_in_frame(1.5, landscape, Some([0.5, f32::NAN])).is_err());
     }
 }

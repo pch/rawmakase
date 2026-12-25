@@ -8,10 +8,13 @@ use rawmakase_app::app::shell::commands::preset;
 pub(in crate::app) use rawmakase_app::app::shell::commands::registry;
 pub(in crate::app) use rawmakase_app::app::shell::commands::reply;
 pub(in crate::app) use rawmakase_app::app::shell::commands::types;
-use reply::{Capabilities, CurveCapabilities, PhotoIdentity, PhotoSummary, State};
+use reply::{
+    Capabilities, CropCapabilities, CurveCapabilities, PhotoIdentity, PhotoSummary, State,
+};
 pub(in crate::app) use reply::{Outcome, Reply};
 pub(in crate::app) use types::{
-    Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source, Target, Until,
+    Action, Command, CropCommand, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Source,
+    Target, Until,
 };
 #[cfg(test)]
 use types::{CurveChannel, PresetTarget};
@@ -126,6 +129,7 @@ impl Editor {
                         "presets",
                         "preset",
                         "curve",
+                        "crop",
                         "set",
                         "turn",
                         "action",
@@ -146,6 +150,12 @@ impl Editor {
                         coordinate_range: [0, 1],
                         minimum_input_spacing: rawmakase_protocol::curve::MINIMUM_INPUT_SPACING,
                         interpolation: "natural_cubic",
+                    },
+                    crop: CropCapabilities {
+                        format: "[left, top, right, bottom]",
+                        coordinate_range: [0, 1],
+                        minimum_size: rawmakase_protocol::crop::MINIMUM_SIZE,
+                        modes: ["rect", "aspect", "reset"],
                     },
                     target_fields: &["photo_id", "generation", "revision", "mask"],
                     completion: "applied; loaded/exporting/save_state describe asynchronous work",
@@ -275,7 +285,11 @@ impl Editor {
         }
         // Only after read-only commands and target/busy refusals have returned:
         // a remembered crop aspect is an edit of its own before the command runs.
-        self.ensure_aspect_read();
+        // An explicit crop command replaces the crop itself, so skip the
+        // remembered-aspect edit to avoid an extra undo step or mutating on error.
+        if !matches!(operation, Operation::Crop(_)) {
+            self.ensure_aspect_read();
+        }
         let turn = match operation {
             Operation::Adjust(param, _) | Operation::ControlValue(param, _) => Some(TurnScope(
                 source,
@@ -362,6 +376,38 @@ impl Editor {
                     crate::app::develop::ops::apply_curve(&mut draft, channel, curve)
                 {
                     self.change_edit(Some(step), |r| *r = draft);
+                }
+            }
+            Operation::Crop(cmd) => {
+                self.require_develop()?;
+                let next = match cmd {
+                    CropCommand::Rect(rect) => crate::edit_session::crop::validate_rect(rect)
+                        .map_err(|e| Error::new("invalid_crop", e))?,
+                    CropCommand::Aspect { aspect, center } => {
+                        let frame = self
+                            .crop_frame()
+                            .ok_or_else(|| Error::new("not_ready", "The photo is still loading"))?;
+                        crate::edit_session::crop::fit_aspect_in_frame(aspect, frame.into(), center)
+                            .map_err(|e| Error::new("invalid_crop", e))?
+                    }
+                    CropCommand::Reset => [0., 0., 1., 1.],
+                };
+                let step = matches!(cmd, CropCommand::Reset)
+                    .then(|| crate::app::history::Step::new("Reset Crop", ""));
+                let crop_tool = self.view.is(Tool::Crop);
+                if crop_tool {
+                    // Prevent `change_edit`'s `ensure_aspect_read` from pushing an extra
+                    // remembered-aspect step ahead of this explicit crop.
+                    self.view.aspect_read = true;
+                }
+                self.change_edit(step, |r| r.crop = next);
+                if crop_tool && let Some(frame) = self.crop_frame() {
+                    self.view.aspect = if self.view.chosen_aspect == crate::edit_session::crop::FREE
+                    {
+                        crate::edit_session::crop::FREE
+                    } else {
+                        crate::edit_session::crop::aspect_shown(next, frame.into())
+                    };
                 }
             }
             Operation::ControlValue(param, value) => {

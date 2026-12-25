@@ -2120,3 +2120,208 @@ fn command_preserves_live_host_pointer_hold_for_open_gesture() {
         "unfocused stale pointer_down must end the pointer gesture"
     );
 }
+
+#[test]
+fn crop_commands_report_state_fit_aspect_validate_and_undo() {
+    assert_eq!(
+        rawmakase_protocol::crop::MINIMUM_SIZE,
+        crate::model::recipe::Recipe::MIN_CROP_SIZE
+    );
+    let (mut e, ctx) = editor();
+    // Capabilities advertise crop alongside tone_curve.
+    let Outcome::Capabilities(caps) = e
+        .execute_command(Command::new(Operation::Capabilities), &ctx)
+        .unwrap()
+    else {
+        panic!("expected capabilities");
+    };
+    assert!(caps.commands.contains(&"crop"));
+    assert_eq!(caps.crop.modes, ["rect", "aspect", "reset"]);
+    assert_eq!(caps.crop.minimum_size, 0.01);
+
+    // State reports the normalized crop in Develop and null outside Develop.
+    assert_eq!(json(e.command_state())["crop"], json([0.0, 0.0, 1.0, 1.0]));
+
+    // Explicit rectangle edit: one undo step, reflected in state and undoable.
+    let steps = e.core.document.edit.history().steps().0.len();
+    e.execute_command(
+        Command::new(Operation::Crop(CropCommand::Rect([0.1, 0.2, 0.8, 0.9]))),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(e.core.document.edit.recipe().crop, [0.1, 0.2, 0.8, 0.9]);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
+    let state = json(e.command_state());
+    assert_eq!(state["crop"], json([0.1_f32, 0.2_f32, 0.8_f32, 0.9_f32]));
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+
+    // Aspect ratio fit: 148:100 on the 12x8 (3:2) fixture trims left/right symmetrically.
+    let cursor = e.core.document.edit.history().steps().1;
+    e.execute_command(
+        Command::new(Operation::Crop(CropCommand::Aspect {
+            aspect: 148. / 100.,
+            center: None,
+        })),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(e.core.document.edit.history().steps().1, cursor + 1);
+    let c = e.core.document.edit.recipe().crop;
+    assert_eq!(c[1], 0.);
+    assert_eq!(c[3], 1.);
+    assert!((c[2] - c[0] - 148. / 150.).abs() < 1e-5, "{c:?}");
+    assert!(((c[0] + c[2]) / 2. - 0.5).abs() < 1e-5, "{c:?}");
+    // Export geometry at realistic resolution produces the exact 1.48:1 ratio.
+    let meta_3x2 = crate::camera_data::Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    let g = crate::develop::Geometry::for_metadata(&meta_3x2, e.core.document.edit.recipe());
+    assert_eq!((g.width, g.height), (2960, 2000));
+
+    // Custom center shifts along the cropped axis and clamps near edges.
+    e.execute_command(
+        Command::new(Operation::Crop(CropCommand::Aspect {
+            aspect: 1.,
+            center: Some([0.1, 0.5]),
+        })),
+        &ctx,
+    )
+    .unwrap();
+    let c = e.core.document.edit.recipe().crop;
+    assert_eq!(c[0], 0.);
+    assert!((c[2] - 2. / 3.).abs() < 1e-5, "{c:?}");
+
+    // Straighten + rotation are preserved by CropCommand::Reset.
+    e.change_edit(None, |r| {
+        r.straighten = 2.5;
+        r.rotation = 1;
+    });
+    // On a 90-degree rotated 12x8 photo (8x12 portrait), literal 148:100 stays landscape.
+    e.execute_command(
+        Command::new(Operation::Crop(CropCommand::Aspect {
+            aspect: 148. / 100.,
+            center: None,
+        })),
+        &ctx,
+    )
+    .unwrap();
+    let c = e.core.document.edit.recipe().crop;
+    assert_eq!(c[0], 0.);
+    assert_eq!(c[2], 1.);
+    let rotated_ratio = (c[2] - c[0]) * 8. / ((c[3] - c[1]) * 12.);
+    assert!((rotated_ratio - 1.48).abs() < 1e-5, "{c:?}");
+
+    let steps = e.core.document.edit.history().steps().0.len();
+    e.execute_command(Command::new(Operation::Crop(CropCommand::Reset)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(e.core.document.edit.recipe().straighten, 2.5);
+    assert_eq!(e.core.document.edit.recipe().rotation, 1);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
+    // Resetting an already uncropped photo is a no-op (no extra History step).
+    e.execute_command(Command::new(Operation::Crop(CropCommand::Reset)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 1);
+
+    // Invalid inputs fail without changing recipe or history.
+    let before = e.core.document.edit.recipe().clone();
+    let before_steps = e.core.document.edit.history().steps().0.len();
+    for bad in [
+        CropCommand::Rect([-0.1, 0., 1., 1.]),
+        CropCommand::Rect([0.5, 0., 0.505, 1.]),
+        CropCommand::Rect([0., f32::NAN, 1., 1.]),
+        CropCommand::Aspect {
+            aspect: 0.,
+            center: None,
+        },
+        CropCommand::Aspect {
+            aspect: 1000.,
+            center: None,
+        },
+        CropCommand::Aspect {
+            aspect: 1.5,
+            center: Some([1.5, 0.5]),
+        },
+    ] {
+        assert_eq!(
+            e.execute_command(Command::new(Operation::Crop(bad)), &ctx)
+                .unwrap_err()
+                .code,
+            "invalid_crop",
+            "{bad:?}"
+        );
+        assert_eq!(*e.core.document.edit.recipe(), before);
+        assert_eq!(e.core.document.edit.history().steps().0.len(), before_steps);
+    }
+
+    // Mask scope is refused.
+    let mut masked = Command::new(Operation::Crop(CropCommand::Reset));
+    masked.target = Target {
+        generation: Some(e.core.document.load_id()),
+        revision: Some(e.core.automation.revision),
+        mask: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        e.execute_command(masked, &ctx).unwrap_err().code,
+        "unsupported_scope"
+    );
+
+    // Stale revision is refused.
+    let mut stale = Command::new(Operation::Crop(CropCommand::Rect([0.1, 0.1, 0.9, 0.9])));
+    stale.target.revision = Some(e.core.automation.revision + 99);
+    assert_eq!(
+        e.execute_command(stale, &ctx).unwrap_err().code,
+        "stale_target"
+    );
+
+    // When Tool::Crop is open with remember_aspect and unread aspect, an explicit crop
+    // command still applies in one History step and reconciles view.aspect without
+    // mutating on failure.
+    e.view.set_tool(Tool::Crop);
+    e.view.remember_aspect = true;
+    e.view.chosen_aspect = 1.;
+    e.view.aspect_read = false;
+    let before = e.core.document.edit.recipe().clone();
+    let before_steps = e.core.document.edit.history().steps().0.len();
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Crop(CropCommand::Rect([0.5, 0., 0.5, 1.]))),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "invalid_crop"
+    );
+    assert_eq!(*e.core.document.edit.recipe(), before);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), before_steps);
+
+    e.execute_command(
+        Command::new(Operation::Crop(CropCommand::Aspect {
+            aspect: 148. / 100.,
+            center: None,
+        })),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        before_steps + 1
+    );
+    assert!(e.view.aspect_read);
+
+    // Outside Develop, state.crop is null and crop commands fail with no_document.
+    e.core.module = Module::Library;
+    assert_eq!(json(e.command_state())["crop"], Value::Null);
+    assert_eq!(
+        e.execute_command(Command::new(Operation::Crop(CropCommand::Reset)), &ctx)
+            .unwrap_err()
+            .code,
+        "no_document"
+    );
+}

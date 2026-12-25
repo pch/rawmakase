@@ -65,6 +65,40 @@ pub mod curve {
     pub const MINIMUM_INPUT_SPACING: f32 = 0.00049;
 }
 
+/// What a `crop` command's rectangle and aspect ratio must satisfy.
+pub mod crop {
+    /// Smallest normalized width and height of a crop rectangle.
+    pub const MINIMUM_SIZE: f32 = 0.01;
+
+    /// Parses a literal width-over-height aspect ratio from `"W:H"` (for
+    /// example `"148:100"` or `"16:9"`) or a positive decimal number
+    /// (`"1.48"`).
+    pub fn parse_aspect(text: &str) -> Result<f64, String> {
+        let trimmed = text.trim();
+        let positive = |part: &str| -> Option<f64> {
+            let value: f64 = part.trim().parse().ok()?;
+            (value.is_finite() && value > 0.).then_some(value)
+        };
+        let ratio = if let Some((w, h)) = trimmed.split_once(':') {
+            if h.contains(':') {
+                return Err("aspect must be a positive number or W:H ratio".into());
+            }
+            let (Some(w), Some(h)) = (positive(w), positive(h)) else {
+                return Err("aspect must be a positive number or W:H ratio".into());
+            };
+            w / h
+        } else {
+            positive(trimmed)
+                .ok_or_else(|| "aspect must be a positive number or W:H ratio".to_string())?
+        };
+        if !ratio.is_finite() || ratio <= 0. || !(ratio as f32).is_finite() || (ratio as f32) <= 0.
+        {
+            return Err("aspect must be a positive number or W:H ratio".into());
+        }
+        Ok(ratio)
+    }
+}
+
 /// Where the running app listens, as `control.json` holds it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
