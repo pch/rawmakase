@@ -66,7 +66,7 @@ const VERSION: i64 = 1;
 // 22: DNGs whose embedded XMP sets aux:DistortionCorrectionAlreadyApplied="True"
 //     skip profile distortion, which saved edits with Enable Profile Corrections on
 //     render differently (#1391).
-// 23: clipped-sensor luminance noise estimation and gentler coarse thresholds.
+// 23: exclude clipped camera channels from luminance noise estimates.
 const GENERATION: i64 = 23;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
@@ -198,7 +198,7 @@ impl Previews {
 //     21.
 // 20: DNGs with aux:DistortionCorrectionAlreadyApplied="True" skipping profile
 //     distortion, as `GENERATION` 22.
-// 21: clipped-sensor luminance noise estimation and gentler coarse thresholds.
+// 21: exclude clipped camera channels from luminance noise estimates.
 const SIZED_GENERATION: i64 = 21;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore

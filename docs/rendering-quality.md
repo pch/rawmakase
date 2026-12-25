@@ -66,7 +66,7 @@ test allows 10%). The half-size decode of a photo with an odd side denoises with
 0.03% of what noise reduction changes of an even photo's. AI Denoise refuses reduced
 decodes.
 
-Luminance noise estimation excludes blocks containing clipped sensor channels. This keeps large clipped areas from making the shot appear cleaner than it is. Coarser bands use gentler thresholds to preserve texture.
+Luminance noise estimation excludes a block when any contributing camera channel nears sensor saturation. A clipped red, green or blue region can have moderate luminance while giving an artificially low noise estimate.
 
 ## AI Denoise
 

@@ -76,11 +76,7 @@ impl LuminanceDenoise {
         let coarse_share = photo_level.min(1.);
         let detail = 2f32.powf((0.5 - self.detail) * (1.5 - coarse_share));
         let contrast = 1. - self.contrast * 0.6 * coarse_share;
-        // The finest band gets most of the capture noise. Full strength in the
-        // coarser bands removes proportionally more texture and broader edges.
-        let coarse_blend = coarse_share * coarse_share * (3. - 2. * coarse_share);
-        let scale = 1. - 0.175 * coarse_blend;
-        noise * 3.8 * self.amount.powf(1.3) * detail * contrast * scale
+        noise * 3.8 * self.amount.powf(1.3) * detail * contrast
     }
 
     /// Filters `plane` as band `level`, recursing to the coarser ones; `offset` is the
@@ -198,10 +194,10 @@ fn band_noise(band: &Plane, measurable: &Mask, cancel: Cancel<'_>) -> Result<Opt
                 for xx in x..x + 8 {
                     let i = yy * band.w + xx;
                     let pixel = measurable.data[i];
-                    if !pixel.unclipped {
+                    if pixel < 0. {
                         return None;
                     }
-                    black += pixel.black;
+                    black += pixel;
                     energy += band.data[i].powi(2);
                 }
             }
