@@ -1158,7 +1158,12 @@ fn render(
             }) {
                 match hit {
                     CachedHit::Pixels(out, judged, filter_notices) => {
-                        publish_pixels(out, judged, stage, false, filter_notices)
+                        if gpu_camera_raw_sdr {
+                            gpu_camera_raw_sdr = false;
+                            effective_sdr_rendition = job.sdr_rendition;
+                            processor.set_sdr_rendition(job.sdr_rendition);
+                        }
+                        publish_pixels(out, judged, stage, false, filter_notices);
                     }
                     CachedHit::Lease {
                         preview,
