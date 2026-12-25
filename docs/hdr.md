@@ -18,29 +18,83 @@ An edit with HDR on has two renderings:
   encode it, and conversion to nits and to PQ or HLG belongs to them. The GPU port
   renders a preview of it for the window ([GPU preview](#gpu-preview)), checked
   against the CPU's; the CPU stays the reference.
-- **The SDR rendition**: the same edit with HDR off. Every SDR view and output
-  renders it: Develop, Reference View, the Library's previews and thumbnails, SDR
-  exports, and the GPU's SDR previews (`Recipe::resolved` turns HDR off;
-  `Recipe::resolved_hdr` keeps it for the master).
+- **The SDR rendition**: by default (`SdrRenditionMode::HdrOff`), the same edit with
+  HDR off (`Recipe::resolved` turns HDR off; `Recipe::resolved_hdr` keeps it for the
+  master). Optionally (`SdrRenditionMode::CameraRaw`), a Camera Raw–style local tone
+  map of the pre-limit HDR master ([Camera Raw SDR rendition](#camera-raw-sdr-rendition)).
+  Every SDR view and output renders the active mode: Develop's SDR previews, Reference
+  View, the Library's previews and thumbnails, plain SDR exports, and gain-map bases.
 
-RAWmakase defines the SDR rendition as the HDR-off render, which below 0.5 agrees with
-the HDR master as closely as Camera Raw's two renders do. Camera Raw's own is not
-that: the SDR base of its gain-map JPEG is a local tone map of the HDR master, which
-departs from its HDR-off render by a median 0.2 stop on a photo
-([record](records/hdr-stage1-results.md#sdr-rendition)). Its SDR rendition sliders
-(`SDRBrightness` and the others) adjust that tone map and never change the master
-(Camera Raw 18.7's is bit-identical with each at ±50). RAWmakase keeps them in the edit
-and renders the master with them, as without. Its SDR rendition renders the change they
-make to Camera Raw's, measured as one curve of luminance (`develop::sdr_rendition`),
-within the ranges where that change is the same on every photo measured: Brightness
-−50 to +100, Contrast −100 to +50, Highlights 0 to +100, Shadows −100 to 0 and Whites
-−100 to +50. With any slider beyond them, or Clarity (a local operator) or Highlight
-Saturation (`SDRBlend`) set, none renders, and the Basic panel's note says which
+RAWmakase defaults to defining the SDR rendition as the HDR-off render, which below 0.5
+agrees with the HDR master as closely as Camera Raw's two renders do. Camera Raw's own is
+not that: both its plain SDR exports of HDR edits and the SDR base of its gain-map JPEG
+are a local tone map of the HDR master, which departs from its HDR-off render by a median
+0.2 stop on typical photos ([record](records/hdr-stage1-results.md#sdr-rendition)) and
+much more on high-contrast scenes with bright highlights (where shadows lift and upper
+midtones compress by several L* units, #1733). Its SDR rendition sliders (`SDRBrightness`
+and the others) adjust that tone map and never change the master (Camera Raw 18.7's is
+bit-identical with each at ±50). RAWmakase keeps them in the edit and renders the master
+with them, as without. Under `HDR-off`, the SDR rendition renders the change they make to
+Camera Raw's, measured as one curve of luminance (`develop::sdr_rendition`), within the
+ranges where that change is the same on every photo measured: Brightness −50 to +100,
+Contrast −100 to +50, Highlights 0 to +100, Shadows −100 to 0 and Whites −100 to +50.
+With any slider beyond them, or Clarity (a local operator) or Highlight Saturation
+(`SDRBlend`) set, none renders under `HDR-off`, and the Basic panel's note says which
 ([record](records/hdr-stage1-results.md#sdr-rendition)). Values set while HDR is off
-render nothing, as in Camera Raw. Range masks and Auto see the edit without them, so they
-change neither what a mask selects nor the master; while a mask's overlay shows, and
-for the range pickers, Develop renders the rendition without them, so the overlay
-shows that selection. These edits' SDR previews render on the CPU.
+render nothing, as in Camera Raw. Range masks and Auto see the edit without them (and
+always on HDR-off), so they change neither what a mask selects nor the master; while a
+mask's overlay shows, and for the range pickers, Develop renders the HDR-off rendition
+without them, so the overlay shows that selection. These edits' SDR previews render on
+the CPU.
+
+### Camera Raw SDR rendition
+
+To match Lightroom Classic's SDR exports of HDR edits (#1733), RAWmakase offers an opt-in
+**Camera Raw** SDR rendition (`model::hdr::SdrRenditionMode::CameraRaw`, default
+`HdrOff`). It is an application and export preference — never saved in a photo's `Recipe`
+or written to XMP:
+
+- **Preferences > General > Develop > SDR rendition** chooses between `HDR-off` (default)
+  and `Camera Raw` for Develop SDR previews, Reference View, Library previews/thumbnails,
+  plain SDR exports, and gain-map bases.
+- **Export dialog > File Settings > SDR Rendition** defaults to following the preference
+  and lets each export or export preset override it (`HDR-off` or `Camera Raw`).
+- **CLI** (`rawmakase render` and `rawmakase render-batch`): `--sdr-rendition hdr-off|camera-raw`
+  (default `hdr-off`), plus per-job `"sdr_rendition"` in `render-batch` JSON lists; wired
+  through `rawmakase_core::ExportSettings::sdr_rendition` and `export::job`.
+
+**Algorithm (`develop::sdr_tonemap`).** Calibrated against Camera Raw 19.0.1 / Lightroom
+Classic 16.0.1 in linear ProPhoto RGB on the pre-limit HDR master (before `HDRMaxValue`
+roll-off and output color-space conversion):
+
+1. A scale-invariant local spatial gain built from a 512 px whole-photo log2 luminance
+   map (`local_tone::laplacian_base_cpu`) and 3×3 local linear guided upsampling
+   (`local_tone::guided_upsample_ab`), driven by scene quantiles and a bounded
+   `Highlights`/`Shadows` compression scalar so local detail is not double-boosted.
+2. A 49-sample flat-field compression curve `f_flat([0, 8.0] → [0, 1.0])` in linear
+   ProPhoto RGB with native `crs:SDRBlend` (Highlight Saturation, `-1..=1`): a linear
+   blend between hue-preserving `RGBTone` (`-1`) and luminance-ratio scaling (`+1`).
+3. Any measured `crs:SDR*` luminance sliders (`SDRBrightness`, `SDRContrast`,
+   `SDRHighlights`, `SDRShadows`, `SDRWhites`) compose on top via
+   `SdrRenditionTone::new_ignoring_blend`. Because `SDRBlend` renders natively, the Basic
+   panel's SDR-settings note does not report Highlight Saturation as unrendered while
+   Camera Raw SDR rendition is active (`SDRClarity` and out-of-range luminance sliders
+   remain unrendered).
+
+**Coverage and fallback.** Plain SDR exports (sRGB, Adobe RGB, ProPhoto RGB, with output
+sharpening and watermarks), gain-map bases (sharing one pre-limit HDR master pass with
+the HDR master via `render_hdr_and_camera_raw_sdr_with_filters`), Develop SDR previews
+(SDR displays, "Preview for SDR display", Reference View, and Magnifier — using a cached
+512 px whole-photo tone-map plan so 100% regions match Fit and export with no seams), and
+Library previews/thumbnails all honor the mode. Library preview cache tags and built
+Standard/1:1 preview identities mix in `SdrRenditionMode` for HDR edits only, so toggling
+the preference refreshes HDR edits without invalidating ordinary SDR photos. HDR master
+display on HDR displays, range-mask overlays/pickers, and Auto tone remain unaffected.
+
+When an HDR edit cannot render its HDR master (`develop::check_hdr_master` refuses it),
+Camera Raw SDR rendition falls back cleanly to `HDR-off`: exports report the refusal
+reason as a notice (`Notice::SdrRenditionFallback` / `Noted::sdr_fallback`), and Develop
+previews and the Basic panel's note fall back to `HDR-off`.
 
 Develop shows the HDR master on a display with headroom ([Display](#display)) and
 the SDR rendition everywhere else, and says which under the Basic panel's HDR switch,

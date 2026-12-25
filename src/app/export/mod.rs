@@ -1113,10 +1113,14 @@ impl Editor {
             .filter(|e| e.write != batch::Write::Skip)
             .map(|e| e.target.clone())
             .collect();
+        let mut settings = pending.settings;
+        if settings.sdr_rendition.is_none() {
+            settings.sdr_rendition = Some(self.core.session.sdr_rendition);
+        }
         let batch = batch::Batch {
             photos: pending.batch,
             plan,
-            settings: pending.settings,
+            settings,
             defaults: self.core.raw_defaults().clone(),
             watermark: pending.watermark,
             demosaic: self.core.session.demosaic,
