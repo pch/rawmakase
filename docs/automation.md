@@ -25,6 +25,7 @@ rawmakase control set exposure 0.5
 rawmakase control action treatment:bw
 rawmakase control save
 rawmakase control preview /absolute/path/preview.jpg
+rawmakase control measure --region shirt=0.4,0.6,0.1,0.1 --histogram
 rawmakase control export /absolute/path/finished.tif
 rawmakase control export /absolute/path/wide.tif --color-space prophoto
 rawmakase control export /absolute/path/print.jpg \
@@ -229,12 +230,31 @@ catalog queries and output-job polling remain available.
 
 ## Preview and export completion
 
-`preview` and `export` capture the decoded photo, recipe and its generation and
-revision before starting a background job. Later UI edits do not change that
-output. Preview defaults to a 1600-pixel long edge; use `--max-edge` to choose a
-size. Export defaults to full size. Both accept JPEG, TIFF and PNG paths and use the
-existing export pipeline. They never overwrite an existing file or change saved
-Export dialog settings.
+`preview`, `measure` and `export` capture the decoded photo, recipe and its
+generation and revision before starting a background job. Later UI edits do not
+change that output. Preview defaults to a 1600-pixel long edge; use `--max-edge`
+to choose a size. Export defaults to full size. Preview and export accept JPEG,
+TIFF and PNG paths and use the existing export pipeline. They never overwrite an
+existing file or change saved Export dialog settings.
+
+`measure` renders in memory without writing an output file and reports tone and
+color measurements of the SDR rendition: shadow and highlight clipping
+percentages (overall — all three channels ≤ 0.001 for shadows, any channel
+≥ 0.999 for highlights — and per channel, evaluated in the requested
+`color_space`; use `melissa` to match Develop's SDR histogram and clipping
+overlay), optional 256-bin luminance and R/G/B histograms (`--histogram` /
+`"histogram": true`), and optional normalized crop rectangles (`--region
+[label=]x,y,width,height`, up to 32) with mean and median values in both `0–1`
+and `0–255` scales plus region clipping. By default it evaluates encoded `srgb`
+at a 1600-pixel long edge; choose `--color-space` (`srgb`, `melissa`,
+`adobe-rgb` or `prophoto`), `--max-edge`, or `--full` for full
+cropped resolution (cannot be combined with `--max-edge`; refused with
+`not_editable` when the photo is open from an offline editable preview). The
+completed job carries `generation`, `revision`, rendered `width`/`height`,
+`full_width`/`full_height`, and `source` (`"preview"` or `"full"`). Uncovered
+canvas pixels (such as Transform corners with Constrain Crop off or uncropped
+panoramas) are excluded from counts, clipping, histograms and regions. As a
+read-only query, `measure` leaves edit history and open gestures untouched.
 
 `export` writes sRGB unless `color_space` is `adobe-rgb` or `prophoto`
 (`--color-space` for `rawmakase control export`), with that space's embedded
@@ -354,6 +374,7 @@ use target guards for a sequence that must refer to the same edit.
 | `photo` | `step`: −1 or 1 | Selection change in Library; opened identity in Develop |
 | `save` | optional `target` | `saved: true` |
 | `preview`, `export` | absolute `path`, optional `max_edge`, optional `target`; `export` also optional `fit` (`mode`, sizes and optional `unit`), `color_space` (`srgb`, `adobe-rgb` or `prophoto`, TIFF only), `quality` (1–100, JPEG/JPEG XL only), `ppi` (1–10000, default 240), and `output_sharpening` (`media`, `amount` or custom parameters) | Captured output job |
+| `measure` | optional `max_edge` (1…16384, default 1600) or `full: true`, optional `color_space`: `srgb` (default), `melissa`, `adobe-rgb` or `prophoto`, optional `histogram: true`, optional `regions` (up to 32 `{label?, x, y, width, height}` in `[0, 1]`), optional `target` | Captured in-memory measurement job (`measurement` on completion) |
 | `job` | `job_id` | Output status |
 | `build_previews` | optional `kind`: `standard` (the default) or `one_to_one` | `queued` and `skipped` (offline or not RAW) counts for the selection, as the thumbnail menu's Build Standard-Sized Previews; state's `building_previews` (`done`, `total`) shows progress while they build |
 | `wait` | `until`: `loaded` with `photo_id`, or `job` with `job_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened) or the job finished, status `applied`; or at `timeout_ms`, status `timed_out` |

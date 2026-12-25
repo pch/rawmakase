@@ -157,6 +157,56 @@ pub fn resize(image: Rendered, max_edge: u32) -> Rendered {
     }
     out
 }
+/// [`resize`] that preserves `NaN` pixels marking uncovered canvas outside the
+/// photo (`threshold::mark_outside`): cells covering only `NaN` stay `NaN`, and
+/// boundary cells average only their finite pixels so uncovered white never
+/// bleeds into interior edge pixels. Falls back to [`resize`] when all pixels
+/// are finite.
+pub(crate) fn resize_masked(image: Rendered, max_edge: u32) -> Rendered {
+    if max_edge == 0 || image.width.max(image.height) <= max_edge {
+        return image;
+    }
+    if image.pixels.iter().all(|p| p.iter().all(|v| v.is_finite())) {
+        return resize(image, max_edge);
+    }
+    let (w, h) = output_size(image.width, image.height, max_edge);
+    let (fw, fh) = (image.width as usize, image.height as usize);
+    let pixels = (0..h as usize)
+        .flat_map(|y| (0..w as usize).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let span = |i: usize, from: usize, to: usize| {
+                let a = i * from / to;
+                (a, ((i + 1) * from / to).max(a + 1))
+            };
+            let (x0, x1) = span(x, fw, w as usize);
+            let (y0, y1) = span(y, fh, h as usize);
+            let mut sum = [0f64; 3];
+            let mut count = 0u64;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let p = image.pixels[sy * fw + sx];
+                    if p.iter().all(|v| v.is_finite()) {
+                        for (s, v) in sum.iter_mut().zip(p) {
+                            *s += f64::from(v.clamp(0., 1.));
+                        }
+                        count += 1;
+                    }
+                }
+            }
+            if count == 0 {
+                [f32::NAN; 3]
+            } else {
+                let n = count as f64;
+                sum.map(|s| (s / n) as f32)
+            }
+        })
+        .collect();
+    Rendered {
+        width: w,
+        height: h,
+        pixels,
+    }
+}
 /// [`resize`] without clipping at 1: for an HDR master's encoded values, which its
 /// caller bounds. `image`'s resize clips float samples to 0–1, so values above 1 are
 /// scaled into that range first, with room for Lanczos's overshoot, and back after;

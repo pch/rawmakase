@@ -922,6 +922,82 @@ pub fn render_export_with_sharpening(
         notices,
     ))
 }
+/// Renders `im` in `space` for tone and color measurement, marking pixels
+/// outside the photo (uncovered Transform, manual distortion, or panorama
+/// corners) as `NaN` so they are excluded from clipping, histograms, and
+/// regions instead of reading as clipped white. When downscaling a render with
+/// uncovered pixels, averages only finite pixels so outside white never bleeds
+/// into interior edge pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn render_measure_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::develop::ExportImage,
+    Vec<crate::develop::filters::FilterNotice>,
+    Option<String>,
+)> {
+    use crate::model::point_color::{SwatchView, without_visualization};
+    let (stripped, checked);
+    let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {
+        let mut recipe = (**r).clone();
+        without_visualization(&mut recipe.point_colors);
+        stripped = recipe;
+        checked = stripped.checked()?;
+        &checked
+    } else {
+        r
+    };
+    let mut sdr_fallback = None;
+    if sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw && r.hdr.is_active() {
+        let (maybe_image, notices, fallback) = super::hdr::render_camera_raw_sdr_for_measure(
+            im, r, ai, max_edge, space, filters, cancel,
+        )?;
+        if let Some(image) = maybe_image {
+            return Ok((image, notices, None));
+        }
+        sdr_fallback = fallback;
+    }
+    let (im, ai) = develop::effective_base(im, r, ai);
+    let resolved = resolve(im, r);
+    let g = resolved.geometry;
+    let may_uncover = g.uncovers() || im.metadata.coverage.is_some();
+    let mut notices = Vec::new();
+    let out = render_preview(
+        im,
+        &resolved,
+        ai,
+        if may_uncover { 0 } else { max_edge },
+        None,
+        space,
+        filters,
+        &mut notices,
+        cancel,
+        None,
+    )?;
+    let mut pixels = out.into_pixels()?;
+    if may_uncover {
+        develop::threshold::mark_outside(
+            &mut pixels,
+            im,
+            resolved.recipe.as_ref(),
+            &g,
+            [0, 0, g.width, g.height],
+        );
+        pixels = resize_masked(pixels, max_edge);
+    }
+    Ok((
+        crate::develop::ExportImage::rendered_in(pixels, space),
+        notices,
+        sdr_fallback,
+    ))
+}
 /// `im` rendered with `resolved` (from [`resolve`] of `im`): the whole photo within
 /// `max_edge`, or `region` at 100%, encoded in `space`. A render with `stages`, the
 /// preview's GPU and caches, is in their space: sRGB, or ProPhoto for a threshold view.

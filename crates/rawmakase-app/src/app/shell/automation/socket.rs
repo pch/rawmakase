@@ -276,6 +276,38 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
             ppi: None,
             output_sharpening: None,
         },
+        Request::Measure {
+            max_edge,
+            full,
+            color_space,
+            histogram,
+            regions,
+        } => {
+            if full && max_edge.is_some() {
+                return Err(invalid("cannot set both full and max_edge"));
+            }
+            Operation::Measure(crate::rendered::MeasureOptions {
+                max_edge: max_edge.unwrap_or(wire::DEFAULT_MEASURE_EDGE),
+                full,
+                space: match color_space.unwrap_or_default() {
+                    wire::MeasureColorSpace::Srgb => crate::rendered::MeasureSpace::Srgb,
+                    wire::MeasureColorSpace::Melissa => crate::rendered::MeasureSpace::Melissa,
+                    wire::MeasureColorSpace::AdobeRgb => crate::rendered::MeasureSpace::AdobeRgb,
+                    wire::MeasureColorSpace::Prophoto => crate::rendered::MeasureSpace::Prophoto,
+                },
+                histogram,
+                regions: regions
+                    .into_iter()
+                    .map(|r| crate::rendered::MeasureRect {
+                        label: r.label,
+                        x: r.x,
+                        y: r.y,
+                        width: r.width,
+                        height: r.height,
+                    })
+                    .collect(),
+            })
+        }
         Request::BuildPreviews { kind } => Operation::BuildPreviews(match kind {
             wire::PreviewKind::Standard => crate::catalog::preview_cache::PreviewKind::Standard,
             wire::PreviewKind::OneToOne => crate::catalog::preview_cache::PreviewKind::OneToOne,
@@ -1056,5 +1088,42 @@ mod tests {
                 .code,
             "invalid_request"
         );
+    }
+
+    #[test]
+    fn measure_request_translates_options_and_rejects_full_with_max_edge() {
+        let parsed = command(&json!({
+            "protocol": 1,
+            "cmd": "measure",
+            "max_edge": 800,
+            "color_space": "melissa",
+            "histogram": true,
+            "regions": [{"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1}]
+        }))
+        .unwrap();
+        match &parsed.messages[0] {
+            Msg::Command(Command {
+                operation: Operation::Measure(opts),
+                ..
+            }) => {
+                assert_eq!(opts.max_edge, 800);
+                assert!(!opts.full);
+                assert_eq!(opts.space, crate::rendered::MeasureSpace::Melissa);
+                assert!(opts.histogram);
+                assert_eq!(opts.regions.len(), 1);
+                assert_eq!(opts.regions[0].label.as_deref(), Some("shirt"));
+            }
+            _ => panic!("expected Operation::Measure"),
+        }
+        let err = command(&json!({
+            "protocol": 1,
+            "cmd": "measure",
+            "full": true,
+            "max_edge": 800
+        }))
+        .err()
+        .expect("full + max_edge must be refused");
+        assert_eq!(err.code, "invalid_request");
+        assert!(err.message.contains("full"), "{}", err.message);
     }
 }

@@ -9,10 +9,12 @@ pub(crate) fn unit_to_u16(v: f32) -> u16 {
     (v.clamp(0., 1.) * 65535. + 0.5) as u16
 }
 /// A channel at or above this clips in the highlights, and at or below
-/// [`SHADOW_CLIP`] in the shadows. Both are Melissa RGB values (0–1,
-/// [`crate::color::melissa`]) of the photo's ProPhoto render, as Lightroom judges
-/// its histogram and clipping, before any monitor profile, so the display never
-/// changes what counts as clipped. The GPU's `present.wgsl` uses the same values.
+/// [`SHADOW_CLIP`] in the shadows. Develop's histogram and clipping overlay
+/// judge Melissa RGB values (0–1, [`crate::color::melissa`]) of the photo's
+/// ProPhoto render, as Lightroom does, before any monitor profile, so the
+/// display never changes what counts as clipped. The GPU's `present.wgsl` uses
+/// the same values. [`measure_rendered`] applies these thresholds in whichever
+/// [`MeasureSpace`] was requested.
 pub const HIGHLIGHT_CLIP: f32 = 0.999;
 /// See [`HIGHLIGHT_CLIP`].
 pub const SHADOW_CLIP: f32 = 0.001;
@@ -560,6 +562,442 @@ impl HdrImage {
     }
 }
 
+/// The color space a [`Measurement`] evaluates rendered pixels in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MeasureSpace {
+    /// Encoded sRGB (D65, sRGB transfer curve).
+    #[default]
+    Srgb,
+    /// Melissa RGB: ProPhoto primaries (D50) with the sRGB transfer curve, as
+    /// Lightroom's Develop histogram and RGB readout judge the photo.
+    Melissa,
+    /// Encoded Adobe RGB (1998).
+    AdobeRgb,
+    /// Encoded ProPhoto RGB (ROMM RGB).
+    Prophoto,
+}
+impl MeasureSpace {
+    /// The [`crate::color::OutputSpace`] the renderer produces pixels in before
+    /// any final conversion for this measurement space.
+    pub fn render_space(self) -> crate::color::OutputSpace {
+        match self {
+            Self::Srgb => crate::color::OutputSpace::Srgb,
+            Self::AdobeRgb => crate::color::OutputSpace::AdobeRgb,
+            Self::Prophoto | Self::Melissa => crate::color::OutputSpace::ProPhoto,
+        }
+    }
+    /// Converts one finite pixel encoded in [`Self::render_space`] into this
+    /// measurement space.
+    fn convert(self, pixel: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Melissa => crate::color::melissa(pixel),
+            Self::Srgb | Self::AdobeRgb | Self::Prophoto => pixel,
+        }
+    }
+    /// Relative luminance weights of this space's primaries applied to encoded
+    /// channel values (0–1).
+    pub fn luma(self, pixel: [f32; 3]) -> f32 {
+        let clamped = pixel.map(|v| v.clamp(0., 1.));
+        self.render_space().luminance(clamped).clamp(0., 1.)
+    }
+}
+
+/// Whether a [`Measurement`] was computed at full cropped resolution or from a
+/// reduced preview render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureSource {
+    /// Downscaled to fit within a preview edge, or rendered from an offline
+    /// reduced editable preview.
+    Preview,
+    /// Rendered at the full cropped resolution of the decoded photo.
+    Full,
+}
+
+/// A normalized rectangle on the cropped photo (`[0, 1]` across and down).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MeasureRect {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Parameters controlling an in-memory tone and color measurement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeasureOptions {
+    pub max_edge: u32,
+    pub full: bool,
+    pub space: MeasureSpace,
+    pub histogram: bool,
+    pub regions: Vec<MeasureRect>,
+}
+
+/// Whole-photo or region clipping percentages (0–100) evaluated in the
+/// requested [`MeasureSpace`] at [`SHADOW_CLIP`] (`0.001`) and
+/// [`HIGHLIGHT_CLIP`] (`0.999`). Use [`MeasureSpace::Melissa`] to match
+/// Develop's SDR histogram and clipping overlay (which judge ProPhoto primaries
+/// in Melissa RGB rather than sRGB gamut clipping).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ClippingStats {
+    /// Share of valid pixels where all three channels are at or below
+    /// [`SHADOW_CLIP`].
+    pub shadows_percent: f64,
+    /// Share of valid pixels where any channel is at or above
+    /// [`HIGHLIGHT_CLIP`].
+    pub highlights_percent: f64,
+    /// Per-channel `[R, G, B]` shadow clipping percentages (0–100).
+    pub shadows_channels_percent: [f64; 3],
+    /// Per-channel `[R, G, B]` highlight clipping percentages (0–100).
+    pub highlights_channels_percent: [f64; 3],
+}
+
+/// 256-bin luminance and per-channel histograms of the whole cropped photo.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MeasureHistogram {
+    pub luminance: Vec<u32>,
+    pub red: Vec<u32>,
+    pub green: Vec<u32>,
+    pub blue: Vec<u32>,
+}
+
+/// Measured tone and color statistics for one normalized rectangle.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RegionMeasurement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Number of valid (finite) rendered pixels sampled in this rectangle.
+    pub pixels: u64,
+    /// Mean `[R, G, B]` in 0–1 of the stated color space; `None` when no valid
+    /// pixels fell inside the rectangle.
+    pub mean: Option<[f64; 3]>,
+    /// Median `[R, G, B]` in 0–1 of the stated color space; `None` when no
+    /// valid pixels fell inside the rectangle.
+    pub median: Option<[f64; 3]>,
+    /// Mean `[R, G, B]` scaled to 0–255; `None` when no valid pixels fell
+    /// inside.
+    pub mean_255: Option<[f64; 3]>,
+    /// Median `[R, G, B]` scaled to 0–255; `None` when no valid pixels fell
+    /// inside.
+    pub median_255: Option<[f64; 3]>,
+    /// Mean luminance in 0–1; `None` when no valid pixels fell inside.
+    pub luma_mean: Option<f64>,
+    /// Median luminance in 0–1; `None` when no valid pixels fell inside.
+    pub luma_median: Option<f64>,
+    pub clipping: ClippingStats,
+}
+
+/// Tone and color measurements of a rendered edit.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Measurement {
+    pub color_space: MeasureSpace,
+    pub source: MeasureSource,
+    pub width: u32,
+    pub height: u32,
+    pub full_width: u32,
+    pub full_height: u32,
+    pub valid_pixels: u64,
+    pub clipping: ClippingStats,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub histogram: Option<MeasureHistogram>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<RegionMeasurement>,
+}
+
+/// Accumulates clipping counts for a sequence of finite pixels in a
+/// [`MeasureSpace`].
+#[derive(Default)]
+struct ClipCounts {
+    valid: u64,
+    shadows_all: u64,
+    highlights_any: u64,
+    shadows_ch: [u64; 3],
+    highlights_ch: [u64; 3],
+}
+impl ClipCounts {
+    fn add(&mut self, pixel: [f32; 3]) {
+        self.valid += 1;
+        let mut all_shadow = true;
+        let mut any_highlight = false;
+        for (c, v) in pixel.into_iter().enumerate() {
+            let shadow = ClipSide::Shadows.clips(v);
+            let highlight = ClipSide::Highlights.clips(v);
+            self.shadows_ch[c] += u64::from(shadow);
+            self.highlights_ch[c] += u64::from(highlight);
+            all_shadow &= shadow;
+            any_highlight |= highlight;
+        }
+        self.shadows_all += u64::from(all_shadow);
+        self.highlights_any += u64::from(any_highlight);
+    }
+    fn finish(self) -> ClippingStats {
+        if self.valid == 0 {
+            return ClippingStats::default();
+        }
+        let pct = |n: u64| n as f64 * 100. / self.valid as f64;
+        ClippingStats {
+            shadows_percent: pct(self.shadows_all),
+            highlights_percent: pct(self.highlights_any),
+            shadows_channels_percent: self.shadows_ch.map(pct),
+            highlights_channels_percent: self.highlights_ch.map(pct),
+        }
+    }
+}
+
+/// Exact median of a non-empty slice of finite values in linear time.
+fn exact_median(values: &mut [f32]) -> f64 {
+    let n = values.len();
+    let mid = n / 2;
+    let (_, &mut hi, _) = values.select_nth_unstable_by(mid, f32::total_cmp);
+    if n % 2 == 1 {
+        f64::from(hi)
+    } else {
+        let (_, &mut lo, _) = values[..mid].select_nth_unstable_by(mid - 1, f32::total_cmp);
+        (f64::from(lo) + f64::from(hi)) * 0.5
+    }
+}
+
+/// Median of `total` samples binned across 65,536 uniform `u16` bins in `[0, 1]`,
+/// used for large regions so memory stays bounded regardless of image size.
+fn histogram16_median(bins: &[u32], total: u64) -> f64 {
+    let nth = |target: u64| -> f64 {
+        let mut seen = 0u64;
+        for (i, &count) in bins.iter().enumerate() {
+            seen += u64::from(count);
+            if seen > target {
+                return i as f64 / 65535.;
+            }
+        }
+        1.
+    };
+    let mid = total / 2;
+    if total % 2 == 1 {
+        nth(mid)
+    } else {
+        (nth(mid - 1) + nth(mid)) * 0.5
+    }
+}
+
+/// Measures tone and color statistics over `pixels` (`width` × `height`,
+/// encoded in `space.render_space()`). Clipping, histograms and regions are all
+/// evaluated in `space` (use [`MeasureSpace::Melissa`] to match Develop's SDR
+/// histogram and clipping overlay). Non-finite pixels (such as corners outside
+/// a rotated photo) are excluded from counts, histograms and regions.
+#[allow(clippy::too_many_arguments)]
+pub fn measure_rendered(
+    width: u32,
+    height: u32,
+    pixels: &[[f32; 3]],
+    full_size: (u32, u32),
+    source: MeasureSource,
+    space: MeasureSpace,
+    include_histogram: bool,
+    regions: &[MeasureRect],
+) -> Measurement {
+    let expected = (width as usize).saturating_mul(height as usize);
+    let pixels = &pixels[..pixels.len().min(expected)];
+    let mut whole_clips = ClipCounts::default();
+    let mut luma_bins = include_histogram.then(|| vec![0u32; 256]);
+    let mut rgb_bins =
+        include_histogram.then(|| [vec![0u32; 256], vec![0u32; 256], vec![0u32; 256]]);
+
+    for &raw in pixels {
+        if !raw.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let p = space.convert(raw);
+        whole_clips.add(p);
+        if let (Some(l_bins), Some(c_bins)) = (luma_bins.as_mut(), rgb_bins.as_mut()) {
+            let bin = |v: f32| ((v.clamp(0., 1.) * 255.) as usize).min(255);
+            l_bins[bin(space.luma(p))] += 1;
+            for c in 0..3 {
+                c_bins[c][bin(p[c])] += 1;
+            }
+        }
+    }
+
+    let valid_pixels = whole_clips.valid;
+    let clipping = whole_clips.finish();
+    let histogram = match (luma_bins, rgb_bins) {
+        (Some(luminance), Some([red, green, blue])) => Some(MeasureHistogram {
+            luminance,
+            red,
+            green,
+            blue,
+        }),
+        _ => None,
+    };
+
+    // Above this pixel count, compute region medians from fixed-size 16-bit
+    // histograms (~1 MiB constant memory) rather than copying all samples.
+    const EXACT_MEDIAN_LIMIT: u64 = 65_536;
+    let measured_regions = regions
+        .iter()
+        .map(|rect| {
+            if width == 0 || height == 0 || pixels.len() < expected {
+                return RegionMeasurement {
+                    label: rect.label.clone(),
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    pixels: 0,
+                    mean: None,
+                    median: None,
+                    mean_255: None,
+                    median_255: None,
+                    luma_mean: None,
+                    luma_median: None,
+                    clipping: ClippingStats::default(),
+                };
+            }
+            let x0 = ((rect.x * f64::from(width) + 1e-9).floor().max(0.) as u32).min(width - 1);
+            let x1 = (((rect.x + rect.width) * f64::from(width) - 1e-9).ceil() as u32)
+                .clamp(x0 + 1, width);
+            let y0 = ((rect.y * f64::from(height) + 1e-9).floor().max(0.) as u32).min(height - 1);
+            let y1 = (((rect.y + rect.height) * f64::from(height) - 1e-9).ceil() as u32)
+                .clamp(y0 + 1, height);
+
+            let area = u64::from(x1 - x0) * u64::from(y1 - y0);
+            let use_exact = area <= EXACT_MEDIAN_LIMIT;
+            let mut sum = [0f64; 3];
+            let mut luma_sum = 0f64;
+            let mut clips = ClipCounts::default();
+
+            let (mut exact_ch, mut exact_luma) = if use_exact {
+                let cap = area as usize;
+                (
+                    Some([
+                        Vec::with_capacity(cap),
+                        Vec::with_capacity(cap),
+                        Vec::with_capacity(cap),
+                    ]),
+                    Some(Vec::with_capacity(cap)),
+                )
+            } else {
+                (None, None)
+            };
+            let (mut hist_ch, mut hist_luma) = if !use_exact {
+                (
+                    Some([vec![0u32; 65536], vec![0u32; 65536], vec![0u32; 65536]]),
+                    Some(vec![0u32; 65536]),
+                )
+            } else {
+                (None, None)
+            };
+
+            let w = width as usize;
+            for row in y0 as usize..y1 as usize {
+                let row_start = row * w;
+                for col in x0 as usize..x1 as usize {
+                    let raw = pixels[row_start + col];
+                    if !raw.iter().all(|v| v.is_finite()) {
+                        continue;
+                    }
+                    let p = space.convert(raw);
+                    clips.add(p);
+                    let clamped = p.map(|v| v.clamp(0., 1.));
+                    let l = space.luma(clamped);
+                    for c in 0..3 {
+                        sum[c] += f64::from(clamped[c]);
+                    }
+                    luma_sum += f64::from(l);
+                    if let (Some(ch), Some(lu)) = (exact_ch.as_mut(), exact_luma.as_mut()) {
+                        for c in 0..3 {
+                            ch[c].push(clamped[c]);
+                        }
+                        lu.push(l);
+                    } else if let (Some(ch), Some(lu)) = (hist_ch.as_mut(), hist_luma.as_mut()) {
+                        for c in 0..3 {
+                            ch[c][unit_to_u16(clamped[c]) as usize] += 1;
+                        }
+                        lu[unit_to_u16(l) as usize] += 1;
+                    }
+                }
+            }
+
+            let count = clips.valid;
+            let region_clipping = clips.finish();
+            if count == 0 {
+                return RegionMeasurement {
+                    label: rect.label.clone(),
+                    x: rect.x,
+                    y: rect.y,
+                    width: rect.width,
+                    height: rect.height,
+                    pixels: 0,
+                    mean: None,
+                    median: None,
+                    mean_255: None,
+                    median_255: None,
+                    luma_mean: None,
+                    luma_median: None,
+                    clipping: region_clipping,
+                };
+            }
+            let mean = sum.map(|s| s / count as f64);
+            let luma_mean = luma_sum / count as f64;
+            let (median, luma_median) = if let (Some(mut ch), Some(mut lu)) = (exact_ch, exact_luma)
+            {
+                (
+                    [
+                        exact_median(&mut ch[0]),
+                        exact_median(&mut ch[1]),
+                        exact_median(&mut ch[2]),
+                    ],
+                    exact_median(&mut lu),
+                )
+            } else {
+                let ch = hist_ch.expect("histogram allocated for large region");
+                let lu = hist_luma.expect("luma histogram allocated for large region");
+                (
+                    [
+                        histogram16_median(&ch[0], count),
+                        histogram16_median(&ch[1], count),
+                        histogram16_median(&ch[2], count),
+                    ],
+                    histogram16_median(&lu, count),
+                )
+            };
+            RegionMeasurement {
+                label: rect.label.clone(),
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                pixels: count,
+                mean: Some(mean),
+                median: Some(median),
+                mean_255: Some(mean.map(|v| v * 255.)),
+                median_255: Some(median.map(|v| v * 255.)),
+                luma_mean: Some(luma_mean),
+                luma_median: Some(luma_median),
+                clipping: region_clipping,
+            }
+        })
+        .collect();
+
+    Measurement {
+        color_space: space,
+        source,
+        width,
+        height,
+        full_width: full_size.0,
+        full_height: full_size.1,
+        valid_pixels,
+        clipping,
+        histogram,
+        regions: measured_regions,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -908,5 +1346,114 @@ mod tests {
             Vectorscope::weighted(&pixels, [1.; 4]),
             Vectorscope::of(&pixels)
         );
+    }
+
+    #[test]
+    fn measure_rendered_reports_clipping_histogram_and_region_stats() {
+        // 4 × 2 image:
+        // top row: black (all-ch shadow), red-clip, mid-gray, NaN corner
+        // bottom row: pure white (all-ch highlight), 3 shirt pixels with a slight blue cast
+        let pixels = vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.2, 0.2],
+            [0.5, 0.5, 0.5],
+            [f32::NAN; 3],
+            [1.0, 1.0, 1.0],
+            [0.80, 0.82, 0.86],
+            [0.82, 0.84, 0.88],
+            [0.88, 0.90, 0.94],
+        ];
+        let regions = vec![
+            MeasureRect {
+                label: Some("shirt".into()),
+                x: 0.25,
+                y: 0.5,
+                width: 0.75,
+                height: 0.5,
+            },
+            MeasureRect {
+                label: Some("nan_corner".into()),
+                x: 0.75,
+                y: 0.0,
+                width: 0.25,
+                height: 0.5,
+            },
+        ];
+        let m = measure_rendered(
+            4,
+            2,
+            &pixels,
+            (8, 4),
+            MeasureSource::Preview,
+            MeasureSpace::Srgb,
+            true,
+            &regions,
+        );
+        assert_eq!(m.valid_pixels, 7);
+        assert_eq!(m.source, MeasureSource::Preview);
+        assert_eq!(
+            (m.width, m.height, m.full_width, m.full_height),
+            (4, 2, 8, 4)
+        );
+        // 1/7 all-channel shadows, 2/7 any-channel highlights.
+        assert!((m.clipping.shadows_percent - 100. / 7.).abs() < 1e-6);
+        assert!((m.clipping.highlights_percent - 200. / 7.).abs() < 1e-6);
+        assert!((m.clipping.highlights_channels_percent[0] - 200. / 7.).abs() < 1e-6);
+        assert!((m.clipping.highlights_channels_percent[1] - 100. / 7.).abs() < 1e-6);
+
+        let hist = m.histogram.as_ref().expect("histogram requested");
+        assert_eq!(hist.luminance.len(), 256);
+        assert_eq!(hist.luminance.iter().sum::<u32>(), 7);
+        assert_eq!(hist.red.iter().sum::<u32>(), 7);
+        assert_eq!(hist.green.iter().sum::<u32>(), 7);
+        assert_eq!(hist.blue.iter().sum::<u32>(), 7);
+
+        let shirt = &m.regions[0];
+        assert_eq!(shirt.label.as_deref(), Some("shirt"));
+        assert_eq!(shirt.pixels, 3);
+        let mean = shirt.mean.unwrap();
+        let median = shirt.median.unwrap();
+        assert!((mean[0] - (0.80 + 0.82 + 0.88) / 3.).abs() < 1e-5);
+        assert!((median[0] - 0.82).abs() < 1e-5);
+        assert!((median[2] - 0.88).abs() < 1e-5);
+        assert!((shirt.median_255.unwrap()[2] - 0.88 * 255.).abs() < 1e-3);
+
+        let corner = &m.regions[1];
+        assert_eq!(corner.pixels, 0);
+        assert_eq!(corner.mean, None);
+        assert_eq!(corner.median, None);
+    }
+
+    #[test]
+    fn measure_rendered_converts_melissa_and_handles_large_regions_via_16bit_histogram() {
+        use crate::color::{OutputSpace, srgb_decode};
+        // Encode a known Melissa neutral (0.5) as ROMM ProPhoto.
+        let romm_mid = OutputSpace::ProPhoto.encode(srgb_decode(0.5));
+        let pixels = vec![[romm_mid; 3]; 300 * 300]; // 90,000 > EXACT_MEDIAN_LIMIT
+        let rect = MeasureRect {
+            label: None,
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        let m = measure_rendered(
+            300,
+            300,
+            &pixels,
+            (300, 300),
+            MeasureSource::Full,
+            MeasureSpace::Melissa,
+            false,
+            &[rect],
+        );
+        assert_eq!(m.source, MeasureSource::Full);
+        assert!(m.histogram.is_none());
+        let r = &m.regions[0];
+        assert_eq!(r.pixels, 90_000);
+        for c in 0..3 {
+            assert!((r.mean.unwrap()[c] - 0.5).abs() < 1e-4);
+            assert!((r.median.unwrap()[c] - 0.5).abs() < 1e-4);
+        }
     }
 }

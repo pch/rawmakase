@@ -217,6 +217,29 @@ enum Command {
         #[arg(long, default_value_t = 120)]
         timeout: u64,
     },
+    /// Measure tone and color of the captured edit in memory without writing a file
+    Measure {
+        /// Long edge in pixels to render at (1..=16384); defaults to 1600
+        #[arg(long, conflicts_with = "full")]
+        max_edge: Option<u32>,
+        /// Measure the full-resolution cropped render instead of a preview edge
+        #[arg(long)]
+        full: bool,
+        /// Color space measurements are evaluated in; sRGB when left out
+        #[arg(long, value_enum)]
+        color_space: Option<MeasureColorSpace>,
+        /// Include 256-bin luminance and per-channel histograms
+        #[arg(long)]
+        histogram: bool,
+        /// Normalized rectangle on the cropped photo: `x,y,width,height` or
+        /// `label=x,y,width,height` in [0, 1] (repeatable, at most 32)
+        #[arg(long = "region", value_name = "[LABEL=]X,Y,W,H")]
+        regions: Vec<String>,
+        #[arg(long)]
+        no_wait: bool,
+        #[arg(long, default_value_t = 120)]
+        timeout: u64,
+    },
     /// Inspect an output job (completed means its file has been published)
     Job { id: u64 },
     /// Print one slider's value
@@ -431,6 +454,19 @@ enum SharpenAmount {
     Low,
     Standard,
     High,
+}
+
+/// The color space `measure` evaluates rendered pixels in.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum MeasureColorSpace {
+    /// Encoded sRGB
+    Srgb,
+    /// Melissa RGB (ProPhoto primaries with sRGB curve, Lightroom's histogram/readout space)
+    Melissa,
+    /// Adobe RGB (1998)
+    AdobeRgb,
+    /// ProPhoto RGB (ROMM RGB)
+    Prophoto,
 }
 
 /// Which previews `build-previews` builds.
@@ -771,6 +807,51 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
             path: absolute(path)?,
             max_edge: Some(*max_edge),
         }],
+        Command::Measure {
+            max_edge,
+            full,
+            color_space,
+            histogram,
+            regions,
+            ..
+        } => {
+            if let Some(edge) = *max_edge
+                && !(1..=rawmakase_protocol::request::MAX_EDGE).contains(&edge)
+            {
+                return Err(format!(
+                    "max_edge must be an integer from 1 to {}",
+                    rawmakase_protocol::request::MAX_EDGE
+                ));
+            }
+            if regions.len() > rawmakase_protocol::request::MAX_MEASURE_REGIONS {
+                return Err(format!(
+                    "at most {} regions may be measured at once",
+                    rawmakase_protocol::request::MAX_MEASURE_REGIONS
+                ));
+            }
+            let parsed_regions: Vec<rawmakase_protocol::request::MeasureRegion> = regions
+                .iter()
+                .map(|s| parse_region(s))
+                .collect::<Result<_, _>>()?;
+            vec![Request::Measure {
+                max_edge: *max_edge,
+                full: *full,
+                color_space: color_space.map(|s| match s {
+                    MeasureColorSpace::Srgb => rawmakase_protocol::request::MeasureColorSpace::Srgb,
+                    MeasureColorSpace::Melissa => {
+                        rawmakase_protocol::request::MeasureColorSpace::Melissa
+                    }
+                    MeasureColorSpace::AdobeRgb => {
+                        rawmakase_protocol::request::MeasureColorSpace::AdobeRgb
+                    }
+                    MeasureColorSpace::Prophoto => {
+                        rawmakase_protocol::request::MeasureColorSpace::Prophoto
+                    }
+                }),
+                histogram: *histogram,
+                regions: parsed_regions,
+            }]
+        }
         Command::Job { id } => vec![Request::Job { job_id: *id }],
         Command::State | Command::Get { .. } | Command::Controls => vec![Request::State],
         Command::Set { slider, value } => vec![Request::Set {
@@ -1117,6 +1198,40 @@ fn build_export_sharpening(
     Ok(Some(out))
 }
 
+/// Parses a CLI `--region` argument: `x,y,width,height` or
+/// `label=x,y,width,height`.
+fn parse_region(spec: &str) -> Result<rawmakase_protocol::request::MeasureRegion, String> {
+    let (label, coords) = match spec.split_once('=') {
+        Some((label, rest)) => {
+            if label.is_empty() {
+                return Err("region label must not be empty".into());
+            }
+            (Some(label.to_owned()), rest)
+        }
+        None => (None, spec),
+    };
+    let parts: Vec<&str> = coords.split(',').collect();
+    if parts.len() != 4 {
+        return Err(format!(
+            "invalid region \"{spec}\": expected [label=]x,y,width,height"
+        ));
+    }
+    let parse = |s: &str| {
+        s.trim()
+            .parse::<f64>()
+            .map_err(|_| format!("invalid region coordinate \"{s}\" in \"{spec}\""))
+    };
+    let region = rawmakase_protocol::request::MeasureRegion {
+        label,
+        x: parse(parts[0])?,
+        y: parse(parts[1])?,
+        width: parse(parts[2])?,
+        height: parse(parts[3])?,
+    };
+    region.validate().map_err(str::to_owned)?;
+    Ok(region)
+}
+
 /// Whether `state` has photo `id` (any photo, without one) loaded in Develop;
 /// an error once it could not be opened.
 fn opened(state: &Value, id: Option<i64>) -> Result<bool, String> {
@@ -1207,6 +1322,11 @@ pub fn run(cli: Cli) -> Result<(), String> {
         no_wait: false,
         timeout,
         ..
+    }
+    | Command::Measure {
+        no_wait: false,
+        timeout,
+        ..
     } = &cli.command
     {
         let id = state["result"]["job_id"]
@@ -1248,6 +1368,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         | Command::BuildPreviews { .. }
         | Command::Export { .. }
         | Command::Preview { .. }
+        | Command::Measure { .. }
             if !cli.state =>
         {
             out!(
@@ -2059,5 +2180,52 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn measure_forwards_options_and_validates_regions() {
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "measure",
+            "--max-edge",
+            "1024",
+            "--color-space",
+            "melissa",
+            "--histogram",
+            "--region",
+            "shirt=0.4,0.6,0.1,0.1",
+            "--region",
+            "0.1,0.2,0.3,0.4",
+        ])
+        .unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({
+                "cmd": "measure",
+                "max_edge": 1024,
+                "color_space": "melissa",
+                "histogram": true,
+                "regions": [
+                    {"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1},
+                    {"x": 0.1, "y": 0.2, "width": 0.3, "height": 0.4}
+                ]
+            })]
+        );
+        let full = Cli::try_parse_from(["rawmakase-ctl", "measure", "--full"]).unwrap();
+        assert_eq!(
+            requests(&full.command).unwrap(),
+            [json!({"cmd": "measure", "full": true})]
+        );
+        assert!(
+            Cli::try_parse_from(["rawmakase-ctl", "measure", "--full", "--max-edge", "800"])
+                .is_err()
+        );
+        let bad =
+            Cli::try_parse_from(["rawmakase-ctl", "measure", "--region", "0.8,0,0.5,0.2"]).unwrap();
+        assert!(requests(&bad.command).is_err());
+        let bad_label =
+            Cli::try_parse_from(["rawmakase-ctl", "measure", "--region", "=0.1,0.1,0.2,0.2"])
+                .unwrap();
+        assert!(requests(&bad_label.command).is_err());
     }
 }

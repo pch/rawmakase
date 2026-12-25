@@ -143,6 +143,7 @@ impl Editor {
                         "save",
                         "export",
                         "preview",
+                        "measure",
                         "job",
                         "wait",
                         "build_previews",
@@ -286,6 +287,65 @@ impl Editor {
                         group.as_deref(),
                     ),
                 });
+            }
+            Operation::Measure(options) => {
+                let op = Operation::Measure(options);
+                self.core.check_command_target_core(&op, &target)?;
+                if target.mask.is_some() {
+                    return Err(Error::new(
+                        "unsupported_scope",
+                        "This command does not operate on a mask",
+                    ));
+                }
+                let Operation::Measure(options) = op else {
+                    unreachable!()
+                };
+                self.require_develop()?;
+                if self.core.document.edit.save_state().is_protected() {
+                    let why = self
+                        .core
+                        .document
+                        .edit
+                        .save_state()
+                        .message()
+                        .unwrap_or("it can't be saved here");
+                    return Err(Error::new(
+                        "protected",
+                        format!("The photo's edit is protected: {why}"),
+                    ));
+                }
+                if let Some(why) = self.open_photo_unready() {
+                    return Err(Error::new(
+                        "not_ready",
+                        format!("The photo is not ready to measure: {why}"),
+                    ));
+                }
+                let opened_from_copy = self.core.document.opened_from_copy();
+                if options.full && opened_from_copy {
+                    return Err(Error::new(
+                        "not_editable",
+                        "Full-resolution measurement requires the original photo file; this photo is open from its editable preview",
+                    ));
+                }
+                let photo = self
+                    .measure_photo()
+                    .ok_or_else(|| Error::new("not_ready", "The photo is not ready to measure"))?;
+                let revision = self.core.automation.revision;
+                let wake = self.core.wake.clone();
+                return self
+                    .core
+                    .automation
+                    .outputs_mut()
+                    .start_measure(
+                        photo,
+                        options,
+                        !opened_from_copy,
+                        self.core.session.sdr_rendition,
+                        self.core.document.load_id(),
+                        revision,
+                        wake,
+                    )
+                    .map(Outcome::Output);
             }
             _ => {}
         }
@@ -594,6 +654,7 @@ impl Editor {
             | Operation::PhotoText { .. }
             | Operation::Presets { .. }
             | Operation::Profiles { .. }
+            | Operation::Measure(_)
             | Operation::Job(_)
             | Operation::Extension(_)
             | Operation::BuildPreviews(_)

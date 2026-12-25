@@ -139,6 +139,48 @@ struct Preview {
     max_edge: Option<u32>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+#[schemars(inline)]
+enum McpMeasureColorSpace {
+    Srgb,
+    Melissa,
+    AdobeRgb,
+    Prophoto,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(
+    inline,
+    description = "Normalized rectangle on the cropped photo ([0, 1] across and down)."
+)]
+struct McpMeasureRegion {
+    /// Optional caller label echoed back with the measured region.
+    label: Option<String>,
+    /// Left edge as a fraction of the cropped photo width (0 <= x < 1).
+    x: f64,
+    /// Top edge as a fraction of the cropped photo height (0 <= y < 1).
+    y: f64,
+    /// Width as a fraction of the cropped photo width (width > 0, x + width <= 1).
+    width: f64,
+    /// Height as a fraction of the cropped photo height (height > 0, y + height <= 1).
+    height: f64,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Measure {
+    target: McpTarget,
+    /// Long edge in pixels (1 through 16384); defaults to 1600 when full is false. Cannot be combined with full: true.
+    max_edge: Option<u32>,
+    /// Set true to render and measure at full cropped resolution instead of a preview size.
+    full: Option<bool>,
+    /// Color space measurements are evaluated in: srgb (default), melissa, adobe-rgb or prophoto.
+    color_space: Option<McpMeasureColorSpace>,
+    /// Set true to include 256-bin luminance and R/G/B histograms for the whole cropped photo.
+    histogram: Option<bool>,
+    /// Optional list of up to 32 normalized rectangles on the cropped photo whose mean and median color to measure.
+    regions: Option<Vec<McpMeasureRegion>>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Export {
     /// Absolute path for a new JPEG, TIFF or PNG. Existing files are never replaced.
@@ -782,6 +824,66 @@ impl Server {
             .await
     }
     #[tool(
+        description = "Measure tone and color of the guarded edit's SDR rendition in memory without writing an output file: shadow/highlight clipping percentages (judged in the requested color_space; use melissa to match Develop's SDR histogram and clipping overlay), optional 256-bin luminance and R/G/B histograms, and optional mean/median colors of normalized rectangles in a stated color space (srgb by default, or melissa, adobe-rgb, prophoto). Reports whether it measured a preview size or the full render, plus the captured generation and revision. Waits up to 120 seconds.",
+        annotations(read_only_hint = true)
+    )]
+    async fn measure_photo(
+        &self,
+        Parameters(p): Parameters<Measure>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        use rawmakase_protocol::request::{
+            MAX_EDGE, MAX_MEASURE_REGIONS, MeasureColorSpace, MeasureRegion,
+        };
+        let full = p.full.unwrap_or(false);
+        if full && p.max_edge.is_some() {
+            return error("invalid_request", "cannot set both full and max_edge");
+        }
+        if let Some(edge) = p.max_edge
+            && !(1..=MAX_EDGE).contains(&edge)
+        {
+            return error(
+                "invalid_request",
+                format!("max_edge must be between 1 and {MAX_EDGE}"),
+            );
+        }
+        let regions = p.regions.unwrap_or_default();
+        if regions.len() > MAX_MEASURE_REGIONS {
+            return error(
+                "invalid_request",
+                format!("at most {MAX_MEASURE_REGIONS} regions may be measured at once"),
+            );
+        }
+        let mut wire_regions = Vec::with_capacity(regions.len());
+        for r in regions {
+            let wire = MeasureRegion {
+                label: r.label,
+                x: r.x,
+                y: r.y,
+                width: r.width,
+                height: r.height,
+            };
+            if let Err(msg) = wire.validate() {
+                return error("invalid_request", msg);
+            }
+            wire_regions.push(wire);
+        }
+        let request = Request::Measure {
+            max_edge: p.max_edge,
+            full,
+            color_space: p.color_space.map(|s| match s {
+                McpMeasureColorSpace::Srgb => MeasureColorSpace::Srgb,
+                McpMeasureColorSpace::Melissa => MeasureColorSpace::Melissa,
+                McpMeasureColorSpace::AdobeRgb => MeasureColorSpace::AdobeRgb,
+                McpMeasureColorSpace::Prophoto => MeasureColorSpace::Prophoto,
+            }),
+            histogram: p.histogram.unwrap_or(false),
+            regions: wire_regions,
+        };
+        self.work(move |c| measure(&c, p.target, request, || context.ct.is_cancelled()))
+            .await
+    }
+    #[tool(
         description = "Start exporting the guarded edit to a new JPEG, TIFF or PNG file, in sRGB unless color_space is adobe-rgb or prophoto (TIFF only). Supports Resize to Fit (fit or max_edge, never enlarging), post-resize output_sharpening (screen, matte_paper, glossy_paper or custom), JPEG quality (1–100, refused for TIFF/PNG), and resolution ppi (1–10000, default 240). Returns a job ID; call get_job until status is completed before claiming the file exists. Does not overwrite files."
     )]
     async fn export_photo(&self, Parameters(p): Parameters<Export>) -> CallToolResult {
@@ -1071,6 +1173,44 @@ fn preview(
     }
 }
 
+fn measure(
+    c: &Connection,
+    target: McpTarget,
+    request: Request,
+    cancelled: impl Fn() -> bool,
+) -> CallToolResult {
+    if cancelled() {
+        return error("cancelled", "Tool call was cancelled");
+    }
+    let started = match ask(c, &request, Some(target)) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let Some(id) = started["result"]["job_id"].as_u64() else {
+        return error("invalid_reply", "Measure returned no job ID");
+    };
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if cancelled() {
+            return error("cancelled", "Stopped waiting for measurement");
+        }
+        wait_for(c, Until::Job { job_id: id });
+        let reply = match ask(c, &Request::Job { job_id: id }, None) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        match reply["result"]["status"].as_str() {
+            Some("completed") => return result(reply),
+            Some("failed") => return CallToolResult::structured_error(reply),
+            Some("running") => {}
+            _ => return error("invalid_reply", "Unknown measurement job status"),
+        }
+        if Instant::now() >= deadline {
+            return error("timeout", "Measurement has not completed");
+        }
+    }
+}
+
 #[tool_handler]
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
@@ -1280,5 +1420,35 @@ mod tests {
         let tools = Server::tool_router().list_all();
         assert!(tools.iter().any(|t| t.name == "set_crop"));
         assert!(tools.iter().any(|t| t.name == "reset_crop"));
+    }
+
+    /// measure_photo accepts all supported color spaces and normalized regions,
+    /// with every schema parameter inlined.
+    #[test]
+    fn measure_photo_parses_color_spaces_and_regions() {
+        let read = |value: Value| serde_json::from_value::<Measure>(value);
+        let target = json!({"photo_id": 1, "generation": 2, "revision": 3});
+        let minimal = read(json!({"target": target})).unwrap();
+        assert!(minimal.color_space.is_none());
+        assert!(minimal.regions.is_none());
+        for space in ["srgb", "melissa", "adobe-rgb", "prophoto"] {
+            let parsed = read(json!({
+                "target": target,
+                "color_space": space,
+                "histogram": true,
+                "regions": [{"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1}]
+            }))
+            .unwrap();
+            assert!(parsed.color_space.is_some(), "{space}");
+            assert_eq!(parsed.regions.unwrap().len(), 1);
+        }
+        assert!(read(json!({"target": target, "color_space": "p3"})).is_err());
+        let tools = Server::tool_router().list_all();
+        let tool = tools.iter().find(|t| t.name == "measure_photo").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone()).to_string();
+        assert!(
+            schema.contains("melissa") && schema.contains("regions"),
+            "{schema}"
+        );
     }
 }

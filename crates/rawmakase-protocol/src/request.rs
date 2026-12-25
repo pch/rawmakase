@@ -60,6 +60,12 @@ pub const CUSTOM_SHARPEN_THRESHOLD_DEFAULT: f32 = 2.0;
 /// The long edge of a `preview` that does not choose one. An `export` that
 /// does not is full size.
 pub const DEFAULT_PREVIEW_EDGE: u32 = 1600;
+/// The long edge of a `measure` that chooses neither `max_edge` nor `full`.
+pub const DEFAULT_MEASURE_EDGE: u32 = DEFAULT_PREVIEW_EDGE;
+/// The most normalized rectangles one `measure` request may sample.
+pub const MAX_MEASURE_REGIONS: usize = 32;
+/// The longest optional label a `measure` region accepts, in UTF-8 bytes.
+pub const MAX_REGION_LABEL_BYTES: usize = 128;
 /// The longest a `wait` waits, in milliseconds: within clients' read timeout.
 pub const MAX_WAIT_MS: u64 = 5000;
 /// How long a `wait` waits when it is not told, in milliseconds.
@@ -451,6 +457,51 @@ pub enum Request {
         )]
         max_edge: Option<u32>,
     },
+    /// Measures the rendered edit in memory without writing a file: clipping
+    /// percentages, optional whole-photo histograms, and optional normalized
+    /// region colors.
+    Measure {
+        /// The long edge in pixels to render at, from 1 to [`MAX_EDGE`];
+        /// defaults to [`DEFAULT_MEASURE_EDGE`] when `full` is false. Cannot
+        /// be combined with `full: true`.
+        #[serde(
+            default,
+            deserialize_with = "max_edge",
+            skip_serializing_if = "Option::is_none"
+        )]
+        max_edge: Option<u32>,
+        /// Render at full cropped resolution instead of a preview edge.
+        #[serde(
+            default,
+            deserialize_with = "flag",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        full: bool,
+        /// The color space measurements are evaluated in; sRGB when left out.
+        #[serde(
+            default,
+            deserialize_with = "measure_color_space",
+            skip_serializing_if = "Option::is_none"
+        )]
+        color_space: Option<MeasureColorSpace>,
+        /// Include 256-bin luminance and per-channel histograms of the whole
+        /// cropped photo.
+        #[serde(
+            default,
+            deserialize_with = "flag",
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        histogram: bool,
+        /// Normalized rectangles on the cropped photo (`[0, 1]` across and
+        /// down) whose mean and median color to measure; at most
+        /// [`MAX_MEASURE_REGIONS`].
+        #[serde(
+            default,
+            deserialize_with = "measure_regions",
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        regions: Vec<MeasureRegion>,
+    },
     /// Queues previews of the selected photos, built in the background; the
     /// reply says how many were queued, and `state` how far they have got.
     BuildPreviews {
@@ -683,6 +734,70 @@ pub enum ExportSharpening {
         )]
         custom_threshold: f32,
     },
+}
+
+/// The color space a `measure` command evaluates rendered pixels in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MeasureColorSpace {
+    /// Encoded sRGB, matching standard SDR previews and exports.
+    #[default]
+    Srgb,
+    /// Melissa RGB: ProPhoto primaries (D50) with the sRGB transfer curve, as
+    /// Lightroom's Develop histogram and RGB readout judge the photo.
+    Melissa,
+    /// Encoded Adobe RGB (1998).
+    AdobeRgb,
+    /// Encoded ProPhoto RGB (ROMM RGB).
+    Prophoto,
+}
+
+/// A normalized rectangle on the cropped photo (`[0, 1]` across and down) for
+/// `measure`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeasureRegion {
+    /// Optional caller label echoed back with the measured region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Left edge as a fraction of the cropped photo width (`0 <= x < 1`).
+    pub x: f64,
+    /// Top edge as a fraction of the cropped photo height (`0 <= y < 1`).
+    pub y: f64,
+    /// Width as a fraction of the cropped photo width (`width > 0`, `x + width <= 1`).
+    pub width: f64,
+    /// Height as a fraction of the cropped photo height (`height > 0`, `y + height <= 1`).
+    pub height: f64,
+}
+impl MeasureRegion {
+    /// Checks that coordinates are finite and lie within `[0, 1]` with positive
+    /// area, and that any label fits within [`MAX_REGION_LABEL_BYTES`].
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !self.x.is_finite()
+            || !self.y.is_finite()
+            || !self.width.is_finite()
+            || !self.height.is_finite()
+        {
+            return Err("region coordinates must be finite numbers");
+        }
+        if self.x < 0. || self.x >= 1. || self.y < 0. || self.y >= 1. {
+            return Err("region x and y must be in [0, 1)");
+        }
+        if self.width <= 0. || self.height <= 0. {
+            return Err("region width and height must be positive");
+        }
+        if self.x + self.width > 1. + 1e-6 || self.y + self.height > 1. + 1e-6 {
+            return Err("region must stay within [0, 1]");
+        }
+        if self
+            .label
+            .as_ref()
+            .is_some_and(|l| l.len() > MAX_REGION_LABEL_BYTES)
+        {
+            return Err("region label is too long");
+        }
+        Ok(())
+    }
 }
 
 /// What a `create_collection` command makes.
@@ -941,6 +1056,30 @@ fn quality<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
 }
 fn ppi<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     integer(d, "ppi", MIN_PPI.into(), MAX_PPI.into()).map(|n| Some(n as u32))
+}
+fn measure_color_space<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<MeasureColorSpace>, D::Error> {
+    or(
+        d,
+        "color_space must be srgb, melissa, adobe-rgb or prophoto",
+    )
+    .map(Some)
+}
+fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    or(d, "flag must be a boolean")
+}
+fn measure_regions<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<MeasureRegion>, D::Error> {
+    let regions: Vec<MeasureRegion> = Vec::deserialize(d)?;
+    if regions.len() > MAX_MEASURE_REGIONS {
+        return Err(D::Error::custom(format!(
+            "at most {MAX_MEASURE_REGIONS} regions may be measured at once"
+        )));
+    }
+    for region in &regions {
+        region.validate().map_err(D::Error::custom)?;
+    }
+    Ok(regions)
 }
 fn module<'de, D: Deserializer<'de>>(d: D) -> Result<Module, D::Error> {
     or(d, "module must be develop or library")
@@ -1881,6 +2020,83 @@ mod tests {
             (
                 json!({"cmd":"profile","amount":"75"}),
                 "amount must be a number from 0 to 200",
+            ),
+        ] {
+            let error = parse(value.clone()).unwrap_err();
+            assert!(error.contains(message), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn measure_requests_round_trip_and_validate_bounds() {
+        let minimal = parse(json!({"cmd": "measure"})).unwrap();
+        assert_eq!(
+            minimal,
+            Request::Measure {
+                max_edge: None,
+                full: false,
+                color_space: None,
+                histogram: false,
+                regions: vec![],
+            }
+        );
+        let detailed = json!({
+            "cmd": "measure",
+            "max_edge": 800,
+            "color_space": "melissa",
+            "histogram": true,
+            "regions": [
+                {"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1},
+                {"x": 0.0, "y": 0.0, "width": 1.0, "height": 1.0}
+            ]
+        });
+        let parsed = parse(detailed).unwrap();
+        assert_eq!(
+            parse(serde_json::to_value(&parsed).unwrap()).unwrap(),
+            parsed
+        );
+        for (value, message) in [
+            (
+                json!({"cmd":"measure","color_space":"p3"}),
+                "color_space must be srgb, melissa, adobe-rgb or prophoto",
+            ),
+            (
+                json!({"cmd":"measure","max_edge":0}),
+                "max_edge must be an integer",
+            ),
+            (
+                json!({"cmd":"measure","histogram":"yes"}),
+                "flag must be a boolean",
+            ),
+            (
+                json!({"cmd":"measure","regions":[{"x":-0.1,"y":0.0,"width":0.2,"height":0.2}]}),
+                "region x and y must be in [0, 1)",
+            ),
+            (
+                json!({"cmd":"measure","regions":[{"x":0.5,"y":0.0,"width":0.0,"height":0.2}]}),
+                "region width and height must be positive",
+            ),
+            (
+                json!({"cmd":"measure","regions":[{"x":0.8,"y":0.0,"width":0.3,"height":0.2}]}),
+                "region must stay within [0, 1]",
+            ),
+            (
+                json!({"cmd":"measure","regions":[{"x":0.0,"y":0.0,"width":0.2,"height":0.2,"extra":1}]}),
+                "unknown field `extra`",
+            ),
+            (
+                json!({
+                    "cmd":"measure",
+                    "regions":[{"label":"x".repeat(MAX_REGION_LABEL_BYTES + 1),"x":0.0,"y":0.0,"width":0.2,"height":0.2}]
+                }),
+                "region label is too long",
+            ),
+            (
+                json!({
+                    "cmd":"measure",
+                    "regions": vec![json!({"x":0.0,"y":0.0,"width":0.1,"height":0.1}); MAX_MEASURE_REGIONS + 1]
+                }),
+                "at most 32 regions",
             ),
         ] {
             let error = parse(value.clone()).unwrap_err();
