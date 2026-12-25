@@ -616,6 +616,7 @@ impl Catalog {
             &HashMap::new(),
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
             begin,
         )?
         else {
@@ -1582,6 +1583,7 @@ impl Catalog {
             &HashMap::new(),
             &HashMap::new(),
             &HashSet::new(),
+            &HashSet::new(),
             begin,
         )
     }
@@ -1589,6 +1591,7 @@ impl Catalog {
     /// retroactive split of paired JPEG sidecars with master digest checks and
     /// protecting `non_pairable` paths (planned moves, choices, and duplicate
     /// copies) from being hijacked into `photo_sidecars`.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::catalog) fn insert_for_sync(
         &mut self,
         files: Vec<PathBuf>,
@@ -1597,6 +1600,7 @@ impl Catalog {
         splits: &HashMap<PathBuf, (PhotoId, String)>,
         expected_digests: &HashMap<PhotoId, super::folder_sync::FamilyDigest>,
         non_pairable: &HashSet<(PathBuf, String)>,
+        phase1_settled: &HashSet<PhotoId>,
     ) -> Result<Inserted> {
         Ok(self
             .insert_with_options(
@@ -1610,6 +1614,7 @@ impl Catalog {
                 splits,
                 expected_digests,
                 non_pairable,
+                phase1_settled,
                 || true,
             )?
             .unwrap_or_default())
@@ -1630,6 +1635,7 @@ impl Catalog {
         splits: &HashMap<PathBuf, (PhotoId, String)>,
         expected_digests: &HashMap<PhotoId, super::folder_sync::FamilyDigest>,
         non_pairable: &HashSet<(PathBuf, String)>,
+        phase1_settled: &HashSet<PhotoId>,
         begin: impl FnOnce() -> bool,
     ) -> Result<Option<Inserted>> {
         // Group placed files by directory so RAW+JPEG pairing sees the whole
@@ -1844,15 +1850,28 @@ impl Catalog {
                     }
                 };
                 if let Some((raw_master, recorded_ext)) = splits.get(&photo.file) {
-                    let master_still_in_folder: Option<PhotoId> = w.read_optional(
-                        sql!(
-                            "SELECT id FROM photos WHERE id=? AND master_id IS NULL AND folder IN
-                             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
-                              WHERE f.root=? AND p.path=?)"
-                        ),
-                        &[raw_master, &root, &logical],
-                    )?;
-                    if master_still_in_folder.is_some() {
+                    if phase1_settled.contains(raw_master) {
+                        // Phase 1 already verified and either removed
+                        // `raw_master` or moved/renamed it (refreshing its
+                        // sidecars for its new filename). Do not touch
+                        // `raw_master` here; just verify `&photo.file` is free.
+                        if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
+                            continue;
+                        }
+                    } else {
+                        let master_still_in_folder: Option<PhotoId> = w.read_optional(
+                            sql!(
+                                "SELECT id FROM photos WHERE id=? AND master_id IS NULL AND folder IN
+                                 (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                                  WHERE f.root=? AND p.path=?)"
+                            ),
+                            &[raw_master, &root, &logical],
+                        )?;
+                        if master_still_in_folder.is_none() {
+                            skipped
+                                .push((photo.file, "changed in the catalog since the scan".into()));
+                            continue;
+                        }
                         if known_in_photos_or_sidecars(
                             w,
                             root,
@@ -1887,8 +1906,6 @@ impl Catalog {
                             }
                         }
                         super::paired_sidecars::detach_ext_caseless(w, *raw_master, recorded_ext)?;
-                    } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
-                        continue;
                     }
                 } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
                     continue;

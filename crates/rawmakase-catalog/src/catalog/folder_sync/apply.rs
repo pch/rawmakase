@@ -637,6 +637,12 @@ impl Catalog {
         // Then the new files, as Add Folder adds them, pinned to the scan's
         // `treat_jpeg_separate` preference.
         if !files.is_empty() {
+            let phase1_settled: HashSet<PhotoId> = applied
+                .moved
+                .iter()
+                .chain(&applied.removed)
+                .copied()
+                .collect();
             let sync_defaults = defaults
                 .clone()
                 .with_treat_jpeg_separate(plan.treat_jpeg_separate);
@@ -646,6 +652,7 @@ impl Catalog {
                 &splits,
                 &expected_digests,
                 &non_pairable,
+                &phase1_settled,
             ) {
                 Ok((added, report, not_placed)) => {
                     applied.added = added;
@@ -660,6 +667,7 @@ impl Catalog {
     /// Adds `files`, whose directories must be in catalog folders, with
     /// what Add Folder gives each. Returns how many were added, what reading
     /// their sidecars found, and the directories that could not be placed.
+    #[allow(clippy::too_many_arguments)]
     fn add_files(
         &mut self,
         files: &[PathBuf],
@@ -667,6 +675,7 @@ impl Catalog {
         splits: &HashMap<PathBuf, (PhotoId, String)>,
         expected_digests: &HashMap<PhotoId, FamilyDigest>,
         non_pairable: &HashSet<(PathBuf, String)>,
+        phase1_settled: &HashSet<PhotoId>,
     ) -> Result<(usize, SidecarReport, Vec<NotChecked>)> {
         let mut placed = self.place(files, Path::new(""), &[])?;
         let mut not_placed: Vec<NotChecked> = placed
@@ -708,6 +717,7 @@ impl Catalog {
             splits,
             expected_digests,
             non_pairable,
+            phase1_settled,
         )?;
         not_placed.extend(importing.into_iter().map(|path| NotChecked {
             path,

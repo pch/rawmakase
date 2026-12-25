@@ -646,7 +646,7 @@ pub fn scan(
                 );
             }
         }
-        let mut moved_raws_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        let mut moved_raws_by_dir: HashMap<PathBuf, HashMap<String, PhotoId>> = HashMap::new();
         let mut moved_names_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
         for m in &plan.moves {
             if let (Some(dir), Some(name)) =
@@ -660,7 +660,7 @@ pub fn scan(
                     moved_raws_by_dir
                         .entry(dir.to_path_buf())
                         .or_default()
-                        .insert(name.to_string());
+                        .insert(name.to_string(), m.photo);
                 }
             }
         }
@@ -757,14 +757,16 @@ pub fn scan(
                     if unique_jpeg
                         && let Some(raws) = unique_raw
                         && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
-                        && !missing_master_jpeg_sidecars
-                            .contains_key(&(dir.clone(), caseless(OsStr::new(jpeg_name))))
                     {
+                        let missing_owner = missing_master_jpeg_sidecars
+                            .get(&(dir.clone(), caseless(OsStr::new(jpeg_name))))
+                            .map(|(id, _)| *id);
                         let raw_name = &raws[0];
                         let raw_caseless = caseless(OsStr::new(raw_name));
                         let raw_in_choice = choice_names.is_some_and(|c| c.contains(&raw_caseless));
-                        if let Some(&master_id) =
-                            present_scope_masters.get(&(dir.clone(), raw_caseless))
+                        if missing_owner.is_none()
+                            && let Some(&master_id) =
+                                present_scope_masters.get(&(dir.clone(), raw_caseless))
                         {
                             if !present_jpeg_sidecar_masters.contains(&master_id) {
                                 sidecar_added
@@ -773,12 +775,14 @@ pub fn scan(
                                     .push(ext.to_string());
                                 paired = true;
                             }
-                        } else if !raw_in_choice && moved_raws.is_some_and(|m| m.contains(raw_name))
+                        } else if !raw_in_choice
+                            && let Some(&moved_photo) = moved_raws.and_then(|m| m.get(raw_name))
+                            && (missing_owner.is_none() || missing_owner == Some(moved_photo))
                         {
                             // Rule 4: moved-RAW sidecar attachment happens when
                             // the Move applies, not as a standalone SidecarUpdate.
                             paired = true;
-                        } else if new_raws.contains(raw_name) {
+                        } else if missing_owner.is_none() && new_raws.contains(raw_name) {
                             // Rule 5: paired with a new RAW addition in Phase 2.
                             paired = true;
                         }

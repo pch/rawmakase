@@ -2047,6 +2047,92 @@ mod scenarios {
         assert_eq!(applied3.removed, [both_id]);
         assert_eq!(applied3.added, 1);
         assert!(f2.cat.photos()?.iter().any(|p| p.filename == "BOTH.JPG"));
+
+        // 4. In-folder RAW rename (`REN_SRC.CR3` -> `REN_DST.CR3`) while
+        // `REN_SRC.JPG` remains (and `REN_DST.JPG` also exists beside
+        // `REN_DST.CR3`): Phase 1 moves `REN_SRC.CR3` -> `REN_DST.CR3` and
+        // attaches `REN_DST.JPG`, and Phase 2 imports orphaned `REN_SRC.JPG`
+        // without failing digest check or detaching `REN_DST.JPG`.
+        let ren_src_raw = dir_a.join("REN_SRC.CR3");
+        let ren_src_jpg = dir_a.join("REN_SRC.JPG");
+        let ren_dst_raw = dir_a.join("REN_DST.CR3");
+        let ren_dst_jpg = dir_a.join("REN_DST.JPG");
+        std::fs::write(&ren_src_raw, bytes(55))?;
+        std::fs::write(&ren_src_jpg, bytes(56))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.checksum_all()?;
+        let ren_id = f2.id("REN_SRC.CR3");
+        assert_eq!(f2.cat.photos_of(&[ren_id])?[0].sidecars, ["JPG"]);
+        std::fs::rename(&ren_src_raw, &ren_dst_raw)?;
+        std::fs::write(&ren_dst_jpg, bytes(57))?;
+
+        let inputs4 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan4 = scan(&inputs4, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan4.moves.len(), 1);
+        assert_eq!(plan4.moves[0].photo, ren_id);
+        assert_eq!(plan4.moves[0].to, ren_dst_raw);
+        assert_eq!(plan4.additions.len(), 1);
+        assert_eq!(plan4.additions[0].file, ren_src_jpg);
+        let applied4 = f2.cat.apply_folder_sync(
+            &plan4,
+            &plan4.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied4.skipped.is_empty(), "{:?}", applied4.skipped);
+        assert_eq!(applied4.moved, [ren_id]);
+        assert_eq!(applied4.added, 1);
+        assert_eq!(
+            f2.cat.photos_of(&[ren_id])?[0].sidecars,
+            ["JPG"],
+            "REN_DST.CR3 keeps its new paired REN_DST.JPG sidecar"
+        );
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "REN_SRC.JPG"));
+
+        // 5. Case-only in-folder RAW rename on case-sensitive volumes
+        // (`CASEREN.CR3` -> `caseren.cr3` while `CASEREN.JPG` remains,
+        // `treat_jpeg_separate = false`): Rule 4 keeps `CASEREN.JPG` paired
+        // onto the same master without offering it as a split addition.
+        let cr_upper = dir_a.join("CASEREN.CR3");
+        let cr_jpg = dir_a.join("CASEREN.JPG");
+        let cr_lower = dir_a.join("caseren.cr3");
+        std::fs::write(&cr_upper, bytes(58))?;
+        std::fs::write(&cr_jpg, bytes(59))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.checksum_all()?;
+        let cr_id = f2.id("CASEREN.CR3");
+        assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
+        // Test case-only rename only on case-sensitive volumes.
+        let probe_a = dir_a.join("CASEPROBE_A.tmp");
+        let probe_b = dir_a.join("caseprobe_a.tmp");
+        std::fs::write(&probe_a, b"a")?;
+        let is_case_sensitive = !probe_b.exists();
+        std::fs::remove_file(&probe_a)?;
+        if is_case_sensitive {
+            std::fs::rename(&cr_upper, &cr_lower)?;
+            let inputs5 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+            let plan5 = scan(&inputs5, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan5.moves.len(), 1);
+            assert_eq!(plan5.moves[0].photo, cr_id);
+            assert_eq!(plan5.moves[0].to, cr_lower);
+            assert!(
+                plan5.additions.is_empty(),
+                "CASEREN.JPG must stay paired with its own moved master, not split: {:?}",
+                plan5.additions
+            );
+            let applied5 = f2.cat.apply_folder_sync(
+                &plan5,
+                &plan5.default_accepted(),
+                &|_| true,
+                None,
+                &Default::default(),
+            )?;
+            assert!(applied5.skipped.is_empty(), "{:?}", applied5.skipped);
+            assert_eq!(applied5.moved, [cr_id]);
+            assert_eq!(f2.cat.photos_of(&[cr_id])?[0].filename, "caseren.cr3");
+            assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
+        }
         Ok(())
     }
 }
