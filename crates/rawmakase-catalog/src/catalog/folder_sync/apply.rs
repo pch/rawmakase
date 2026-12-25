@@ -940,7 +940,7 @@ fn refresh_moved_sidecars(
             continue;
         }
         if paired_sidecars::is_jpeg_ext(&disk_ext) {
-            if disk_name.to_str().is_some_and(&is_unambiguous_jpeg) {
+            if disk_name.to_str().is_some_and(is_unambiguous_jpeg) {
                 has_jpeg = true;
                 new_exts.push(disk_ext);
             }
