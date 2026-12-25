@@ -743,15 +743,19 @@ impl Editor {
             self.library_action(sidebar, &ctx);
             // Before the filmstrip and the toolbar, which show the magnifier.
             self.show_magnifier_in_view();
-            if self.panel_shown(WorkspacePanel::Filmstrip) {
+            let filmstrip = self.panel_shown(WorkspacePanel::Filmstrip);
+            if filmstrip {
                 self.status_bar(ui);
-                self.filmstrip(ui);
             }
-            // The panels on the right run up to the bar; the toolbar sits
-            // under the photos.
+            // The right tool rail, Adjustments inspector, and Presets/History
+            // drawers run full height down to the status bar; the filmstrip
+            // and toolbar stay scoped to the middle column under the photo.
             self.egui_views.floating_masks =
                 self.core.session.masks_floating && self.mask_list_can_float();
             self.develop_side_panels(ui);
+            if filmstrip {
+                self.filmstrip(ui);
+            }
             if self.core.chrome.shown(self.core.module) {
                 self.toolbar(ui);
             }
@@ -1837,15 +1841,8 @@ impl Editor {
         if filmstrip {
             self.library_status_bar(ui);
         }
-        // The filmstrip runs under the right panel, as in Develop. Hidden,
-        // the views are still brought up to date.
         if let Some(mut library) = self.library_host() {
-            action.then(if filmstrip {
-                library.library_filmstrip(ui)
-            } else {
-                library.prepare(ui.ctx());
-                crate::app::library::Action::None
-            });
+            library.prepare(ui.ctx());
         }
         self.take_library_messages();
         self.loupe_stored_preview();
@@ -1853,8 +1850,14 @@ impl Editor {
         if develops != self.core.loupe_tried() {
             self.core.set_loupe_tried(None);
         }
+        // The right panel runs full height down to the status bar, matching
+        // Develop; the filmstrip stays scoped to the middle column.
         if self.panel_shown(WorkspacePanel::Right) {
             action.then(self.library_right_panel(ui));
+        }
+        if filmstrip && let Some(mut library) = self.library_host() {
+            action.then(library.library_filmstrip(ui));
+            self.take_library_messages();
         }
         let chrome = self.core.chrome.shown(self.core.module);
         let area = egui::CentralPanel::default()

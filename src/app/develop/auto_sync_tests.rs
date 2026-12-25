@@ -1605,9 +1605,13 @@ fn with_auto_sync_on_sync_catches_up_a_photo_selected_later() -> anyhow::Result<
 /// the button's, its bottom on the button's top.
 #[test]
 fn the_switch_label_turns_auto_sync_and_the_popover_joins_its_button() -> anyhow::Result<()> {
+    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
     let (_d, mut e, _photos) = three_selected()?;
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
+    // Keep the middle canvas column wide enough for the labelled filmstrip bar
+    // (the filmstrip is scoped to the middle column between the sidebars).
+    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets)));
     let tree = window(&mut e, Vec::new());
     let switch = labelled(&tree, "Auto Sync")
         .and_then(|n| n.bounds())
@@ -1856,7 +1860,8 @@ fn bar_at(
 }
 
 /// Short of room the bar drops its captions first, then shows the buttons as icons,
-/// still named, and leaves them out only when even those don't fit.
+/// still named, and leaves them out only when even those don't fit (showing
+/// whichever captions still fit without pushing metadata controls past the edge).
 #[test]
 fn a_narrow_bar_drops_the_captions_then_the_labels() -> anyhow::Result<()> {
     let ctx = egui::Context::default();
@@ -1871,7 +1876,7 @@ fn a_narrow_bar_drops_the_captions_then_the_labels() -> anyhow::Result<()> {
             (true, Some(w)) if w > 40. => 0,
             (false, Some(w)) if w > 40. => 1,
             (false, Some(_)) => 2,
-            (true, None) => 3,
+            (_, None) => 3,
             other => panic!("at {width} pt: {other:?}"),
         };
         if stages.last() != Some(&stage) {
