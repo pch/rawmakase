@@ -445,31 +445,32 @@ impl Editor {
             crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
         ui.painter().rect_filled(outer, 0., backdrop);
         self.view.magnifier.note_backdrop(ui, outer, backdrop);
-        // Leave the side panels' horizontal resize-grab rim click-only so
-        // neighboring side panels keep their edge-resize drags, while the rest
-        // of the margin (including the full top and bottom margins) stays
-        // interactive for Crop's turn drags and clicks.
-        let grab = if margin > 0. {
-            ui.style().interaction.resize_grab_radius_side.min(margin)
-        } else {
-            0.
-        };
-        if grab > 0. {
-            let rim_click = ui.interact(outer, rim.id.with("rim"), Sense::click());
-            self.backdrop_menu(&rim_click);
-        }
-        let interactive = if grab > 0. {
-            let pad = grab.clamp(0., (outer.width() - 1.).max(0.) / 2.);
-            outer.shrink2(Vec2::new(pad, 0.))
-        } else {
-            outer
-        };
-        let response = ui.interact(interactive, rim.id.with("stage"), Sense::click_and_drag());
         let whole = if margin > 0. {
             inset_stage(outer, margin)
         } else {
             outer
         };
+        // Keep the outer margin click-only for the backdrop menu so neighboring
+        // side panels keep their edge-resize drags and non-Crop tools never
+        // receive outer-margin clicks, drags, or hovers. While Crop is open,
+        // expand the interactive stage into that margin (strictly inside the
+        // side panels' horizontal resize-grab strip) so turn drags work around
+        // uncropped photos too.
+        if margin > 0. {
+            let rim_click = ui.interact(outer, rim.id.with("rim"), Sense::click());
+            self.backdrop_menu(&rim_click);
+        }
+        let interactive = if margin > 0. && self.view.is(Tool::Crop) {
+            let grab = ui.style().interaction.resize_grab_radius_side;
+            let px = 1. / ui.ctx().pixels_per_point().max(1.);
+            let pad = (grab + px)
+                .min(margin)
+                .clamp(0., (outer.width() - 1.).max(0.) / 2.);
+            outer.shrink2(Vec2::new(pad, 0.))
+        } else {
+            whole
+        };
+        let response = ui.interact(interactive, rim.id.with("stage"), Sense::click_and_drag());
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,
         // and the margin alone is a small target.
@@ -968,9 +969,7 @@ impl Editor {
                     .request_repaint_after(std::time::Duration::from_secs_f64(PINCH_REST));
             }
         }
-        let in_stage =
-            response.dragged() || response.hover_pos().is_some_and(|p| whole.contains(p));
-        if response.hovered() && in_stage && hand && !self.view.is(Tool::Crop) {
+        if response.hovered() && hand && !self.view.is(Tool::Crop) {
             ui.ctx().set_cursor_icon(if zoomed_in {
                 if response.dragged() {
                     egui::CursorIcon::Grabbing

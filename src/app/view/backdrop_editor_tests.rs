@@ -161,16 +161,61 @@ fn a_click_on_the_photo_closes_the_menu_while_a_tool_is_open() {
     let photo = editor.view.shown_rect.expect("the photo is shown");
     editor.view.set_tool(Tool::WhiteBalance);
     develop_frame(&ctx, &mut editor, vec![]);
-    assert!(menu_shown(&right_click(
-        &ctx,
-        &mut editor,
-        Pos2::new(4., 200.)
-    )));
+    // Covers both the outer click-only rim (1.5 pt) and the interior backdrop
+    // beside the photo (200, 60).
+    for at in [
+        Pos2::new(1.5, 200.),
+        Pos2::new(4., 200.),
+        Pos2::new(200., 60.),
+    ] {
+        assert!(
+            menu_shown(&right_click(&ctx, &mut editor, at)),
+            "right click at {at:?} opens the menu"
+        );
+        left_click(&ctx, &mut editor, photo.center());
+        develop_frame(&ctx, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        assert!(
+            !menu_shown(&develop_frame(&ctx, &mut editor, vec![])),
+            "photo click closes menu opened at {at:?}"
+        );
+    }
+}
+
+/// Clicking or Control-clicking in Develop's outer PHOTO_MARGIN does not leak
+/// into non-Crop tools such as Remove (which would otherwise commit an
+/// off-photo spot).
+#[test]
+fn outer_margin_clicks_do_not_leak_into_non_crop_tools() {
+    let ctx = egui::Context::default();
+    let mut editor = photo_editor(&ctx, Session::default(), None);
+    editor.view.set_tool(Tool::Remove);
+    develop_frame(&ctx, &mut editor, vec![]);
+    for at in [
+        Pos2::new(1.5, 200.),
+        Pos2::new(8., 200.),
+        Pos2::new(200., 8.),
+    ] {
+        left_click(&ctx, &mut editor, at);
+    }
+    assert!(
+        editor.core.document.edit.recipe().retouch.is_empty(),
+        "outer-margin clicks must not add Remove spots"
+    );
+    // With Crop open, right-clicking in the expanded outer margin still opens
+    // the backdrop menu (and closes on a click on the photo).
+    let photo = editor.view.shown_rect.expect("the photo is shown");
+    editor.view.set_tool(Tool::Crop);
+    develop_frame(&ctx, &mut editor, vec![]);
+    let outer_crop_margin = Pos2::new(8., 200.);
+    assert!(
+        menu_shown(&right_click(&ctx, &mut editor, outer_crop_margin)),
+        "right click in Crop's expanded outer margin opens the menu"
+    );
     left_click(&ctx, &mut editor, photo.center());
     develop_frame(
         &ctx,
         &mut editor,
-        vec![egui::Event::PointerMoved(Pos2::new(4., 200.))],
+        vec![egui::Event::PointerMoved(outer_crop_margin)],
     );
     assert!(!menu_shown(&develop_frame(&ctx, &mut editor, vec![])));
 }

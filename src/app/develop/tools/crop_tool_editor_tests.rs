@@ -2695,3 +2695,99 @@ fn uncropped_photo_in_develop_window_can_rotate_around_every_side_and_corner() {
         editor.core.document.edit.recipe().straighten
     );
 }
+
+/// While Crop is open on an uncropped photo in Develop, the photo-side boundary
+/// of neighboring side panels' resize grab strip (`edge.max.x` for the left
+/// sidebar, `edge.min.x` for the right adjustments panel) keeps `ResizeHorizontal`
+/// with no drawn turn cursor and drags resize the panel rather than turning the
+/// photo.
+#[test]
+fn side_panel_resize_edges_stay_clean_while_crop_is_open() {
+    use egui::CursorIcon;
+    fn has_turn_arc(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Path(p) => p.points.len() == 17,
+            egui::Shape::Vec(list) => list.iter().any(has_turn_arc),
+            _ => false,
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "free");
+    editor.core.module = Module::Develop;
+    editor.onboarding.visible = false;
+    editor.core.document.edit.setup_mut().crop = [0., 0., 1., 1.];
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.draw(ui),
+        );
+        output.textures_delta.clear();
+        let turn_drawn = output.shapes.iter().any(|s| has_turn_arc(&s.shape));
+        (output.platform_output.cursor_icon, turn_drawn)
+    };
+    for _ in 0..3 {
+        run(&mut editor, vec![]);
+    }
+    for (panel, photo_side_min, drag_dx) in
+        [("library-sidebar", false, -20.), ("adjustments", true, 20.)]
+    {
+        let edge_rect = ctx
+            .read_response(egui::Id::new(panel).with("__resize"))
+            .unwrap_or_else(|| panic!("{panel} resize edge"))
+            .rect;
+        let boundary_x = if photo_side_min {
+            edge_rect.min.x
+        } else {
+            edge_rect.max.x
+        };
+        let at = egui::pos2(boundary_x, 400.);
+        let (cursor, turn_drawn) = run(&mut editor, vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(
+            cursor,
+            CursorIcon::ResizeHorizontal,
+            "{panel} at photo-side resize boundary {at:?}"
+        );
+        assert!(
+            !turn_drawn,
+            "{panel} at {at:?} must not draw a turn cursor over ResizeHorizontal"
+        );
+        let width_before = egui::containers::panel::PanelState::load(&ctx, egui::Id::new(panel))
+            .expect("panel state")
+            .outer_rect
+            .width();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: PLAIN,
+        };
+        run(&mut editor, vec![button(at, true)]);
+        let to = at + egui::vec2(drag_dx, 0.);
+        for _ in 0..2 {
+            run(&mut editor, vec![egui::Event::PointerMoved(to)]);
+        }
+        run(&mut editor, vec![button(to, false)]);
+        run(&mut editor, vec![]);
+        let width_after = egui::containers::panel::PanelState::load(&ctx, egui::Id::new(panel))
+            .expect("panel state")
+            .outer_rect
+            .width();
+        assert!(
+            (width_after - width_before).abs() > 5.,
+            "{panel} should resize from its photo-side boundary: before={width_before}, after={width_after}"
+        );
+        assert_eq!(
+            editor.core.document.edit.recipe().straighten,
+            0.,
+            "{panel} resize drag must not turn the photo"
+        );
+    }
+}
