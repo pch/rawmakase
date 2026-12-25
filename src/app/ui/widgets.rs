@@ -798,10 +798,37 @@ fn section_header(
                     top: space::M as i8,
                     bottom: space::L as i8,
                 })
-                .show(ui, |ui| contents(ui, step));
+                .show(ui, |ui| {
+                    let prev_top = ui.ctx().data(|d| d.get_temp::<f32>(section_top_id()));
+                    ui.ctx()
+                        .data_mut(|d| d.insert_temp(section_top_id(), ui.cursor().top()));
+                    contents(ui, step);
+                    ui.ctx().data_mut(|d| match prev_top {
+                        Some(top) => {
+                            d.insert_temp(section_top_id(), top);
+                        }
+                        None => {
+                            d.remove::<f32>(section_top_id());
+                        }
+                    });
+                });
         });
     }
     reset
+}
+fn section_top_id() -> egui::Id {
+    egui::Id::new("rawmakase-section-content-top")
+}
+/// Whether `ui`'s cursor is at the top of the enclosing collapsible section's
+/// body (or, outside a section, at the top of `ui` itself). Used by inspector
+/// subheadings to omit their top hairline when they immediately follow a
+/// section header.
+pub(in crate::app) fn at_section_top(ui: &egui::Ui) -> bool {
+    let top = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(section_top_id()))
+        .unwrap_or_else(|| ui.min_rect().top());
+    (ui.cursor().top() - top).abs() < 1.
 }
 /// An on/off switch drawn as the panels' is, in a 26 × 20 px slot: what
 /// [`paint_switch`] draws, clickable on its own. Named `label` for screen
@@ -1670,16 +1697,60 @@ fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> Point
     })
     .inner
 }
-/// The radius of a slider's knob.
-const SLIDER_KNOB: f32 = 7.5;
-/// The knob's radius while hovered or dragged, which its travel leaves room for.
+/// The outer radius of a slider's hollow ring knob (11 pt diameter).
+const SLIDER_KNOB: f32 = 5.5;
+/// The knob's outer radius while hovered or dragged (13 pt diameter), which its
+/// travel leaves room for.
 const SLIDER_KNOB_HOVERED: f32 = SLIDER_KNOB + 1.;
+/// Stroke width of a slider's hollow ring knob.
+const SLIDER_KNOB_STROKE: f32 = 1.75;
+/// Pointer distance past the neutral tick before catch-on-return arms.
+const DETENT_ARM_PX: f32 = 6.;
+/// Distance from the neutral tick within which returning drags or rail clicks
+/// snap to the slider's neutral default.
+const DETENT_CATCH_PX: f32 = 4.5;
+/// Pointer distance from the neutral tick needed to release a caught detent.
+const DETENT_ESCAPE_PX: f32 = 6.;
+/// Distance from the neutral tick by which a released detent has smoothly
+/// caught back up to the pointer, leaving zero value jump and zero lasting drift.
+const DETENT_SYNC_PX: f32 = 18.;
+/// State of the magnetic neutral detent during a [`SliderDrag`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DragDetent {
+    /// Moving freely 1:1 with the pointer.
+    Free,
+    /// Caught at the neutral tick while the pointer stays within
+    /// [`DETENT_ESCAPE_PX`] of it.
+    Caught,
+    /// Released from [`Self::Caught`]: blends back to the raw pointer position
+    /// over `DETENT_ESCAPE_PX..DETENT_SYNC_PX` so release neither jumps nor
+    /// leaves the knob permanently offset from the cursor.
+    CatchingUp,
+}
+fn detent_position(raw_at: f32, neutral: f32, detent: DragDetent) -> f32 {
+    match detent {
+        DragDetent::Free => raw_at,
+        DragDetent::Caught => neutral,
+        DragDetent::CatchingUp => {
+            let offset = raw_at - neutral;
+            let dist = offset.abs();
+            if dist <= DETENT_ESCAPE_PX {
+                neutral
+            } else if dist >= DETENT_SYNC_PX {
+                raw_at
+            } else {
+                let scale = DETENT_SYNC_PX / (DETENT_SYNC_PX - DETENT_ESCAPE_PX);
+                neutral + offset.signum() * (dist - DETENT_ESCAPE_PX) * scale
+            }
+        }
+    }
+}
 /// The space above a slider, parting it from the one before.
-pub(in crate::app) const SLIDER_GAP: f32 = space::M;
+pub(in crate::app) const SLIDER_GAP: f32 = space::XS;
 /// A slider's height: its label and value line, then its rail.
-pub(in crate::app) const SLIDER_ROW: f32 = 42.;
+pub(in crate::app) const SLIDER_ROW: f32 = 28.;
 /// The height of a slider's label and value line, above its rail.
-pub(in crate::app) const SLIDER_LABEL: f32 = 18.;
+pub(in crate::app) const SLIDER_LABEL: f32 = 14.;
 /// Width of a slider's number field above its rail.
 const SLIDER_VALUE_WIDTH: f32 = 52.;
 /// A drag of a slider, along its rail or on its number. Along the rail the
@@ -1702,6 +1773,11 @@ struct SliderDrag {
     pointer: f32,
     /// Whether Shift was held in the frame before.
     fine: bool,
+    /// Whether the drag has moved past [`DETENT_ARM_PX`] from neutral (or
+    /// started past it) so returning to neutral catches the detent.
+    armed: bool,
+    /// Magnetic neutral detent state for the active drag.
+    detent: DragDetent,
     /// The pass the slider last drew the drag in.
     pass: u64,
     cancel: DragCancel,
@@ -1839,6 +1915,8 @@ pub(in crate::app) fn register_escape_drag(ctx: &egui::Context, id: egui::Id) {
                 at: 0.,
                 pointer: 0.,
                 fine: false,
+                armed: false,
+                detent: DragDetent::Free,
                 pass,
                 cancel: DragCancel::No,
             },
@@ -2430,30 +2508,6 @@ pub(in crate::app) fn slider_styled(
         // moved, on a widget that senses clicks alone.
         let label_response =
             ui.interact(label_rect, ui.id().with("label"), Sense::click_and_drag());
-        let label_pos = label_rect.left_center();
-        let font = egui::FontId::proportional(text::SMALL);
-        if selected {
-            // A lit label marks the slider the keys step, as in Lightroom.
-            let galley =
-                ui.painter()
-                    .layout_no_wrap(label.to_string(), font, palette.tone(Tone::BRIGHT));
-            let text = egui::Align2::LEFT_CENTER.anchor_size(label_pos, galley.size());
-            ui.painter().rect_filled(
-                text.expand2(Vec2::new(3., 1.)),
-                2.,
-                palette.tone(Tone::PRESSED),
-            );
-            ui.painter()
-                .galley(text.min, galley, palette.tone(Tone::BRIGHT));
-        } else {
-            ui.painter().text(
-                label_pos,
-                egui::Align2::LEFT_CENTER,
-                label,
-                font,
-                palette.tone(Tone::SOFT),
-            );
-        }
         if !drag_cancelled {
             event = label_event(ui, &label_response);
             if event == SliderEvent::Reset && auto && shift {
@@ -2467,6 +2521,9 @@ pub(in crate::app) fn slider_styled(
             Pos2::new(row.right() - SLIDER_VALUE_WIDTH, row.top()),
             Pos2::new(row.right(), row.top() + SLIDER_LABEL),
         );
+        // Expand vertically by 2 pt when inline text editing so the 11 pt
+        // TextEdit and its cursor never clip inside the 14 pt label line.
+        let value_edit_rect = value_rect.expand2(Vec2::new(0., space::XXS));
         let mut displayed = *value * scale;
         // The arrow keys step a focused number; egui's DragValue consumes them while
         // it draws, so they are read before. A screen reader steps it with
@@ -2493,20 +2550,40 @@ pub(in crate::app) fn slider_styled(
                 )
             })
         });
+        let is_modified = |v: f32| (v - default).abs() > span * 1e-4;
+        let row_hovered = ui.is_enabled() && ui.rect_contains_pointer(row);
+        let rail_dragging = drag.is_some_and(|d| d.cancel == DragCancel::No)
+            && ui.input(|i| i.pointer.primary_down());
+        let parent_clip = ui.clip_rect();
         // A fixed field that fits the widest value ("50000", "+5.00"): typing or
         // dragging never widens it over the rail.
-        let value_response = ui
+        let (value_response, editing) = ui
             .scope_builder(
                 egui::UiBuilder::new()
-                    .max_rect(value_rect)
+                    .max_rect(value_edit_rect)
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
                 |ui| {
-                    ui.set_clip_rect(value_rect.intersect(ui.clip_rect()));
+                    // DragValue keys its editing on the next automatic id.
+                    let editing = ui.memory(|m| m.has_focus(ui.next_auto_id()));
+                    ui.set_clip_rect(
+                        (if editing { value_edit_rect } else { value_rect }).intersect(parent_clip),
+                    );
                     ui.style_mut().override_font_id = Some(egui::FontId::proportional(text::SMALL));
                     let spacing = ui.spacing_mut();
-                    spacing.interact_size.x = 0.;
-                    spacing.button_padding.x = 0.;
-                    // Keep the value quiet until it is hovered or edited.
+                    spacing.interact_size = Vec2::new(0., SLIDER_LABEL);
+                    spacing.button_padding = Vec2::ZERO;
+                    let value_active =
+                        is_modified(*value) || row_hovered || rail_dragging || editing || selected;
+                    let value_tone = if !ui.is_enabled() {
+                        Tone::DISABLED
+                    } else if editing || rail_dragging {
+                        Tone::STRONG
+                    } else if value_active {
+                        Tone::TEXT
+                    } else {
+                        Tone::MUTED
+                    };
+                    // Keep the value quiet until it is modified, hovered or edited.
                     let widgets = &mut ui.visuals_mut().widgets;
                     for (state, fill) in [
                         (&mut widgets.inactive, Tone::CARD),
@@ -2518,16 +2595,20 @@ pub(in crate::app) fn slider_styled(
                     widgets.inactive.bg_fill = Color32::TRANSPARENT;
                     widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                     widgets.inactive.bg_stroke = Stroke::NONE;
+                    widgets.inactive.fg_stroke.color = palette.tone(value_tone);
+                    widgets.hovered.fg_stroke.color = palette.tone(Tone::STRONG);
+                    widgets.active.fg_stroke.color = palette.tone(Tone::STRONG);
+                    widgets.noninteractive.fg_stroke.color = palette.tone(Tone::DISABLED);
                     // Typed into, the number is a field the width of its slot and
-                    // the height of the label line, so its frame is never clipped.
-                    // DragValue keys its editing on the next automatic id.
-                    let editing = ui.memory(|m| m.has_focus(ui.next_auto_id()));
+                    // slightly taller than the label line so its cursor never clips.
                     if editing {
                         let spacing = ui.spacing_mut();
-                        spacing.interact_size = Vec2::new(SLIDER_VALUE_WIDTH, SLIDER_LABEL);
+                        spacing.interact_size =
+                            Vec2::new(SLIDER_VALUE_WIDTH, SLIDER_LABEL + space::XXS);
                         spacing.button_padding = Vec2::new(space::S, 0.);
                         let visuals = ui.visuals_mut();
                         visuals.text_edit_bg_color = Some(palette.tone(Tone::FIELD));
+                        visuals.override_text_color = Some(palette.tone(Tone::STRONG));
                         // No outline: the fill marks the field. The stroke's color is
                         // also the selected text's, so it stays the theme's.
                         visuals.selection.stroke.width = 0.;
@@ -2541,7 +2622,7 @@ pub(in crate::app) fn slider_styled(
                             state.expansion = 0.;
                         }
                     }
-                    named(
+                    let response = named(
                         ui.add(
                             // An imported value beyond the range shows as it is, rather
                             // than being clamped by drawing it.
@@ -2560,7 +2641,8 @@ pub(in crate::app) fn slider_styled(
                                 }),
                         ),
                         name.unwrap_or(label),
-                    )
+                    );
+                    (response, editing)
                 },
             )
             .inner;
@@ -2594,6 +2676,8 @@ pub(in crate::app) fn slider_styled(
                     at: 0.,
                     pointer: 0.,
                     fine: false,
+                    armed: false,
+                    detent: DragDetent::Free,
                     pass: 0,
                     cancel: DragCancel::No,
                 });
@@ -2605,8 +2689,8 @@ pub(in crate::app) fn slider_styled(
         let area = Rect::from_min_max(Pos2::new(row.left(), row.top() + SLIDER_LABEL), row.max);
         let response = ui.interact(area, ui.id().with("rail"), Sense::click_and_drag());
         let rail = Rect::from_min_max(
-            Pos2::new(area.left(), area.center().y - 1.5),
-            Pos2::new(area.right(), area.center().y + 1.5),
+            Pos2::new(area.left(), area.center().y - 1.),
+            Pos2::new(area.right(), area.center().y + 1.),
         );
         // The knob stays on the rail, as in Lightroom: its centre travels a
         // hovered knob's radius in from either end, so even enlarged it never
@@ -2647,20 +2731,13 @@ pub(in crate::app) fn slider_styled(
             ui.painter().add(mesh);
         } else {
             ui.painter()
-                .rect_filled(rail, radius::SMALL, palette.tone(Tone::OUTLINE_STRONG));
+                .rect_filled(rail, radius::SMALL, palette.tone(Tone::OUTLINE));
         }
         // A tick where a centred slider rests, or a colored one's default (Temp's As
         // Shot); a slider from zero up, like Feather, fills from its left end.
+        let has_detent = origin.tick == Tick::Shown;
         let neutral = to_rail(origin.value, travel);
-        if origin.tick == Tick::Shown {
-            ui.painter().line_segment(
-                [
-                    Pos2::new(neutral, area.center().y - 4.),
-                    Pos2::new(neutral, area.center().y + 4.),
-                ],
-                Stroke::new(1., palette.tone(Tone::DISABLED)),
-            );
-        }
+        let mut caught_detent = false;
         if drag_cancelled {
             // Handled above before the number field drew.
         } else if response.double_clicked() && auto && shift {
@@ -2676,47 +2753,113 @@ pub(in crate::app) fn slider_styled(
         {
             let fine = ui.input(|i| i.modifiers.shift);
             let knob = to_rail(*value, travel);
+            let on_knob = |x: f32| (x - knob).abs() <= SLIDER_KNOB_HOVERED;
             // A press on the knob holds it where it is; one beside it jumps it there.
-            let grab = |x: f32| {
-                if (x - knob).abs() <= SLIDER_KNOB_HOVERED {
-                    knob
-                } else {
-                    x
-                }
-            };
+            let grab = |x: f32| if on_knob(x) { knob } else { x };
+            let mut snapped_to_origin = false;
             let at = if response.dragged() {
                 let mut drag = drag
                     .filter(|_| !response.drag_started())
                     .unwrap_or_else(|| {
-                        let origin = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
+                        let press_x = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
+                        let jumped_to_detent = has_detent
+                            && !fine
+                            && !on_knob(press_x)
+                            && (press_x - neutral).abs() <= DETENT_CATCH_PX;
+                        let start_at = grab(press_x);
                         SliderDrag {
                             slider: ui.id(),
                             from: before,
-                            at: grab(origin),
-                            pointer: origin,
+                            at: start_at,
+                            pointer: press_x,
                             fine: false,
+                            armed: has_detent
+                                && !jumped_to_detent
+                                && (start_at - neutral).abs() > DETENT_ARM_PX,
+                            detent: if jumped_to_detent {
+                                DragDetent::Caught
+                            } else {
+                                DragDetent::Free
+                            },
                             pass,
                             cancel: DragCancel::No,
                         }
                     });
                 if fine && !drag.fine {
-                    drag.at = drag.at.clamp(travel.left(), travel.right());
+                    let current = detent_position(drag.at, neutral, drag.detent);
+                    drag.at = current.clamp(travel.left(), travel.right());
+                    drag.detent = DragDetent::Free;
+                }
+                let delta = p.x - drag.pointer;
+                drag.pointer = p.x;
+                let prev_at = drag.at;
+                if fine {
+                    drag.detent = DragDetent::Free;
+                    drag.at += delta * SLIDER_FINE_DRAG;
+                    drag.armed = has_detent && (drag.at - neutral).abs() > DETENT_ARM_PX;
+                } else {
+                    drag.at += delta;
+                    if has_detent {
+                        let dist = (drag.at - neutral).abs();
+                        match drag.detent {
+                            DragDetent::Caught => {
+                                if dist > DETENT_ESCAPE_PX {
+                                    drag.detent = if dist >= DETENT_SYNC_PX {
+                                        drag.armed = true;
+                                        DragDetent::Free
+                                    } else {
+                                        drag.armed = false;
+                                        DragDetent::CatchingUp
+                                    };
+                                }
+                            }
+                            DragDetent::CatchingUp => {
+                                if dist <= DETENT_ESCAPE_PX {
+                                    drag.detent = DragDetent::Caught;
+                                } else if dist >= DETENT_SYNC_PX {
+                                    drag.detent = DragDetent::Free;
+                                    drag.armed = true;
+                                }
+                            }
+                            DragDetent::Free => {
+                                let crossed = (prev_at < neutral && drag.at >= neutral)
+                                    || (prev_at > neutral && drag.at <= neutral);
+                                let approaching = dist < (prev_at - neutral).abs();
+                                if drag.armed
+                                    && delta != 0.
+                                    && dist <= DETENT_ESCAPE_PX
+                                    && (crossed || (approaching && dist <= DETENT_CATCH_PX))
+                                {
+                                    drag.detent = DragDetent::Caught;
+                                } else if dist > DETENT_ARM_PX {
+                                    drag.armed = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 drag.fine = fine;
                 drag.pass = pass;
-                let delta = p.x - drag.pointer;
-                drag.pointer = p.x;
-                drag.at += if fine {
-                    delta * SLIDER_FINE_DRAG
-                } else {
-                    delta
-                };
+                let effective_at = detent_position(drag.at, neutral, drag.detent);
+                if drag.detent == DragDetent::Caught {
+                    snapped_to_origin = true;
+                    caught_detent = true;
+                }
                 ui.data_mut(|d| d.insert_temp(slider_drag_id(), drag));
-                drag.at
+                effective_at
+            } else if has_detent
+                && !fine
+                && !on_knob(p.x)
+                && (p.x - neutral).abs() <= DETENT_CATCH_PX
+            {
+                snapped_to_origin = true;
+                neutral
             } else {
                 grab(p.x)
             };
-            if at != knob {
+            if snapped_to_origin {
+                *value = origin.value.clamp(start, end);
+            } else if at != knob {
                 let v = from_rail(at, travel);
                 let v = snap.map_or(v, |snap| (v / snap).round() * snap);
                 *value = v.clamp(start, end);
@@ -2752,6 +2895,47 @@ pub(in crate::app) fn slider_styled(
         {
             event = SliderEvent::AltHeld;
         }
+        let modified = is_modified(*value);
+        let row_active = modified
+            || response.hovered()
+            || response.dragged()
+            || label_response.hovered()
+            || value_response.hovered()
+            || value_response.dragged()
+            || editing;
+        let label_pos = label_rect.left_center();
+        let font = egui::FontId::proportional(text::SMALL);
+        if selected {
+            // A lit label marks the slider the keys step, as in Lightroom.
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.to_string(), font, palette.tone(Tone::BRIGHT));
+            let text = egui::Align2::LEFT_CENTER.anchor_size(label_pos, galley.size());
+            ui.painter().rect_filled(
+                text.expand2(Vec2::new(3., 1.)),
+                2.,
+                palette.tone(Tone::PRESSED),
+            );
+            ui.painter()
+                .galley(text.min, galley, palette.tone(Tone::BRIGHT));
+        } else {
+            let label_tone = if !ui.is_enabled() {
+                Tone::DISABLED
+            } else if response.dragged() || value_response.dragged() || editing {
+                Tone::STRONG
+            } else if row_active {
+                Tone::TEXT
+            } else {
+                Tone::SECONDARY
+            };
+            ui.painter().text(
+                label_pos,
+                egui::Align2::LEFT_CENTER,
+                label,
+                font,
+                palette.tone(label_tone),
+            );
+        }
         let x = to_rail(*value, travel);
         if gradient.is_none() && !hue_rail {
             // A fill from a range end starts at the rail's end, not where the
@@ -2763,26 +2947,62 @@ pub(in crate::app) fn slider_styled(
             } else {
                 neutral
             };
-            ui.painter().rect_filled(
-                Rect::from_x_y_ranges(from.min(x)..=from.max(x), rail.y_range()),
-                radius::SMALL,
-                palette.tone(Tone::SECONDARY),
+            if (from - x).abs() > 0.5 {
+                ui.painter().rect_filled(
+                    Rect::from_x_y_ranges(from.min(x)..=from.max(x), rail.y_range()),
+                    radius::SMALL,
+                    palette.tone(Tone::LABEL),
+                );
+            }
+        }
+        if has_detent {
+            // When caught in the magnetic detent, brighten and extend the
+            // tick past the hovered ring so its tips confirm the snap clearly.
+            let half = if caught_detent {
+                SLIDER_KNOB_HOVERED + 2.
+            } else {
+                4.
+            };
+            ui.painter().line_segment(
+                [
+                    Pos2::new(neutral, area.center().y - half),
+                    Pos2::new(neutral, area.center().y + half),
+                ],
+                Stroke::new(
+                    if caught_detent { 1.5 } else { 1. },
+                    palette.tone(if caught_detent {
+                        Tone::BRIGHT
+                    } else {
+                        Tone::DISABLED
+                    }),
+                ),
             );
         }
         let center = Pos2::new(x, area.center().y);
-        ui.painter().circle_filled(
+        let knob_outer = if response.hovered() || response.dragged() {
+            SLIDER_KNOB_HOVERED
+        } else {
+            SLIDER_KNOB
+        };
+        let knob_fill = palette.tone(if caught_detent {
+            Tone::HOVER
+        } else {
+            Tone::WINDOW
+        });
+        let knob_stroke = palette.tone(if !ui.is_enabled() {
+            Tone::DISABLED
+        } else if response.hovered() || response.dragged() {
+            Tone::BRIGHT
+        } else if modified {
+            Tone::TEXT
+        } else {
+            Tone::SECONDARY
+        });
+        ui.painter().circle(
             center,
-            if response.hovered() || response.dragged() {
-                SLIDER_KNOB_HOVERED
-            } else {
-                SLIDER_KNOB
-            },
-            palette.tone(Tone::SOFT),
-        );
-        ui.painter().circle_stroke(
-            center,
-            SLIDER_KNOB,
-            Stroke::new(1., palette.tone(Tone::BAR)),
+            knob_outer - SLIDER_KNOB_STROKE / 2.,
+            knob_fill,
+            Stroke::new(SLIDER_KNOB_STROKE, knob_stroke),
         );
         let auto_tip = if auto {
             " · Shift-double-click for its Auto value"

@@ -108,6 +108,7 @@ impl Editor {
         }
         if !self.sync_scope.open {
             self.sync_scope.shown = false;
+            self.sync_scope.anchor = None;
             return;
         }
         let palette = theme::palette(ctx);

@@ -761,3 +761,255 @@ fn shots_of_the_library_sidebar() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+/// Both Develop and Library run their right-hand panels (tool rail,
+/// Adjustments, Presets/History; Library Info) full height down to the status
+/// bar, while the filmstrip stays bounded horizontally between the left
+/// Catalog sidebar and the right panels.
+#[test]
+fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyhow::Result<()> {
+    let (_d, mut e, ids) = editor_with_catalog(&["a.RAF", "b.RAF", "c.RAF"])?;
+    let ctx = e.context.clone();
+    e.onboarding.visible = false;
+    e.core.document.catalog_photo = Some(ids[0]);
+    e.core.library.as_mut().unwrap().select(Some(ids[0]));
+
+    let panel_rect = |ctx: &egui::Context, id: &str| {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new(id))
+            .map(|s| s.outer_rect)
+            .unwrap_or_else(|| panic!("panel {id:?} was not drawn"))
+    };
+
+    // 1. Develop at 1440×900 with Catalog + Presets + Adjustments + Rail + Filmstrip.
+    e.core.module = Module::Develop;
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440., 900.));
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+    let sidebar = panel_rect(&ctx, "library-sidebar");
+    let status = panel_rect(&ctx, "status");
+    let filmstrip = panel_rect(&ctx, "filmstrip");
+    let adjustments = panel_rect(&ctx, "adjustments");
+    let rail = panel_rect(&ctx, "develop-rail");
+    let presets = panel_rect(&ctx, "presets");
+
+    // Status bar and filmstrip stay bounded horizontally between the left
+    // sidebar and the leftmost right panel (Presets), while right panels & tool
+    // rail run full window height down to screen.bottom().
+    assert!(
+        (status.left() - sidebar.right()).abs() <= 1.,
+        "status {status:?} vs sidebar {sidebar:?}"
+    );
+    assert!(
+        (status.right() - presets.left()).abs() <= 1.,
+        "status right {:.1} != presets left {:.1}",
+        status.right(),
+        presets.left()
+    );
+    assert!(
+        (status.bottom() - screen.bottom()).abs() <= 1.,
+        "status bottom {:.1} != screen bottom {:.1}",
+        status.bottom(),
+        screen.bottom()
+    );
+    for (name, r) in [
+        ("adjustments", adjustments),
+        ("rail", rail),
+        ("presets", presets),
+    ] {
+        assert!(
+            (r.bottom() - screen.bottom()).abs() <= 1.,
+            "{name} bottom {:.1} should reach screen bottom {:.1} (status top {:.1})",
+            r.bottom(),
+            screen.bottom(),
+            status.top()
+        );
+    }
+    // Filmstrip is bounded horizontally between left sidebar and leftmost right panel,
+    // and sits directly above the status bar.
+    assert!(
+        (filmstrip.left() - sidebar.right()).abs() <= 1.,
+        "filmstrip left {:.1} != sidebar right {:.1}",
+        filmstrip.left(),
+        sidebar.right()
+    );
+    assert!(
+        (filmstrip.right() - presets.left()).abs() <= 1.,
+        "filmstrip right {:.1} != presets left {:.1}",
+        filmstrip.right(),
+        presets.left()
+    );
+    assert!(
+        (filmstrip.bottom() - status.top()).abs() <= 1.,
+        "filmstrip bottom {:.1} != status top {:.1}",
+        filmstrip.bottom(),
+        status.top()
+    );
+
+    // 2. Narrow laptop (1280×800) with all panels open: filmstrip stays bounded
+    // and Sync Scope still anchors cleanly when opened.
+    let laptop = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 800.));
+    e.open_sync_scope();
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(laptop),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+    let filmstrip_narrow = panel_rect(&ctx, "filmstrip");
+    let sidebar_narrow = panel_rect(&ctx, "library-sidebar");
+    let adj_narrow = panel_rect(&ctx, "adjustments");
+    assert!(filmstrip_narrow.left() >= sidebar_narrow.right() - 1.);
+    assert!(filmstrip_narrow.right() <= adj_narrow.left() + 1.);
+    let popover = ctx
+        .memory(|m| m.area_rect(crate::app::develop::sync_scope::popover_id()))
+        .expect("Sync Scope popover is visible");
+    assert!(
+        popover.left() >= laptop.left() - 1. && popover.right() <= laptop.right() + 1.,
+        "Sync Scope popover {popover:?} out of {laptop:?}"
+    );
+    e.sync_scope.open = false;
+
+    // 3. Library at 1440×900: right info panel runs full window height and both
+    // status bar and filmstrip stay bounded between left sidebar and right info.
+    e.core.module = Module::Library;
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| e.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+    let lib_sidebar = panel_rect(&ctx, "library-sidebar");
+    let lib_status = panel_rect(&ctx, "library-status");
+    let lib_info = panel_rect(&ctx, "library-info");
+    let lib_filmstrip = panel_rect(&ctx, "filmstrip");
+    assert!(
+        (lib_info.bottom() - screen.bottom()).abs() <= 1.,
+        "library-info bottom {:.1} should reach screen bottom {:.1}",
+        lib_info.bottom(),
+        screen.bottom()
+    );
+    assert!(
+        (lib_status.left() - lib_sidebar.right()).abs() <= 1.,
+        "library status left {:.1} != sidebar right {:.1}",
+        lib_status.left(),
+        lib_sidebar.right()
+    );
+    assert!(
+        (lib_status.right() - lib_info.left()).abs() <= 1.,
+        "library status right {:.1} != info left {:.1}",
+        lib_status.right(),
+        lib_info.left()
+    );
+    assert!(
+        (lib_filmstrip.left() - lib_sidebar.right()).abs() <= 1.,
+        "library filmstrip left {:.1} != sidebar right {:.1}",
+        lib_filmstrip.left(),
+        lib_sidebar.right()
+    );
+    assert!(
+        (lib_filmstrip.right() - lib_info.left()).abs() <= 1.,
+        "library filmstrip right {:.1} != info left {:.1}",
+        lib_filmstrip.right(),
+        lib_info.left()
+    );
+    assert!(
+        (lib_filmstrip.bottom() - lib_status.top()).abs() <= 1.,
+        "library filmstrip bottom {:.1} != status top {:.1}",
+        lib_filmstrip.bottom(),
+        lib_status.top()
+    );
+    Ok(())
+}
+
+/// Visual shots of the full Develop and Library windows with full-height right
+/// panels and center-scoped filmstrip (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_of_develop_center_filmstrip() -> anyhow::Result<()> {
+    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let root = dir.path().join("Trip");
+    std::fs::create_dir_all(&root)?;
+    for name in [
+        "DSCF0101.RAF",
+        "DSCF0102.RAF",
+        "DSCF0103.RAF",
+        "DSCF0104.RAF",
+        "DSCF0105.RAF",
+    ] {
+        std::fs::write(root.join(name), b"fixture")?;
+    }
+    let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+    catalog.add_folder(&root)?;
+    drop(catalog);
+
+    let setup_window = |e: &mut Editor, ctx: &egui::Context, module: Module, presets_open: bool| {
+        let lib = library::Library::load(&catalog_path, ctx.clone()).expect("catalog");
+        lib.volumes.wait();
+        let first = lib.session.photos().first().map(|p| p.id);
+        e.set_library(lib);
+        if let Some(id) = first {
+            e.core.library.as_mut().unwrap().select(Some(id));
+            e.core.document.catalog_photo = Some(id);
+        }
+        e.core.module = module;
+        e.onboarding.visible = false;
+        if !presets_open && e.panel_shown(WorkspacePanel::Presets) {
+            e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
+        }
+        let r = e.core.document.edit.setup_mut();
+        r.exposure = 0.45;
+        r.highlights = -0.35;
+        r.shadows = 0.25;
+    };
+
+    let draw_window = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("workspace-center-filmstrip-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+
+    crate::app::ui::shots::shot(
+        "develop-window-laptop-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, Module::Develop, false),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "develop-window-laptop-1280-all-panels",
+        egui::vec2(1280., 800.),
+        |e, ctx| setup_window(e, ctx, Module::Develop, true),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "library-window-center-filmstrip",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, Module::Library, false),
+        draw_window,
+    );
+    Ok(())
+}

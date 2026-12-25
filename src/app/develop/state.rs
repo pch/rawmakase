@@ -602,7 +602,7 @@ impl Default for ViewState {
             selected_curve: 0,
             copied_curve: None,
             parametric_curve: false,
-            mixer_color: false,
+            mixer_color: true,
             mixer_adjust: 0,
             mixer_tab: MixerTab::Mixer,
             point_color: Default::default(),

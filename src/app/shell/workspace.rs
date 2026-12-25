@@ -743,15 +743,18 @@ impl Editor {
             self.library_action(sidebar, &ctx);
             // Before the filmstrip and the toolbar, which show the magnifier.
             self.show_magnifier_in_view();
-            if self.panel_shown(WorkspacePanel::Filmstrip) {
-                self.status_bar(ui);
-                self.filmstrip(ui);
-            }
-            // The panels on the right run up to the bar; the toolbar sits
-            // under the photos.
+            let filmstrip = self.panel_shown(WorkspacePanel::Filmstrip);
+            // The right tool rail, Adjustments inspector, and Presets/History
+            // drawers run full window height like the left Catalog sidebar;
+            // the status bar, filmstrip and toolbar stay scoped to the middle
+            // column under the photo.
             self.egui_views.floating_masks =
                 self.core.session.masks_floating && self.mask_list_can_float();
             self.develop_side_panels(ui);
+            if filmstrip {
+                self.status_bar(ui);
+                self.filmstrip(ui);
+            }
             if self.core.chrome.shown(self.core.module) {
                 self.toolbar(ui);
             }
@@ -1834,27 +1837,30 @@ impl Editor {
         // The catalog's sidebar, drawn before the bar, asked for this.
         let mut action = sidebar;
         let filmstrip = self.panel_shown(WorkspacePanel::Filmstrip);
-        if filmstrip {
-            self.library_status_bar(ui);
-        }
-        // The filmstrip runs under the right panel, as in Develop. Hidden,
-        // the views are still brought up to date.
         if let Some(mut library) = self.library_host() {
-            action.then(if filmstrip {
-                library.library_filmstrip(ui)
-            } else {
-                library.prepare(ui.ctx());
-                crate::app::library::Action::None
-            });
+            library.prepare(ui.ctx());
         }
         self.take_library_messages();
+        // The right panel runs full window height, matching the left sidebar
+        // and Develop; the status bar and filmstrip stay scoped to the middle
+        // column.
+        if self.panel_shown(WorkspacePanel::Right) {
+            action.then(self.library_right_panel(ui));
+        }
+        if filmstrip {
+            self.library_status_bar(ui);
+            if let Some(mut library) = self.library_host() {
+                action.then(library.library_filmstrip(ui));
+                self.take_library_messages();
+            }
+        }
+        // Resolve the Loupe's stored preview after the filmstrip may have
+        // changed the selection, so a clicked cached RAW takes the preview
+        // path instead of starting a live RAW load.
         self.loupe_stored_preview();
         let develops = self.core.library.as_ref().and_then(|l| l.loupe_develops());
         if develops != self.core.loupe_tried() {
             self.core.set_loupe_tried(None);
-        }
-        if self.panel_shown(WorkspacePanel::Right) {
-            action.then(self.library_right_panel(ui));
         }
         let chrome = self.core.chrome.shown(self.core.module);
         let area = egui::CentralPanel::default()
