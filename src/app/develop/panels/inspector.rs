@@ -802,6 +802,7 @@ impl Editor {
             fit_camera_look_unavailable,
             hdr: &hdr,
             hdr_second: &hdr_second,
+            sdr_rendition: self.core.session.sdr_rendition,
         };
         let negative_view = panels::negative::View {
             decoded: self.core.document.full().is_some(),

@@ -811,3 +811,8 @@ change to the listing comes with a line here.
   and `Image::image_aspect` map coordinates and long-edge-normalized radii
   between rendered view space and camera-oriented image space across crop,
   straighten, rotation, flips, Transform/Upright, and resolved lens distortion.
+- **Camera Raw HDR-to-SDR rendition** (#1733): `SdrRenditionMode` (`HdrOff`,
+  default, and `CameraRaw`), `ExportSettings::sdr_rendition` (for plain SDR
+  exports and gain-map bases of HDR edits), and `Notice::SdrRenditionFallback`
+  (reported when Camera Raw SDR rendition falls back to HDR-off because the
+  edit's HDR master cannot render; `Notice` is `Clone` rather than `Copy`).

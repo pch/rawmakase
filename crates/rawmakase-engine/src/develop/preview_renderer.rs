@@ -55,6 +55,20 @@ pub struct PreviewRenderer {
     filters: Arc<super::filters::ResolvedFilters>,
     /// Runtime notices produced by extension filters during the most recent render.
     last_filter_notices: Vec<super::filters::FilterNotice>,
+    /// How HDR edits render SDR previews ([`Self::set_sdr_rendition`]).
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    /// Cached 512 px whole-photo tone-map plan for 100% region and drag previews under
+    /// [`crate::model::hdr::SdrRenditionMode::CameraRaw`], keyed weakly so it never keeps
+    /// a dropped photo alive.
+    sdr_plan: Option<CachedSdrPlan>,
+}
+
+struct CachedSdrPlan {
+    image: std::sync::Weak<CameraImage>,
+    ai: Option<std::sync::Weak<CameraImage>>,
+    recipe: Recipe,
+    filters_key: [u8; 32],
+    plan: super::sdr_tonemap::SdrToneMapPlan,
 }
 /// The pseudo-scenes of an HDR file's light the GPU renders its master from
 /// (`quality::hdr_file_scene`), with their own stage and retouch caches. A scene
@@ -492,6 +506,20 @@ impl PreviewRenderer {
         self.filters = filters;
         self.last_filter_notices.clear();
     }
+    /// Sets how HDR edits render SDR previews ([`crate::model::hdr::SdrRenditionMode`]).
+    /// Does not affect HDR master renders ([`Self::render_hdr_to`]) or HDR threshold views.
+    pub fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
+        self.sdr_rendition = mode;
+    }
+    /// Whether this renderer can present both the SDR base frame and the HDR master
+    /// for `image` and `recipe` on the GPU (respecting the currently configured
+    /// extension filters, SDR rendition sliders, profile support, and HDR master
+    /// checks). Callers that would otherwise run an HDR-off GPU pass alongside a
+    /// GPU HDR master should check this first so CPU fallbacks render in the
+    /// configured [`crate::model::hdr::SdrRenditionMode`].
+    pub fn gpu_supports_hdr(&self, image: &CameraImage, recipe: &Recipe) -> bool {
+        self.backend.has_gpu() && recipe_supports_gpu_hdr(image, recipe, &self.filters)
+    }
     /// Takes any runtime notices emitted by extension filters during the last render.
     pub fn take_filter_notices(&mut self) -> Vec<super::filters::FilterNotice> {
         std::mem::take(&mut self.last_filter_notices)
@@ -695,6 +723,21 @@ impl PreviewRenderer {
         if self.hdr_threshold().is_some() {
             return Ok(Default::default());
         }
+        let saved_used_gpu = self.backend.used_gpu;
+        let camera_raw = self.judging(|p| {
+            p.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::Whole(max_edge),
+                false,
+                true,
+                cancel,
+            )
+        });
+        if let Some((_, Some(pro))) = camera_raw? {
+            self.backend.used_gpu = saved_used_gpu;
+            return Ok(crate::rendered::Judged::of(&pro.pixels));
+        }
         let render = |p: &mut Self| p.render_in(image, recipe, max_edge, None, cancel, None, None);
         // A threshold view's stages render in ProPhoto already.
         let prophoto = match self.threshold {
@@ -716,6 +759,21 @@ impl PreviewRenderer {
     ) -> Result<Box<crate::rendered::Histogram>> {
         if self.hdr_threshold().is_some() {
             return Ok(Box::new(crate::rendered::Histogram::EMPTY));
+        }
+        let saved_used_gpu = self.backend.used_gpu;
+        let camera_raw = self.judging(|p| {
+            p.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::Whole(max_edge),
+                false,
+                true,
+                cancel,
+            )
+        });
+        if let Some((_, Some(pro))) = camera_raw? {
+            self.backend.used_gpu = saved_used_gpu;
+            return Ok(crate::rendered::Judged::of(&pro.pixels).histogram);
         }
         struct JudgeOnly<'a> {
             renderer: &'a mut PreviewRenderer,
@@ -810,6 +868,23 @@ impl PreviewRenderer {
         region: Option<[u32; 4]>,
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
+        if self.hdr_threshold().is_none() {
+            let need_pro = self.threshold.is_some();
+            let part = match region {
+                None => CameraRawSdrPart::Whole(max_edge),
+                Some(r) => CameraRawSdrPart::Region(r),
+            };
+            if let Some((srgb, pro)) =
+                self.try_camera_raw_sdr(image, recipe, part, !need_pro, need_pro, cancel)?
+            {
+                let pixels = if need_pro {
+                    pro.expect("prophoto requested")
+                } else {
+                    srgb.expect("srgb requested")
+                };
+                return Ok(self.view(pixels));
+            }
+        }
         let out = self.render_in(image, recipe, max_edge, region, cancel, None, None)?;
         self.view_of(out, recipe.hdr.peak())
     }
@@ -831,10 +906,198 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
+        if self.hdr_threshold().is_none() {
+            let need_pro = self.threshold.is_some() || !self.unjudged;
+            let need_srgb = self.threshold.is_none();
+            let part = match region {
+                None => CameraRawSdrPart::Whole(max_edge),
+                Some(r) => CameraRawSdrPart::Region(r),
+            };
+            if let Some((srgb, pro)) =
+                self.try_camera_raw_sdr(image, recipe, part, need_srgb, need_pro, cancel)?
+            {
+                return Ok(self.camera_raw_sdr_output(srgb, pro));
+            }
+            if need_srgb
+                && need_pro
+                && has_visualize_range(recipe)
+                && let Some((_, Some(pro))) = self
+                    .judging(|p| p.try_camera_raw_sdr(image, recipe, part, false, true, cancel))?
+            {
+                let srgb = self
+                    .render_in(image, recipe, max_edge, region, cancel, None, None)?
+                    .into_pixels()?;
+                let pro = match_dimensions(pro, srgb.width, srgb.height);
+                return Ok(Output::Pixels(
+                    srgb,
+                    crate::rendered::Judged::of(&pro.pixels),
+                ));
+            }
+        }
         let out = self.render_in(image, recipe, max_edge, region, cancel, display, None)?;
         self.output(out, recipe.hdr.peak(), |p| {
             p.render_in(image, recipe, max_edge, region, cancel, None, None)
         })
+    }
+
+    /// Packages sRGB and optional ProPhoto renders from [`Self::try_camera_raw_sdr`] into
+    /// an [`Output`] matching [`Self::output`]'s judging and threshold-view rules.
+    fn camera_raw_sdr_output(&self, srgb: Option<Rendered>, prophoto: Option<Rendered>) -> Output {
+        if self.threshold.is_some() {
+            let pro = prophoto.expect("threshold requires ProPhoto");
+            let judged = if self.unjudged {
+                Default::default()
+            } else {
+                crate::rendered::Judged::of(&pro.pixels)
+            };
+            return Output::Pixels(self.view(pro), judged);
+        }
+        let srgb = srgb.expect("sRGB requested");
+        let judged = prophoto
+            .map(|p| crate::rendered::Judged::of(&p.pixels))
+            .unwrap_or_default();
+        Output::Pixels(srgb, judged)
+    }
+
+    /// Renders `image` with `recipe` via Camera Raw–style HDR-to-SDR tone mapping when
+    /// [`Self::sdr_rendition`] is [`crate::model::hdr::SdrRenditionMode::CameraRaw`],
+    /// `recipe` has HDR active, and [`quality::check_hdr_master`] accepts it. Returns
+    /// `Ok(None)` when HDR-off should render instead (HDR off, `HdrOff` mode, or refused
+    /// HDR master, falling back cleanly).
+    #[allow(clippy::too_many_arguments)]
+    fn try_camera_raw_sdr(
+        &mut self,
+        image: &CameraImage,
+        recipe: &Recipe,
+        part: CameraRawSdrPart,
+        need_srgb: bool,
+        need_prophoto: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<Option<(Option<Rendered>, Option<Rendered>)>> {
+        if self.sdr_rendition != crate::model::hdr::SdrRenditionMode::CameraRaw {
+            return Ok(None);
+        }
+        let rendered = recipe.as_rendered();
+        if !rendered.hdr.is_active() {
+            return Ok(None);
+        }
+        // Visualize Range draws its own sRGB range visualization; keep sRGB renders on
+        // the normal SDR path, while ProPhoto-only requests (`judge`, `judge_histogram`,
+        // SDR threshold views) strip visualization as `Self::shown` does so histograms
+        // and clipping warnings stay in Camera Raw SDR mode.
+        let visualized = rendered
+            .point_colors
+            .iter()
+            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+        if need_srgb && visualized {
+            return Ok(None);
+        }
+        let stripped = (!need_srgb && visualized).then(|| {
+            let mut r = rendered.as_ref().clone();
+            crate::model::point_color::without_visualization(&mut r.point_colors);
+            r
+        });
+        let recipe = stripped.as_ref().unwrap_or(rendered.as_ref());
+        let checked = recipe.checked()?;
+        if quality::check_hdr_master(image, &checked).is_err() {
+            return Ok(None);
+        }
+        if !self.judging {
+            self.backend.used_gpu = false;
+            self.last_filter_notices.clear();
+        }
+        let (srgb, pro, notices) = match part {
+            CameraRawSdrPart::Whole(max_edge) => quality::render_camera_raw_sdr_whole_pair(
+                image,
+                &checked,
+                self.ai.as_ref(),
+                max_edge,
+                need_srgb,
+                need_prophoto,
+                &self.filters,
+                cancel,
+            )?,
+            CameraRawSdrPart::Region(region) => {
+                let plan = self.camera_raw_sdr_plan(image, &checked, cancel)?;
+                quality::render_camera_raw_sdr_region_pair(
+                    image,
+                    &checked,
+                    self.ai.as_ref(),
+                    region,
+                    &plan,
+                    need_srgb,
+                    need_prophoto,
+                    &self.filters,
+                    cancel,
+                )?
+            }
+            CameraRawSdrPart::RegionPreview(region) => {
+                let plan = self.camera_raw_sdr_plan(image, &checked, cancel)?;
+                quality::render_camera_raw_sdr_region_preview_pair(
+                    image,
+                    &checked,
+                    self.ai.as_ref(),
+                    region,
+                    PREVIEW_PIXELS,
+                    &plan,
+                    need_srgb,
+                    need_prophoto,
+                    &self.filters,
+                    cancel,
+                )?
+            }
+        };
+        if !self.judging {
+            self.last_filter_notices.extend(notices);
+        }
+        self.forget_gone();
+        Ok(Some((srgb, pro)))
+    }
+
+    /// Returns a cached (or newly built) 512 px whole-photo
+    /// [`super::sdr_tonemap::SdrToneMapPlan`] for `image`
+    /// and `recipe`, so panning at 100% reuses the whole-photo quantiles and Laplacian base.
+    fn camera_raw_sdr_plan(
+        &mut self,
+        image: &CameraImage,
+        recipe: &crate::model::valid::ValidRecipe,
+        cancel: Cancel<'_>,
+    ) -> Result<super::sdr_tonemap::SdrToneMapPlan> {
+        let key_image = quality::recovered(image, cancel)?;
+        let img_ptr = Arc::as_ptr(&key_image);
+        let ai_ptr = self.ai.as_ref().map(|a| Arc::as_ptr(a.image()));
+        let filters_key = self.filters.cache_key();
+        if let Some(cached) = &self.sdr_plan {
+            let same_image =
+                cached.image.strong_count() > 0 && std::ptr::eq(cached.image.as_ptr(), img_ptr);
+            let same_ai = match (&cached.ai, ai_ptr) {
+                (Some(w), Some(p)) => w.strong_count() > 0 && std::ptr::eq(w.as_ptr(), p),
+                (None, None) => true,
+                _ => false,
+            };
+            if same_image
+                && same_ai
+                && cached.recipe == **recipe
+                && cached.filters_key == filters_key
+            {
+                return Ok(cached.plan.clone());
+            }
+        }
+        let plan = quality::build_camera_raw_sdr_plan(
+            image,
+            recipe,
+            self.ai.as_ref(),
+            &self.filters,
+            cancel,
+        )?;
+        self.sdr_plan = Some(CachedSdrPlan {
+            image: Arc::downgrade(&key_image),
+            ai: self.ai.as_ref().map(|a| Arc::downgrade(a.image())),
+            recipe: (**recipe).clone(),
+            filters_key,
+            plan: plan.clone(),
+        });
+        Ok(plan)
     }
     /// The HDR master of an edit with HDR on, as [`Self::render_to`] views it (the
     /// whole photo within `max_edge`, or a 100% `region`), presented for `display`
@@ -873,6 +1136,13 @@ impl PreviewRenderer {
         self.retouch.forget_gone();
         self.forget_gone_pyramid();
         self.cache.forget_gone();
+        if self
+            .sdr_plan
+            .as_ref()
+            .is_some_and(|p| p.image.strong_count() == 0)
+        {
+            self.sdr_plan = None;
+        }
         if let Some(gpu) = &mut self.backend.gpu {
             // An image the device held may be one a cache entry just let go of, and
             // the image an entry is keyed by one only the device still held (including a
@@ -1150,6 +1420,24 @@ impl PreviewRenderer {
         region: [u32; 4],
         cancel: Cancel<'_>,
     ) -> Result<Rendered> {
+        if self.hdr_threshold().is_none() {
+            let need_pro = self.threshold.is_some();
+            if let Some((srgb, pro)) = self.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::RegionPreview(region),
+                !need_pro,
+                need_pro,
+                cancel,
+            )? {
+                let pixels = if need_pro {
+                    pro.expect("prophoto requested")
+                } else {
+                    srgb.expect("srgb requested")
+                };
+                return Ok(self.view(pixels));
+            }
+        }
         let out = self.region_preview_in(image, recipe, region, cancel, None, None)?;
         self.view_of(out, recipe.hdr.peak())
     }
@@ -1162,6 +1450,43 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
         display: Option<&gpu::Display>,
     ) -> Result<Output> {
+        if self.hdr_threshold().is_none() {
+            let need_pro = self.threshold.is_some() || !self.unjudged;
+            let need_srgb = self.threshold.is_none();
+            if let Some((srgb, pro)) = self.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::RegionPreview(region),
+                need_srgb,
+                need_pro,
+                cancel,
+            )? {
+                return Ok(self.camera_raw_sdr_output(srgb, pro));
+            }
+            if need_srgb
+                && need_pro
+                && has_visualize_range(recipe)
+                && let Some((_, Some(pro))) = self.judging(|p| {
+                    p.try_camera_raw_sdr(
+                        image,
+                        recipe,
+                        CameraRawSdrPart::RegionPreview(region),
+                        false,
+                        true,
+                        cancel,
+                    )
+                })?
+            {
+                let srgb = self
+                    .region_preview_in(image, recipe, region, cancel, None, None)?
+                    .into_pixels()?;
+                let pro = match_dimensions(pro, srgb.width, srgb.height);
+                return Ok(Output::Pixels(
+                    srgb,
+                    crate::rendered::Judged::of(&pro.pixels),
+                ));
+            }
+        }
         let out = self.region_preview_in(image, recipe, region, cancel, display, None)?;
         self.output(out, recipe.hdr.peak(), |p| {
             p.region_preview_in(image, recipe, region, cancel, None, None)
@@ -1434,6 +1759,14 @@ impl PreviewRenderer {
         self.backend.finish(image, recipe, sigma, max_edge, cancel)
     }
 }
+/// What [`PreviewRenderer::try_camera_raw_sdr`] renders.
+#[derive(Clone, Copy)]
+enum CameraRawSdrPart {
+    Whole(u32),
+    Region([u32; 4]),
+    RegionPreview([u32; 4]),
+}
+
 /// What [`PreviewRenderer::render_hdr_file`] renders of an HDR file's master.
 #[derive(Clone, Copy)]
 enum HdrFilePart {
@@ -1798,6 +2131,76 @@ impl Backend {
     }
 }
 
+/// Whether `recipe` actively visualizes a Point Color swatch range once panel
+/// bypasses (`Recipe::as_rendered`) are applied.
+fn has_visualize_range(recipe: &Recipe) -> bool {
+    recipe
+        .as_rendered()
+        .point_colors
+        .iter()
+        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+}
+
+/// Resamples `src` to `(width, height)` when a reduced Camera Raw judging pass
+/// differs by a rounding pixel from an sRGB `Visualize Range` render, keeping
+/// `Judged`'s per-pixel clipping mask aligned 1:1 with the sRGB buffer.
+fn match_dimensions(src: Rendered, width: u32, height: u32) -> Rendered {
+    if (src.width, src.height) == (width, height)
+        || src.width == 0
+        || src.height == 0
+        || src.pixels.is_empty()
+        || width == 0
+        || height == 0
+    {
+        return src;
+    }
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    let sw = src.width;
+    let sh = src.height;
+    for y in 0..height {
+        let sy = ((y as u64 * sh as u64) / height as u64).min((sh - 1) as u64) as usize;
+        for x in 0..width {
+            let sx = ((x as u64 * sw as u64) / width as u64).min((sw - 1) as u64) as usize;
+            pixels.push(src.pixels[sy * sw as usize + sx]);
+        }
+    }
+    Rendered {
+        width,
+        height,
+        pixels,
+    }
+}
+
+/// Whether the GPU port covers both the SDR base pass and the HDR master pass
+/// for `image` and `recipe` with `filters`.
+fn recipe_supports_gpu_hdr(
+    image: &CameraImage,
+    recipe: &Recipe,
+    filters: &super::filters::ResolvedFilters,
+) -> bool {
+    if filters.any_gpu_disabled() {
+        return false;
+    }
+    let shown = recipe.as_rendered();
+    let recipe = shown.as_ref();
+    let Ok(checked) = recipe.checked() else {
+        return false;
+    };
+    let sdr_resolved = quality::resolve(image, &checked);
+    if !super::pipeline::pixel_params::supported(&sdr_resolved.recipe) {
+        return false;
+    }
+    if image.metadata.hdr_source.is_some() {
+        let mut resolved = checked.resolved_hdr(&image.metadata);
+        let _ = quality::hdr_file_recipe(resolved.to_mut(), &image.metadata);
+        crate::model::hdr::check_for(&checked, &image.metadata).is_ok()
+            && super::pipeline::pixel_params::supported_hdr(&resolved, &image.metadata, filters)
+    } else {
+        let resolved = quality::resolve_hdr(image, &checked);
+        gpu_renders_hdr(image, &checked, &resolved.recipe, filters)
+    }
+}
+
 /// Whether the GPU renders the HDR master of `recipe` (resolved for it as `resolved`): the
 /// master renders (`model::hdr::check_for`, on the recipe as edited, as the CPU's master
 /// checks it), and the GPU port covers it (`supported_hdr`, on the resolved recipe,
@@ -1873,6 +2276,51 @@ mod tests {
         r.effects.clarity = -0.6;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
+    }
+
+    #[test]
+    fn recipe_supports_gpu_hdr_rejects_sdr_rendition_sliders() {
+        use crate::camera_profiles::CameraProfile;
+        let mut im = image(8, 8, 0.4);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let profile = Arc::new(CameraProfile::creative_for_test(&im.metadata));
+        let mut r = Recipe {
+            profile: Some(profile),
+            sharpening: 0.,
+            ..Default::default()
+        };
+        r.hdr.enabled = true;
+        r.hdr.limit = 4.;
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        assert!(
+            recipe_supports_gpu_hdr(&im, &r, &empty),
+            "plain HDR edit should qualify for GPU HDR presentation"
+        );
+        // SDR rendition tone sliders force the SDR base pass onto CPU, so GPU HDR
+        // presentation must not be assumed (otherwise Camera Raw would fall back
+        // to CPU HDR-off).
+        let mut with_sdr = r.clone();
+        with_sdr.hdr.sdr.brightness = 0.25;
+        assert!(
+            !recipe_supports_gpu_hdr(&im, &with_sdr, &empty),
+            "SDR rendition tone sliders must disable GPU HDR fast path"
+        );
+        // `SDRBlend` alone does not affect the HDR-off GPU base or HDR master; the
+        // GPU HDR fast path stays eligible while Camera Raw thumbnails/scopes apply
+        // `SDRBlend` in the Camera Raw SDR pass.
+        let mut with_blend = r.clone();
+        with_blend.hdr.sdr.blend = 0.5;
+        assert!(
+            recipe_supports_gpu_hdr(&im, &with_blend, &empty),
+            "SDRBlend alone should keep GPU HDR fast path eligible"
+        );
+        // Refused HDR masters must also disable the GPU HDR fast path.
+        let mut refused = r;
+        refused.effects.clarity = -0.6;
+        assert!(
+            !recipe_supports_gpu_hdr(&im, &refused, &empty),
+            "refused HDR master must disable GPU HDR fast path"
+        );
     }
     /// [`super::super::check_hdr_master`] refuses what the master refuses, before
     /// anything renders, with the master's reason: a photo whose profile renders no

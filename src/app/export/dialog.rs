@@ -736,14 +736,20 @@ impl Editor {
         if s.format.holds_hdr() {
             hdr_rows(ui, s);
         }
+        if s.hdr.is_none_or(|h| h.gain_map) {
+            sdr_rendition_row(ui, s, self.core.session.sdr_rendition);
+        }
         // Why the choice can't be exported as it is: ProPhoto RGB in JPEG or PNG,
         // or a space from a later release.
         if let Err(e) = s.check_encoding() {
             form_row(ui, "", |ui| {
-                ui.label(
-                    egui::RichText::new(e.to_string())
-                        .size(text::LABEL)
-                        .color(Color32::from_rgb(230, 170, 100)),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(e.to_string())
+                            .size(text::LABEL)
+                            .color(Color32::from_rgb(230, 170, 100)),
+                    )
+                    .wrap(),
                 );
             });
         }
@@ -1294,6 +1300,55 @@ fn hdr_rows(ui: &mut egui::Ui, s: &mut crate::export_settings::ExportSettings) {
     if s.hdr != Some(output) {
         s.choose_hdr(Some(output));
     }
+}
+
+/// HDR-to-SDR rendition override for plain SDR exports and gain-map bases: follow the
+/// application preference (`None`), or explicitly choose HDR-off or Camera Raw.
+fn sdr_rendition_row(
+    ui: &mut egui::Ui,
+    s: &mut crate::export_settings::ExportSettings,
+    preference: crate::model::hdr::SdrRenditionMode,
+) {
+    use crate::model::hdr::SdrRenditionMode;
+    let later = s.later_sdr_rendition().is_some();
+    let pref_label = format!("Use Preference ({})", preference.label());
+    let shown = if later {
+        "Not available in this version".to_string()
+    } else {
+        match s.sdr_rendition {
+            None => pref_label.clone(),
+            Some(mode) => mode.label().to_string(),
+        }
+    };
+    form_row(ui, "SDR Rendition", |ui| {
+        crate::app::ui::widgets::named_menu(
+            crate::app::ui::widgets::dropdown(ui, "export-sdr-rendition")
+                .width(220.)
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(!later && s.sdr_rendition.is_none(), &pref_label)
+                        .clicked()
+                    {
+                        s.choose_sdr_rendition(None);
+                    }
+                    for mode in SdrRenditionMode::ALL {
+                        if ui
+                            .selectable_label(!later && s.sdr_rendition == Some(mode), mode.label())
+                            .clicked()
+                        {
+                            s.choose_sdr_rendition(Some(mode));
+                        }
+                    }
+                }),
+            "SDR Rendition",
+        )
+        .response
+        .on_hover_text(
+            "How edits with High Dynamic Range on render in plain SDR exports and gain-map bases. \
+             Camera Raw applies Lightroom Classic's local tone map; HDR-off renders with HDR switched off.",
+        );
+    });
 }
 
 /// Image Sizing: Resize to Fit's mode, the size it takes in its unit, and the

@@ -74,17 +74,19 @@ impl Editor {
         let mask = wanted.filter(|i| *i < frame.recipe().masks.len());
         Some((whole.of_mask(mask), image.clone()))
     }
-    /// Keeps `scope`, a frame of the open photo's whole render with `recipe`, for
-    /// the vectorscope. A whole render without one, asked for while the scope was
-    /// hidden, leaves none, so a scope shown again never measures an earlier edit.
+    /// Keeps `scope`, a frame of the open photo's whole render with `recipe` under
+    /// `sdr_rendition`, for the vectorscope. A whole render without one, asked for
+    /// while the scope was hidden, leaves none, so a scope shown again never measures
+    /// an earlier edit.
     pub(in crate::app) fn keep_scope_frame(
         &mut self,
         recipe: Option<&Recipe>,
+        sdr_rendition: crate::model::hdr::SdrRenditionMode,
         scope: Option<ScopeFrame>,
     ) {
         self.preview.scope = match (self.core.document.full(), recipe, scope) {
             (Some(image), Some(recipe), Some(pixels)) => {
-                Some(Frame::new(image, recipe.clone(), pixels))
+                Some(Frame::new(image, recipe.clone(), pixels, sdr_rendition))
             }
             _ => None,
         };
@@ -104,7 +106,12 @@ impl Editor {
             out,
             crate::app::develop::vectorscope::EDGE,
         ));
-        self.preview.scope = Some(Frame::new(&image, recipe, pixels));
+        self.preview.scope = Some(Frame::new(
+            &image,
+            recipe,
+            pixels,
+            self.core.session.sdr_rendition,
+        ));
     }
     /// The mask whose selection the scope shows: the one it is pinned to, with
     /// any tool ([`Editor::scope_pin`](crate::app::Editor::scope_pin)), or else the Mask tool's selected one,
@@ -144,7 +151,9 @@ impl Editor {
         let side = self.reference_side()?;
         let filters = self.core.extensions.filters.resolve(&side.recipe);
         Some((
-            Key::new(&side.image, &side.recipe, None).with_filters(filters),
+            Key::new(&side.image, &side.recipe, None)
+                .with_filters(filters)
+                .with_sdr_rendition(self.core.session.sdr_rendition),
             side.image,
         ))
     }
@@ -245,16 +254,39 @@ mod tests {
             exposure: 0.3,
             ..Default::default()
         };
-        e.keep_scope_frame(Some(&recipe), Some(pixels.clone()));
+        e.keep_scope_frame(
+            Some(&recipe),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Some(pixels.clone()),
+        );
         let (key, shown) = e.vectorscope_due().expect("the frame's scope");
         assert!(Arc::ptr_eq(&shown, &image));
         assert!(Arc::ptr_eq(key.frame().unwrap(), &pixels));
         assert_eq!(key.recipe(), &recipe);
+        // Frame-backed keys keep the rendition mode that produced the frame (e.g.
+        // `HdrOff` during a mask overlay), even when the session mode is `CameraRaw`.
+        e.core.session.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
+        let (mask_key, _) = e
+            .vectorscope_due()
+            .expect("the frame's scope under CameraRaw");
+        assert_eq!(
+            mask_key, key,
+            "frame-backed vectorscope key must keep the producing frame's rendition mode"
+        );
+        e.core.session.sdr_rendition = crate::model::hdr::SdrRenditionMode::HdrOff;
         // A whole render without one, as while the scope was hidden: none.
-        e.keep_scope_frame(Some(&recipe), None);
+        e.keep_scope_frame(
+            Some(&recipe),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
+        );
         assert!(e.vectorscope_due().is_none());
         // A frame kept for a photo since replaced is not due for the next.
-        e.keep_scope_frame(Some(&recipe), Some(pixels));
+        e.keep_scope_frame(
+            Some(&recipe),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Some(pixels),
+        );
         e.core.document.set_image(photo(&ctx));
         assert!(e.vectorscope_due().is_none());
     }

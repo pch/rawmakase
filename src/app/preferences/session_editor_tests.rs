@@ -1250,4 +1250,103 @@ mod compatibility_tests {
             serde_json::from_value::<PinnedV0_4_7>(saved).unwrap();
         }
     }
+
+    /// The SDR rendition preference defaults to `HDR-off` (omitted from `session.json`),
+    /// persists `Camera Raw`, tolerates unknown values from later releases, and notifies
+    /// the open library so HDR thumbnails invalidate while SDR thumbnails stay cached.
+    #[test]
+    fn sdr_rendition_preference_persists_and_invalidates_only_hdr_library_cache()
+    -> anyhow::Result<()> {
+        use crate::model::hdr::SdrRenditionMode;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(path.clone()));
+        assert_eq!(e.core.session.sdr_rendition, SdrRenditionMode::HdrOff);
+        e.save_session()?;
+        let default_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(default_json.get("sdr_rendition").is_none());
+
+        e.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        assert_eq!(e.core.session.sdr_rendition, SdrRenditionMode::CameraRaw);
+        let cr_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(cr_json["sdr_rendition"], "CameraRaw");
+
+        let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert_eq!(back.sdr_rendition, SdrRenditionMode::CameraRaw);
+
+        // Unknown future value falls back to default rather than discarding the session.
+        let future: Session = serde_json::from_str(r#"{"sdr_rendition": "future-mode"}"#)?;
+        assert_eq!(future.sdr_rendition, SdrRenditionMode::HdrOff);
+
+        // LibraryCore::set_sdr_rendition invalidates cached previews for HDR photos only,
+        // clears Develop's library_thumbnail guard, and does not mark uncached HDR photos renewing.
+        let (_d, mut e, ids) =
+            crate::app::testing::editor_with_catalog(&["sdr.RAF", "hdr.RAF", "uncached_hdr.RAF"])?;
+        let [sdr_id, hdr_id, uncached_hdr_id] = [ids[0], ids[1], ids[2]];
+        let photo_path = |e: &Editor, id| {
+            e.core
+                .library
+                .as_ref()
+                .unwrap()
+                .session
+                .photos()
+                .iter()
+                .find(|p| p.id == id)
+                .unwrap()
+                .path
+                .clone()
+        };
+        let sdr_path = photo_path(&e, sdr_id);
+        let hdr_path = photo_path(&e, hdr_id);
+        let uncached_hdr_path = photo_path(&e, uncached_hdr_id);
+        let sdr_recipe = crate::model::recipe::Recipe {
+            exposure: 0.3,
+            ..Default::default()
+        };
+        let mut hdr_recipe = sdr_recipe.clone();
+        hdr_recipe.hdr.enabled = true;
+        {
+            let lib = e.core.library.as_mut().unwrap();
+            for (id, p, r, cached) in [
+                (sdr_id, &sdr_path, &sdr_recipe, true),
+                (hdr_id, &hdr_path, &hdr_recipe, true),
+                (uncached_hdr_id, &uncached_hdr_path, &hdr_recipe, false),
+            ] {
+                lib.session.save_edit(
+                    id,
+                    p,
+                    &crate::storage::Identity::read(p)?,
+                    r,
+                    &Default::default(),
+                    crate::catalog::HistoryUpdate::Keep,
+                )?;
+                if cached {
+                    lib.cache.edited_requested.insert(id, 1);
+                }
+            }
+        }
+        e.preview.library_thumbnail = Some(hdr_recipe);
+        e.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        assert!(
+            e.preview.library_thumbnail.is_none(),
+            "set_sdr_rendition must clear Develop's library_thumbnail guard"
+        );
+        let lib = e.core.library.as_ref().unwrap();
+        assert_eq!(lib.sdr_rendition(), SdrRenditionMode::CameraRaw);
+        assert!(
+            lib.cache.edited_requested.contains_key(&sdr_id),
+            "ordinary SDR thumbnail must stay cached"
+        );
+        assert!(
+            !lib.cache.edited_requested.contains_key(&hdr_id),
+            "HDR thumbnail must be invalidated when sdr_rendition changes"
+        );
+        assert!(
+            !lib.edit_pending(hdr_id) && !lib.edit_pending(uncached_hdr_id),
+            "photos without a rendered edited preview must not be marked renewing"
+        );
+        Ok(())
+    }
 }

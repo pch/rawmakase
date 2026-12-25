@@ -429,6 +429,7 @@ fn render_batch_writes_its_jpegs_at_the_quality_asked_for() {
             gpu: false,
             preview_edge: 0,
             strict: false,
+            sdr_rendition: SdrRenditionArg::HdrOff,
         };
         let run = run(|console| {
             render_batch(
@@ -493,6 +494,7 @@ fn render_batch_skips_existing_outputs_and_reports_failed_jobs() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -543,6 +545,7 @@ fn render_batch_preview_edge_reduces_decode_and_matches_full_res_dimensions() {
                     gpu: false,
                     preview_edge,
                     strict: false,
+                    sdr_rendition: SdrRenditionArg::HdrOff,
                 },
                 &Desktop {
                     context: &context_for,
@@ -741,6 +744,7 @@ fn render_and_render_batch_with_gpu_flag_match_cpu_output() {
             gpu,
             preview_edge: 0,
             strict: false,
+            sdr_rendition: SdrRenditionArg::HdrOff,
         };
         let res = run(|console| {
             render_batch(
@@ -2180,6 +2184,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -2226,6 +2231,7 @@ fn render_batch_supports_sidecar_and_layered_xmp() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -2401,6 +2407,7 @@ fn render_sidecar_keeps_hdr_off_on_hdr_rendered_photo() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -2523,6 +2530,7 @@ fn render_sidecar_keeps_layered_xmp_beside_photo_as_preset() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -2672,6 +2680,7 @@ fn render_batch_preview_edge_uses_full_image_for_ai_denoise_jobs() {
                     gpu: false,
                     preview_edge,
                     strict: false,
+                    sdr_rendition: SdrRenditionArg::HdrOff,
                 },
                 &Desktop {
                     context: &ctx_factory,
@@ -2875,6 +2884,7 @@ fn render_sidecar_skips_unsupported_spots_and_masks_with_warnings() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -2928,6 +2938,7 @@ fn render_sidecar_skips_unsupported_spots_and_masks_with_warnings() {
                 gpu: false,
                 preview_edge: 0,
                 strict: true,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -3021,6 +3032,7 @@ fn render_sidecar_measures_legacy_pending_auto_tone_like_render_batch() {
                 gpu: false,
                 preview_edge: 0,
                 strict: false,
+                sdr_rendition: SdrRenditionArg::HdrOff,
             },
             &Desktop {
                 context: &context_for,
@@ -3265,5 +3277,114 @@ fn sdr_rendition_camera_raw_exports_and_falls_back() {
     assert!(
         err.contains("--sdr-rendition camera-raw"),
         "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn render_batch_honors_sdr_rendition_flag_and_per_job_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = chart(dir.path(), "hdr_batch.dng");
+    let desktop = Desktop {
+        context: &context_for,
+        libraries: &Default::default(),
+        raw_defaults: &RawDefaults::default,
+        catalog_edit: None,
+        legacy_sidecar: None,
+        filter_resolver: None,
+    };
+    let hdr_xmp = dir.path().join("hdr.xmp");
+    std::fs::write(
+        &hdr_xmp,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+         <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+          <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+           crs:Version="18.7" crs:ProcessVersion="15.4"
+           crs:HDREditMode="1" crs:Exposure2012="+2.50"/>
+         </rdf:RDF>
+        </x:xmpmeta>"#,
+    )
+    .unwrap();
+
+    let out_cr_default = dir.path().join("batch-cr.tif");
+    let out_off_override = dir.path().join("batch-off-override.tif");
+    let single_cr = dir.path().join("single-cr.tif");
+    let single_off = dir.path().join("single-off.tif");
+
+    for (out, mode) in [
+        (&single_cr, SdrRenditionArg::CameraRaw),
+        (&single_off, SdrRenditionArg::HdrOff),
+    ] {
+        let r = run(|console| {
+            render(
+                &Render {
+                    input: photo.clone(),
+                    output: out.clone(),
+                    xmp: Some(hdr_xmp.clone()),
+                    max_edge: 128,
+                    sdr_rendition: mode,
+                    ..Default::default()
+                },
+                &desktop,
+                Cancel::NEVER,
+                console,
+            )
+        });
+        assert!(r.result.is_ok(), "{:?}: {}", r.result, r.err);
+    }
+
+    let jobs_file = dir.path().join("jobs.json");
+    let jobs = serde_json::json!([
+        {
+            "output": out_cr_default,
+            "xmp": hdr_xmp,
+            "max_edge": 128
+        },
+        {
+            "output": out_off_override,
+            "xmp": hdr_xmp,
+            "max_edge": 128,
+            "sdr_rendition": "hdr-off"
+        }
+    ]);
+    std::fs::write(&jobs_file, serde_json::to_string(&jobs).unwrap()).unwrap();
+
+    let batch_run = run(|console| {
+        render_batch(
+            &RenderBatch {
+                input: photo.clone(),
+                jobs: jobs_file,
+                color_space: OutputSpace::Srgb,
+                quality: None,
+                gpu: false,
+                preview_edge: 0,
+                strict: false,
+                sdr_rendition: SdrRenditionArg::CameraRaw,
+            },
+            &desktop,
+            Cancel::NEVER,
+            console,
+        )
+    });
+    assert!(
+        batch_run.result.is_ok(),
+        "{:?}: {}",
+        batch_run.result,
+        batch_run.err
+    );
+    assert_eq!(
+        image::open(&out_cr_default)
+            .unwrap()
+            .into_rgb16()
+            .into_raw(),
+        image::open(&single_cr).unwrap().into_rgb16().into_raw(),
+        "batch job inherits --sdr-rendition camera-raw"
+    );
+    assert_eq!(
+        image::open(&out_off_override)
+            .unwrap()
+            .into_rgb16()
+            .into_raw(),
+        image::open(&single_off).unwrap().into_rgb16().into_raw(),
+        "per-job sdr_rendition overrides batch default"
     );
 }

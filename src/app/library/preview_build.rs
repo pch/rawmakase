@@ -43,6 +43,7 @@ pub(in crate::app) fn preview_identity(
     profiles: &str,
     demosaic: Demosaic,
     filters: &crate::app::extensions::filters::FilterHost,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 ) -> String {
     let filter_tag = record
         .stored_recipe()
@@ -50,8 +51,13 @@ pub(in crate::app) fn preview_identity(
         .flatten()
         .filter(|r| r.has_filters())
         .map(|r| filters.resolve(&r).cache_key());
-    crate::app::library::preview_build_worker::identity_with_filter_tag(
-        record, defaults, profiles, demosaic, filter_tag,
+    crate::app::library::preview_build_worker::identity_with_options(
+        record,
+        defaults,
+        profiles,
+        demosaic,
+        filter_tag,
+        sdr_rendition,
     )
 }
 use eframe::egui::{self, Color32, Sense, Vec2};
@@ -175,16 +181,18 @@ impl Editor {
                 }
             };
             let filter_tag = filters.as_ref().map(|f| f.cache_key());
+            let sdr_rendition = self.core.session.sdr_rendition;
             items.push(Item {
                 catalog: catalog.clone(),
                 photo,
                 name,
-                identity: crate::app::library::preview_build_worker::identity_with_filter_tag(
+                identity: crate::app::library::preview_build_worker::identity_with_options(
                     &record.edit,
                     self.core.raw_defaults(),
                     self.core.profile_library(),
                     self.core.session.demosaic,
                     filter_tag,
+                    sdr_rendition,
                 ),
                 ticket: edited.then(|| library.edited_ticket(photo)).flatten(),
                 record: record.edit,
@@ -197,6 +205,7 @@ impl Editor {
                 edge,
                 asked: true,
                 filters,
+                sdr_rendition,
             });
         }
         Ok((items, skipped))
@@ -436,6 +445,7 @@ impl Editor {
         let raw_defaults = self.core.raw_defaults().clone();
         let profile_library = self.core.profile_library().to_string();
         let demosaic = self.core.session.demosaic;
+        let sdr_rendition = self.core.session.sdr_rendition;
         let filter_host = self.core.extensions.filters.clone();
         let Some(library) = &mut self.core.library else {
             return;
@@ -458,6 +468,7 @@ impl Editor {
             &profile_library,
             demosaic,
             &filter_host,
+            sdr_rendition,
         ) == item.identity
         {
             library.show_built_preview(item.photo, thumbnail);
@@ -610,6 +621,7 @@ impl Editor {
                 self.core.profile_library(),
                 self.core.session.demosaic,
                 &self.core.extensions.filters,
+                self.core.session.sdr_rendition,
             );
             if now == wanted.identity {
                 jobs.push(placing::Job {
@@ -649,6 +661,7 @@ impl Editor {
                 self.core.profile_library(),
                 self.core.session.demosaic,
                 &self.core.extensions.filters,
+                self.core.session.sdr_rendition,
             )
         });
         let info = library.session.catalog().photo_info(id).ok().flatten();

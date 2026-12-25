@@ -299,6 +299,8 @@ pub struct LibraryCore {
     /// Shared extension filter host for Library edited previews, badges, and usage counts.
     pub extension_filters: crate::app::extensions::filters::FilterHost,
     extension_filters_gen: u64,
+    /// How HDR edits render Library previews and thumbnails.
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
     /// Cached per-photo extension filter badge (`(generation, photo_id -> Option<FilterNotice>)`).
     filter_badges_cache: std::cell::RefCell<(
         u64,
@@ -446,6 +448,7 @@ impl LibraryCore {
             people: Default::default(),
             extension_filters: crate::app::extensions::filters::FilterHost::new(),
             extension_filters_gen: 0,
+            sdr_rendition: crate::model::hdr::SdrRenditionMode::HdrOff,
             filter_badges_cache: std::cell::RefCell::new((0, HashMap::new())),
             filter_usage_counts_cache: std::cell::RefCell::new(None),
             edits_unreadable: false,
@@ -2471,13 +2474,17 @@ impl LibraryCore {
         let catalog = self.session.catalog();
         let filters = &self.extension_filters;
         let ahead_locality = &self.ahead_locality;
+        let sdr_rendition = self.sdr_rendition;
         self.cache.request_ahead_with_filter(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
             self.ahead_locality_version,
             |path| ahead_locality.allows_ahead(path),
-            |id| edit_source_with_filters(catalog, id, Some(filters)),
+            |id| {
+                edit_source_with_filters(catalog, id, Some(filters))
+                    .map(|s| s.with_sdr_rendition(sdr_rendition))
+            },
         );
     }
     /// How fast edited previews are rendered from now on: at full pace while
@@ -2535,15 +2542,19 @@ impl LibraryCore {
         if self.reads_suspended {
             return;
         }
-        let (catalog, defaults, filters) = (
+        let (catalog, defaults, filters, sdr_rendition) = (
             self.session.catalog(),
             &self.defaults,
             &self.extension_filters,
+            self.sdr_rendition,
         );
         self.cache.request_in(
             slot,
             photo,
-            || edit_source_with_filters(catalog, photo.id, Some(filters)),
+            || {
+                edit_source_with_filters(catalog, photo.id, Some(filters))
+                    .map(|s| s.with_sdr_rendition(sdr_rendition))
+            },
             || EditSource::Defaults(defaults.clone(), photo.orientation),
         );
     }
@@ -2594,7 +2605,8 @@ impl LibraryCore {
             Some(RenderedFrom::Original(file)) => (original, Some(file.stamp())),
             Some(RenderedFrom::Copy(copy, file)) => (copy.to_path_buf(), Some(file.stamp())),
         };
-        let source = EditSource::saved_with_resolved(recipe.clone(), rendered_filters);
+        let source = EditSource::saved_with_resolved(recipe.clone(), rendered_filters)
+            .with_sdr_rendition(self.sdr_rendition);
         self.cache.store_edited(id, path, stamp, &source, ai, image);
         self.filter_badges_cache.borrow_mut().1.remove(&id);
         *self.filter_usage_counts_cache.borrow_mut() = None;
@@ -2609,10 +2621,58 @@ impl LibraryCore {
         };
         self.cache.render_edited(
             &photo,
-            EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters)),
+            EditSource::saved_with_filters(recipe.clone(), Some(&self.extension_filters))
+                .with_sdr_rendition(self.sdr_rendition),
         );
         self.filter_badges_cache.borrow_mut().1.remove(&id);
         *self.filter_usage_counts_cache.borrow_mut() = None;
+    }
+    /// Current HDR-to-SDR rendition mode used for Library previews and thumbnails.
+    pub fn sdr_rendition(&self) -> crate::model::hdr::SdrRenditionMode {
+        self.sdr_rendition
+    }
+    /// Sets the HDR-to-SDR rendition mode for Library previews and thumbnails,
+    /// invalidating only HDR edits (leaving ordinary SDR edits cached).
+    pub fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
+        if self.sdr_rendition == mode {
+            return;
+        }
+        self.sdr_rendition = mode;
+        self.defaults.sdr_rendition = mode;
+        // Inspect only photos actually tracked in the bounded in-memory preview
+        // and screen caches rather than scanning the entire catalog on the UI
+        // thread (empty caches on catalog open cost O(1)). Confirmed-unedited
+        // photos only need checking when raw defaults may enable HDR.
+        let defaults_hdr = super::previews::source::defaults_may_enable_hdr(&self.defaults.develop);
+        let mut tracked: std::collections::HashSet<PhotoId> = self
+            .cache
+            .tracked_edit_ids(defaults_hdr)
+            .into_iter()
+            .collect();
+        tracked.extend(self.screen.tracked_ids());
+        let mut invalidated = false;
+        for id in tracked {
+            let is_hdr = match self.session.catalog().preview_edit(id) {
+                Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe))) => {
+                    recipe.as_rendered().hdr.is_active()
+                }
+                Ok(crate::catalog::PreviewEdit::Lightroom(text, _)) => {
+                    super::previews::source::lightroom_has_hdr(&text)
+                }
+                Ok(crate::catalog::PreviewEdit::None) => defaults_hdr,
+                _ => false,
+            };
+            if is_hdr {
+                self.cache.invalidate_edited(id);
+                self.screen.forget(id);
+                invalidated = true;
+            }
+        }
+        if invalidated {
+            self.ui_signals.gpu_prune_screen = true;
+        }
+        self.loupe_stored = None;
+        self.ui_signals.one_to_one_stale = true;
     }
     /// Attaches the app's shared extension filter host and refreshes affected previews
     /// whenever the filter host generation changes (install, enable/disable, dev reload).
@@ -2807,7 +2867,12 @@ impl LibraryCore {
 
     /// A manual import may leave the current Develop recipe unchanged. Its
     /// existing render remains valid; other unedited photos still invalidate.
-    pub fn set_defaults_preserving(&mut self, defaults: PreviewDefaults, current: Option<PhotoId>) {
+    pub fn set_defaults_preserving(
+        &mut self,
+        mut defaults: PreviewDefaults,
+        current: Option<PhotoId>,
+    ) {
+        defaults.sdr_rendition = self.sdr_rendition;
         self.defaults = defaults;
         self.screen.clear();
         self.cache.defaults_changed();

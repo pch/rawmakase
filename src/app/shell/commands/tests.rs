@@ -646,6 +646,99 @@ fn an_output_in_a_colour_space_its_format_cant_hold_is_refused() -> anyhow::Resu
     Ok(())
 }
 
+/// Control/MCP `Operation::Output` (`preview` and `export`) honors the active
+/// `Session::sdr_rendition` preference on HDR edits.
+#[test]
+fn operation_output_honors_session_sdr_rendition() -> anyhow::Result<()> {
+    use crate::color::OutputSpace;
+    use crate::model::hdr::SdrRenditionMode;
+    let (mut e, ctx) = editor();
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("synthetic.dng");
+    std::fs::write(&source, b"synthetic")?;
+    let metadata = crate::camera_data::Metadata {
+        width: 16,
+        height: 12,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let pixels = (0..16 * 12)
+        .map(|i| {
+            let v = if i % 16 < 8 { 0.08 } else { 0.85 };
+            [v, v * 0.9, v * 0.8]
+        })
+        .collect::<Vec<_>>();
+    e.core.document.metadata = Some(metadata.clone());
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: 16,
+            height: 12,
+            pixels: pixels.into(),
+            metadata: metadata.clone(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+    e.core.document.opened_at(source);
+    let profile = crate::camera_profiles::CameraProfile::creative_for_test(&metadata);
+    e.change_edit(None, |r| {
+        r.profile = Some(std::sync::Arc::new(profile));
+        r.hdr.enabled = true;
+        r.exposure = 2.0;
+    });
+
+    let run = |e: &mut Editor, name: &str| -> anyhow::Result<Vec<u8>> {
+        let path = dir.path().join(name);
+        let id = json(
+            e.execute_command(
+                Command::new(Operation::Output {
+                    path: path.clone(),
+                    max_edge: 16,
+                    space: OutputSpace::Srgb,
+                }),
+                &ctx,
+            )
+            .unwrap(),
+        )["job_id"]
+            .as_u64()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let job = json(
+                e.execute_command(Command::new(Operation::Job(id)), &ctx)
+                    .unwrap(),
+            );
+            if job["status"] != "running" {
+                assert_eq!(job["status"], "completed", "{job}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "output never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(image::open(&path)?.to_rgb8().into_raw())
+    };
+
+    e.core.session.sdr_rendition = SdrRenditionMode::HdrOff;
+    let hdr_off = run(&mut e, "hdr-off.png")?;
+    e.core.session.sdr_rendition = SdrRenditionMode::CameraRaw;
+    let camera_raw = run(&mut e, "camera-raw.png")?;
+    assert_ne!(
+        hdr_off, camera_raw,
+        "Operation::Output must render Camera Raw SDR when Session::sdr_rendition is CameraRaw"
+    );
+    Ok(())
+}
+
 #[test]
 fn save_rejects_protected_and_uncataloged_edits() {
     let (mut e, ctx) = editor();

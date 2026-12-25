@@ -28,7 +28,7 @@ use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
     self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Film,
-    GuidedUpright, Parameter, RawDefaults,
+    GuidedUpright, Parameter, RawDefaults, SdrRenditionMode,
 };
 use rawmakase_decode::{camera_look, decode, libraries, photo};
 use rawmakase_denoise as ai_denoise;
@@ -78,8 +78,8 @@ pub enum HdrGamutArg {
     Rec709,
 }
 
-/// `render --sdr-rendition`: how an HDR edit renders SDR outputs (plain SDR exports
-/// and gain-map bases).
+/// `render --sdr-rendition` / `render-batch --sdr-rendition`: how an HDR edit renders
+/// SDR outputs (plain SDR exports and gain-map bases).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SdrRenditionArg {
     /// Render as the edit with HDR off plus any measured `crs:SDR*` curves (default).
@@ -88,6 +88,15 @@ pub enum SdrRenditionArg {
     /// Tone-map from the pre-limit HDR master using Camera Raw–style SDR tone mapping
     /// (falling back to HDR-off if the HDR master is refused).
     CameraRaw,
+}
+
+impl From<SdrRenditionArg> for SdrRenditionMode {
+    fn from(arg: SdrRenditionArg) -> Self {
+        match arg {
+            SdrRenditionArg::HdrOff => Self::HdrOff,
+            SdrRenditionArg::CameraRaw => Self::CameraRaw,
+        }
+    }
 }
 
 /// `render --negative`.
@@ -234,7 +243,7 @@ impl Render {
 }
 
 // `rawmakase render-batch`'s options, parsed by clap.
-#[derive(Clone, Debug, clap::Args)]
+#[derive(Clone, Debug, Default, clap::Args)]
 pub struct RenderBatch {
     pub input: PathBuf,
     // A JSON list of [`Job`]s.
@@ -264,6 +273,11 @@ pub struct RenderBatch {
     /// instead of skipping them with warnings.
     #[arg(long)]
     pub strict: bool,
+    /// How an HDR edit renders SDR outputs for jobs without their own `sdr_rendition`:
+    /// hdr-off (default) or camera-raw (tone-mapped from the pre-limit HDR master,
+    /// falling back to hdr-off when the HDR master is refused).
+    #[arg(long, value_enum, default_value_t = SdrRenditionArg::HdrOff)]
+    pub sdr_rendition: SdrRenditionArg,
 }
 
 /// One job of a `render-batch` list. Each job specifies `xmp`, `sidecar`, or
@@ -280,6 +294,8 @@ struct Job {
     max_edge: u32,
     #[serde(default)]
     color_space: Option<String>,
+    #[serde(default)]
+    sdr_rendition: Option<String>,
 }
 
 /// A color space by the names `--color-space` and the automation socket use.
@@ -708,13 +724,7 @@ pub fn render(
     }
     let raw_edit = model::saved_format::from_text(&edit.to_json())?;
     let has_filters = raw_edit.has_active_filters();
-    let camera_raw_sdr = o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr();
-    if o.tap.is_some()
-        || o.hdr
-        || o.fast
-        || camera_raw_sdr
-        || (has_filters && desktop.filter_resolver.is_some())
-    {
+    if o.tap.is_some() || o.hdr || o.fast || (has_filters && desktop.filter_resolver.is_some()) {
         // Let go of the library's decode first, to hold one image at a time:
         // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
@@ -745,6 +755,7 @@ pub fn render(
     request.settings = ExportSettings {
         color_space: o.color_space,
         hdr: o.hdr_output(),
+        sdr_rendition: o.sdr_rendition.into(),
         quality: o
             .jxl_quality
             .or(o.quality)
@@ -1165,8 +1176,9 @@ fn developer_output(
         if let Some(why) = rendered.fallback_reason {
             writeln!(
                 console.err,
-                "{}: Camera Raw SDR rendition unavailable ({why}); fell back to HDR-off",
-                output.display()
+                "{}: {}",
+                output.display(),
+                export::job::sdr_fallback_note(&why)
             )?;
         }
         (rendered.image, rendered.notices)
@@ -1348,9 +1360,16 @@ pub fn render_batch(
             if edit.uses_ai_denoise() {
                 ensure_ai_denoise_installed(ai.as_ref())?;
             }
+            let sdr_rendition = match &job.sdr_rendition {
+                Some(name) => SdrRenditionMode::from_key(name).ok_or_else(|| {
+                    anyhow!("unknown sdr_rendition {name:?}; use hdr-off or camera-raw")
+                })?,
+                None => o.sdr_rendition.into(),
+            };
             let mut request = ExportRequest::new(&job.output);
             request.settings = ExportSettings {
                 color_space: space,
+                sdr_rendition,
                 quality: o.quality.unwrap_or(ExportSettings::default().quality),
                 long_edge: (job.max_edge > 0).then_some(job.max_edge),
                 ..command_line_settings()

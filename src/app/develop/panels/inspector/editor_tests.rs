@@ -2031,6 +2031,50 @@ fn every_right_panel_view_fits_every_panel_width() {
     );
 }
 
+/// Visual shots of the Basic panel's HDR SDR-settings note when `SDRBlend` is set,
+/// showing that Highlight Saturation is flagged unrendered under `HDR-off` and rendered
+/// under `Camera Raw`.
+#[test]
+fn shots_of_hdr_sdr_rendition_note() {
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+    use crate::model::hdr::SdrRenditionMode;
+
+    for (name, mode) in [
+        ("basic-hdr-sdr-note-hdr-off", SdrRenditionMode::HdrOff),
+        ("basic-hdr-sdr-note-camera-raw", SdrRenditionMode::CameraRaw),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(320., 680.),
+            move |e, ctx| {
+                *e = crate::app::testing::editor_with_blue_photo(ctx, Default::default(), true).0;
+                e.core.session.sdr_rendition = mode;
+                e.core.document.edit.setup_mut().hdr.enabled = true;
+                e.core.document.edit.setup_mut().hdr.sdr.blend = 0.4;
+                e.core.document.edit.setup_mut().hdr.sdr.brightness = 0.2;
+            },
+            |e, ctx| {
+                let fill =
+                    crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+                egui::Area::new(egui::Id::new("basic-hdr-sdr-shot"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        egui::Frame::side_top_panel(&ctx.global_style())
+                            .fill(fill)
+                            .show(ui, |ui| {
+                                let size = Vec2::new(304., 664.);
+                                ui.set_min_size(size);
+                                ui.set_max_size(size);
+                                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                                set_section_open(ui, "Basic", true);
+                                e.controls(ui);
+                            });
+                    });
+            },
+        );
+    }
+}
+
 /// Develop's right panel at its narrowest width (`ADJUSTMENTS_MIN`), across the
 /// sections and tool drawers whose layouts adapt to it, for `RAWMAKASE_UI_SHOTS`.
 #[test]

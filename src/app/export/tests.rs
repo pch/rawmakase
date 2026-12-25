@@ -1566,6 +1566,154 @@ fn shots_of_export() {
 }
 
 #[test]
+fn shots_of_sdr_rendition_export() {
+    use crate::color::hdr_output::{HdrGamut, HdrOutput};
+    use crate::model::hdr::SdrRenditionMode;
+    let later = ExportSettings::from_value(serde_json::json!({
+        "sdr_rendition": "FutureMode"
+    }))
+    .unwrap();
+    let cases: [(&str, SdrRenditionMode, ExportSettings); 6] = [
+        (
+            "export-sdr-rendition-pref",
+            SdrRenditionMode::HdrOff,
+            ExportSettings::default(),
+        ),
+        (
+            "export-sdr-rendition-pref-camera-raw",
+            SdrRenditionMode::CameraRaw,
+            ExportSettings::default(),
+        ),
+        (
+            "export-sdr-rendition-camera-raw",
+            SdrRenditionMode::HdrOff,
+            ExportSettings {
+                sdr_rendition: Some(SdrRenditionMode::CameraRaw),
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sdr-rendition-gain-map",
+            SdrRenditionMode::HdrOff,
+            ExportSettings {
+                format: Format::Jpeg,
+                hdr: Some(HdrOutput {
+                    gamut: HdrGamut::Rec709,
+                    gain_map: true,
+                    ..Default::default()
+                }),
+                sdr_rendition: Some(SdrRenditionMode::CameraRaw),
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sdr-rendition-hdr-pixels",
+            SdrRenditionMode::CameraRaw,
+            ExportSettings {
+                format: Format::Tiff,
+                hdr: Some(HdrOutput::default()),
+                ..Default::default()
+            },
+        ),
+        (
+            "export-sdr-rendition-later",
+            SdrRenditionMode::HdrOff,
+            later,
+        ),
+    ];
+    for (name, pref, settings) in cases {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(612., 1280.),
+            move |e, _| {
+                e.core.session.sdr_rendition = pref;
+                e.exports.draft = settings;
+            },
+            |e, ctx| {
+                crate::app::ui::shots::panel(ctx, 580., |ui| {
+                    let fields = Default::default();
+                    let at = NameContext {
+                        index: 0,
+                        total: 1,
+                        fields: &fields,
+                    };
+                    e.export_sections(ui, std::path::Path::new(""), &at, None);
+                });
+            },
+        );
+    }
+}
+
+#[test]
+fn sdr_rendition_dropdown_aligns_with_color_space() {
+    const PANE_WIDTH: f32 = 580.;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut editor = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    editor.exports.draft = ExportSettings::default();
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(PANE_WIDTH, 1280.),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            let fields = Default::default();
+            let at = NameContext {
+                index: 0,
+                total: 1,
+                fields: &fields,
+            };
+            editor.export_sections(ui, std::path::Path::new(""), &at, None);
+        });
+    });
+    out.textures_delta.clear();
+    let update = out.platform_output.accesskit_update.expect("accesskit");
+    let find = |label: &str| {
+        update
+            .nodes
+            .iter()
+            .find_map(|(_, node)| {
+                (node.label() == Some(label))
+                    .then(|| node.bounds())
+                    .flatten()
+            })
+            .unwrap_or_else(|| panic!("node {label:?} not found"))
+    };
+    let space = find("Color Space");
+    let rendition = find("SDR Rendition");
+    assert!(
+        (space.x0 - rendition.x0).abs() < 1.0,
+        "left edges should align: space={}, rendition={}",
+        space.x0,
+        rendition.x0
+    );
+    assert!(
+        ((space.x1 - space.x0) - (rendition.x1 - rendition.x0)).abs() < 1.0,
+        "dropdown widths should match: space={}, rendition={}",
+        space.x1 - space.x0,
+        rendition.x1 - rendition.x0
+    );
+    assert!(
+        ((space.y1 - space.y0) - (rendition.y1 - rendition.y0)).abs() < 1.0,
+        "dropdown heights should match: space={}, rendition={}",
+        space.y1 - space.y0,
+        rendition.y1 - rendition.y0
+    );
+    assert!(
+        rendition.y0 > space.y1,
+        "SDR Rendition should sit below Color Space"
+    );
+}
+
+#[test]
 fn shots_of_output_sharpening() {
     use crate::export_settings::{OutputSharpening, SharpenAmount, SharpenMedia};
     let cases: [(&str, ExportSettings); 5] = [

@@ -125,7 +125,11 @@ fn resolve_edit(job: &ReferenceJob) -> EditSource {
             Ok(Some(saved)) => return EditSource::saved(saved.recipe),
             Ok(None) => {
                 if let Some(text) = record.lightroom() {
-                    return EditSource::Lightroom(text.to_owned(), record.orientation);
+                    return EditSource::Lightroom(
+                        text.to_owned(),
+                        record.orientation,
+                        crate::model::hdr::SdrRenditionMode::HdrOff,
+                    );
                 }
                 return EditSource::Defaults(job.source.defaults.clone(), record.orientation);
             }

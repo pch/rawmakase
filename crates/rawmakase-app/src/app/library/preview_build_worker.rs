@@ -79,6 +79,25 @@ pub fn identity_with_filter_tag(
     demosaic: Demosaic,
     filter_tag: Option<[u8; 32]>,
 ) -> String {
+    identity_with_options(
+        record,
+        defaults,
+        library,
+        demosaic,
+        filter_tag,
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+    )
+}
+/// Like [`identity_with_filter_tag`], mixing in `sdr_rendition` for HDR edits when
+/// non-default (`HdrOff` and ordinary SDR edits keep bit-identical identities).
+pub fn identity_with_options(
+    record: &EditRecord,
+    defaults: &DevelopDefaults,
+    library: &str,
+    demosaic: Demosaic,
+    filter_tag: Option<[u8; 32]>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+) -> String {
     let mut h = DefaultHasher::new();
     "preview-identity-1".hash(&mut h);
     record.recipe.hash(&mut h);
@@ -109,10 +128,34 @@ pub fn identity_with_filter_tag(
     if let Some(tag) = filter_tag {
         ("extension filters", tag).hash(&mut h);
     }
+    if sdr_rendition != crate::model::hdr::SdrRenditionMode::HdrOff {
+        let is_hdr = record.recipe.as_deref().is_some_and(recipe_has_hdr)
+            || (record.recipe.is_none()
+                && record
+                    .lightroom()
+                    .is_some_and(crate::app::library::previews::source::lightroom_has_hdr))
+            || (record.recipe.is_none()
+                && record.lightroom().is_none()
+                && crate::app::library::previews::source::defaults_may_enable_hdr(defaults));
+        if is_hdr {
+            ("sdr rendition", sdr_rendition).hash(&mut h);
+        }
+    }
     if let Some(target) = record.orientation.filter(|_| record.recipe.is_none()) {
         target.hash(&mut h);
     }
     format!("{:016x}", h.finish())
+}
+
+/// Whether the stored recipe `text` has High Dynamic Range enabled, read from its
+/// `hdr` field without deserializing the full recipe.
+fn recipe_has_hdr(text: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Fields {
+        #[serde(default)]
+        hdr: Option<crate::model::hdr::HdrSettings>,
+    }
+    serde_json::from_str::<Fields>(text).is_ok_and(|f| f.hdr.is_some_and(|h| h.is_active()))
 }
 
 /// Whether the stored recipe `text` holds a film negative conversion, read from its
@@ -185,6 +228,8 @@ pub struct Item {
     pub asked: bool,
     /// Captured resolved extension filters for the photo's edit, when present.
     pub filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
+    /// How HDR edits render SDR previews.
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 
 /// How building one photo ended.
@@ -317,11 +362,12 @@ pub fn render(
         Opened::Rendered(image) => image,
     };
     ensure!(!cancel.is_cancelled(), "Cancelled");
-    develop_with_filters(
+    develop_with_options(
         &mut recipe,
         &image,
         item.edge,
         item.filters.as_deref(),
+        item.sdr_rendition,
         backend,
         cancel,
     )
@@ -358,19 +404,58 @@ pub(crate) fn develop_with_filters(
     backend: &ExportBackend,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
+    develop_with_options(
+        recipe,
+        image,
+        edge,
+        filters,
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+        backend,
+        cancel,
+    )
+}
+
+/// Like [`develop_with_filters`], honoring `sdr_rendition` for HDR edits.
+fn develop_with_options(
+    recipe: &mut Recipe,
+    image: &crate::camera_data::CameraImage,
+    edge: u32,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    backend: &ExportBackend,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
     crate::develop::upright::complete(recipe, image);
     let empty = crate::develop::filters::ResolvedFilters::none();
     let filters = filters.unwrap_or(&empty);
-    let (out, _notices) = backend.render_export_with_filters(
-        image,
-        &recipe.checked()?,
-        None,
-        edge,
-        crate::color::OutputSpace::Srgb,
-        crate::develop::ExportFormat::Rgb8,
-        filters,
-        cancel,
-    )?;
+    let checked = recipe.checked()?;
+    let out = if sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+        && recipe.as_rendered().hdr.is_active()
+    {
+        crate::develop::render_camera_raw_sdr_with_filters(
+            image,
+            &checked,
+            None,
+            edge,
+            crate::color::OutputSpace::Srgb,
+            filters,
+            cancel,
+        )?
+        .image
+    } else {
+        backend
+            .render_export_with_filters(
+                image,
+                &checked,
+                None,
+                edge,
+                crate::color::OutputSpace::Srgb,
+                crate::develop::ExportFormat::Rgb8,
+                filters,
+                cancel,
+            )?
+            .0
+    };
     let (width, height) = (out.width(), out.height());
     image::RgbImage::from_raw(width, height, out.into_rgb8()).context("Invalid preview size")
 }
@@ -1100,6 +1185,7 @@ mod tests {
             ticket,
             asked,
             filters: None,
+            sdr_rendition: crate::model::hdr::SdrRenditionMode::HdrOff,
         }
     }
 

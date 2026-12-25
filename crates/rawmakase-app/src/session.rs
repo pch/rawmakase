@@ -479,6 +479,15 @@ pub struct Session {
     /// Which demosaic full-size decodes use.
     #[serde(default, deserialize_with = "lenient")]
     pub demosaic: crate::camera_data::Demosaic,
+    /// Preferences > General > Develop: how HDR edits render SDR outputs and
+    /// previews (`HdrOff` by default, or `CameraRaw`). Omitted at its default so
+    /// earlier releases ignore it cleanly.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "crate::model::hdr::SdrRenditionMode::is_default"
+    )]
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
     /// The user turned off checking for updates, which is on by default.
     #[serde(default, deserialize_with = "lenient")]
     pub no_update_checks: bool,

@@ -73,8 +73,15 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # (`gestures::id::MASK_CURVE`, `curve_histogram::Key::for_mask`), and naming
 # people after an import (`LibraryCore::{names_people_after_import,
 # set_names_people_after_import, people_imported, people_offer,
-# take_people_offer}`), which the app reads across the crate boundary.
-APP_ITEM_BUDGET = 4392
+# take_people_offer}`), and Camera Raw HDR-to-SDR rendition preference &
+# preview cache wiring (`Session::sdr_rendition`,
+# `SessionState::sdr_rendition`, `RenderJob::sdr_rendition`,
+# `PreviewDefaults::sdr_rendition`, `EditSource::with_sdr_rendition`,
+# `preview_build_worker::{Item::sdr_rendition, identity_with_options}`,
+# `LibraryCore::{sdr_rendition, set_sdr_rendition}`,
+# `vectorscope::Key::with_sdr_rendition`), which the app reads across the
+# crate boundary.
+APP_ITEM_BUDGET = 4402
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

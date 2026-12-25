@@ -77,7 +77,7 @@ impl ExportImage {
         }
     }
     /// Converts this image's pixel storage to `format` while preserving [`Self::space`].
-    pub(crate) fn into_format(self, format: ExportFormat) -> Self {
+    pub fn into_format(self, format: ExportFormat) -> Self {
         let (width, height, space) = (self.width, self.height, self.space);
         match (format, &self.pixels) {
             (ExportFormat::F32, ExportPixels::F32(_))

@@ -53,6 +53,8 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     pub hdr: &'a crate::app::develop::hdr_preview::Presentation,
     /// What it shows of each side beside the edit, named: Before or the reference.
     pub hdr_second: &'a [(&'static str, crate::app::develop::hdr_preview::Presentation)],
+    /// How HDR edits render SDR outputs and previews (from Preferences).
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 
 /// Draws the panel.
@@ -80,6 +82,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         fit_camera_look_unavailable,
         hdr,
         hdr_second,
+        sdr_rendition,
     } = *facts;
     // A JPEG, TIFF or PNG: its Embedded profile, and relative white balance.
     let rendered = metadata.is_some_and(|m| m.is_rendered());
@@ -140,6 +143,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 hdr_photo.unwrap_or(&raw),
                 hdr,
                 hdr_second,
+                sdr_rendition,
             );
             view.set_visualize_hdr(visualize);
         } else {
@@ -602,6 +606,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
 /// on, Lightroom's Preview for SDR display (`sdr_preview`, a view choice, not
 /// saved) shows the SDR rendition instead, and Visualize HDR (`visualize_hdr`,
 /// likewise) colors the photo by its stops above white.
+#[allow(clippy::too_many_arguments)]
 fn hdr_options(
     ui: &mut egui::Ui,
     r: &mut Recipe,
@@ -610,6 +615,7 @@ fn hdr_options(
     metadata: &crate::camera_data::Metadata,
     shown: &crate::app::develop::hdr_preview::Presentation,
     second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 ) {
     if r.hdr.is_active() {
         ui.add_space(space::XS);
@@ -629,13 +635,19 @@ fn hdr_options(
              the same way. Turns the clipping warning off, as J turns this off. \
              Not saved with the edit.",
         );
-        let text = match crate::model::hdr::check_for(r, metadata) {
+        let master_ok = crate::model::hdr::check_for(r, metadata);
+        let text = match &master_ok {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),
             Ok(()) => presentation_note(shown),
         };
         hdr_note(ui, text);
         if r.hdr.sdr != crate::model::hdr::SdrRendition::default() {
-            hdr_note(ui, sdr_settings_note(&r.hdr.sdr));
+            let effective_mode = if master_ok.is_ok() {
+                sdr_rendition
+            } else {
+                crate::model::hdr::SdrRenditionMode::HdrOff
+            };
+            hdr_note(ui, sdr_settings_note(&r.hdr.sdr, effective_mode));
         }
     }
     second_side_note(ui, r.hdr.is_active(), second);
@@ -709,8 +721,11 @@ fn second_side_note(
 
 /// What the SDR rendition makes of an HDR edit's SDR settings (`crs:SDR*`, from
 /// Lightroom or Camera Raw), which Develop doesn't edit.
-fn sdr_settings_note(sdr: &crate::model::hdr::SdrRendition) -> String {
-    match sdr.unrendered() {
+fn sdr_settings_note(
+    sdr: &crate::model::hdr::SdrRendition,
+    mode: crate::model::hdr::SdrRenditionMode,
+) -> String {
+    match sdr.unrendered_for(mode) {
         None => "The SDR rendition renders this edit's SDR settings, from Lightroom or \
                  Camera Raw."
             .to_owned(),
@@ -845,16 +860,37 @@ mod tests {
     /// names the one that keeps it from rendering any.
     #[test]
     fn the_sdr_settings_note_says_what_renders() {
+        use crate::model::hdr::SdrRenditionMode::{CameraRaw, HdrOff};
         let mut sdr = crate::model::hdr::SdrRendition {
             brightness: 0.3,
             ..Default::default()
         };
-        assert!(sdr_settings_note(&sdr).starts_with("The SDR rendition renders"));
+        assert!(sdr_settings_note(&sdr, HdrOff).starts_with("The SDR rendition renders"));
+        assert!(sdr_settings_note(&sdr, CameraRaw).starts_with("The SDR rendition renders"));
+        // Highlight Saturation (`SDRBlend`) is unrendered in HDR-off, but renders natively
+        // under Camera Raw SDR rendition.
+        sdr.blend = 0.4;
+        assert!(
+            sdr_settings_note(&sdr, HdrOff).ends_with("Highlight Saturation."),
+            "{}",
+            sdr_settings_note(&sdr, HdrOff)
+        );
+        assert!(
+            sdr_settings_note(&sdr, CameraRaw).starts_with("The SDR rendition renders"),
+            "{}",
+            sdr_settings_note(&sdr, CameraRaw)
+        );
+        // Clarity remains unrendered under both modes.
         sdr.clarity = 0.2;
         assert!(
-            sdr_settings_note(&sdr).ends_with("Clarity."),
+            sdr_settings_note(&sdr, HdrOff).ends_with("Clarity."),
             "{}",
-            sdr_settings_note(&sdr)
+            sdr_settings_note(&sdr, HdrOff)
+        );
+        assert!(
+            sdr_settings_note(&sdr, CameraRaw).ends_with("Clarity."),
+            "{}",
+            sdr_settings_note(&sdr, CameraRaw)
         );
     }
     use crate::app::develop::hdr_preview::Presentation;

@@ -1793,6 +1793,7 @@ struct MagnifierJob {
     monitor: Option<PathBuf>,
     clipping: ClipOverlay,
     filters_gen: u64,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 impl PartialEq for MagnifierJob {
     fn eq(&self, other: &Self) -> bool {
@@ -1804,6 +1805,7 @@ impl PartialEq for MagnifierJob {
             && self.monitor == other.monitor
             && self.clipping == other.clipping
             && self.filters_gen == other.filters_gen
+            && self.sdr_rendition == other.sdr_rendition
     }
 }
 
@@ -4130,6 +4132,7 @@ impl Editor {
             self.measure_crop(&recipe)
         };
         let filters_gen = self.core.extensions.filters.generation();
+        let sdr_rendition = self.core.session.sdr_rendition;
         let job = MagnifierJob {
             image,
             recipe,
@@ -4139,6 +4142,7 @@ impl Editor {
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
             filters_gen,
+            sdr_rendition,
         };
         // A GPU render is presented with the sampler of its level's side of
         // 1×, so crossing it renders again, though the region is the same
@@ -4188,6 +4192,7 @@ impl Editor {
             hdr: None,
             measure_crop: job.measure_crop,
             filters,
+            sdr_rendition: job.sdr_rendition,
         });
     }
     /// A magnifier render arrived for `pane`. Its texels are image pixels, each

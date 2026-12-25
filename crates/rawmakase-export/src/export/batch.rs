@@ -1041,6 +1041,7 @@ fn render<'a>(
         &|p| progress(p * 0.9),
     )?;
     notes.extend(prepared.notice.clone());
+    notes.extend(prepared.sdr_fallback.as_deref().map(job::sdr_fallback_note));
     notes.extend(
         prepared
             .filter_notices

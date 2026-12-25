@@ -313,6 +313,8 @@ struct SideJob {
     hdr: Option<f32>,
     /// Extension filter host generation when this side job was submitted.
     filters_gen: u64,
+    /// How HDR edits render SDR previews.
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 /// The photo a side beside the edit renders, its settings, the 100% region and
 /// the long edge of its whole photo.
@@ -333,6 +335,7 @@ impl PartialEq for SideJob {
             && self.clipping == other.clipping
             && self.hdr == other.hdr
             && self.filters_gen == other.filters_gen
+            && self.sdr_rendition == other.sdr_rendition
     }
 }
 
@@ -569,6 +572,7 @@ impl Editor {
             .ok()
             .map(|due| due.key.headroom());
         let filters_gen = self.core.extensions.filters.generation();
+        let sdr_rendition = self.core.session.sdr_rendition;
         let job = SideJob {
             region,
             max_edge,
@@ -579,6 +583,7 @@ impl Editor {
             clipping: self.view.clipping.overlay(),
             hdr,
             filters_gen,
+            sdr_rendition,
         };
         if self.preview.side(side).submitted.as_ref() == Some(&job) {
             return;
@@ -612,6 +617,7 @@ impl Editor {
             }),
             measure_crop: None,
             filters,
+            sdr_rendition: job.sdr_rendition,
         });
     }
     /// A render of `side` arrived.

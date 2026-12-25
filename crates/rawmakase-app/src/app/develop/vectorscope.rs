@@ -101,14 +101,21 @@ pub struct Frame {
     image: Weak<CameraImage>,
     recipe: Recipe,
     pixels: ScopeFrame,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 impl Frame {
-    /// The frame `pixels` of `image`, rendered with `recipe`.
-    pub fn new(image: &Arc<CameraImage>, recipe: Recipe, pixels: ScopeFrame) -> Self {
+    /// The frame `pixels` of `image`, rendered with `recipe` under `sdr_rendition`.
+    pub fn new(
+        image: &Arc<CameraImage>,
+        recipe: Recipe,
+        pixels: ScopeFrame,
+        sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    ) -> Self {
         Self {
             image: Arc::downgrade(image),
             recipe,
             pixels,
+            sdr_rendition,
         }
     }
     pub fn image(&self) -> &Weak<CameraImage> {
@@ -133,6 +140,7 @@ pub struct Key {
     ai: Option<crate::develop::AiSource>,
     mask: Option<usize>,
     filters: Arc<crate::develop::filters::ResolvedFilters>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 impl std::fmt::Debug for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -156,6 +164,7 @@ impl Key {
             ai: ai.cloned(),
             mask: None,
             filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
+            sdr_rendition: crate::model::hdr::SdrRenditionMode::HdrOff,
         }
     }
     /// The scope of the preview's `frame`.
@@ -167,11 +176,19 @@ impl Key {
             ai: None,
             mask: None,
             filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
+            sdr_rendition: frame.sdr_rendition,
         }
     }
     /// Attaches resolved extension filters used if the worker renders the photo.
     pub fn with_filters(self, filters: Arc<crate::develop::filters::ResolvedFilters>) -> Self {
         Self { filters, ..self }
+    }
+    /// Sets the HDR-to-SDR rendition mode used if the worker renders the photo.
+    pub fn with_sdr_rendition(self, sdr_rendition: crate::model::hdr::SdrRenditionMode) -> Self {
+        Self {
+            sdr_rendition,
+            ..self
+        }
     }
     /// The scope of what mask `index` of the edit selects, or with `None` of the
     /// whole photo.
@@ -210,6 +227,7 @@ impl PartialEq for Key {
             && self.ai == other.ai
             && self.mask == other.mask
             && self.filters.cache_key() == other.filters.cache_key()
+            && self.sdr_rendition == other.sdr_rendition
     }
 }
 
@@ -538,7 +556,9 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         });
     // With HDR off and no extension filters, the frame already is what the range mask selects from.
     let unfinished_weighs = ranges
-        && ((recipe.hdr.is_active() && recipe.hdr.sdr != Default::default())
+        && ((recipe.hdr.is_active()
+            && (recipe.hdr.sdr != Default::default()
+                || job.key.sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw))
             || recipe.has_filters());
     let pixels: ScopeFrame = match job.key.frame.clone().filter(|_| !unfinished_weighs) {
         Some(frame) => frame,
@@ -547,6 +567,7 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
             let mut reduced_recipe = recipe.clone();
             reduced_recipe.film_dust.enabled = false;
             kept.renderer.set_filters(job.key.filters.clone());
+            kept.renderer.set_sdr_rendition(job.key.sdr_rendition);
             let out = kept
                 .renderer
                 .render(&kept.reduced, &reduced_recipe, EDGE, None, cancel)?;
@@ -570,6 +591,8 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
             let kept = keep(job, kept, cancel)?;
             kept.renderer
                 .set_filters(Arc::new(crate::develop::filters::ResolvedFilters::none()));
+            kept.renderer
+                .set_sdr_rendition(crate::model::hdr::SdrRenditionMode::HdrOff);
             let out = kept
                 .renderer
                 .render(&kept.reduced, &plain, EDGE, None, cancel);
@@ -833,7 +856,12 @@ mod tests {
             rawmakase_cancel::Cancel::NEVER,
         )
         .unwrap();
-        let frame = Frame::new(&image, recipe.clone(), Arc::new(out.clone()));
+        let frame = Frame::new(
+            &image,
+            recipe.clone(),
+            Arc::new(out.clone()),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         let job = |mask| Job {
             key: Key::of_frame(&frame).of_mask(mask),
             attempt: 1,
@@ -850,7 +878,12 @@ mod tests {
         assert!(masked == Vectorscope::weighted(&out.pixels, weights.iter().copied()));
         assert!(kept.is_none(), "nothing rendered");
         // Another frame is another key, though of the same edit.
-        let again = Frame::new(&image, recipe, Arc::new(out));
+        let again = Frame::new(
+            &image,
+            recipe,
+            Arc::new(out),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         assert!(Key::of_frame(&frame) != Key::of_frame(&again));
         assert!(Key::of_frame(&frame) == Key::of_frame(&frame.clone()));
     }
@@ -882,7 +915,12 @@ mod tests {
             rawmakase_cancel::Cancel::NEVER,
         )
         .unwrap();
-        let frame = Frame::new(&image, recipe, Arc::new(out));
+        let frame = Frame::new(
+            &image,
+            recipe,
+            Arc::new(out),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         let job = Job {
             key: Key::of_frame(&frame).of_mask(Some(0)),
             attempt: 1,

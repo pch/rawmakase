@@ -421,6 +421,14 @@ impl ScreenPreviews {
             self.recompute_wanted();
         }
     }
+    /// Every photo currently held, pending, or failed in screen previews.
+    pub(crate) fn tracked_ids(&self) -> Vec<PhotoId> {
+        let mut ids: HashSet<PhotoId> = HashSet::new();
+        ids.extend(self.images.keys().map(|k| k.0));
+        ids.extend(self.pending.keys().map(|k| k.0));
+        ids.extend(self.failed.keys().map(|k| k.0));
+        ids.into_iter().collect()
+    }
     #[cfg(test)]
     fn get(
         &mut self,
@@ -638,7 +646,11 @@ mod tests {
         let target = crate::lr_develop::orientation("DA");
         for source in [
             EditSource::Defaults(Default::default(), target),
-            EditSource::Lightroom("s = { Exposure2012 = 0.1 }".into(), target),
+            EditSource::Lightroom(
+                "s = { Exposure2012 = 0.1 }".into(),
+                target,
+                crate::model::hdr::SdrRenditionMode::HdrOff,
+            ),
         ] {
             let image = render(&path, &libraries, [64, 64], Some(&source), Cancel::NEVER)?;
             assert_eq!(image.dimensions(), (48, 64));

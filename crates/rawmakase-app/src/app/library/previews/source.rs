@@ -13,8 +13,13 @@ pub enum EditSource {
     /// A saved RAWmakase recipe that can't be read, and why: its preview fails, as
     /// developing it would.
     Unreadable(String),
-    /// Lightroom develop settings from an imported catalog.
-    Lightroom(String, Option<Orientation>),
+    /// Lightroom develop settings from an imported catalog, with the HDR-to-SDR
+    /// rendition mode active when the preview was requested.
+    Lightroom(
+        String,
+        Option<Orientation>,
+        crate::model::hdr::SdrRenditionMode,
+    ),
     /// No edit: the raw defaults, as Develop would open the photo.
     Defaults(PreviewDefaults, Option<Orientation>),
 }
@@ -28,6 +33,7 @@ pub enum EditSource {
 pub struct PreviewDefaults {
     pub develop: Arc<crate::raw_defaults::DevelopDefaults>,
     pub profiles: Arc<str>,
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 /// A saved recipe and what identifies it: a hash of its text in the catalog's
 /// stored form, which names its profile and calibration by content. The same edit
@@ -38,6 +44,60 @@ pub struct SavedRecipe {
     recipe: Arc<Recipe>,
     identity: u64,
     filters: Option<Arc<crate::develop::filters::ResolvedFilters>>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+}
+
+/// Whether a Lightroom develop settings Lua table turns High Dynamic Range on
+/// (`HDREditMode = 1`). Fast substring check first so ordinary SDR edits never
+/// pay parsing cost.
+pub(crate) fn lightroom_has_hdr(text: &str) -> bool {
+    if !text.contains("HDREditMode") {
+        return false;
+    }
+    for (idx, _) in text.match_indices("HDREditMode") {
+        let rest = text[idx + "HDREditMode".len()..].trim_start();
+        // Match Lua / XML attribute (`HDREditMode = 1`, `crs:HDREditMode="1"`)
+        // and XML child-element (`<crs:HDREditMode>1</crs:HDREditMode>`) forms.
+        let Some(after_sep) = rest.strip_prefix('=').or_else(|| rest.strip_prefix('>')) else {
+            continue;
+        };
+        let after = after_sep.trim_start();
+        let decoded;
+        let value = if after.starts_with('"') {
+            // Decode quoted Lua/JSON string tokens (e.g. `HDREditMode = "\u0031"`)
+            // the same way `lr_develop` decodes them.
+            let mut end = None;
+            let mut escaped = false;
+            for (i, ch) in after.char_indices().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            if let Some(end) = end
+                && let Ok(s) = serde_json::from_str::<String>(&after[..end])
+            {
+                decoded = s;
+                decoded.trim()
+            } else {
+                ""
+            }
+        } else {
+            after
+                .trim_start_matches('\'')
+                .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '+' && c != '-')
+                .next()
+                .unwrap_or("")
+        };
+        if value.parse::<f32>().is_ok_and(|v| v != 0.) {
+            return true;
+        }
+    }
+    false
 }
 
 impl EditSource {
@@ -74,7 +134,27 @@ impl EditSource {
             recipe: Arc::new(recipe),
             identity: h.finish(),
             filters,
+            sdr_rendition: crate::model::hdr::SdrRenditionMode::HdrOff,
         })
+    }
+    /// Sets the HDR-to-SDR rendition mode this preview renders and caches under.
+    pub fn with_sdr_rendition(mut self, mode: crate::model::hdr::SdrRenditionMode) -> Self {
+        match &mut self {
+            Self::Recipe(saved) => saved.sdr_rendition = mode,
+            Self::Lightroom(_, _, m) => *m = mode,
+            Self::Defaults(defaults, _) => defaults.sdr_rendition = mode,
+            Self::Unreadable(_) => {}
+        }
+        self
+    }
+    /// The HDR-to-SDR rendition mode this preview renders with.
+    pub(crate) fn sdr_rendition(&self) -> crate::model::hdr::SdrRenditionMode {
+        match self {
+            Self::Recipe(saved) => saved.sdr_rendition,
+            Self::Lightroom(_, _, mode) => *mode,
+            Self::Defaults(defaults, _) => defaults.sdr_rendition,
+            Self::Unreadable(_) => crate::model::hdr::SdrRenditionMode::HdrOff,
+        }
     }
     /// Captured resolved extension filters for this edit, if any.
     pub(crate) fn resolved_filters(
@@ -106,7 +186,11 @@ impl EditSource {
         match edit {
             PreviewEdit::Saved(Ok(recipe)) => Some(Self::saved_with_filters(*recipe, filters)),
             PreviewEdit::Saved(Err(why)) => Some(Self::Unreadable(why)),
-            PreviewEdit::Lightroom(text, target) => Some(Self::Lightroom(text, target)),
+            PreviewEdit::Lightroom(text, target) => Some(Self::Lightroom(
+                text,
+                target,
+                crate::model::hdr::SdrRenditionMode::HdrOff,
+            )),
             PreviewEdit::None => None,
         }
     }
@@ -123,7 +207,7 @@ impl EditSource {
         let start = match edit {
             Some(Self::Recipe(saved)) => return Ok((*saved.recipe).clone()),
             Some(Self::Unreadable(why)) => anyhow::bail!("{why}"),
-            Some(Self::Lightroom(text, target)) => Start::Lightroom(text.clone(), *target),
+            Some(Self::Lightroom(text, target, _)) => Start::Lightroom(text.clone(), *target),
             Some(Self::Defaults(defaults, target)) => {
                 Start::Defaults(defaults.develop.clone(), *target)
             }
@@ -162,14 +246,36 @@ impl EditSource {
                 if let Some(filters) = &saved.filters {
                     ("extension filters", filters.cache_key()).hash(&mut h);
                 }
+                if saved.sdr_rendition != crate::model::hdr::SdrRenditionMode::HdrOff
+                    && saved.recipe.as_rendered().hdr.is_active()
+                {
+                    ("sdr rendition", saved.sdr_rendition).hash(&mut h);
+                }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
-            Self::Lightroom(text, _) => ("lightroom", text).hash(&mut h),
-            Self::Defaults(PreviewDefaults { develop, profiles }, _) => {
-                ("defaults", format!("{develop:?}"), profiles).hash(&mut h)
+            Self::Lightroom(text, _, mode) => {
+                ("lightroom", text).hash(&mut h);
+                if *mode != crate::model::hdr::SdrRenditionMode::HdrOff && lightroom_has_hdr(text) {
+                    ("sdr rendition", mode).hash(&mut h);
+                }
+            }
+            Self::Defaults(
+                PreviewDefaults {
+                    develop,
+                    profiles,
+                    sdr_rendition,
+                },
+                _,
+            ) => {
+                ("defaults", format!("{develop:?}"), profiles).hash(&mut h);
+                if *sdr_rendition != crate::model::hdr::SdrRenditionMode::HdrOff
+                    && defaults_may_enable_hdr(develop)
+                {
+                    ("sdr rendition", sdr_rendition).hash(&mut h);
+                }
             }
         }
-        if let Self::Lightroom(_, Some(target)) | Self::Defaults(_, Some(target)) = self {
+        if let Self::Lightroom(_, Some(target), _) | Self::Defaults(_, Some(target)) = self {
             target.hash(&mut h);
         }
         crate::raw::developed().hash(&mut h);
@@ -208,6 +314,23 @@ impl EditSource {
     pub fn renders_ai(&self) -> bool {
         matches!(self, Self::Recipe(saved) if saved.recipe.as_rendered().ai_denoise.renders())
     }
+}
+
+/// Whether `defaults` might turn High Dynamic Range on for an unedited photo
+/// (because the master or an override chooses a user preset). Built-in raw
+/// defaults (Adobe, RAWmakase, Camera Settings, Profiles) leave HDR off, so
+/// ordinary unedited photos never invalidate when toggling SDR rendition mode.
+pub(crate) fn defaults_may_enable_hdr(defaults: &crate::raw_defaults::DevelopDefaults) -> bool {
+    use crate::raw_defaults::DefaultChoice;
+    let s = defaults.settings();
+    matches!(s.master, DefaultChoice::Preset { .. })
+        || (s.camera_overrides
+            && s.cameras
+                .iter()
+                .any(|c| matches!(c.choice, DefaultChoice::Preset { .. })))
+        || s.styles
+            .iter()
+            .any(|st| matches!(st.choice, DefaultChoice::Preset { .. }))
 }
 /// What a Library preview shows of AI Denoise (docs/rendering-quality.md#ai-denoise).
 /// A preview made with a partial result is never kept.

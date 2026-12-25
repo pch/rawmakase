@@ -548,6 +548,20 @@ impl Editor {
         }
     }
 
+    /// Updates the HDR-to-SDR rendition preference, saves the session,
+    /// invalidates HDR previews in the Library, and schedules a Develop refresh.
+    pub(in crate::app) fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
+        if self.core.session.sdr_rendition == mode {
+            return;
+        }
+        self.core.session.sdr_rendition = mode;
+        let _ = self.save_session();
+        self.preview.library_thumbnail = None;
+        if let Some(library) = &mut self.core.library {
+            library.set_sdr_rendition(mode);
+        }
+        self.schedule();
+    }
     fn general_page(&mut self, ui: &mut egui::Ui) {
         group(ui, "About");
         form_row(ui, "RAWmakase", |ui| {
@@ -593,6 +607,29 @@ impl Editor {
                 "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
             );
         });
+        let mut sdr_rendition = self.core.session.sdr_rendition;
+        form_row(ui, "SDR rendition", |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "sdr-rendition-mode")
+                    .width(180.)
+                    .selected_text(sdr_rendition.label())
+                    .show_ui(ui, |ui| {
+                        for choice in crate::model::hdr::SdrRenditionMode::ALL {
+                            ui.selectable_value(&mut sdr_rendition, choice, choice.label());
+                        }
+                    }),
+                "SDR rendition",
+            );
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "How edits with High Dynamic Range on render in SDR previews, Library thumbnails, plain SDR exports and gain-map bases. Camera Raw matches Lightroom Classic's local tone map; HDR-off renders the edit with HDR switched off. Can be overridden per export.",
+            );
+        });
+        if sdr_rendition != self.core.session.sdr_rendition {
+            self.set_sdr_rendition(sdr_rendition);
+        }
         gap(ui);
         group(ui, "Locations");
         let data = crate::environment::data_dir();
@@ -2280,11 +2317,40 @@ mod tests {
             x0(&combo_naming)
         );
     }
+    /// Visual shots of the HDR-to-SDR rendition preference in Preferences > General >
+    /// Develop, in both `HDR-off` and `Camera Raw` states.
+    #[test]
+    fn shots_of_sdr_rendition_preference() {
+        use crate::model::hdr::SdrRenditionMode;
+        for (name, mode) in [
+            ("preferences-general-sdr-hdr-off", SdrRenditionMode::HdrOff),
+            (
+                "preferences-general-sdr-camera-raw",
+                SdrRenditionMode::CameraRaw,
+            ),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 900.),
+                move |e, _| {
+                    e.view.remember_aspect = true;
+                    e.core.session.sdr_rendition = mode;
+                    e.preferences.scroll_for_tests = Some(330.);
+                    e.onboarding.visible = false;
+                    e.open_preferences(Tab::General);
+                },
+                |e, ctx| {
+                    e.preferences_window(ctx);
+                },
+            );
+        }
+    }
+
     /// The Preferences pages with drop-downs, for `RAWMAKASE_UI_SHOTS`
     /// ([`crate::app::ui::shots`]): General with Crop's remembered aspect on,
-    /// Catalog's previews, Performance's
-    /// thumbnail cache, Display's theme, Profiles' Raw Defaults with camera
-    /// overrides on and a camera's default, and Shortcuts searched for Space.
+    /// Catalog's previews, Performance's thumbnail cache, Display's theme,
+    /// Profiles' Raw Defaults with camera overrides on and a camera's default,
+    /// and Shortcuts searched for Space.
     #[test]
     fn shots_of_preferences() {
         use crate::raw_defaults::{CameraDefault, DefaultChoice, DevelopDefaults, RawDefaults};

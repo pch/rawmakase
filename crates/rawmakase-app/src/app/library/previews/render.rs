@@ -20,8 +20,23 @@ pub fn render_edited(
         .resolved_filters()
         .cloned()
         .unwrap_or_else(|| std::sync::Arc::new(crate::develop::filters::ResolvedFilters::none()));
-    let (rendered, _notices) =
-        crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+    let rendered = if source.sdr_rendition() == crate::model::hdr::SdrRenditionMode::CameraRaw
+        && recipe.as_rendered().hdr.is_active()
+    {
+        let (rendered, _notices) = crate::develop::render_camera_raw_sdr_preview_with_filters(
+            &image,
+            &recipe.checked()?,
+            None,
+            640,
+            &filters,
+            cancel,
+        )?;
+        rendered
+    } else {
+        let (rendered, _notices) =
+            crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+        rendered
+    };
     rgb(rendered)
 }
 /// [`develop_with_ai`] at the Library's preview size.
@@ -162,6 +177,7 @@ fn develop_with_ai(
     let ai = crate::develop::AiSource::recover(denoised, cancel)?;
     let mut renderer = crate::develop::PreviewRenderer::default();
     renderer.set_ai(Some(ai));
+    renderer.set_sdr_rendition(source.sdr_rendition());
     if let Some(filters) = source.resolved_filters() {
         renderer.set_filters(filters.clone());
     }
@@ -184,8 +200,19 @@ pub(crate) fn develop_quickly(
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, edit, cancel)?;
     let filters = edit.and_then(EditSource::resolved_filters);
+    let sdr_rendition = edit.map_or(
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+        EditSource::sdr_rendition,
+    );
     let edge = within.edge(&image, &recipe)?;
-    finish_quickly_with_filters(&image, &recipe, filters.map(|f| f.as_ref()), edge, cancel)
+    finish_quickly_with_options(
+        &image,
+        &recipe,
+        filters.map(|f| f.as_ref()),
+        sdr_rendition,
+        edge,
+        cancel,
+    )
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from
 /// the fast half-size decode, a JPEG, PNG or TIFF from the file. A RAW whose edit
@@ -239,17 +266,37 @@ pub(crate) fn finish_quickly_with_filters(
     edge: u32,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
+    finish_quickly_with_options(
+        image,
+        recipe,
+        filters,
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+        edge,
+        cancel,
+    )
+}
+
+/// Like [`finish_quickly_with_filters`], honoring `sdr_rendition` for HDR edits.
+fn finish_quickly_with_options(
+    image: &crate::camera_data::CameraImage,
+    recipe: &Recipe,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    edge: u32,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
     let empty = crate::develop::filters::ResolvedFilters::none();
     let filters = filters.unwrap_or(&empty);
-    let (rendered, _notices) = crate::develop::render_with_filters(
-        image,
-        &recipe.checked()?,
-        None,
-        edge,
-        None,
-        filters,
-        cancel,
-    )?;
+    let checked = recipe.checked()?;
+    let (rendered, _notices) = if sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+        && recipe.as_rendered().hdr.is_active()
+    {
+        crate::develop::render_camera_raw_sdr_preview_with_filters(
+            image, &checked, None, edge, filters, cancel,
+        )?
+    } else {
+        crate::develop::render_with_filters(image, &checked, None, edge, None, filters, cancel)?
+    };
     rgb(rendered)
 }
 
