@@ -2173,6 +2173,69 @@ fn edit_in_imports_separate_derivative_and_skips_paired_sidecar_names() -> anyho
         e.catalog_photo_at(&launched[0]).is_some(),
         "Edit In derivative must be imported as an independent catalog photo"
     );
+
+    // Case-differing candidate (`IMG_1.jpg` -> `IMG_1-Edit.jpg`) must also skip
+    // offline `IMG_1-Edit.JPG` claimed in `photo_sidecars` instead of writing
+    // an uncataloged `IMG_1-Edit.jpg`.
+    let lower_jpg = photos_dir.join("IMG_1.jpg");
+    std::fs::write(&lower_jpg, b"lowercase standalone jpg")?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .add_folder_with(&photos_dir, &sep)?;
+    e.core.library.as_mut().unwrap().refresh()?;
+    if let Some(lower_id) = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "IMG_1.jpg")
+        .map(|p| p.id)
+    {
+        let catalog = e
+            .core
+            .library
+            .as_ref()
+            .unwrap()
+            .session
+            .catalog()
+            .location()
+            .clone();
+        e.edit_in.launched = Some(Vec::new());
+        e.edit_in_as(Asking {
+            catalog,
+            collection: None,
+            ids: vec![lower_id],
+            plain: vec![(lower_id, lower_jpg)],
+            editor: dir.path().to_path_buf(),
+            how: How::Copy,
+            adjusted: false,
+        });
+        settle(&mut e);
+        let launched_lower: Vec<PathBuf> = e
+            .edit_in
+            .launched
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|l| l.1.clone())
+            .collect();
+        assert_eq!(
+            launched_lower,
+            [photos_dir.join("IMG_1-Edit-3.jpg")],
+            "must skip both IMG_1-Edit.JPG (photo_sidecars) and IMG_1-Edit-2.JPG (photos)"
+        );
+        assert!(
+            e.catalog_photo_at(&launched_lower[0]).is_some(),
+            "case-differing Edit In derivative must be added to the catalog"
+        );
+    }
     let _ = ids;
     Ok(())
 }

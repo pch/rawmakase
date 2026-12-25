@@ -1984,6 +1984,69 @@ mod scenarios {
             "differing-stem-case paired sidecar must not appear as unknown: {:?}",
             plan.additions
         );
+
+        // 3. Paired RAW missing on disk while its paired JPEG remains:
+        // Synchronize Folder attaches `split_from` so accepting default
+        // additions detaches the JPEG from the missing RAW, imports it, keeps
+        // Previous Import populated, and does not loop on a subsequent scan.
+        let orphan_raw = dir_a.join("ORPHAN.CR3");
+        let orphan_jpg = dir_a.join("ORPHAN.JPG");
+        std::fs::write(&orphan_raw, bytes(51))?;
+        std::fs::write(&orphan_jpg, bytes(52))?;
+        f2.cat.add_folder(&dir_a)?;
+        let orphan_id = f2.id("ORPHAN.CR3");
+        assert_eq!(f2.cat.photos_of(&[orphan_id])?[0].sidecars, ["JPG"]);
+        std::fs::remove_file(&orphan_raw)?;
+
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.additions.len(), 1);
+        assert_eq!(plan.additions[0].file, orphan_jpg);
+        assert_eq!(
+            plan.additions[0].split_from,
+            Some((orphan_id, "JPG".to_string()))
+        );
+        let applied = f2.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.added, 1);
+        assert!(
+            f2.cat.photos_of(&[orphan_id])?[0].sidecars.is_empty(),
+            "missing RAW's JPG sidecar detached when orphaned JPEG imported"
+        );
+        let orphan_jpg_id = f2.id("ORPHAN.JPG");
+        assert_eq!(f2.cat.previous_import()?, [orphan_jpg_id]);
+        // Subsequent sync must not offer ORPHAN.JPG again.
+        let inputs2 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan2 = scan(&inputs2, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(plan2.additions.is_empty(), "{:?}", plan2.additions);
+
+        // Also when the user accepts BOTH removing the missing RAW and adding
+        // the remaining JPEG in one sync: Phase 1 deletes the RAW and Phase 2
+        // inserts the JPEG cleanly without failing the digest check.
+        let both_raw = dir_a.join("BOTH.CR3");
+        let both_jpg = dir_a.join("BOTH.JPG");
+        std::fs::write(&both_raw, bytes(53))?;
+        std::fs::write(&both_jpg, bytes(54))?;
+        f2.cat.add_folder(&dir_a)?;
+        let both_id = f2.id("BOTH.CR3");
+        std::fs::remove_file(&both_raw)?;
+        let inputs3 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan3 = scan(&inputs3, &|_| true, Cancel::NEVER, &|_| {})?;
+        let mut accepted3 = plan3.default_accepted();
+        accepted3.removals.push(both_id);
+        let applied3 =
+            f2.cat
+                .apply_folder_sync(&plan3, &accepted3, &|_| true, None, &Default::default())?;
+        assert!(applied3.skipped.is_empty(), "{:?}", applied3.skipped);
+        assert_eq!(applied3.removed, [both_id]);
+        assert_eq!(applied3.added, 1);
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "BOTH.JPG"));
         Ok(())
     }
 }

@@ -221,33 +221,61 @@ pub fn scan(
         };
         states.insert(master.id, state);
     }
-    // Recorded sidecars of present in-scope masters in listed online folders:
-    // - present non-split sidecars are excluded from `unknown`
-    // - missing sidecars emit `SidecarUpdate { removed }`
-    // - present JPEG sidecars when `treat_jpeg_separate` is enabled become
-    //   retroactive split `Addition`s (never non-JPEG sidecars like THM/WAV/MP3)
+    // Recorded sidecars of in-scope masters in listed folders:
+    // - on offline volumes, present sidecars are excluded from `unknown`
+    // - for present masters on online volumes:
+    //   - present non-split sidecars are excluded from `unknown`
+    //   - missing sidecars emit `SidecarUpdate { removed }`
+    //   - present JPEG sidecars when `treat_jpeg_separate` is enabled become
+    //     retroactive split `Addition`s (never non-JPEG sidecars like THM/WAV/MP3)
+    // - for non-present (e.g. missing) masters on online volumes whose JPEG
+    //   sidecar remains on disk, record ownership so any resulting `Addition`
+    //   carries `split_from` and detaches cleanly in Phase 2 instead of being
+    //   silently dropped by `known_in_photos_or_sidecars`.
     let mut known_sidecars: HashSet<(PathBuf, String)> = HashSet::new();
     let mut sidecar_removed: HashMap<PhotoId, Vec<String>> = HashMap::new();
     let mut pending_splits: Vec<(PathBuf, PhotoId, String)> = Vec::new();
     let mut present_jpeg_sidecar_masters: HashSet<PhotoId> = HashSet::new();
+    let mut missing_master_jpeg_sidecars: HashMap<(PathBuf, String), (PhotoId, String)> =
+        HashMap::new();
     for master in inputs.masters.values() {
-        if !in_scope.contains(&master.folder) || states.get(&master.id) != Some(&FileState::Present)
-        {
+        if !in_scope.contains(&master.folder) {
             continue;
         }
         let Some(exts) = inputs.sidecars.get(&master.id) else {
             continue;
         };
         let folder = &inputs.folders[&master.folder];
-        if !folder.anchor.as_deref().is_some_and(online) {
-            continue;
-        }
         let Some(dir) = folder.path.as_ref() else {
             continue;
         };
         let Some(Listing::Listed { all_files, .. }) = listings.get(dir) else {
             continue;
         };
+        let is_online = folder.anchor.as_deref().is_some_and(online);
+        if !is_online {
+            for ext in exts {
+                if let Some((disk_name, _)) =
+                    resolve_disk_sidecar(dir, all_files, &master.filename, ext)
+                {
+                    known_sidecars.insert((dir.clone(), caseless(&disk_name)));
+                }
+            }
+            continue;
+        }
+        if states.get(&master.id) != Some(&FileState::Present) {
+            for ext in exts {
+                if paired_sidecars::is_jpeg_ext(ext)
+                    && let Some((disk_name, _)) =
+                        resolve_disk_sidecar(dir, all_files, &master.filename, ext)
+                {
+                    missing_master_jpeg_sidecars
+                        .entry((dir.clone(), caseless(&disk_name)))
+                        .or_insert((master.id, ext.clone()));
+                }
+            }
+            continue;
+        }
         for ext in exts {
             let resolved = resolve_disk_sidecar(dir, all_files, &master.filename, ext);
             if inputs.treat_jpeg_separate && paired_sidecars::is_jpeg_ext(ext) {
@@ -729,6 +757,8 @@ pub fn scan(
                     if unique_jpeg
                         && let Some(raws) = unique_raw
                         && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
+                        && !missing_master_jpeg_sidecars
+                            .contains_key(&(dir.clone(), caseless(OsStr::new(jpeg_name))))
                     {
                         let raw_name = &raws[0];
                         let raw_caseless = caseless(OsStr::new(raw_name));
@@ -757,6 +787,21 @@ pub fn scan(
                 if !paired {
                     plan.additions.push(a);
                 }
+            }
+        }
+    }
+    // Attach `split_from` to any addition whose filename is still claimed by a
+    // non-present master's JPEG sidecar in the same folder, so accepting the
+    // addition detaches that sidecar (or inserts cleanly if Phase 1 removed or
+    // relocated the master) instead of being silently dropped in Phase 2.
+    if !missing_master_jpeg_sidecars.is_empty() {
+        for addition in &mut plan.additions {
+            if addition.split_from.is_none()
+                && let (Some(dir), Some(name)) = (addition.file.parent(), addition.file.file_name())
+                && let Some(owner) =
+                    missing_master_jpeg_sidecars.get(&(dir.to_path_buf(), caseless(name)))
+            {
+                addition.split_from = Some(owner.clone());
             }
         }
     }

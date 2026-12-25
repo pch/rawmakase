@@ -1183,13 +1183,7 @@ fn import(
         let mut taken = Vec::new();
         loop {
             let target = copy_name(path, &taken);
-            if catalog
-                .known_paths(std::slice::from_ref(&target))
-                .ok()
-                .and_then(|mut ids| ids.pop())
-                .flatten()
-                .is_some()
-            {
+            if catalog.has_claimed_name(&target).unwrap_or(false) {
                 taken.push(target);
                 continue;
             }

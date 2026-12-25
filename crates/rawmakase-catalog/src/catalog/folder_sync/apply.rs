@@ -528,7 +528,14 @@ impl Catalog {
                                 continue;
                             };
                             let sidecar_path = dir.join(&disk_name);
-                            if non_pairable.contains(&(dir.to_path_buf(), caseless(&disk_name))) {
+                            let folded_name = caseless(&disk_name);
+                            let is_non_pairable = non_pairable
+                                .contains(&(dir.to_path_buf(), folded_name.clone()))
+                                || dir
+                                    .canonicalize()
+                                    .ok()
+                                    .is_some_and(|c| non_pairable.contains(&(c, folded_name)));
+                            if is_non_pairable {
                                 skip(&sidecar_path, "its sidecars changed since the scan");
                                 continue;
                             }

@@ -1116,5 +1116,40 @@ fn import_catalog_prevents_duplicate_sidecar_ownership_and_spans_sibling_folder_
         s.main.photos_of(&[dest_t2_cr3])?[0].sidecars.is_empty(),
         "Direction B must detach sidecar across sibling FolderId sharing (root, path)"
     );
+
+    // Direction A skips any `src` sidecar whose destination path is reserved by
+    // an unfinished Import Photos copy operation on this computer.
+    let mut s2 = setup()?;
+    {
+        let trip = Catalog::open(s2.trip.as_path())?;
+        let trip_t1 = id_of(&trip, "t1.ARW")?;
+        trip.db_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+            [trip_t1.0],
+        )?;
+    }
+    let reserved_jpg = s2.dir.join("trip/t1.JPG");
+    let computer = s2.main.opener.computer.id.clone();
+    s2.main.db_mut_for_tests().execute(
+        "INSERT INTO file_operations(batch, computer, kind, state, preconditions, created_at, error)
+         VALUES('b-res', ?1, 'import_copy', 'planned',
+                '{\"number\":1,\"role\":{\"finish\":{\"batch\":null,\"root\":null}},\"proofs\":{},\"metadata\":{},\"options\":{}}',
+                '2026-01-01T00:00:00Z', NULL)",
+        [&computer],
+    )?;
+    let op_id = s2.main.db_for_tests().last_insert_rowid();
+    s2.main.db_mut_for_tests().execute(
+        "INSERT INTO file_operation_members(operation, ordinal, source, destination, state)
+         VALUES(?1, 0, '/card/t1.JPG', ?2, 'planned')",
+        rusqlite::params![op_id, reserved_jpg.to_string_lossy().as_ref()],
+    )?;
+    s2.main
+        .import_catalog(&s2.trip, || true)?
+        .context("began")?;
+    let imported_t1 = id_of(&s2.main, "t1.ARW")?;
+    assert!(
+        s2.main.photos_of(&[imported_t1])?[0].sidecars.is_empty(),
+        "reserved destination sidecar path must not be claimed by import_catalog"
+    );
     Ok(())
 }

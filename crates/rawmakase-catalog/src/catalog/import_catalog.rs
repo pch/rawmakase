@@ -651,7 +651,7 @@ fn copy_rows(
         sqlite_sql!("INSERT INTO photo_imports(photo, batch) SELECT id+?1, ?2 FROM src.photos"),
         &[&photo, &batch],
     )?;
-    copy_sidecars(w, photo, &folders)?;
+    copy_sidecars(w, photo, &folders, targets, &reserved)?;
     w.execute_sqlite(
         sqlite_sql!(
             "INSERT INTO develop_snapshots(id, photo, name, recipe, lightroom)
@@ -1059,6 +1059,8 @@ fn copy_sidecars(
     w: &mut LightroomWrite<'_>,
     photo_offset: i64,
     folders: &BTreeMap<FolderId, FolderId>,
+    targets: &HashMap<FolderId, Target>,
+    reserved: &HashSet<String>,
 ) -> Result<()> {
     row! {
         struct FolderKey {
@@ -1171,6 +1173,12 @@ fn copy_sidecars(
         else {
             continue;
         };
+        if let Some(target) = targets.get(&s.folder) {
+            let file = format!("{}{sidecar_name}", target.directory);
+            if reserved.contains(&super::sidecar::caseless(std::ffi::OsStr::new(&file))) {
+                continue;
+            }
+        }
         let names = match folder_names.entry(key.clone()) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {

@@ -2685,6 +2685,28 @@ fn paired_jpeg_open_distinguishes_case_only_sibling_and_follows_symlink() -> any
             "distinct lowercase a.jpg must open Import Photos, not jump to a.RAF"
         );
         assert_eq!(e.core.module, crate::app::Module::Library);
+        // Add plan reports a sidecar-name conflict rather than falsely marking
+        // `a.jpg` as `already_in_catalog` or fabricating `PhotoId(0)`.
+        let add_plan = e
+            .file_ops
+            .import_add_plan()
+            .expect("Add plan ready")
+            .expect("ok");
+        assert_eq!(add_plan.photos.len(), 1);
+        assert!(!add_plan.photos[0].will_add);
+        assert!(!add_plan.photos[0].already_in_catalog);
+        assert!(
+            add_plan.photos[0]
+                .skipped
+                .as_deref()
+                .is_some_and(|s| s.contains("sidecar")),
+            "{:?}",
+            add_plan.photos[0]
+        );
+        let rows = e.file_ops.import_add_rows();
+        let lower_row = rows.iter().find(|r| r.0 == "a.jpg").expect("a.jpg row");
+        assert!(lower_row.1, "row stays checked for switching to Copy mode");
+        assert!(!lower_row.2, "row must not be marked already_in_catalog");
         e.file_ops.state = super::State::Idle;
     }
 

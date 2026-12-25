@@ -703,6 +703,86 @@ impl Catalog {
             Ok(result)
         })
     }
+    /// Whether `path`'s filename is already claimed in its placed catalog
+    /// folder(s) by any `photos` row or any master's `photo_sidecars` row
+    /// (matching by `sidecar::caseless`, purely in the catalog, without
+    /// requiring `path` to exist on disk). Used before publishing a new
+    /// derivative file such as **Edit In › Edit a Copy**.
+    pub fn has_claimed_name(&self, path: &Path) -> Result<bool> {
+        let Some(target_name) = path.file_name() else {
+            return Ok(false);
+        };
+        let parent = crate::storage::parent_dir(path);
+        let canon_dir = parent
+            .canonicalize()
+            .unwrap_or_else(|_| parent.to_path_buf());
+        let matcher = Matcher::new(self)?;
+        let targets = match matcher.place(&canon_dir, &canon_dir, &[]) {
+            Matched::Place(Place::Folder(root, logical)) => vec![(root, logical)],
+            Matched::Ambiguous(options) => {
+                let mut targets = Vec::new();
+                for opt in &options {
+                    if let Matched::Place(Place::Folder(root, logical)) = matcher.place(
+                        &canon_dir,
+                        &canon_dir,
+                        &[Choice {
+                            options: options.clone(),
+                            chosen: opt.clone(),
+                        }],
+                    ) {
+                        targets.push((root, logical));
+                    }
+                }
+                targets
+            }
+            Matched::Place(Place::New(_)) | Matched::Conflict(_) => return Ok(false),
+        };
+        let want = super::sidecar::caseless(target_name);
+        row! {
+            struct SidecarRow {
+                filename: String,
+                extension: String,
+            }
+        }
+        self.db.snapshot(|s| {
+            for (root, logical) in targets {
+                let filenames: Vec<String> = s.read(
+                    sql!(
+                        "SELECT filename FROM photos WHERE folder IN
+                         (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                          WHERE f.root=? AND p.path=?)"
+                    ),
+                    &[&root, &logical],
+                )?;
+                if filenames
+                    .iter()
+                    .any(|name| super::sidecar::caseless(std::ffi::OsStr::new(name)) == want)
+                {
+                    return Ok(true);
+                }
+                let sidecars: Vec<SidecarRow> = s.read(
+                    sql!(
+                        "SELECT p.filename, s.extension
+                         FROM photos p
+                         JOIN photo_sidecars s ON s.photo = p.id
+                         WHERE p.master_id IS NULL AND p.folder IN
+                         (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                          WHERE f.root=? AND p.path=?)"
+                    ),
+                    &[&root, &logical],
+                )?;
+                if sidecars.iter().any(|row| {
+                    super::paired_sidecars::sidecar_filename(&row.filename, &row.extension)
+                        .is_some_and(|name| {
+                            super::sidecar::caseless(std::ffi::OsStr::new(&name)) == want
+                        })
+                }) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
     /// For each directory in `dirs` that maps to an existing catalog folder on
     /// this computer, returns `(master_filenames, existing_sidecars)` where
     /// `existing_sidecars` maps `caseless(expected_sidecar_name)` to
@@ -933,8 +1013,16 @@ impl Catalog {
                         (root, logical.clone())
                     }
                 };
-                if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
+                let parent = crate::storage::parent_dir(&photo.file);
+                if known_photo_id_on_disk(w, root, &logical, parent, &photo.file)?.is_some() {
                     skipped.push((photo.file, "Already in catalog".into()));
+                    continue;
+                }
+                if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
+                    skipped.push((
+                        photo.file,
+                        "Conflicts with a paired sidecar name in this folder.".into(),
+                    ));
                     continue;
                 }
                 // When pairing is enabled and an incoming JPEG sits beside an
@@ -1293,22 +1381,35 @@ impl Catalog {
                 to_add: Vec::new(),
             });
         }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum CatalogPresence {
+            Free,
+            InCatalog,
+            SidecarNameConflict,
+        }
         let computer = self.opener.computer.id.clone();
-        let (known_flags, reserved, dups) = self.db.snapshot(|s| {
+        let (presence_flags, reserved, dups) = self.db.snapshot(|s| {
             let reserved = super::file_ops::reserved_for_import(s, &computer)?;
-            let mut known_flags = Vec::with_capacity(candidates.len());
+            let mut presence_flags = Vec::with_capacity(candidates.len());
             let mut eligible_indices = Vec::new();
             let mut dup_check_files = Vec::new();
             for (i, c) in candidates.iter().enumerate() {
-                let is_known = match &c.place {
+                let presence = match &c.place {
                     AddPlace::Folder(root, logical) => {
-                        known_in_photos_or_sidecars(s, *root, logical, &c.canon, &[])?
+                        let parent = crate::storage::parent_dir(&c.canon);
+                        if known_photo_id_on_disk(s, *root, logical, parent, &c.canon)?.is_some() {
+                            CatalogPresence::InCatalog
+                        } else if known_in_photos_or_sidecars(s, *root, logical, &c.canon, &[])? {
+                            CatalogPresence::SidecarNameConflict
+                        } else {
+                            CatalogPresence::Free
+                        }
                     }
-                    AddPlace::NewRoot(..) => false,
+                    AddPlace::NewRoot(..) => CatalogPresence::Free,
                 };
-                known_flags.push(is_known);
+                presence_flags.push(presence);
                 let is_reserved = reserved.contains(&super::sidecar::caseless(c.canon.as_os_str()));
-                if !is_known && !is_reserved {
+                if presence == CatalogPresence::Free && !is_reserved {
                     eligible_indices.push(i);
                     dup_check_files.push((c.canon.clone(), c.captured.clone(), c.size));
                 }
@@ -1320,10 +1421,10 @@ impl Catalog {
                     dups[idx] = dup;
                 }
             }
-            Ok((known_flags, reserved, dups))
+            Ok((presence_flags, reserved, dups))
         })?;
         let mut to_add = Vec::new();
-        for ((c, is_known), dup) in candidates.into_iter().zip(known_flags).zip(dups) {
+        for ((c, presence), dup) in candidates.into_iter().zip(presence_flags).zip(dups) {
             let AddCandidate {
                 index: idx,
                 canon,
@@ -1333,12 +1434,23 @@ impl Catalog {
                 paired_sidecars,
                 ..
             } = c;
-            if is_known {
-                let row = &mut plan.photos[idx];
-                row.will_add = false;
-                row.already_in_catalog = true;
-                row.skipped = Some("Already in catalog".into());
-                continue;
+            match presence {
+                CatalogPresence::InCatalog => {
+                    let row = &mut plan.photos[idx];
+                    row.will_add = false;
+                    row.already_in_catalog = true;
+                    row.skipped = Some("Already in catalog".into());
+                    continue;
+                }
+                CatalogPresence::SidecarNameConflict => {
+                    let row = &mut plan.photos[idx];
+                    row.will_add = false;
+                    row.already_in_catalog = false;
+                    row.skipped =
+                        Some("Conflicts with a paired sidecar name in this folder.".into());
+                    continue;
+                }
+                CatalogPresence::Free => {}
             }
             if reserved.contains(&super::sidecar::caseless(canon.as_os_str())) {
                 let row = &mut plan.photos[idx];
@@ -1593,6 +1705,9 @@ impl Catalog {
                 );
                 let canon_dir = dir.canonicalize().ok();
                 let is_non_pairable = |name: &str| -> bool {
+                    if splits.contains_key(&dir.join(name)) {
+                        return true;
+                    }
                     if non_pairable.is_empty() {
                         return false;
                     }
@@ -1729,34 +1844,52 @@ impl Catalog {
                     }
                 };
                 if let Some((raw_master, recorded_ext)) = splits.get(&photo.file) {
-                    if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[*raw_master])?
-                    {
-                        continue;
-                    }
-                    if failed_split_masters.contains(raw_master) {
-                        skipped.push((photo.file, "changed in the catalog since the scan".into()));
-                        continue;
-                    }
-                    if verified_split_masters.insert(*raw_master) {
-                        let family: Vec<PhotoId> = w.read(
-                            sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
-                            &[raw_master, raw_master],
-                        )?;
-                        let is_busy = family.iter().any(|p| busy_photos.contains(p));
-                        let expected = expected_digests.get(raw_master);
-                        let current = super::folder_sync::digest::family(w, *raw_master)?;
-                        if is_busy || expected.is_none() || current.as_ref() != expected {
-                            failed_split_masters.insert(*raw_master);
-                            let reason = if is_busy {
-                                "an unfinished file operation involves it"
-                            } else {
-                                "changed in the catalog since the scan"
-                            };
-                            skipped.push((photo.file, reason.into()));
+                    let master_still_in_folder: Option<PhotoId> = w.read_optional(
+                        sql!(
+                            "SELECT id FROM photos WHERE id=? AND master_id IS NULL AND folder IN
+                             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                              WHERE f.root=? AND p.path=?)"
+                        ),
+                        &[raw_master, &root, &logical],
+                    )?;
+                    if master_still_in_folder.is_some() {
+                        if known_in_photos_or_sidecars(
+                            w,
+                            root,
+                            &logical,
+                            &photo.file,
+                            &[*raw_master],
+                        )? {
                             continue;
                         }
+                        if failed_split_masters.contains(raw_master) {
+                            skipped
+                                .push((photo.file, "changed in the catalog since the scan".into()));
+                            continue;
+                        }
+                        if verified_split_masters.insert(*raw_master) {
+                            let family: Vec<PhotoId> = w.read(
+                                sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
+                                &[raw_master, raw_master],
+                            )?;
+                            let is_busy = family.iter().any(|p| busy_photos.contains(p));
+                            let expected = expected_digests.get(raw_master);
+                            let current = super::folder_sync::digest::family(w, *raw_master)?;
+                            if is_busy || expected.is_none() || current.as_ref() != expected {
+                                failed_split_masters.insert(*raw_master);
+                                let reason = if is_busy {
+                                    "an unfinished file operation involves it"
+                                } else {
+                                    "changed in the catalog since the scan"
+                                };
+                                skipped.push((photo.file, reason.into()));
+                                continue;
+                            }
+                        }
+                        super::paired_sidecars::detach_ext_caseless(w, *raw_master, recorded_ext)?;
+                    } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
+                        continue;
                     }
-                    super::paired_sidecars::detach_ext_caseless(w, *raw_master, recorded_ext)?;
                 } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
                     continue;
                 }
