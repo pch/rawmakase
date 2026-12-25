@@ -43,6 +43,20 @@ struct Converted {
     ready: Result<crate::catalog::PreparedEdit, String>,
 }
 
+/// Outcome of converting a file's XMP develop packet during Read Metadata from
+/// Files.
+enum ConvertOutcome {
+    /// The packet's develop settings should be applied as a new "From Metadata"
+    /// step.
+    Converted(Box<Converted>),
+    /// The packet's `crs:*`/`rawmakase:*` properties and `tiff:Orientation`
+    /// match RAWmakase's own sidecar serialization of the currently saved
+    /// recipe; keep the full saved recipe untouched so non-XMP features (AI
+    /// masks, AI Denoise, film dust, skipped mask groups) and full slider
+    /// precision are not lost when re-reading descriptive metadata.
+    UnchangedEcho,
+}
+
 /// What the read worker gives for one photo: what its files hold, the location
 /// its camera's EXIF gives when its XMP has none, and its develop settings
 /// worked out, when it has any.
@@ -144,15 +158,17 @@ fn with_step(
 /// edit before, from `started`, as Develop opens a photo not open
 /// ([`super::sync::starting_recipe`]): a RAW's header is all that is read,
 /// unless it lacks what the settings need.
+#[allow(clippy::too_many_arguments)]
 fn convert(
     id: PhotoId,
     path: &std::path::Path,
     identity: &crate::storage::Identity,
     packet: &str,
+    xmp_orientation: Option<crate::model::orientation::Orientation>,
     started: &Started,
     converting: &Converting,
     cancel: rawmakase_cancel::Cancel<'_>,
-) -> Result<Converted> {
+) -> Result<ConvertOutcome> {
     let lenses = &converting.libraries.lenses;
     let metadata = match crate::photo::source_metadata(path, lenses) {
         Ok(metadata) => metadata,
@@ -176,9 +192,28 @@ fn convert(
     } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
+    if matches!(
+        before.origin,
+        crate::edits::Origin::Saved | crate::edits::Origin::Lightroom
+    ) {
+        let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let crop = before
+            .recipe
+            .constrain_crop
+            .then(|| crate::develop::rendered_crop(&before.recipe, &metadata));
+        let current_dev =
+            crate::xmp::write::sidecar_develop(&before.recipe, &metadata, raw_name, crop);
+        let orientation_matches =
+            xmp_orientation.is_none_or(|o| o.exif() == current_dev.orientation());
+        if orientation_matches && crate::xmp::sidecar::matches_develop(packet, &current_dev) {
+            return Ok(ConvertOutcome::UnchangedEcho);
+        }
+    }
     let (mut after, warnings) = crate::edits::lightroom_edit(packet, &metadata, &profiles)?;
-    // Rotate and Flip aren't in XMP. Carry the saved turn over to the new crop.
-    if record.recipe.is_some() {
+    if let Some(target) = xmp_orientation {
+        crate::edits::orient(&mut after, &metadata, Some(target));
+    } else if record.recipe.is_some() {
+        // Rotate and Flip absent from XMP: carry the saved turn over to the new crop.
         use crate::model::orientation::{Mirror, Orientation, mirror};
         Orientation {
             turns: before.recipe.rotation,
@@ -210,11 +245,11 @@ fn convert(
         })
         .map_err(|e| format!("{e:#}"))
     })();
-    Ok(Converted {
+    Ok(ConvertOutcome::Converted(Box::new(Converted {
         warnings,
         state: *state,
         ready,
-    })
+    })))
 }
 
 /// What the files of the photo at `path` hold, read with `read_file`, and the
@@ -225,7 +260,11 @@ fn convert(
 fn read_photo(
     path: &std::path::Path,
     read_file: impl FnOnce(&std::path::Path) -> FilesRead,
-    develop: impl FnOnce(&crate::storage::Identity, &str) -> Option<Result<Converted, String>>,
+    develop: impl FnOnce(
+        &crate::storage::Identity,
+        &str,
+        Option<crate::model::orientation::Orientation>,
+    ) -> Option<Result<ConvertOutcome, String>>,
 ) -> PhotoRead {
     let read = read_unchanged(path, |identity| {
         let mut read = read_file(path);
@@ -262,12 +301,28 @@ fn read_photo(
         let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
             crate::catalog_session::exif_location(path)
         });
-        let converted = read
+        let converted = match read
             .0
             .as_ref()
-            .and_then(|r| r.develop.as_deref())
+            .and_then(|r| {
+                r.develop
+                    .as_deref()
+                    .map(|packet| (packet, r.descriptive.orientation))
+            })
             .zip(identity)
-            .and_then(|(packet, identity)| develop(identity, packet));
+            .and_then(|((packet, orientation), identity)| develop(identity, packet, orientation))
+        {
+            Some(Ok(ConvertOutcome::Converted(converted))) => Some(Ok(*converted)),
+            Some(Ok(ConvertOutcome::UnchangedEcho)) => {
+                if let Some(r) = read.0.as_mut() {
+                    r.develop = None;
+                    r.descriptive.orientation = None;
+                }
+                None
+            }
+            Some(Err(err)) => Some(Err(err)),
+            None => None,
+        };
         (read, location, converted)
     });
     match read {
@@ -608,10 +663,19 @@ impl LibraryCore {
                     read_photo(
                         path,
                         crate::catalog_session::reread_file_metadata,
-                        |identity, packet| {
+                        |identity, packet, orientation| {
                             start.as_ref().map(|start| {
-                                convert(id, path, identity, packet, start, &converting, cancel)
-                                    .map_err(|e| format!("{e:#}"))
+                                convert(
+                                    id,
+                                    path,
+                                    identity,
+                                    packet,
+                                    orientation,
+                                    start,
+                                    &converting,
+                                    cancel,
+                                )
+                                .map_err(|e| format!("{e:#}"))
                             })
                         },
                     )
@@ -996,7 +1060,7 @@ mod tests {
         let ((read, report), ..) = super::read_photo(
             &path,
             crate::catalog_session::reread_file_metadata,
-            |_, _| None,
+            |_, _, _| None,
         );
         assert_eq!(
             read.and_then(|r| r.descriptive.rating),
@@ -1017,7 +1081,7 @@ mod tests {
                     .unwrap();
                 read
             },
-            |_, _| None,
+            |_, _, _| None,
         );
         assert!(read.is_none() && location.is_none() && converted.is_none());
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
@@ -1032,7 +1096,7 @@ mod tests {
         let ((read, report), ..) = super::read_photo(
             &path,
             crate::catalog_session::reread_file_metadata,
-            |_, _| None,
+            |_, _, _| None,
         );
         assert!(read.is_none(), "{report:?}");
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
@@ -1042,7 +1106,7 @@ mod tests {
         let ((read, report), _, converted) = super::read_photo(
             &path,
             crate::catalog_session::reread_file_metadata,
-            |_, _| panic!("no develop settings without the original"),
+            |_, _, _| panic!("no develop settings without the original"),
         );
         assert_eq!(
             read.and_then(|r| r.descriptive.rating),
@@ -1058,7 +1122,7 @@ mod tests {
                 std::fs::write(p, b"other").unwrap();
                 read
             },
-            |_, _| None,
+            |_, _, _| None,
         );
         assert!(read.is_none(), "{report:?}");
         assert_eq!(report.unreadable.len(), 1, "{report:?}");
@@ -1074,7 +1138,7 @@ mod tests {
                 std::fs::write(&xmp, text).unwrap();
                 read
             },
-            |_, _| None,
+            |_, _, _| None,
         );
         assert!(read.is_none(), "{report:?}");
         assert!(report.unreadable[0].1.contains("changed while it was read"));

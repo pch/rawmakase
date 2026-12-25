@@ -617,7 +617,12 @@ pub(in crate::catalog) fn read_file_listed(
         }
     });
     let sidecar_failed = sidecar_present && sidecar.is_none();
-    let inside = read_embedded(file, raw_xmp, &mut report);
+    let inside = read_embedded(file, raw_xmp, &mut report).map(|(mut desc, dev)| {
+        // Per MWG guidelines, native EXIF orientation wins over embedded XMP's
+        // `tiff:Orientation`; only sidecar `tiff:Orientation` overrides orientation.
+        desc.orientation = None;
+        (desc, dev)
+    });
     let read = match (sidecar, inside) {
         (Some((s_desc, s_dev)), Some((i_desc, i_dev))) => {
             let develop = match s_dev {
@@ -747,6 +752,20 @@ fn apply_descriptive(
     if let Some(flag) = read.flag {
         w.execute(sql!("UPDATE photos SET flag=? WHERE id=?"), &[&flag, &id])?;
     }
+    if let Some(orientation) = read.orientation {
+        let code = crate::lr_develop::orientation_code(orientation);
+        if overwrite {
+            w.execute(
+                sql!("UPDATE photos SET orientation=? WHERE id=?"),
+                &[&code, &id],
+            )?;
+        } else {
+            w.execute(
+                sql!("UPDATE photos SET orientation=? WHERE id=? AND orientation IS NULL"),
+                &[&code, &id],
+            )?;
+        }
+    }
     // Read Metadata from Files takes the regions the file has now, none when it has
     // none: they are hints, not a field the user set.
     match &read.faces {
@@ -859,7 +878,9 @@ impl Catalog {
                 // What a photo rolled back had stored is stored again by the next.
                 let own = edit.as_ref().map(|e| e.asset_ids()).unwrap_or_default();
                 // One photo that can't be written leaves the others saved.
-                let touches = edit.is_some() || read.develop.is_some();
+                let touches = edit.is_some()
+                    || read.develop.is_some()
+                    || read.descriptive.orientation.is_some();
                 let applied = w.savepoint(|w| {
                     let before = touches
                         .then(|| super::edit_rows::snapshot_edit_rows(&*w, *id))
@@ -992,6 +1013,7 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
             label: None,
             flag: None,
             faces: None,
+            orientation: None,
             ..found
         };
         apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty, true)?;
@@ -1010,6 +1032,9 @@ mod write_tests;
 
 /// Catalog `meta` key for automatic XMP sidecar writing (`"1"` or `"0"`).
 pub(super) const SIDECAR_AUTO_WRITE: &str = "sidecar_auto_write";
+/// Catalog `meta` key for including Camera Raw Develop settings (`crs:*`) in
+/// XMP sidecars (`"1"` or `"0"`, opt-in).
+pub(super) const SIDECAR_WRITE_DEVELOP: &str = "sidecar_write_develop";
 /// Catalog `meta` key for new sidecar naming (`"full"` or `"stem"`).
 const SIDECAR_NAMING: &str = "sidecar_naming";
 /// `catalog_counters` key for monotonic, never-reused `sidecar_pending.seq`.
@@ -1046,6 +1071,9 @@ impl SidecarNaming {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SidecarSettings {
     pub auto_write: bool,
+    /// Opt-in: include Camera Raw Develop settings (`crs:*`, `rawmakase:*`,
+    /// `tiff:Orientation`) in automatic and manual sidecar writes.
+    pub write_develop: bool,
     pub naming: SidecarNaming,
 }
 
@@ -1255,6 +1283,44 @@ fn create_staging_file(dir: &Path) -> std::io::Result<(std::fs::File, PathBuf)> 
     ))
 }
 
+fn existing_sidecar_text(photo_path: &Path, naming: SidecarNaming) -> Option<String> {
+    let target = write_target(photo_path, naming);
+    let source = if target.path.is_file() {
+        &target.path
+    } else if let Some(seed) = &target.seed_from {
+        seed
+    } else {
+        return None;
+    };
+    read_sidecar_text(source).ok()
+}
+
+/// Whether `photo_path`'s resolved sidecar (or shared seed sidecar) already
+/// exists and contains unapplied `crs:*` develop settings.
+pub fn existing_has_develop(photo_path: &Path, naming: SidecarNaming) -> bool {
+    let Some(xml) = existing_sidecar_text(photo_path, naming) else {
+        return false;
+    };
+    matches!(
+        crate::xmp::extract_develop_xmp(&xml),
+        Ok(crate::xmp::DevelopXmp::Present(_))
+    )
+}
+
+/// Whether `photo_path`'s resolved sidecar (or shared seed sidecar) contains
+/// active Camera Raw develop settings that were written externally (not by
+/// RAWmakase's sidecar writer) or still match `lr_text` untouched.
+pub fn existing_has_external_develop(
+    photo_path: &Path,
+    naming: SidecarNaming,
+    lr_text: Option<&str>,
+) -> bool {
+    let Some(xml) = existing_sidecar_text(photo_path, naming) else {
+        return false;
+    };
+    crate::xmp::sidecar::is_external_develop(&xml, lr_text)
+}
+
 /// Writes or merges `data` into `photo_path`'s XMP sidecar atomically.
 /// Never modifies the photo file itself; never creates an orphan sidecar when
 /// the photo file is missing or its volume is offline.
@@ -1286,7 +1352,16 @@ pub fn write_file(
         // Creating `<file>.xmp` from a shared stem sidecar: validate and merge
         // `seed` so foreign tags carry over; refuse on unreadable/malformed seed.
         let seed_xml = read_sidecar_text(seed)?;
-        match crate::xmp::sidecar::merge(&seed_xml, data, SidecarFields::ALL)? {
+        let seed_fields = if fields.contains(SidecarFields::DEVELOP) {
+            let mut f = SidecarFields::ALL_WITH_DEVELOP;
+            if fields.contains(SidecarFields::REVERT_DEVELOP) {
+                f |= SidecarFields::REVERT_DEVELOP;
+            }
+            f
+        } else {
+            SidecarFields::ALL
+        };
+        match crate::xmp::sidecar::merge(&seed_xml, data, seed_fields)? {
             MergeOutcome::Written(xml) => xml,
             MergeOutcome::Unchanged => strip_xml_decl(&seed_xml).to_string(),
         }
@@ -1391,6 +1466,32 @@ pub(super) fn enqueue_if_auto(
     Ok(())
 }
 
+/// Enqueues master photos in `ids` for Develop sidecar writing inside an active
+/// write transaction, only when both `sidecar_auto_write` and
+/// `sidecar_write_develop` are enabled.
+pub(super) fn enqueue_develop_if_auto(
+    w: &mut Write<'_>,
+    ids: &[PhotoId],
+    cleared: bool,
+) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let write_dev: Option<String> = w.read_optional(
+        sql!("SELECT value FROM meta WHERE key=?"),
+        &[&SIDECAR_WRITE_DEVELOP],
+    )?;
+    if write_dev.as_deref() != Some("1") {
+        return Ok(());
+    }
+    let fields = if cleared {
+        SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP
+    } else {
+        SidecarFields::DEVELOP
+    };
+    enqueue_if_auto(w, ids, fields)
+}
+
 /// Resolves one folder's path on `computer` inside `db`.
 fn folder_path(db: &impl Reads, folder: FolderId, computer: &str) -> Result<PathBuf> {
     row! {
@@ -1448,32 +1549,60 @@ pub struct SidecarSnapshot {
     pub pending: Option<(i64, SidecarFields)>,
     /// Full catalog metadata to write or merge into the sidecar.
     pub data: SidecarMetadata,
+    /// Stored edit record captured in the same snapshot for Develop sidecar resolution.
+    pub edit: crate::edits::EditRecord,
+    /// Per-catalog `write_develop` setting captured in the same snapshot transaction.
+    pub write_develop: bool,
 }
 
 impl Catalog {
     /// Per-catalog XMP sidecar writing settings.
     pub fn sidecar_settings(&self) -> Result<SidecarSettings> {
         let auto_write = self.meta(SIDECAR_AUTO_WRITE)?.as_deref() == Some("1");
+        let write_develop = self.meta(SIDECAR_WRITE_DEVELOP)?.as_deref() == Some("1");
         let naming = SidecarNaming::from_meta(self.meta(SIDECAR_NAMING)?.as_deref());
-        Ok(SidecarSettings { auto_write, naming })
+        Ok(SidecarSettings {
+            auto_write,
+            write_develop,
+            naming,
+        })
     }
 
     /// Updates per-catalog XMP sidecar writing settings. Turning `auto_write`
     /// from `true` to `false` clears any queued `sidecar_pending` rows in the
-    /// same transaction so re-enabling it later never writes stale edits.
+    /// same transaction so re-enabling it later never writes stale edits;
+    /// turning `write_develop` off clears queued `DEVELOP` bits the same way.
     pub fn set_sidecar_settings(&mut self, settings: SidecarSettings) -> Result<()> {
         self.db.write(|w| {
             let was_auto: Option<String> = w.read_optional(
                 sql!("SELECT value FROM meta WHERE key=?"),
                 &[&SIDECAR_AUTO_WRITE],
             )?;
+            let was_dev: Option<String> = w.read_optional(
+                sql!("SELECT value FROM meta WHERE key=?"),
+                &[&SIDECAR_WRITE_DEVELOP],
+            )?;
             if was_auto.as_deref() == Some("1") && !settings.auto_write {
                 w.execute(sql!("DELETE FROM sidecar_pending"), &[])?;
+            } else if was_dev.as_deref() == Some("1") && !settings.write_develop {
+                let keep_mask = i64::from(
+                    !(SidecarFields::DEVELOP.bits() | SidecarFields::REVERT_DEVELOP.bits()),
+                );
+                w.execute(
+                    sql!("UPDATE sidecar_pending SET fields = fields & ?"),
+                    &[&keep_mask],
+                )?;
+                w.execute(sql!("DELETE FROM sidecar_pending WHERE fields = 0"), &[])?;
             }
             super::set_meta(
                 w,
                 SIDECAR_AUTO_WRITE,
                 if settings.auto_write { "1" } else { "0" },
+            )?;
+            super::set_meta(
+                w,
+                SIDECAR_WRITE_DEVELOP,
+                if settings.write_develop { "1" } else { "0" },
             )?;
             super::set_meta(w, SIDECAR_NAMING, settings.naming.as_meta())?;
             Ok(())
@@ -1585,6 +1714,14 @@ impl Catalog {
                     exported: k.exported,
                 })
                 .collect();
+            let edit = super::edit_records::edit_record(s, id, &self.assets)?;
+            let write_develop = s
+                .read_optional::<String>(
+                    sql!("SELECT value FROM meta WHERE key=?"),
+                    &[&SIDECAR_WRITE_DEVELOP],
+                )?
+                .as_deref()
+                == Some("1");
             let data = SidecarMetadata {
                 creator_tool: creator_tool.to_string(),
                 now: now.to_string(),
@@ -1593,11 +1730,14 @@ impl Catalog {
                 label: photo.label,
                 keywords,
                 descriptive,
+                develop: None,
             };
             Ok(Some(SidecarSnapshot {
                 path,
                 pending,
                 data,
+                edit,
+                write_develop,
             }))
         })
     }

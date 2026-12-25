@@ -363,6 +363,7 @@ pub struct EditRowSnapshot {
     pub identity: Option<String>,
     pub edited_at: Option<String>,
     pub lightroom_develop: Option<String>,
+    pub orientation: Option<String>,
     pub local_edits: Option<String>,
     pub develop_history: Option<Vec<u8>>,
 }
@@ -376,6 +377,7 @@ impl EditRowSnapshot {
             && self.export_options == other.export_options
             && self.identity == other.identity
             && self.lightroom_develop == other.lightroom_develop
+            && self.orientation == other.orientation
             && self.local_edits == other.local_edits
     }
 }
@@ -391,11 +393,12 @@ pub(super) fn snapshot_edit_rows(db: &impl Reads, id: PhotoId) -> Result<EditRow
             identity: Option<String>,
             edited_at: Option<String>,
             lightroom_develop: Option<String>,
+            orientation: Option<String>,
         }
     }
     let columns: Columns = db.read_one(
         sql!(
-            "SELECT recipe, export_options, identity, edited_at, lightroom_develop
+            "SELECT recipe, export_options, identity, edited_at, lightroom_develop, orientation
              FROM photos WHERE id=?"
         ),
         &[&id],
@@ -413,6 +416,7 @@ pub(super) fn snapshot_edit_rows(db: &impl Reads, id: PhotoId) -> Result<EditRow
         identity: columns.identity,
         edited_at: columns.edited_at,
         lightroom_develop: columns.lightroom_develop,
+        orientation: columns.orientation,
         local_edits,
         develop_history,
     })
@@ -489,7 +493,7 @@ pub(super) fn restore_edit_rows(w: &mut Write<'_>, snapshot: &EditRowSnapshot) -
         w.execute(
             sql!(
                 "UPDATE photos
-                 SET recipe=?, export_options=?, identity=?, edited_at=?, lightroom_develop=?
+                 SET recipe=?, export_options=?, identity=?, edited_at=?, lightroom_develop=?, orientation=?
                  WHERE id=?"
             ),
             &[
@@ -498,6 +502,7 @@ pub(super) fn restore_edit_rows(w: &mut Write<'_>, snapshot: &EditRowSnapshot) -
                 &snapshot.identity,
                 &snapshot.edited_at,
                 &snapshot.lightroom_develop,
+                &snapshot.orientation,
                 id,
             ],
         )? == 1,

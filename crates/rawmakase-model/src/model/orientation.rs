@@ -70,6 +70,22 @@ impl Orientation {
         }
     }
 
+    /// The photo's final displayed orientation, combining the file's own
+    /// orientation `self` with `r`'s rotation and horizontal/vertical flips.
+    pub fn with_recipe(self, r: &Recipe) -> Self {
+        let rotation = if self.mirrored {
+            (4 - r.rotation % 4) % 4
+        } else {
+            r.rotation % 4
+        };
+        let turns = (self.turns + rotation) % 4;
+        let flip_x = self.mirrored != r.flip_x;
+        Self {
+            turns: (turns + if r.flip_y { 2 } else { 0 }) % 4,
+            mirrored: flip_x != r.flip_y,
+        }
+    }
+
     /// As with the Crop panel, the crop follows the photo. Local edits stay in
     /// image space and Upright stays in the recorded frame.
     pub fn apply(self, r: &mut Recipe) {

@@ -1781,6 +1781,7 @@ fn apply_during_import_enqueues_matching_sidecar_fields() -> Result<()> {
     fx.cat
         .set_sidecar_settings(crate::catalog::SidecarSettings {
             auto_write: true,
+            write_develop: false,
             naming: crate::catalog::SidecarNaming::FullExtension,
         })?;
     let dir = card(&fx, &["CARD_001.ARW"]);

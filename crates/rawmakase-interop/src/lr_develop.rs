@@ -198,6 +198,21 @@ pub fn orientation(code: &str) -> Option<crate::model::orientation::Orientation>
     Some(crate::model::orientation::Orientation::from_exif(exif))
 }
 
+/// Lightroom's two-letter orientation code for `orientation` (the inverse of
+/// [`orientation`]).
+pub fn orientation_code(orientation: crate::model::orientation::Orientation) -> &'static str {
+    match orientation.exif() {
+        2 => "BA",
+        3 => "CD",
+        4 => "DC",
+        5 => "CB",
+        6 => "BC",
+        7 => "AD",
+        8 => "DA",
+        _ => "AB",
+    }
+}
+
 pub fn convert_develop(
     text: &str,
     m: &crate::camera_data::Metadata,

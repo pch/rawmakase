@@ -36,6 +36,7 @@ fn sample_metadata() -> SidecarMetadata {
                 alt: Some(42.5),
             }),
         },
+        develop: None,
     }
 }
 
@@ -115,6 +116,7 @@ fn field_scoped_merge_patches_only_requested_groups() {
             caption: Some(Value::Set(LangAlt::new("Catalog Caption"))),
             ..Default::default()
         },
+        develop: None,
     };
 
     let MergeOutcome::Written(merged) = merge(existing, &data, SidecarFields::RATING).unwrap()
@@ -191,6 +193,7 @@ fn noop_short_circuits_on_normalized_equivalents() {
             }),
             ..Default::default()
         },
+        develop: None,
     };
 
     // Unchanged keywords with mirror tags present must NOT trigger a rewrite!
@@ -654,4 +657,916 @@ fn non_exported_keywords_and_slashes_in_names() {
         raw_list(&descs, DC, "subject"),
         Some(vec!["Public".into(), "A/B".into()])
     );
+}
+
+#[test]
+fn develop_orientation_and_crop_round_trip_all_128_combinations() {
+    use crate::camera_data::Metadata;
+    use crate::model::orientation::Orientation;
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let mut m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+
+    for flip in 0..8 {
+        m.flip = flip;
+        let source = Orientation::source(&m);
+        let base = Recipe::with_profiles(&m, &[]);
+        for rotation in 0..4u8 {
+            for flip_x in [false, true] {
+                for flip_y in [false, true] {
+                    let mut recipe = base.clone();
+                    recipe.exposure = 0.75;
+                    recipe.contrast = 0.25;
+                    recipe.rotation = rotation;
+                    recipe.flip_x = flip_x;
+                    recipe.flip_y = flip_y;
+                    recipe.crop = [0.12, 0.18, 0.74, 0.86];
+                    recipe.straighten = 4.25;
+
+                    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "IMG_0001.ARW", None);
+                    let data = SidecarMetadata {
+                        creator_tool: "RAWmakase 0.14.0".into(),
+                        now: "2026-12-25T12:00:00Z".into(),
+                        develop: Some(DevelopAction::Settings(dev)),
+                        ..Default::default()
+                    };
+                    let xml = write_new(&data);
+
+                    // Unchanged check on immediate re-merge.
+                    assert_eq!(
+                        merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+                        MergeOutcome::Unchanged,
+                        "flip={flip} rot={rotation} fx={flip_x} fy={flip_y}"
+                    );
+
+                    // Read back orientation + develop settings.
+                    let desc = descriptive::read(&xml).unwrap();
+                    let want_orient = source.with_recipe(&recipe);
+                    assert_eq!(
+                        desc.orientation,
+                        Some(want_orient),
+                        "flip={flip} rot={rotation} fx={flip_x} fy={flip_y}"
+                    );
+                    assert!(matches!(
+                        crate::xmp::extract_develop_xmp(&xml).unwrap(),
+                        crate::xmp::DevelopXmp::Present(_)
+                    ));
+                    let preset =
+                        crate::xmp::parse_photo_settings(Path::new("sidecar.xmp"), &xml).unwrap();
+                    let mut back = preset
+                        .apply(
+                            &base,
+                            &m,
+                            &[],
+                            None,
+                            &crate::lens::lensfun::installed::Handle::none(),
+                        )
+                        .unwrap();
+                    crate::edits::orient(&mut back, &m, desc.orientation);
+
+                    assert_eq!(
+                        source.with_recipe(&back),
+                        want_orient,
+                        "displayed orientation mismatch: flip={flip} rot={rotation} fx={flip_x} fy={flip_y}"
+                    );
+                    assert!(
+                        (back.exposure - recipe.exposure).abs() < 1e-3,
+                        "exposure: {} vs {}",
+                        back.exposure,
+                        recipe.exposure
+                    );
+                    assert!(
+                        (back.straighten - recipe.straighten).abs() < 0.02,
+                        "straighten flip={flip} rot={rotation} fx={flip_x} fy={flip_y}: got {} want {}",
+                        back.straighten,
+                        recipe.straighten
+                    );
+                    for (g, w) in back.crop.iter().zip(recipe.crop) {
+                        assert!(
+                            (g - w).abs() < 3e-4,
+                            "crop flip={flip} rot={rotation} fx={flip_x} fy={flip_y}: got {:?} want {:?}",
+                            back.crop,
+                            recipe.crop
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn develop_local_edits_round_trip_and_skip_ai_only_items() {
+    use crate::camera_data::Metadata;
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{
+        BitmapMask, BrushStroke, ColorSample, LocalAdjust, LocalCurves, MaskComponent, MaskGroup,
+        MaskOp, MaskShape,
+    };
+    use crate::model::recipe::Recipe;
+    use crate::model::red_eye::{EyeKind, RedEyeOp};
+    use crate::model::retouch::{RetouchMode, RetouchOp, RetouchPatch, RetouchShape};
+    use std::path::Path;
+    use std::sync::Arc;
+
+    for flip in [0, 3, 5, 6] {
+        let m = Metadata {
+            width: 3000,
+            height: 2000,
+            flip,
+            wb: [2., 1., 1.5],
+            daylight_wb: [2., 1., 1.5],
+            ..Default::default()
+        };
+        let base = Recipe::with_profiles(&m, &[]);
+        let mut recipe = base.clone();
+        recipe.exposure = -0.5;
+        recipe.retouch = vec![
+            RetouchOp {
+                mode: RetouchMode::Heal,
+                shape: RetouchShape::Spot {
+                    center: [0.3, 0.4],
+                    radius: 0.025,
+                },
+                feather: 0.35,
+                opacity: 0.85,
+                offset: [0.05, -0.04],
+                patch: None,
+            },
+            RetouchOp {
+                mode: RetouchMode::Clone,
+                shape: RetouchShape::Brush {
+                    points: Arc::from([[0.6, 0.3], [0.64, 0.32], [0.68, 0.35]]),
+                    radius: 0.015,
+                },
+                feather: 0.2,
+                opacity: 1.0,
+                offset: [-0.08, 0.06],
+                patch: None,
+            },
+            // AI Generate spot must be skipped cleanly.
+            RetouchOp {
+                mode: RetouchMode::Generate,
+                shape: RetouchShape::Spot {
+                    center: [0.5, 0.5],
+                    radius: 0.04,
+                },
+                feather: 0.5,
+                opacity: 1.0,
+                offset: [0.0, 0.0],
+                patch: Some(RetouchPatch {
+                    id: "deadbeef".into(),
+                    width: 16,
+                    height: 16,
+                    rect: [0.4, 0.4, 0.6, 0.6],
+                    generator: "ext/gen".into(),
+                    model: "m".into(),
+                    ai_denoise: false,
+                    summary: None,
+                }),
+            },
+        ];
+        recipe.red_eye = vec![
+            RedEyeOp {
+                kind: EyeKind::Red,
+                center: [0.42, 0.36],
+                radius: [0.015, 0.02],
+                correlation: 0.15,
+                pupil_size: 0.6,
+                darken: 0.7,
+            },
+            RedEyeOp {
+                kind: EyeKind::Pet {
+                    catchlight: Some([0.2, -0.15]),
+                },
+                center: [0.58, 0.36],
+                radius: [0.018, 0.022],
+                correlation: -0.2,
+                pupil_size: 0.55,
+                darken: 0.8,
+            },
+        ]
+        .into();
+
+        let mut local_adj = LocalAdjust {
+            exposure: 1.2,
+            contrast: 0.3,
+            temperature: 0.2,
+            saturation: -0.25,
+            hue: 36.0,
+            color: [0.25, 0.4],
+            ..Default::default()
+        };
+        local_adj.grading.shadows = [0.5, 0.3, 0.1];
+        local_adj.grading.blending = 0.65;
+        local_adj.grading.balance = -0.2;
+        let local_curves = LocalCurves {
+            master: ToneCurve {
+                points: vec![[0., 0.], [0.5, 0.6], [1., 1.]],
+                smooth: true,
+                natural: true,
+            },
+            channels: Default::default(),
+            refine_saturation: 0.8,
+        };
+        recipe.masks = vec![
+            MaskGroup {
+                name: "Sky & Radial".into(),
+                amount: 1.25,
+                hidden: false,
+                invert: false,
+                adjust: local_adj,
+                curves: local_curves,
+                components: vec![
+                    MaskComponent {
+                        op: MaskOp::Add,
+                        invert: false,
+                        opacity: 1.0,
+                        invert_after: false,
+                        shape: MaskShape::Linear {
+                            from: [0.5, 0.1],
+                            to: [0.5, 0.55],
+                        },
+                    },
+                    MaskComponent {
+                        op: MaskOp::Subtract,
+                        invert: true,
+                        opacity: 1.0,
+                        invert_after: false,
+                        shape: MaskShape::Radial {
+                            center: [0.45, 0.35],
+                            radii: [0.2, 0.12],
+                            angle: 28.5,
+                            feather: 0.45,
+                        },
+                    },
+                    MaskComponent {
+                        op: MaskOp::Intersect,
+                        invert: false,
+                        opacity: 1.0,
+                        invert_after: false,
+                        shape: MaskShape::LuminanceRange {
+                            low: 0.3,
+                            high: 0.85,
+                            falloff: [0.1, 0.08],
+                        },
+                    },
+                ],
+                ..Default::default()
+            },
+            MaskGroup {
+                name: "Brush Mask".into(),
+                amount: 0.9,
+                hidden: true,
+                invert: true,
+                adjust: LocalAdjust {
+                    clarity: 0.4,
+                    ..Default::default()
+                },
+                components: vec![MaskComponent {
+                    op: MaskOp::Add,
+                    invert: false,
+                    opacity: 1.0,
+                    invert_after: false,
+                    shape: MaskShape::Brush {
+                        strokes: vec![
+                            BrushStroke {
+                                points: Arc::from([[0.2, 0.7], [0.25, 0.72]]),
+                                radius: 0.04,
+                                feather: 0.6,
+                                flow: 0.75,
+                                density: 0.8,
+                                erase: false,
+                                auto_mask: false,
+                            },
+                            BrushStroke {
+                                points: Arc::from([[0.22, 0.71]]),
+                                radius: 0.03,
+                                feather: 0.5,
+                                flow: 1.0,
+                                density: 1.0,
+                                erase: true,
+                                auto_mask: false,
+                            },
+                        ],
+                    },
+                }],
+                ..Default::default()
+            },
+            // AI-only & ColorRange-only group skipped cleanly.
+            MaskGroup {
+                name: "Subject AI".into(),
+                components: vec![
+                    MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                        id: "0000000000000000".into(),
+                        width: 4,
+                        height: 4,
+                        sampling: 1,
+                        source: None,
+                    })),
+                    MaskComponent::new(MaskShape::ColorRange {
+                        samples: vec![ColorSample::Point([0.5, 0.1, -0.1])],
+                        amount: 0.5,
+                    }),
+                ],
+                ..Default::default()
+            },
+        ];
+
+        let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "LOCAL.ARW", None);
+        let data = SidecarMetadata {
+            creator_tool: "RAWmakase 0.14.0".into(),
+            now: "2026-12-25T12:00:00Z".into(),
+            develop: Some(DevelopAction::Settings(dev)),
+            ..Default::default()
+        };
+        let xml = write_new(&data);
+
+        // Deterministic SyncIDs: immediate re-merge is a no-op.
+        assert_eq!(
+            merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+            MergeOutcome::Unchanged,
+            "flip={flip}"
+        );
+
+        let preset = crate::xmp::parse_photo_settings(Path::new("local.xmp"), &xml).unwrap();
+        let back = preset
+            .apply(
+                &base,
+                &m,
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap();
+
+        // Retouch: 2 spots (Generate skipped).
+        assert_eq!(back.retouch.len(), 2, "flip={flip}");
+        assert_eq!(back.retouch[0].mode, RetouchMode::Heal);
+        assert_eq!(back.retouch[1].mode, RetouchMode::Clone);
+        for (a, b) in back.retouch[0].offset.iter().zip(recipe.retouch[0].offset) {
+            assert!((a - b).abs() < 1e-4, "flip={flip}: {a} vs {b}");
+        }
+
+        // Red Eye: both Red and Pet with catchlight preserved.
+        assert_eq!(back.red_eye.len(), 2, "flip={flip}");
+        assert_eq!(back.red_eye[0].kind, EyeKind::Red);
+        assert!((back.red_eye[0].correlation - 0.15).abs() < 1e-4);
+        match back.red_eye[1].kind {
+            EyeKind::Pet {
+                catchlight: Some(c),
+            } => {
+                assert!((c[0] - 0.2).abs() < 1e-3, "flip={flip}: {c:?}");
+                assert!((c[1] - (-0.15)).abs() < 1e-3, "flip={flip}: {c:?}");
+            }
+            other => panic!("flip={flip}: unexpected pet eye {other:?}"),
+        }
+
+        // Masks: 2 procedural groups (AI/ColorRange-only group skipped).
+        assert_eq!(back.masks.len(), 2, "flip={flip}");
+        let g0 = &back.masks[0];
+        assert_eq!(g0.name, "Sky & Radial");
+        assert!((g0.amount - 1.25).abs() < 1e-4);
+        assert!(!g0.hidden);
+        assert!((g0.adjust.exposure - 1.2).abs() < 1e-3);
+        assert!((g0.adjust.hue - 36.0).abs() < 1e-2);
+        assert!((g0.adjust.grading.shadows[0] - 0.5).abs() < 1e-3);
+        assert!((g0.adjust.grading.blending - 0.65).abs() < 1e-3);
+        assert!((g0.curves.refine_saturation - 0.8).abs() < 1e-3);
+        assert_eq!(g0.curves.master.points.len(), 3);
+        assert_eq!(g0.components.len(), 3);
+        match &g0.components[1].shape {
+            MaskShape::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => {
+                assert!((center[0] - 0.45).abs() < 1e-4);
+                assert!((center[1] - 0.35).abs() < 1e-4);
+                assert!((radii[0] - 0.2).abs() < 1e-4);
+                assert!((radii[1] - 0.12).abs() < 1e-4);
+                assert!((angle - 28.5).abs() < 1e-2, "flip={flip}: angle={angle}");
+                assert!((feather - 0.45).abs() < 1e-4);
+                assert!(g0.components[1].invert);
+                assert_eq!(g0.components[1].op, MaskOp::Subtract);
+            }
+            other => panic!("unexpected radial: {other:?}"),
+        }
+
+        let g1 = &back.masks[1];
+        assert_eq!(g1.name, "Brush Mask");
+        assert!(g1.hidden);
+        // Group inversion folded into single Brush component's `invert`.
+        assert!(g1.components[0].invert);
+        match &g1.components[0].shape {
+            MaskShape::Brush { strokes } => {
+                assert_eq!(strokes.len(), 2);
+                assert!(!strokes[0].erase);
+                assert!(strokes[1].erase);
+            }
+            other => panic!("unexpected brush: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly() {
+    use crate::camera_data::Metadata;
+    use crate::model::recipe::Recipe;
+
+    let foreign = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <!-- keep comment -->
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:acr="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmlns:darktable="http://darktable.sf.net/"
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmp:Rating="4"
+    tiff:Orientation="1"
+    darktable:xmp_version="5"
+    acr:Brightness="+50"
+    acr:Exposure2012="-1.00">
+   <acr:RetouchAreas><rdf:Seq><rdf:li>stale</rdf:li></rdf:Seq></acr:RetouchAreas>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let mut recipe = Recipe::with_profiles(&m, &[]);
+    recipe.exposure = 1.25;
+    recipe.rotation = 1;
+
+    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "TEST.ARW", None);
+    let data = SidecarMetadata {
+        now: "2026-12-25T12:00:00Z".into(),
+        rating: 4,
+        develop: Some(DevelopAction::Settings(dev)),
+        ..Default::default()
+    };
+
+    // Merging DEVELOP replaces stale acr: keys using existing `acr` prefix while
+    // keeping darktable, rating, and XML comments intact.
+    let MergeOutcome::Written(merged) = merge(foreign, &data, SidecarFields::DEVELOP).unwrap()
+    else {
+        panic!("expected Written");
+    };
+    assert!(merged.contains("<!-- keep comment -->"));
+    assert!(merged.contains("darktable:xmp_version=\"5\""));
+    assert!(merged.contains("xmp:Rating=\"4\""));
+    assert!(merged.contains("acr:Exposure2012=\"+1.25\""));
+    assert!(merged.contains("acr:AlreadyApplied=\"False\""));
+    assert!(merged.contains("tiff:Orientation=\"6\""));
+    assert!(!merged.contains("Brightness"));
+    assert!(!merged.contains("RetouchAreas"));
+
+    // Updating rating alone leaves `acr:*` and `tiff:Orientation` untouched.
+    let rating_only = SidecarMetadata {
+        now: "2026-12-25T12:01:00Z".into(),
+        rating: 5,
+        ..Default::default()
+    };
+    let MergeOutcome::Written(after_rating) =
+        merge(&merged, &rating_only, SidecarFields::RATING).unwrap()
+    else {
+        panic!("expected Written");
+    };
+    assert!(after_rating.contains("acr:Exposure2012=\"+1.25\""));
+    assert!(after_rating.contains("tiff:Orientation=\"6\""));
+    assert!(after_rating.contains("xmp:Rating=\"5\""));
+
+    // Clearing Develop strips all crs/rawmakase/orientation and marks HasSettings="False".
+    let cleared = SidecarMetadata {
+        now: "2026-12-25T12:02:00Z".into(),
+        develop: Some(DevelopAction::Cleared { orientation: None }),
+        ..Default::default()
+    };
+    let MergeOutcome::Written(after_clear) = merge(
+        &after_rating,
+        &cleared,
+        SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+    )
+    .unwrap() else {
+        panic!("expected Written on clear");
+    };
+    assert!(after_clear.contains("darktable:xmp_version=\"5\""));
+    assert!(after_clear.contains("xmp:Rating=\"5\""));
+    assert!(!after_clear.contains("Exposure2012"));
+    assert!(!after_clear.contains("tiff:Orientation"));
+    assert_eq!(
+        crate::xmp::extract_develop_xmp(&after_clear).unwrap(),
+        crate::xmp::DevelopXmp::Suppressed
+    );
+
+    // Clearing again is a no-op.
+    assert_eq!(
+        merge(
+            &after_clear,
+            &cleared,
+            SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // Clearing on a foreign sidecar with tiff:Orientation alone (no crs:*) is a
+    // no-op and preserves the other app's orientation.
+    let digikam_orient_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmp:Rating="3"
+    tiff:Orientation="6"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert_eq!(
+        merge(
+            digikam_orient_only,
+            &cleared,
+            SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // Clearing on Lightroom Classic's unedited HasSettings="False" sidecar, a
+    // metadata-only crs:* sidecar, or an AlreadyApplied="True" sidecar is also
+    // a no-op so manual Cmd+S never strips or rewrites them.
+    for untouched in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:ProcessVersion="15.4"
+    crs:WhiteBalance="As Shot"
+    crs:HasSettings="False"
+    crs:AlreadyApplied="False"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:RawFileName="IMG_0001.ARW"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:AlreadyApplied="True"
+    crs:Exposure2012="+1.00"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    ] {
+        assert_eq!(
+            merge(
+                untouched,
+                &cleared,
+                SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+            )
+            .unwrap(),
+            MergeOutcome::Unchanged,
+            "expected untouched sidecar to stay unchanged: {untouched}"
+        );
+    }
+
+    // Clearing with a surviving orientation override strips crs:* while keeping
+    // the target photo's tiff:Orientation (and stays idempotent on repeat).
+    let cleared_keep_orient = SidecarMetadata {
+        now: "2026-12-25T12:03:00Z".into(),
+        develop: Some(DevelopAction::Cleared {
+            orientation: Some(8),
+        }),
+        ..Default::default()
+    };
+    let MergeOutcome::Written(after_clear_orient) = merge(
+        &after_rating,
+        &cleared_keep_orient,
+        SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+    )
+    .unwrap() else {
+        panic!("expected Written on clear with surviving orientation");
+    };
+    assert!(!after_clear_orient.contains("Exposure2012"));
+    assert!(after_clear_orient.contains("tiff:Orientation=\"8\""));
+    assert_eq!(
+        crate::xmp::extract_develop_xmp(&after_clear_orient).unwrap(),
+        crate::xmp::DevelopXmp::Suppressed
+    );
+    assert_eq!(
+        merge(
+            &after_clear_orient,
+            &cleared_keep_orient,
+            SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
+}
+
+#[test]
+fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_chars() {
+    use crate::camera_data::Metadata;
+    use crate::model::masks::{
+        BitmapMask, BrushStroke, LocalAdjust, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    };
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let base = Recipe::with_profiles(&m, &[]);
+    let linear = |y: f32| MaskShape::Linear {
+        from: [0.5, y],
+        to: [0.5, y + 0.3],
+    };
+    let mut recipe = base.clone();
+    recipe.masks = vec![
+        // H1: inverted Subtract chain cannot be written losslessly -> skipped whole.
+        MaskGroup {
+            name: "Inverted Subtract".into(),
+            invert: true,
+            components: vec![
+                MaskComponent::new(linear(0.1)),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..MaskComponent::new(linear(0.4))
+                },
+            ],
+            ..Default::default()
+        },
+        // H1: invert_after -> skipped whole.
+        MaskGroup {
+            name: "Invert After".into(),
+            components: vec![MaskComponent {
+                invert_after: true,
+                ..MaskComponent::new(linear(0.1))
+            }],
+            ..Default::default()
+        },
+        // H1: partial opacity -> skipped whole.
+        MaskGroup {
+            name: "Half Opacity".into(),
+            components: vec![MaskComponent {
+                opacity: 0.5,
+                ..MaskComponent::new(linear(0.1))
+            }],
+            ..Default::default()
+        },
+        // H2: mixed AI Bitmap + procedural Subtract -> skipped whole.
+        MaskGroup {
+            name: "Subject Minus Linear".into(),
+            components: vec![
+                MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                    id: "0000000000000000".into(),
+                    width: 4,
+                    height: 4,
+                    sampling: 1,
+                    source: None,
+                })),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..MaskComponent::new(linear(0.2))
+                },
+            ],
+            ..Default::default()
+        },
+        // L1: lone leading Subtract (both normal and inverted) cannot round-trip
+        // because the XMP reader forces the first component to Add -> skipped whole.
+        MaskGroup {
+            name: "Lone Subtract".into(),
+            components: vec![MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(linear(0.2))
+            }],
+            ..Default::default()
+        },
+        MaskGroup {
+            name: "Lone Inverted Subtract".into(),
+            invert: true,
+            components: vec![MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(linear(0.2))
+            }],
+            ..Default::default()
+        },
+        // Brush with auto_mask=true depends on image colors -> skipped whole.
+        MaskGroup {
+            name: "Auto Mask Brush".into(),
+            components: vec![MaskComponent::new(MaskShape::Brush {
+                strokes: vec![BrushStroke {
+                    points: vec![[0.5, 0.5]].into(),
+                    radius: 0.05,
+                    feather: 0.5,
+                    flow: 1.0,
+                    density: 1.0,
+                    erase: false,
+                    auto_mask: true,
+                }],
+            })],
+            ..Default::default()
+        },
+        // Adjacent same-op/invert Brush components would coalesce on read-back -> skipped whole.
+        MaskGroup {
+            name: "Adjacent Brushes".into(),
+            components: vec![
+                MaskComponent::new(MaskShape::Brush {
+                    strokes: vec![BrushStroke {
+                        points: vec![[0.4, 0.4]].into(),
+                        radius: 0.05,
+                        feather: 0.5,
+                        flow: 0.5,
+                        density: 1.0,
+                        erase: false,
+                        auto_mask: false,
+                    }],
+                }),
+                MaskComponent::new(MaskShape::Brush {
+                    strokes: vec![BrushStroke {
+                        points: vec![[0.4, 0.4]].into(),
+                        radius: 0.05,
+                        feather: 0.5,
+                        flow: 0.5,
+                        density: 1.0,
+                        erase: false,
+                        auto_mask: false,
+                    }],
+                }),
+            ],
+            ..Default::default()
+        },
+        // LuminanceRange falloff extending past 0 would be shortened by clamping -> skipped whole.
+        MaskGroup {
+            name: "Clipped Lum Falloff".into(),
+            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.125,
+                high: 0.75,
+                falloff: [0.25, 0.25],
+            })],
+            ..Default::default()
+        },
+        // Exact De Morgan Add + Intersect chain + XML control char in name -> kept & cleaned!
+        MaskGroup {
+            name: "Sky\x07Band".into(),
+            invert: true,
+            adjust: LocalAdjust {
+                exposure: -0.5,
+                ..Default::default()
+            },
+            components: vec![
+                MaskComponent::new(linear(0.1)),
+                MaskComponent {
+                    op: MaskOp::Intersect,
+                    invert: false,
+                    ..MaskComponent::new(MaskShape::LuminanceRange {
+                        low: 0.2,
+                        high: 0.8,
+                        falloff: [0.05, 0.05],
+                    })
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+
+    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "MASKS.ARW", None);
+    let data = SidecarMetadata {
+        now: "2026-12-25T12:00:00Z".into(),
+        develop: Some(DevelopAction::Settings(dev)),
+        ..Default::default()
+    };
+    let xml = write_new(&data);
+
+    // Must be well-formed XML with control char stripped and idempotent on re-merge.
+    assert!(!xml.contains('\x07'));
+    assert_eq!(
+        merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    let preset = crate::xmp::parse_photo_settings(Path::new("masks.xmp"), &xml).unwrap();
+    let back = preset
+        .apply(
+            &base,
+            &m,
+            &[],
+            None,
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .unwrap();
+    // Only the single exact De Morgan group survives; all 6 inexact groups were skipped whole.
+    assert_eq!(back.masks.len(), 1);
+    assert_eq!(back.masks[0].name, "SkyBand");
+    assert_eq!(back.masks[0].components.len(), 2);
+    assert!(back.masks[0].components[0].invert);
+    assert_eq!(back.masks[0].components[0].op, MaskOp::Add);
+    assert!(back.masks[0].components[1].invert);
+    // De Morgan swapped Intersect -> Add!
+    assert_eq!(back.masks[0].components[1].op, MaskOp::Add);
+}
+
+#[test]
+fn matches_develop_and_is_external_develop_distinguish_echo_vs_external() {
+    use crate::camera_data::Metadata;
+    use crate::model::recipe::Recipe;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let mut recipe = Recipe::with_profiles(&m, &[]);
+    recipe.exposure = 1.25;
+    recipe.rotation = 1;
+
+    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "ECHO.ARW", None);
+    let data = SidecarMetadata {
+        now: "2026-12-25T12:00:00Z".into(),
+        rating: 2,
+        develop: Some(DevelopAction::Settings(dev.clone())),
+        ..Default::default()
+    };
+    let rawmakase_xml = write_new(&data);
+
+    // Identical echo matches even after an external tool updates rating or uses
+    // another namespace prefix.
+    let rating_edited = rawmakase_xml.replace("xmp:Rating=\"2\"", "xmp:Rating=\"5\"");
+    assert!(matches_develop(&rating_edited, &dev));
+    // Changing either Exposure or Orientation breaks the echo match.
+    let exposure_edited =
+        rawmakase_xml.replace("crs:Exposure2012=\"+1.25\"", "crs:Exposure2012=\"+2.00\"");
+    assert!(!matches_develop(&exposure_edited, &dev));
+    let orientation_edited =
+        rawmakase_xml.replace("tiff:Orientation=\"6\"", "tiff:Orientation=\"1\"");
+    assert!(!matches_develop(&orientation_edited, &dev));
+
+    // A Lightroom sidecar (with crs:Version) is recognized as external.
+    let lr_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:AlreadyApplied="False"
+    crs:HasSettings="True"
+    crs:Exposure2012="+0.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert!(is_external_develop(lr_xmp, Some(lr_xmp)));
+    assert!(is_external_develop(lr_xmp, None));
+
+    // A synthetic sidecar without crs:Version is still recognized as external
+    // when its crs:* properties and tiff:Orientation match lr_text verbatim,
+    // but a rotated sidecar no longer matches so REVERT_DEVELOP can restore it.
+    let synthetic_lr = lr_xmp.replace(
+        "crs:Version=\"17.2\"",
+        "xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"1\"",
+    );
+    assert!(is_external_develop(&synthetic_lr, Some(&synthetic_lr)));
+    let rotated_synthetic =
+        synthetic_lr.replace("tiff:Orientation=\"1\"", "tiff:Orientation=\"6\"");
+    assert!(!is_external_develop(
+        &rotated_synthetic,
+        Some(&synthetic_lr)
+    ));
+
+    // RAWmakase's own rewritten sidecar (no crs:Version, different settings) is
+    // NOT external, so REVERT_DEVELOP can safely replace it.
+    assert!(!is_external_develop(&rawmakase_xml, Some(lr_xmp)));
+    assert!(!is_external_develop(&rawmakase_xml, Some(&synthetic_lr)));
+    assert!(!is_external_develop(&rawmakase_xml, None));
+
+    // A cleared sidecar (crs:HasSettings="False") is not external develop.
+    let cleared = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:HasSettings="False"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert!(!is_external_develop(cleared, Some(lr_xmp)));
 }

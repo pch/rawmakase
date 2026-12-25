@@ -306,13 +306,16 @@ impl Catalog {
             }
             let mut written = Vec::with_capacity(prepared.len());
             let mut committed = Vec::with_capacity(prepared.len());
-            for ((expected, _), change) in changes.iter().zip(prepared) {
+            for ((expected, raw_change), change) in changes.iter().zip(prepared) {
                 if fingerprint(&*w, change.id())?.as_deref() != Some(*expected) {
                     written.push(Conditional::Moved);
                     continue;
                 }
+                let id = change.id();
+                let cleared = matches!(raw_change, EditChange::Clear(_));
                 let checked = change.check_stored(w)?;
                 super::edit_rows::write_edit(w, &checked, &edited_at)?;
+                super::sidecar::enqueue_develop_if_auto(w, &[id], cleared)?;
                 committed.push(checked);
                 written.push(Conditional::Written);
             }

@@ -2233,6 +2233,7 @@ fn naming_and_unnaming_queue_the_photos_sidecar() -> Result<()> {
     let (_dir, mut cat, ids) = catalog()?;
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
     let saved = cat.save_face_scans(&[scan(ids[0], 1, vec![face(0.4, 0.4)])])?;
@@ -2270,6 +2271,7 @@ fn people_changes_that_change_no_keyword_queue_no_sidecar() -> Result<()> {
     cat.add_keywords(&[ids[1]], &[vec!["People".into(), "Ann".into()]])?;
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
     for (photo, seq) in cat.pending_sidecars()? {
@@ -2430,6 +2432,7 @@ fn an_undo_that_keeps_a_photos_keywords_queues_no_sidecar_for_it() -> Result<()>
     let (dir, mut cat, ids) = catalog()?;
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
     let saved = cat.save_face_scans(&[

@@ -128,6 +128,10 @@ pub(super) fn hdr_settings(r: &Recipe) -> Settings {
 /// or an edit whose look file is gone or has changed) only the look's name and UUID
 /// are written, as before, which Camera Raw renders without the look.
 pub(super) fn look_element(r: &Recipe) -> Option<String> {
+    look_element_with(r, "   ", "crs", "rdf")
+}
+
+fn look_element_with(r: &Recipe, indent: &str, crs: &str, rdf: &str) -> Option<String> {
     let profile = r.profile.as_ref()?;
     let look = profile.enhanced.as_ref()?;
     let amount = if look.amount.is_some() {
@@ -138,7 +142,13 @@ pub(super) fn look_element(r: &Recipe) -> Option<String> {
     let amount = (amount * 100.).round() / 100.;
     let Some(source) = look_source::find(profile) else {
         return Some(format!(
-            "   <crs:Look>\n    <rdf:Description\n     crs:Name=\"{}\"\n     crs:Amount=\"{}\"\n     crs:UUID=\"{}\"\n     crs:SupportsAmount=\"{}\"/>\n   </crs:Look>\n",
+            "{indent}<{crs}:Look>\n\
+             {indent} <{rdf}:Description\n\
+             {indent}  {crs}:Name=\"{}\"\n\
+             {indent}  {crs}:Amount=\"{}\"\n\
+             {indent}  {crs}:UUID=\"{}\"\n\
+             {indent}  {crs}:SupportsAmount=\"{}\"/>\n\
+             {indent}</{crs}:Look>\n",
             escape_text(&profile.name),
             amount,
             escape_text(&look.uuid),
@@ -146,18 +156,25 @@ pub(super) fn look_element(r: &Recipe) -> Option<String> {
         ));
     };
     let mut out = format!(
-        "   <crs:Look>\n    <rdf:Description\n     crs:Name=\"{}\"\n     crs:Amount=\"{amount}\"\n     crs:UUID=\"{}\"",
+        "{indent}<{crs}:Look>\n\
+         {indent} <{rdf}:Description\n\
+         {indent}  {crs}:Name=\"{}\"\n\
+         {indent}  {crs}:Amount=\"{amount}\"\n\
+         {indent}  {crs}:UUID=\"{}\"",
         escape_text(&profile.name),
         escape_text(&look.uuid),
     );
     for (key, value) in &source.supports {
         let _ = write!(
             out,
-            "\n     crs:{key}=\"{}\"",
+            "\n{indent}  {crs}:{key}=\"{}\"",
             escape_text(&value.to_ascii_lowercase())
         );
     }
-    out.push_str(">\n    <crs:Parameters>\n     <rdf:Description");
+    let _ = write!(
+        out,
+        ">\n{indent} <{crs}:Parameters>\n{indent}  <{rdf}:Description"
+    );
     let black_white = r.treatment() == crate::model::recipe::Treatment::BlackWhite;
     let grayscale = (
         "ConvertToGrayscale",
@@ -170,18 +187,26 @@ pub(super) fn look_element(r: &Recipe) -> Option<String> {
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .chain([grayscale]);
     for (key, value) in parameters {
-        let _ = write!(out, "\n      crs:{key}=\"{}\"", escape_text(value));
+        let _ = write!(out, "\n{indent}   {crs}:{key}=\"{}\"", escape_text(value));
     }
     out.push_str(">\n");
     for (name, points) in &source.curves {
-        let _ = write!(out, "     <crs:{name}>\n      <rdf:Seq>\n");
+        let _ = write!(out, "{indent}  <{crs}:{name}>\n{indent}   <{rdf}:Seq>\n");
         for point in points {
-            let _ = writeln!(out, "       <rdf:li>{}</rdf:li>", escape_text(point));
+            let _ = writeln!(
+                out,
+                "{indent}    <{rdf}:li>{}</{rdf}:li>",
+                escape_text(point)
+            );
         }
-        let _ = write!(out, "      </rdf:Seq>\n     </crs:{name}>\n");
+        let _ = write!(out, "{indent}   </{rdf}:Seq>\n{indent}  </{crs}:{name}>\n");
     }
-    out.push_str(
-        "     </rdf:Description>\n    </crs:Parameters>\n    </rdf:Description>\n   </crs:Look>\n",
+    let _ = write!(
+        out,
+        "{indent}  </{rdf}:Description>\n\
+         {indent} </{crs}:Parameters>\n\
+         {indent} </{rdf}:Description>\n\
+         {indent}</{crs}:Look>\n"
     );
     Some(out)
 }
@@ -270,6 +295,10 @@ pub(super) struct Frame<'a> {
 /// `r`'s settings as Camera Raw writes them, edited on the photo `shown`, whose camera
 /// orientation turns the crop back to the unrotated frame Lightroom records it on.
 pub(super) fn settings(r: &Recipe, shown: &Metadata, photo: Option<Frame<'_>>) -> Settings {
+    settings_with_frame(r, ImageFrame::for_lightroom(shown), photo)
+}
+
+fn settings_with_frame(r: &Recipe, frame: ImageFrame, photo: Option<Frame<'_>>) -> Settings {
     let m = photo.map(|p| p.metadata);
     let mut s = Settings(Vec::new());
     s.text("ProcessVersion", super::PROCESS_VERSION);
@@ -530,7 +559,6 @@ pub(super) fn settings(r: &Recipe, shown: &Metadata, photo: Option<Frame<'_>>) -
     // Lightroom's crop is turned with the photo, and its angle turns the other way
     // (`crop.rs`). The corners are found for the angle as written, to 0.01°, so that
     // reading them back gives this crop.
-    let frame = ImageFrame::for_lightroom(shown);
     let [w, h] = frame.size();
     let size = if frame.turns % 2 == 1 { [h, w] } else { [w, h] };
     let straighten = (frame.handed(r.straighten) * 100.).round() / 100.;
@@ -555,16 +583,20 @@ pub(super) fn settings(r: &Recipe, shown: &Metadata, photo: Option<Frame<'_>>) -
 }
 
 pub(super) fn curve(out: &mut String, name: &str, c: &ToneCurve) {
-    let _ = write!(out, "   <crs:{name}>\n    <rdf:Seq>\n");
+    curve_with(out, "   ", "crs", "rdf", name, c);
+}
+
+fn curve_with(out: &mut String, indent: &str, crs: &str, rdf: &str, name: &str, c: &ToneCurve) {
+    let _ = write!(out, "{indent}<{crs}:{name}>\n{indent} <{rdf}:Seq>\n");
     for [x, y] in &c.points {
         let _ = writeln!(
             out,
-            "     <rdf:li>{}, {}</rdf:li>",
+            "{indent}  <{rdf}:li>{}, {}</{rdf}:li>",
             (x * 255.).round() as i32,
             (y * 255.).round() as i32
         );
     }
-    let _ = write!(out, "    </rdf:Seq>\n   </crs:{name}>\n");
+    let _ = write!(out, "{indent} </{rdf}:Seq>\n{indent}</{crs}:{name}>\n");
 }
 
 /// What to write for a recipe without Point Color swatches.
@@ -578,6 +610,17 @@ pub(super) enum NoPointColors {
 
 /// `crs:PointColors` and `crs:ColorVariance`, one item per swatch.
 pub(super) fn point_colors(out: &mut String, r: &Recipe, empty: NoPointColors) {
+    point_colors_with(out, "   ", "crs", "rdf", r, empty);
+}
+
+fn point_colors_with(
+    out: &mut String,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+    r: &Recipe,
+    empty: NoPointColors,
+) {
     use crate::model::point_color::{ListText, format_list};
     let text = if r.point_colors.is_empty() {
         if empty == NoPointColors::Omit {
@@ -594,11 +637,142 @@ pub(super) fn point_colors(out: &mut String, r: &Recipe, empty: NoPointColors) {
         ("PointColors", text.points),
         ("ColorVariance", text.variances),
     ] {
-        let _ = write!(out, "   <crs:{name}>\n    <rdf:Seq>\n");
+        let _ = write!(out, "{indent}<{crs}:{name}>\n{indent} <{rdf}:Seq>\n");
         for item in items {
-            let _ = writeln!(out, "     <rdf:li>{item}</rdf:li>");
+            let _ = writeln!(out, "{indent}  <{rdf}:li>{item}</{rdf}:li>");
         }
-        let _ = write!(out, "    </rdf:Seq>\n   </crs:{name}>\n");
+        let _ = write!(out, "{indent} </{rdf}:Seq>\n{indent}</{crs}:{name}>\n");
+    }
+}
+
+/// Resolved Camera Raw develop settings ready to merge into an XMP sidecar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SidecarDevelop {
+    /// Scalar attributes `(namespace_uri, local_name, value)` in `CRS` and
+    /// `RAWMAKASE` namespaces (`crs:AlreadyApplied="False"`, `crs:HasSettings="True"`,
+    /// `crs:RawFileName`, sliders, look tables, Lensfun / fitted profile keys).
+    pub(crate) attrs: Vec<(&'static str, String, String)>,
+    /// Final displayed EXIF orientation (`1..=8`) written to `tiff:Orientation`.
+    pub(crate) orientation: u8,
+    /// Structured `crs:*` child elements (`Look`, tone curves, `PointColors`,
+    /// `ColorVariance`, `RetouchAreas`, `RedEyeInfo`, `MaskGroupBasedCorrections`)
+    /// kept as `(local_name, generator_inputs)` — pre-rendered with canonical
+    /// `crs`/`rdf` prefixes and re-prefixed on merge when an existing sidecar
+    /// binds custom prefixes.
+    pub(crate) recipe: Box<Recipe>,
+    pub(crate) image_frame: ImageFrame,
+}
+
+impl SidecarDevelop {
+    /// Final displayed EXIF orientation (`1..=8`) written to `tiff:Orientation`.
+    pub fn orientation(&self) -> u8 {
+        self.orientation
+    }
+}
+
+/// Builds the full [`SidecarDevelop`] payload (global settings, look, curves,
+/// point color, `tiff:Orientation`, and local edits) for `r` on photo `m`.
+///
+/// Crop and straighten are inverted through the photo's final displayed
+/// orientation (`Orientation::source(m).with_recipe(r)`) into Lightroom's
+/// unrotated sensor frame so reading the sidecar back with `tiff:Orientation`
+/// reproduces the exact crop, angle, turns, and flips. Local edits stay in
+/// camera-oriented image space and use `ImageFrame::for_lightroom(m)`.
+pub fn sidecar_develop(
+    r: &Recipe,
+    m: &Metadata,
+    raw_name: &str,
+    rendered_crop: Option<[f32; 4]>,
+) -> SidecarDevelop {
+    let base_frame = ImageFrame::for_lightroom(m);
+    let final_orientation = crate::model::orientation::Orientation::source(m).with_recipe(r);
+    let mut crop_frame = base_frame;
+    crop_frame.turns = final_orientation.turns;
+    crop_frame.mirrored = final_orientation.mirrored;
+
+    let mut attrs: Vec<(&'static str, String, String)> = Vec::new();
+    if !raw_name.is_empty() {
+        attrs.push((CRS, "RawFileName".into(), raw_name.to_string()));
+    }
+    let split = |key: String, value: String| -> (&'static str, String, String) {
+        if let Some(local) = key.strip_prefix(super::RAWMAKASE_PREFIX) {
+            (crate::xml::ns::RAWMAKASE, local.to_string(), value)
+        } else {
+            (CRS, key, value)
+        }
+    };
+    for (k, v) in settings_with_frame(
+        r,
+        crop_frame,
+        Some(Frame {
+            metadata: m,
+            crop: rendered_crop,
+        }),
+    )
+    .0
+    {
+        attrs.push(split(k, v));
+    }
+    for (k, v) in look_tables(r) {
+        attrs.push(split(k, v));
+    }
+    attrs.push((CRS, "AlreadyApplied".into(), "False".into()));
+
+    SidecarDevelop {
+        attrs,
+        orientation: final_orientation.exif(),
+        recipe: Box::new(r.clone()),
+        image_frame: base_frame,
+    }
+}
+
+impl SidecarDevelop {
+    /// Emits all structured `crs:*` child elements (`Look`, curves, point
+    /// color, `RetouchAreas`, `RedEyeInfo`, `MaskGroupBasedCorrections`) using
+    /// the active namespace prefixes `crs` and `rdf`.
+    pub(crate) fn write_elements(&self, out: &mut String, indent: &str, crs: &str, rdf: &str) {
+        if let Some(look) = look_element_with(&self.recipe, indent, crs, rdf) {
+            out.push_str(&look);
+        }
+        curve_with(out, indent, crs, rdf, "ToneCurvePV2012", &self.recipe.curve);
+        for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
+            curve_with(
+                out,
+                indent,
+                crs,
+                rdf,
+                &format!("ToneCurvePV2012{name}"),
+                &self.recipe.effects.channels[i],
+            );
+        }
+        point_colors_with(out, indent, crs, rdf, &self.recipe, NoPointColors::Omit);
+        if let Some(xml) = super::local::write_retouch_areas(
+            &self.recipe.retouch,
+            self.image_frame,
+            indent,
+            crs,
+            rdf,
+        ) {
+            out.push_str(&xml);
+        }
+        if let Some(xml) = super::local::write_red_eye_info(
+            self.recipe.red_eye.as_slice(),
+            self.image_frame,
+            indent,
+            crs,
+            rdf,
+        ) {
+            out.push_str(&xml);
+        }
+        if let Some(xml) = super::local::write_mask_group_based_corrections(
+            &self.recipe.masks,
+            self.image_frame,
+            indent,
+            crs,
+            rdf,
+        ) {
+            out.push_str(&xml);
+        }
     }
 }
 

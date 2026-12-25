@@ -11,7 +11,7 @@ use crate::catalog::{
     Catalog, CatalogLocation, PhotoId, SidecarAcquire, SidecarNaming, SidecarWriteOutcome,
     write_sidecar_file,
 };
-use crate::xmp::sidecar::{SidecarFields, SidecarMetadata};
+use crate::xmp::sidecar::{DevelopAction, SidecarFields, SidecarMetadata};
 use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -265,6 +265,7 @@ struct WorkerHandle {
 pub struct SidecarWriter {
     location: CatalogLocation,
     ctx: Wake,
+    libraries: crate::libraries::Libraries,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
     manual_waiting: Arc<AtomicBool>,
@@ -278,10 +279,15 @@ pub struct SidecarWriter {
 }
 
 impl SidecarWriter {
-    pub fn new(location: CatalogLocation, ctx: Wake) -> Self {
+    pub fn new(
+        location: CatalogLocation,
+        ctx: Wake,
+        libraries: crate::libraries::Libraries,
+    ) -> Self {
         Self {
             location,
             ctx,
+            libraries,
             pause_gate: Arc::new(PauseGate::default()),
             stop_flag: Arc::new(AtomicBool::new(false)),
             manual_waiting: Arc::new(AtomicBool::new(false)),
@@ -517,6 +523,7 @@ impl SidecarWriter {
             let (evt_tx, rx) = mpsc::channel();
             let location = self.location.clone();
             let ctx = self.ctx.clone();
+            let libraries = self.libraries.clone();
             let pause_gate = Arc::clone(&self.pause_gate);
             let stop_flag = Arc::clone(&self.stop_flag);
             let manual_waiting = Arc::clone(&self.manual_waiting);
@@ -527,6 +534,7 @@ impl SidecarWriter {
                     cmd_rx,
                     evt_tx,
                     ctx,
+                    libraries,
                     pause_gate,
                     stop_flag,
                     manual_waiting,
@@ -736,6 +744,7 @@ fn worker_loop(
     rx: Receiver<Command>,
     tx: Sender<WorkerEvent>,
     ctx: Wake,
+    libraries: crate::libraries::Libraries,
     pause_gate: Arc<PauseGate>,
     stop_flag: Arc<AtomicBool>,
     manual_waiting: Arc<AtomicBool>,
@@ -783,6 +792,7 @@ fn worker_loop(
                         run_auto_flush(
                             &mut catalog,
                             &location,
+                            &libraries,
                             &mut deferred,
                             &pause_gate,
                             &stop_flag,
@@ -803,6 +813,7 @@ fn worker_loop(
                     run_manual_save(
                         &mut catalog,
                         &location,
+                        &libraries,
                         &ids,
                         &cancel,
                         &mut deferred,
@@ -821,6 +832,7 @@ fn worker_loop(
                     run_auto_flush(
                         &mut catalog,
                         &location,
+                        &libraries,
                         &mut deferred,
                         &pause_gate,
                         &stop_flag,
@@ -893,10 +905,109 @@ fn handle_panic_result(
     }
 }
 
+/// Resolves Camera Raw develop settings for `snap` when Develop sidecar
+/// writing is enabled and `fields` requests [`SidecarFields::DEVELOP`].
+///
+/// Header metadata is read in pieces without decoding pixels when possible,
+/// falling back to [`crate::photo::open_source`] only when needed.
+#[allow(clippy::too_many_arguments)]
+fn resolve_develop(
+    path: &Path,
+    naming: SidecarNaming,
+    edit: &crate::edits::EditRecord,
+    fields: SidecarFields,
+    write_develop: bool,
+    libraries: &crate::libraries::Libraries,
+    cancel: rawmakase_cancel::Cancel<'_>,
+) -> anyhow::Result<Option<DevelopAction>> {
+    if !write_develop || !fields.contains(SidecarFields::DEVELOP) {
+        return Ok(None);
+    }
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let read_metadata = || -> anyhow::Result<crate::camera_data::Metadata> {
+        match crate::photo::source_metadata(path, &libraries.lenses) {
+            Ok(m) => Ok(m),
+            Err(_) => Ok(crate::photo::open_source(path, &libraries.lenses, cancel)?
+                .metadata()
+                .clone()),
+        }
+    };
+    let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if edit.recipe.is_some() {
+        let Some(saved) = edit.saved(path)? else {
+            return Ok(None);
+        };
+        let metadata = read_metadata()?;
+        let crop = saved
+            .recipe
+            .constrain_crop
+            .then(|| crate::develop::rendered_crop(&saved.recipe, &metadata));
+        return Ok(Some(DevelopAction::Settings(
+            crate::xmp::write::sidecar_develop(&saved.recipe, &metadata, raw_name, crop),
+        )));
+    }
+    if fields.contains(SidecarFields::REVERT_DEVELOP) && edit.lightroom().is_none() {
+        if crate::catalog::sidecar_has_external_develop(path, naming, None) {
+            return Ok(None);
+        }
+        return Ok(Some(DevelopAction::Cleared {
+            orientation: edit
+                .orientation
+                .map(crate::model::orientation::Orientation::exif),
+        }));
+    }
+    if let Some(lr_text) = edit.lightroom() {
+        // Never degrade an existing sidecar's original Lightroom `crs:*` with
+        // a re-serialization of `lightroom_develop` while unedited in RAWmakase.
+        // Under REVERT_DEVELOP (e.g. Undo of Sync or Set Copy as Master), only
+        // overwrite a sidecar whose `crs:*` was written by RAWmakase; if the
+        // file still holds Lightroom's untouched external `crs:*` (e.g. Sync
+        // never flushed before Undo, or ran with `write_develop` off), preserve
+        // it intact.
+        let preserve_existing = if fields.contains(SidecarFields::REVERT_DEVELOP) {
+            crate::catalog::sidecar_has_external_develop(path, naming, Some(lr_text))
+        } else {
+            crate::catalog::sidecar_has_develop(path, naming)
+        };
+        if preserve_existing {
+            return Ok(None);
+        }
+        let metadata = read_metadata()?;
+        let (profiles, _) = libraries.profiles.installed(&metadata);
+        let profiles = crate::camera_look::with_default(
+            path,
+            &libraries.lenses,
+            &libraries.fits,
+            &metadata,
+            profiles,
+            cancel,
+        );
+        cancel.check("Sidecar write cancelled")?;
+        let (mut recipe, _) = crate::edits::lightroom_edit(lr_text, &metadata, &profiles)?;
+        crate::edits::orient(&mut recipe, &metadata, edit.orientation);
+        let crop = recipe
+            .constrain_crop
+            .then(|| crate::develop::rendered_crop(&recipe, &metadata));
+        return Ok(Some(DevelopAction::Settings(
+            crate::xmp::write::sidecar_develop(&recipe, &metadata, raw_name, crop),
+        )));
+    }
+    Ok(None)
+}
+
+fn strip_develop_fields(fields: SidecarFields) -> SidecarFields {
+    SidecarFields::from_bits_truncate(
+        fields.bits() & !(SidecarFields::DEVELOP.bits() | SidecarFields::REVERT_DEVELOP.bits()),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_auto_flush(
     catalog_slot: &mut Option<Catalog>,
     location: &CatalogLocation,
+    libraries: &crate::libraries::Libraries,
     deferred: &mut Deferred,
     pause_gate: &Arc<PauseGate>,
     stop_flag: &AtomicBool,
@@ -976,14 +1087,58 @@ fn run_auto_flush(
                         let _ = catalog.complete_sidecar_write(id, listed_seq);
                         deferred.forget(id);
                     }
-                    Some(snap) => {
-                        let Some((snap_seq, snap_fields)) = snap.pending else {
+                    Some(mut snap) => {
+                        let Some((snap_seq, mut snap_fields)) = snap.pending else {
                             deferred.forget(id);
                             continue;
                         };
+                        let write_develop = snap.write_develop;
+                        if !write_develop {
+                            snap_fields = strip_develop_fields(snap_fields);
+                        }
                         let online = volume_online_for(&snap.path, &roots);
-                        let outcome =
-                            write_fn(&snap.path, online, settings.naming, &snap.data, snap_fields);
+                        let outcome = if snap_fields.is_empty() {
+                            Ok(SidecarWriteOutcome::Unchanged(snap.path.clone()))
+                        } else {
+                            let cancel = rawmakase_cancel::Cancel::new(stop_flag);
+                            match resolve_develop(
+                                &snap.path,
+                                settings.naming,
+                                &snap.edit,
+                                snap_fields,
+                                write_develop,
+                                libraries,
+                                cancel,
+                            ) {
+                                Ok(develop) => {
+                                    snap.data.develop = develop;
+                                    write_fn(
+                                        &snap.path,
+                                        online,
+                                        settings.naming,
+                                        &snap.data,
+                                        snap_fields,
+                                    )
+                                }
+                                Err(_) if stop_flag.load(Ordering::Acquire) => break,
+                                Err(e) => {
+                                    // Still write descriptive metadata fields so a Develop
+                                    // resolution failure never blocks ratings/keywords/titles,
+                                    // while reporting and deferring the Develop error.
+                                    let meta_fields = strip_develop_fields(snap_fields);
+                                    if !meta_fields.is_empty() {
+                                        let _ = write_fn(
+                                            &snap.path,
+                                            online,
+                                            settings.naming,
+                                            &snap.data,
+                                            meta_fields,
+                                        );
+                                    }
+                                    Err(e)
+                                }
+                            }
+                        };
                         record_write_outcome(
                             catalog,
                             deferred,
@@ -1018,6 +1173,7 @@ fn run_auto_flush(
 fn run_manual_save(
     catalog_slot: &mut Option<Catalog>,
     location: &CatalogLocation,
+    libraries: &crate::libraries::Libraries,
     ids: &[PhotoId],
     cancel: &AtomicBool,
     deferred: &mut Deferred,
@@ -1064,11 +1220,53 @@ fn run_manual_save(
             }
             SidecarAcquire::Acquired(_guard) => {
                 let now = crate::time::now_xmp();
-                if let Some(snap) = catalog.sidecar_snapshot(id, &creator_tool, &now)? {
+                if let Some(mut snap) = catalog.sidecar_snapshot(id, &creator_tool, &now)? {
                     let online = volume_online_for(&snap.path, &roots);
-                    let fields =
-                        SidecarFields::ALL | snap.pending.map_or(SidecarFields::EMPTY, |(_, f)| f);
-                    let outcome = write_fn(&snap.path, online, settings.naming, &snap.data, fields);
+                    let write_develop = snap.write_develop;
+                    let base = if write_develop {
+                        SidecarFields::ALL_WITH_DEVELOP | SidecarFields::REVERT_DEVELOP
+                    } else {
+                        SidecarFields::ALL
+                    };
+                    let mut fields = base | snap.pending.map_or(SidecarFields::EMPTY, |(_, f)| f);
+                    if !write_develop {
+                        fields = strip_develop_fields(fields);
+                    }
+                    let cancel_token = rawmakase_cancel::Cancel::new(cancel);
+                    let outcome = match resolve_develop(
+                        &snap.path,
+                        settings.naming,
+                        &snap.edit,
+                        fields,
+                        write_develop,
+                        libraries,
+                        cancel_token,
+                    ) {
+                        Ok(develop) => {
+                            snap.data.develop = develop;
+                            write_fn(&snap.path, online, settings.naming, &snap.data, fields)
+                        }
+                        Err(_)
+                            if cancel.load(Ordering::Acquire)
+                                || stop_flag.load(Ordering::Acquire) =>
+                        {
+                            report.cancelled = true;
+                            break;
+                        }
+                        Err(e) => {
+                            let meta_fields = strip_develop_fields(fields);
+                            if !meta_fields.is_empty() {
+                                let _ = write_fn(
+                                    &snap.path,
+                                    online,
+                                    settings.naming,
+                                    &snap.data,
+                                    meta_fields,
+                                );
+                            }
+                            Err(e)
+                        }
+                    };
                     record_write_outcome(
                         catalog,
                         deferred,

@@ -28,6 +28,7 @@ fn enable_auto(e: &mut crate::app::Editor) -> Result<()> {
         .set_debounce_for_tests(Duration::from_millis(40));
     lib.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })
 }
@@ -500,6 +501,7 @@ fn offline_deferral_retries_and_turning_auto_write_off_clears_pending() -> Resul
     assert_eq!(lib.session.pending_sidecar_count()?, 1);
     lib.set_sidecar_settings(SidecarSettings {
         auto_write: false,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
     assert_eq!(lib.session.pending_sidecar_count()?, 0);
@@ -644,6 +646,776 @@ fn mid_scan_volume_survey_retries_deferred_offline_sidecar_even_when_all_online(
     assert_eq!(
         descriptive::read(&std::fs::read_to_string(&xmp)?)?.rating,
         Some(4)
+    );
+    Ok(())
+}
+
+#[test]
+fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos_dir = dir.path().join("photos");
+    std::fs::create_dir(&photos_dir)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos_dir.join("shot.dng");
+    std::fs::copy(&chart, &dng)?;
+    let xmp = photos_dir.join("shot.xmp");
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id = cat.photos()?[0].id;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let mut e = crate::app::Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut lib = crate::app::library::Library::load(&catalog_path, ctx)?;
+    lib.sidecar_writer_mut_for_tests()
+        .set_debounce_for_tests(Duration::from_millis(30));
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    e.set_library(lib);
+
+    // 1. Save a recipe with Exposure, Crop, Straighten, Rotate, Spot, Red Eye, and Mask.
+    let source = crate::storage::Identity::read(&dng)?;
+    let mut recipe = crate::model::recipe::Recipe {
+        exposure: 1.25,
+        contrast: 0.2,
+        rotation: 1,
+        crop: [0.1, 0.15, 0.85, 0.9],
+        straighten: 2.5,
+        ..Default::default()
+    };
+    recipe.retouch.push(crate::model::retouch::RetouchOp {
+        mode: crate::model::retouch::RetouchMode::Heal,
+        shape: crate::model::retouch::RetouchShape::Spot {
+            center: [0.3, 0.4],
+            radius: 0.02,
+        },
+        feather: 0.4,
+        opacity: 1.0,
+        offset: [0.04, -0.03],
+        patch: None,
+    });
+    recipe.red_eye.push(crate::model::red_eye::RedEyeOp {
+        kind: crate::model::red_eye::EyeKind::Red,
+        center: [0.5, 0.4],
+        radius: [0.02, 0.02],
+        correlation: 0.0,
+        pupil_size: 0.5,
+        darken: 0.5,
+    });
+    recipe.masks.push(crate::model::masks::MaskGroup {
+        name: "Sky".into(),
+        components: vec![crate::model::masks::MaskComponent::new(
+            crate::model::masks::MaskShape::Linear {
+                from: [0.5, 0.1],
+                to: [0.5, 0.5],
+            },
+        )],
+        adjust: crate::model::masks::LocalAdjust {
+            exposure: -0.8,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let export = crate::export_settings::ExportOptions::default();
+
+    e.core.library.as_mut().unwrap().session.save_edit(
+        id,
+        &dng,
+        &source,
+        &recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "automatic develop sidecar write did not complete",
+    );
+
+    assert!(xmp.is_file(), "expected Lightroom-named sidecar shot.xmp");
+    let xml = std::fs::read_to_string(&xmp)?;
+    assert!(xml.contains("crs:Exposure2012=\"+1.25\""), "{xml}");
+    assert!(xml.contains("crs:AlreadyApplied=\"False\""), "{xml}");
+    assert!(xml.contains("crs:HasSettings=\"True\""), "{xml}");
+    assert!(xml.contains("tiff:Orientation=\"6\""), "{xml}");
+    assert!(xml.contains("crs:RetouchAreas"), "{xml}");
+    assert!(xml.contains("crs:RedEyeInfo"), "{xml}");
+    assert!(xml.contains("crs:MaskGroupBasedCorrections"), "{xml}");
+
+    // 2. Clear edit -> updates sidecar to crs:HasSettings="False".
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &source,
+            },
+        )])?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "clear develop sidecar write did not complete",
+    );
+    let cleared_xml = std::fs::read_to_string(&xmp)?;
+    assert!(!cleared_xml.contains("Exposure2012"), "{cleared_xml}");
+    assert_eq!(
+        crate::xmp::extract_develop_xmp(&cleared_xml)?,
+        crate::xmp::DevelopXmp::Suppressed
+    );
+
+    // 3. Protected edit: save recipe, replace file on disk, change rating, and run
+    // manual Cmd+S -> rating MUST still save while existing crs:* stays untouched!
+    e.core.library.as_mut().unwrap().session.save_edit(
+        id,
+        &dng,
+        &source,
+        &recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "re-save develop sidecar did not complete",
+    );
+    let mut altered = std::fs::read(&dng)?;
+    altered.push(0x42);
+    std::fs::write(&dng, altered)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .set_metadata(&[(id, 3, 0, String::new())])?;
+    e.save_metadata_to_files(vec![id]);
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual save on protected edit did not finish",
+    );
+    let after_protected = std::fs::read_to_string(&xmp)?;
+    assert!(
+        after_protected.contains("xmp:Rating=\"3\""),
+        "descriptive metadata must still save when Develop resolution fails: {after_protected}"
+    );
+    assert!(
+        after_protected.contains("crs:Exposure2012=\"+1.25\""),
+        "protected edit must keep existing crs:* intact: {after_protected}"
+    );
+
+    // 4. Restore file, import Lightroom-only edit, verify Cmd+S preserves rich
+    // Lightroom crs:*, then verify Sync + Undo (Clear) restores Lightroom edit
+    // in the sidecar instead of leaving undone Sync settings behind.
+    std::fs::copy(&chart, &dng)?;
+    let rich_lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="2"
+    crs:AlreadyApplied="False"
+    crs:HasSettings="True"
+    crs:Exposure2012="+0.50"
+    crs:CustomLightroomOnlyTag="keep-me"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(&xmp, rich_lr)?;
+    let mut cat = crate::catalog::Catalog::open(&catalog_path)?;
+    cat.apply_file_metadata(
+        &[(
+            id,
+            dng.clone(),
+            crate::catalog::read_file_metadata(&dng, |_| None)
+                .0
+                .unwrap(),
+        )],
+        &[],
+        crate::catalog::Merge::Overwrite,
+        None,
+    )?;
+    drop(cat);
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .set_metadata(&[(id, 5, 0, String::new())])?;
+    e.save_metadata_to_files(vec![id]);
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual save for Lightroom-only edit did not complete",
+    );
+    let preserved = std::fs::read_to_string(&xmp)?;
+    assert!(preserved.contains("xmp:Rating=\"5\""), "{preserved}");
+    assert!(
+        preserved.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
+        "{preserved}"
+    );
+
+    // Now simulate Sync saving a RAWmakase recipe (+2.00 EV) and then Undoing
+    // it (`EditChange::Clear`): sidecar must revert from +2.00 back to +0.50!
+    let fresh_source = crate::storage::Identity::read(&dng)?;
+    let sync_recipe = crate::model::recipe::Recipe {
+        exposure: 2.0,
+        ..Default::default()
+    };
+    e.core.library.as_mut().unwrap().session.save_edit(
+        id,
+        &dng,
+        &fresh_source,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "sync recipe auto-write did not complete",
+    );
+    assert!(std::fs::read_to_string(&xmp)?.contains("crs:Exposure2012=\"+2.00\""));
+
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &fresh_source,
+            },
+        )])?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "sync undo clear auto-write did not complete",
+    );
+    let reverted = std::fs::read_to_string(&xmp)?;
+    assert!(
+        reverted.contains("crs:Exposure2012=\"+0.50\""),
+        "Sync Undo on Lightroom-edited photo must restore +0.50 in sidecar: {reverted}"
+    );
+    Ok(())
+}
+
+#[test]
+fn cmd_s_flushes_dirty_develop_edit_when_write_develop_is_enabled() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos_dir = dir.path().join("photos");
+    std::fs::create_dir(&photos_dir)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos_dir.join("dev.dng");
+    std::fs::copy(&chart, &dng)?;
+    let xmp = photos_dir.join("dev.dng.xmp");
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id = cat.photos()?[0].id;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let mut e = crate::app::Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    let mut lib = crate::app::library::Library::load(&catalog_path, ctx.clone())?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: false,
+        write_develop: true,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    e.set_library(lib);
+
+    // Open in Develop, make an unsaved edit, and trigger manual Save Metadata to Files.
+    e.develop_catalog_photo(id);
+    wait_until(
+        || {
+            e.events(&ctx);
+            !e.core.document.loading() && e.core.document.full().is_some()
+        },
+        "photo did not finish loading in Develop",
+    );
+    e.core.document.edit.change(None, |r| r.exposure = 1.75);
+    assert!(e.core.document.edit.save_state().needs_save());
+
+    e.save_metadata_to_files(vec![id]);
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual Cmd+S with dirty Develop edit did not complete",
+    );
+
+    assert!(xmp.is_file());
+    let xml = std::fs::read_to_string(&xmp)?;
+    assert!(xml.contains("crs:Exposure2012=\"+1.75\""), "{xml}");
+    assert!(xml.contains("crs:AlreadyApplied=\"False\""), "{xml}");
+    Ok(())
+}
+
+#[test]
+fn read_metadata_from_files_preserves_full_recipe_on_rawmakase_echo_and_applies_external_changes()
+-> Result<()> {
+    use crate::model::masks::{ColorSample, LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+
+    let dir = tempfile::tempdir()?;
+    let photos_dir = dir.path().join("photos");
+    std::fs::create_dir(&photos_dir)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos_dir.join("echo.dng");
+    std::fs::copy(&chart, &dng)?;
+    let xmp = photos_dir.join("echo.xmp");
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id = cat.photos()?[0].id;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let mut lib = crate::app::library::Library::load(&catalog_path, ctx)?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+
+    // Save a RAWmakase recipe with a ColorRange mask (not written to XMP)
+    // and higher-precision exposure than XMP's two decimal places.
+    let source = crate::storage::Identity::read(&dng)?;
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.2345,
+        rotation: 1,
+        masks: vec![MaskGroup {
+            name: "Color Range".into(),
+            adjust: LocalAdjust {
+                exposure: 0.75,
+                ..Default::default()
+            },
+            components: vec![MaskComponent::new(MaskShape::ColorRange {
+                samples: vec![ColorSample::Point([0.5, 0.1, -0.1])],
+                amount: 0.5,
+            })],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let export = crate::export_settings::ExportOptions::default();
+    lib.session.save_edit(
+        id,
+        &dng,
+        &source,
+        &recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "initial develop sidecar auto-write did not complete",
+    );
+    let written = std::fs::read_to_string(&xmp)?;
+    assert!(written.contains("crs:Exposure2012=\"+1.23\""), "{written}");
+
+    // Simulate digiKam adding a 4-star rating while leaving RAWmakase's crs:*
+    // and tiff:Orientation untouched, then run Read Metadata from Files.
+    let rating_updated = written.replace("xmp:Rating=\"0\"", "xmp:Rating=\"4\"");
+    assert_ne!(rating_updated, written);
+    std::fs::write(&xmp, rating_updated)?;
+
+    lib.read_metadata_from_files(&[id], Default::default(), Default::default())?;
+    wait_until(
+        || {
+            lib.poll_reread_for_tests();
+            !lib.rereading()
+        },
+        "reread after rating change did not finish",
+    );
+
+    assert_eq!(lib.photo(id).unwrap().rating, 4);
+    let saved = crate::catalog::Catalog::open(&catalog_path)?
+        .edit_record(id)?
+        .saved(&dng)?
+        .unwrap();
+    assert_eq!(
+        saved.recipe.masks.len(),
+        1,
+        "Read Metadata from Files must not drop non-XMP masks on RAWmakase's own echo"
+    );
+    assert_eq!(saved.recipe.masks[0].name, "Color Range");
+    assert!(
+        (saved.recipe.exposure - 1.2345).abs() < 1e-6,
+        "full slider precision must stay intact: {}",
+        saved.recipe.exposure
+    );
+    assert_eq!(saved.recipe.rotation, 1);
+
+    // Now simulate an external app changing crs:Exposure2012 in the sidecar:
+    // Read Metadata from Files MUST pick up the external Develop change.
+    let ext_develop = std::fs::read_to_string(&xmp)?
+        .replace("crs:Exposure2012=\"+1.23\"", "crs:Exposure2012=\"+2.50\"");
+    std::fs::write(&xmp, ext_develop)?;
+
+    lib.read_metadata_from_files(&[id], Default::default(), Default::default())?;
+    wait_until(
+        || {
+            lib.poll_reread_for_tests();
+            !lib.rereading()
+        },
+        "reread after external develop change did not finish",
+    );
+    let after_ext = crate::catalog::Catalog::open(&catalog_path)?
+        .edit_record(id)?
+        .saved(&dng)?
+        .unwrap();
+    assert!(
+        (after_ext.recipe.exposure - 2.5).abs() < 1e-3,
+        "external crs:* change must still be read: {}",
+        after_ext.recipe.exposure
+    );
+    Ok(())
+}
+
+#[test]
+fn sync_undo_preserves_untouched_lightroom_sidecar_when_sync_never_flushed() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos_dir = dir.path().join("photos");
+    std::fs::create_dir(&photos_dir)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos_dir.join("lr_keep.dng");
+    std::fs::copy(&chart, &dng)?;
+    let xmp = photos_dir.join("lr_keep.xmp");
+
+    let rich_lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="2"
+    crs:Version="17.2"
+    crs:AlreadyApplied="False"
+    crs:HasSettings="True"
+    crs:Exposure2012="+0.50"
+    crs:CustomLightroomOnlyTag="keep-me"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(&xmp, rich_lr)?;
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id = cat.photos()?[0].id;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let mut lib = crate::app::library::Library::load(&catalog_path, ctx)?;
+    // Sync runs while write_develop is OFF, so the Lightroom sidecar stays untouched.
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: false,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    let source = crate::storage::Identity::read(&dng)?;
+    let sync_recipe = crate::model::recipe::Recipe {
+        exposure: 2.0,
+        ..Default::default()
+    };
+    let export = crate::export_settings::ExportOptions::default();
+    lib.session.save_edit(
+        id,
+        &dng,
+        &source,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+
+    // User turns write_develop ON and immediately undoes the Sync (`EditChange::Clear`),
+    // queuing DEVELOP | REVERT_DEVELOP while the sidecar still holds Lightroom's original crs:*.
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    lib.session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &source,
+            },
+        )])?;
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "undo clear flush did not complete",
+    );
+
+    let final_xml = std::fs::read_to_string(&xmp)?;
+    assert!(
+        final_xml.contains("crs:Version=\"17.2\""),
+        "untouched Lightroom sidecar must not be degraded: {final_xml}"
+    );
+    assert!(
+        final_xml.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
+        "untouched Lightroom sidecar must keep Lightroom-only keys: {final_xml}"
+    );
+
+    // Also verify the `edit.lightroom().is_none()` branch: a second photo added
+    // before Lightroom wrote its external sidecar (so catalog has no
+    // `lightroom_develop`) must NOT have its external sidecar wiped by
+    // REVERT_DEVELOP after an unflushed Sync + Undo.
+    let dng2 = photos_dir.join("lr_later.dng");
+    std::fs::copy(&chart, &dng2)?;
+    let xmp2 = photos_dir.join("lr_later.xmp");
+    let mut cat = crate::catalog::Catalog::open(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id2 = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "lr_later.dng")
+        .unwrap()
+        .id;
+    drop(cat);
+    // Lightroom writes a sidecar AFTER Add Folder (catalog has no lightroom_develop).
+    std::fs::write(&xmp2, rich_lr)?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: false,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    let source2 = crate::storage::Identity::read(&dng2)?;
+    lib.session.save_edit(
+        id2,
+        &dng2,
+        &source2,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    lib.session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id: id2,
+                original: (&dng2).into(),
+                source: &source2,
+            },
+        )])?;
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "undo clear flush on photo with post-import LR sidecar did not complete",
+    );
+    let final_xml2 = std::fs::read_to_string(&xmp2)?;
+    assert!(
+        final_xml2.contains("crs:Version=\"17.2\"")
+            && final_xml2.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
+        "REVERT_DEVELOP with no lightroom_develop must not wipe an untouched external LR sidecar: {final_xml2}"
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_cmd_s_propagates_clear_and_lightroom_restore_with_auto_write_off() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos_dir = dir.path().join("photos");
+    std::fs::create_dir(&photos_dir)?;
+    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
+    let dng = photos_dir.join("manual_clear.dng");
+    std::fs::copy(&chart, &dng)?;
+    let xmp = photos_dir.join("manual_clear.xmp");
+
+    let catalog_path = dir.path().join("test.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id = cat.photos()?[0].id;
+    drop(cat);
+
+    let ctx = egui::Context::default();
+    let mut lib = crate::app::library::Library::load(&catalog_path, ctx)?;
+    // auto_write is OFF, write_develop is ON: no sidecar_pending rows are queued.
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: false,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+
+    let source = crate::storage::Identity::read(&dng)?;
+    let export = crate::export_settings::ExportOptions::default();
+    let recipe = crate::model::recipe::Recipe {
+        exposure: 1.5,
+        ..Default::default()
+    };
+    lib.session.save_edit(
+        id,
+        &dng,
+        &source,
+        &recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    lib.save_metadata_to_files(&[id]);
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "initial manual Cmd+S did not finish",
+    );
+    assert!(std::fs::read_to_string(&xmp)?.contains("crs:Exposure2012=\"+1.50\""));
+
+    // Clear the catalog edit (auto_write is OFF -> no pending row) and press Cmd+S again.
+    lib.session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &source,
+            },
+        )])?;
+    assert_eq!(lib.session.pending_sidecar_count()?, 0);
+    lib.save_metadata_to_files(&[id]);
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual Cmd+S after clear did not finish",
+    );
+    let cleared = std::fs::read_to_string(&xmp)?;
+    assert!(!cleared.contains("Exposure2012"), "{cleared}");
+    assert_eq!(
+        crate::xmp::extract_develop_xmp(&cleared)?,
+        crate::xmp::DevelopXmp::Suppressed
+    );
+
+    // Now give the photo an imported Lightroom edit (+0.50), overwrite the
+    // sidecar via RAWmakase edit (+2.00) + Cmd+S, clear the RAWmakase edit, and
+    // run Cmd+S again -> sidecar must restore +0.50 even with auto_write=false.
+    let lr_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:AlreadyApplied="False"
+    crs:HasSettings="True"
+    crs:Exposure2012="+0.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    std::fs::write(&xmp, lr_xmp)?;
+    let mut cat = crate::catalog::Catalog::open(&catalog_path)?;
+    cat.apply_file_metadata(
+        &[(
+            id,
+            dng.clone(),
+            crate::catalog::read_file_metadata(&dng, |_| None)
+                .0
+                .unwrap(),
+        )],
+        &[],
+        crate::catalog::Merge::Overwrite,
+        None,
+    )?;
+    drop(cat);
+    let sync_recipe = crate::model::recipe::Recipe {
+        exposure: 2.0,
+        ..Default::default()
+    };
+    lib.session.save_edit(
+        id,
+        &dng,
+        &source,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    lib.save_metadata_to_files(&[id]);
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual Cmd+S after sync recipe did not finish",
+    );
+    assert!(std::fs::read_to_string(&xmp)?.contains("crs:Exposure2012=\"+2.00\""));
+
+    lib.session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &source,
+            },
+        )])?;
+    lib.save_metadata_to_files(&[id]);
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            !lib.sidecar_writer_busy()
+        },
+        "manual Cmd+S after clearing sync recipe did not finish",
+    );
+    let restored = std::fs::read_to_string(&xmp)?;
+    assert!(
+        restored.contains("crs:Exposure2012=\"+0.50\""),
+        "manual Cmd+S must restore imported Lightroom edit after clear: {restored}"
     );
     Ok(())
 }

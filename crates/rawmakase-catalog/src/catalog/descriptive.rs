@@ -440,6 +440,9 @@ impl Catalog {
                     left.push(edit.photo);
                     continue;
                 }
+                // Do not enqueue DEVELOP here: Read Metadata from Files itself
+                // does not write back to external sidecars, and undoing or
+                // redoing that read must not wipe or degrade another app's crs:*.
                 super::edit_rows::restore_edit_rows(w, edit)?;
             }
             Ok(left)

@@ -825,3 +825,638 @@ fn local_curves(c: &Node) -> Result<LocalCurves> {
     curves.validate()?;
     Ok(curves)
 }
+
+/// Formats `v` with six decimals without a negative zero.
+fn fmt6(v: f32) -> String {
+    let v = if v.abs() < 5e-7 { 0. } else { v };
+    format!("{v:.6}")
+}
+
+/// Deterministic 32-hex-char SyncID derived from a tag and ordinal indices so
+/// repeated writes of an unchanged edit stay byte-identical for diff checks.
+fn sync_id(tag: &str, a: usize, b: usize) -> String {
+    // Simple deterministic FNV-1a 128-bit hash (two 64-bit lanes).
+    let mix = |seed: u64| -> u64 {
+        let mut h = seed;
+        for &byte in tag
+            .as_bytes()
+            .iter()
+            .chain(&a.to_le_bytes())
+            .chain(&b.to_le_bytes())
+        {
+            h ^= u64::from(byte);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h
+    };
+    format!(
+        "{:016X}{:016X}",
+        mix(0xcbf2_9ce4_8422_2325),
+        mix(0x8422_2325_cbf2_9ce4)
+    )
+}
+
+/// Serializes Heal and Clone spots/brushes as `<crs:RetouchAreas>`, or `None`
+/// when `ops` contains none (AI Generate spots have no XMP equivalent).
+pub(crate) fn write_retouch_areas(
+    ops: &[RetouchOp],
+    image: ImageFrame,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+) -> Option<String> {
+    use std::fmt::Write as _;
+    let mut items = String::new();
+    for (i, op) in ops.iter().enumerate() {
+        let spot_type = match op.mode {
+            RetouchMode::Heal => "heal",
+            RetouchMode::Clone => "clone",
+            RetouchMode::Generate => continue,
+        };
+        let (anchor, mask_xml) = match &op.shape {
+            RetouchShape::Spot { center, radius } => {
+                let c = image.to_unrotated(*center);
+                let mut m = String::new();
+                let _ = write!(
+                    m,
+                    "{indent}      <{rdf}:li\n\
+                     {indent}       {crs}:What=\"Mask/Ellipse\"\n\
+                     {indent}       {crs}:MaskActive=\"true\"\n\
+                     {indent}       {crs}:MaskBlendMode=\"0\"\n\
+                     {indent}       {crs}:MaskInverted=\"false\"\n\
+                     {indent}       {crs}:MaskSyncID=\"{}\"\n\
+                     {indent}       {crs}:MaskValue=\"1.000000\"\n\
+                     {indent}       {crs}:X=\"{}\"\n\
+                     {indent}       {crs}:Y=\"{}\"\n\
+                     {indent}       {crs}:SizeX=\"{}\"\n\
+                     {indent}       {crs}:SizeY=\"{}\"\n\
+                     {indent}       {crs}:Alpha=\"0.000000\"\n\
+                     {indent}       {crs}:CenterValue=\"1.000000\"\n\
+                     {indent}       {crs}:PerimeterValue=\"0.000000\"/>\n",
+                    sync_id("retouch-spot", i, 0),
+                    fmt6(c[0]),
+                    fmt6(c[1]),
+                    fmt6(*radius),
+                    fmt6(*radius),
+                );
+                (*center, m)
+            }
+            RetouchShape::Brush { points, radius } => {
+                let Some(&first) = points.first() else {
+                    continue;
+                };
+                let mut m = String::new();
+                let _ = write!(
+                    m,
+                    "{indent}      <{rdf}:li>\n\
+                     {indent}       <{rdf}:Description\n\
+                     {indent}        {crs}:What=\"Mask/Paint\"\n\
+                     {indent}        {crs}:MaskActive=\"true\"\n\
+                     {indent}        {crs}:MaskBlendMode=\"0\"\n\
+                     {indent}        {crs}:MaskInverted=\"false\"\n\
+                     {indent}        {crs}:MaskSyncID=\"{}\"\n\
+                     {indent}        {crs}:MaskValue=\"1.000000\"\n\
+                     {indent}        {crs}:Radius=\"{}\"\n\
+                     {indent}        {crs}:Flow=\"1.000000\"\n\
+                     {indent}        {crs}:CenterWeight=\"0.500000\">\n\
+                     {indent}       <{crs}:Dabs>\n\
+                     {indent}        <{rdf}:Seq>\n",
+                    sync_id("retouch-brush", i, 0),
+                    fmt6(*radius),
+                );
+                for &pt in points.iter() {
+                    let u = image.to_unrotated(pt);
+                    let _ = writeln!(
+                        m,
+                        "{indent}         <{rdf}:li>d {} {}</{rdf}:li>",
+                        fmt6(u[0]),
+                        fmt6(u[1])
+                    );
+                }
+                let _ = write!(
+                    m,
+                    "{indent}        </{rdf}:Seq>\n\
+                     {indent}       </{crs}:Dabs>\n\
+                     {indent}       </{rdf}:Description>\n\
+                     {indent}      </{rdf}:li>\n"
+                );
+                (first, m)
+            }
+            RetouchShape::Strokes { .. } => continue,
+        };
+        let src = image.to_unrotated([anchor[0] + op.offset[0], anchor[1] + op.offset[1]]);
+        let _ = write!(
+            items,
+            "{indent}  <{rdf}:li>\n\
+             {indent}   <{rdf}:Description\n\
+             {indent}    {crs}:SpotType=\"{spot_type}\"\n\
+             {indent}    {crs}:SourceState=\"sourceSetExplicitly\"\n\
+             {indent}    {crs}:Method=\"gaussian\"\n\
+             {indent}    {crs}:HealVersion=\"2\"\n\
+             {indent}    {crs}:SourceX=\"{}\"\n\
+             {indent}    {crs}:OffsetY=\"{}\"\n\
+             {indent}    {crs}:Opacity=\"{}\"\n\
+             {indent}    {crs}:Feather=\"{}\"\n\
+             {indent}    {crs}:Seed=\"2\">\n\
+             {indent}   <{crs}:Masks>\n\
+             {indent}    <{rdf}:Seq>\n\
+             {mask_xml}\
+             {indent}    </{rdf}:Seq>\n\
+             {indent}   </{crs}:Masks>\n\
+             {indent}   </{rdf}:Description>\n\
+             {indent}  </{rdf}:li>\n",
+            fmt6(src[0]),
+            fmt6(src[1]),
+            fmt6(op.opacity),
+            fmt6(op.feather),
+        );
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{indent}<{crs}:RetouchAreas>\n\
+         {indent} <{rdf}:Seq>\n\
+         {items}\
+         {indent} </{rdf}:Seq>\n\
+         {indent}</{crs}:RetouchAreas>\n"
+    ))
+}
+
+/// Serializes Red Eye and Pet Eye corrections as `<crs:RedEyeInfo>`, or `None`
+/// when `ops` is empty.
+pub(crate) fn write_red_eye_info(
+    ops: &[RedEyeOp],
+    image: ImageFrame,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+) -> Option<String> {
+    use std::fmt::Write as _;
+    if ops.is_empty() {
+        return None;
+    }
+    let frame = Frame::new(image);
+    let mut out = format!("{indent}<{crs}:RedEyeInfo>\n{indent} <{rdf}:Seq>\n");
+    for op in ops {
+        let c = frame.image.to_unrotated(op.center);
+        let (rx, ry, alpha) = if frame.image.turns % 2 == 1 {
+            (
+                op.radius[1],
+                op.radius[0],
+                -frame.image.handed(op.correlation),
+            )
+        } else {
+            (
+                op.radius[0],
+                op.radius[1],
+                frame.image.handed(op.correlation),
+            )
+        };
+        let width = rx / frame.scale[0];
+        let height = ry / frame.scale[1];
+        let (adaptive, show_hl, hl) = match op.kind {
+            EyeKind::Red => (0, 0, [0.591f32, 0.424f32]),
+            EyeKind::Pet { catchlight: None } => (1, 0, [0.591f32, 0.424f32]),
+            EyeKind::Pet {
+                catchlight: Some(offset),
+            } => {
+                let mid = frame.image.from_unrotated([0.5, 0.5]);
+                let turned = [mid[0] + offset[0] * 0.5, mid[1] + offset[1] * 0.5];
+                (1, 1, frame.image.to_unrotated(turned))
+            }
+        };
+        let _ = writeln!(
+            out,
+            "{indent}  <{rdf}:li>x = {}, y = {}, width = {}, height = {}, alpha = {}, \
+             pupilSize = {}, pupilDarkenAmount = {}, adaptivePupilColor = {adaptive}, \
+             gammaEncodeCorrection = 1, showPetEyeHighlight = {show_hl}, \
+             highlightX = {}, highlightY = {}</{rdf}:li>",
+            fmt6(c[0]),
+            fmt6(c[1]),
+            fmt6(width),
+            fmt6(height),
+            fmt6(alpha),
+            fmt6(op.pupil_size),
+            fmt6(op.darken),
+            fmt6(hl[0]),
+            fmt6(hl[1]),
+        );
+    }
+    let _ = write!(out, "{indent} </{rdf}:Seq>\n{indent}</{crs}:RedEyeInfo>\n");
+    Some(out)
+}
+
+/// Strips XML 1.0 illegal control characters and escapes attribute text.
+fn escape_attr_clean(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|&c| (c as u32) >= 0x20 || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    crate::xml::escape_attribute(&cleaned)
+}
+
+/// Whether `group` can be expressed losslessly in Camera Raw's
+/// `MaskGroupBasedCorrections` XMP format, and if so whether De Morgan
+/// inversion must be applied to its components.
+///
+/// Rejects any group containing:
+/// - an empty component list or a leading component whose op is not `Add`
+///   (the XMP reader always treats the first component as `Add`),
+/// - non-XMP components (AI `Bitmap`, `ColorRange`, empty `Brush`, or `Brush`
+///   strokes using `auto_mask`, which depends on image colors),
+/// - `LuminanceRange` falloffs extending past `[0, 1]` where Camera Raw's
+///   clamped `LumRange` endpoints would shorten the falloff,
+/// - `invert_after` or partial component `opacity < 1`,
+/// - `group.invert == true` on a chain containing `Subtract` (which cannot be
+///   rewritten via De Morgan's law without inverting the wrong region), or
+/// - adjacent `Brush` components with identical emitted `(op, invert)` that
+///   the XMP reader would coalesce into one brush.
+fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
+    if group.components.is_empty() || group.components[0].op != MaskOp::Add {
+        return None;
+    }
+    let all_components_exact = group.components.iter().all(|c| {
+        !c.invert_after
+            && (c.opacity - 1.).abs() <= 1e-6
+            && match &c.shape {
+                MaskShape::Brush { strokes } => {
+                    strokes.iter().any(|s| !s.points.is_empty())
+                        && strokes.iter().all(|s| !s.auto_mask)
+                }
+                MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+                MaskShape::LuminanceRange { low, high, falloff } => {
+                    (*low <= 0. || *low - falloff[0] >= -1e-6)
+                        && (*high >= 1. || *high + falloff[1] <= 1. + 1e-6)
+                }
+                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => false,
+            }
+    });
+    if !all_components_exact {
+        return None;
+    }
+    let de_morgan_invert = if !group.invert {
+        false
+    } else {
+        // Same exact De Morgan rule as `MaskGroup::absorb_invert` in `model/masks.rs`:
+        // full-opacity Add/Intersect chains invert by toggling each component's
+        // `invert` and swapping Add <-> Intersect after the first component.
+        let can_demorgan = group
+            .components
+            .iter()
+            .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect));
+        if !can_demorgan {
+            return None;
+        }
+        true
+    };
+    // The XMP reader coalesces adjacent `Mask/Paint` entries sharing `(op, invert)`
+    // into one brush component, which changes flow/erase accumulation across
+    // separate brush components. Skip groups that would be coalesced.
+    let emitted_op = |idx: usize, op: MaskOp| {
+        if de_morgan_invert && idx > 0 {
+            match op {
+                MaskOp::Add => MaskOp::Intersect,
+                MaskOp::Intersect => MaskOp::Add,
+                MaskOp::Subtract => MaskOp::Subtract,
+            }
+        } else {
+            op
+        }
+    };
+    for idx in 1..group.components.len() {
+        let prev = &group.components[idx - 1];
+        let curr = &group.components[idx];
+        if matches!(prev.shape, MaskShape::Brush { .. })
+            && matches!(curr.shape, MaskShape::Brush { .. })
+            && emitted_op(idx - 1, prev.op) == emitted_op(idx, curr.op)
+            && (prev.invert ^ de_morgan_invert) == (curr.invert ^ de_morgan_invert)
+        {
+            return None;
+        }
+    }
+    Some(de_morgan_invert)
+}
+
+/// Serializes procedural masks (Brush, Linear, Radial, Luminance Range) and
+/// their local adjustments, curves, and color grading as
+/// `<crs:MaskGroupBasedCorrections>`, or `None` when no group is losslessly
+/// representable in Camera Raw's XMP format.
+pub(crate) fn write_mask_group_based_corrections(
+    groups: &[MaskGroup],
+    image: ImageFrame,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+) -> Option<String> {
+    use std::fmt::Write as _;
+    let frame = Frame::new(image);
+    let mut items = String::new();
+
+    for (gi, group) in groups.iter().enumerate() {
+        let Some(de_morgan_invert) = group_xmp_invert_mode(group) else {
+            continue;
+        };
+        let mut masks_xml = String::new();
+        let mut mask_idx = 0usize;
+        for (ci, comp) in group.components.iter().enumerate() {
+            let effective_op = if de_morgan_invert && ci > 0 {
+                match comp.op {
+                    MaskOp::Add => MaskOp::Intersect,
+                    MaskOp::Intersect => MaskOp::Add,
+                    MaskOp::Subtract => unreachable!("checked by group_xmp_invert_mode"),
+                }
+            } else {
+                comp.op
+            };
+            let blend_mode = match effective_op {
+                MaskOp::Add => 0,
+                MaskOp::Subtract => 1,
+                MaskOp::Intersect => 2,
+            };
+            let effective_invert = comp.invert ^ de_morgan_invert;
+            let inv_str = if effective_invert { "true" } else { "false" };
+
+            match &comp.shape {
+                MaskShape::Brush { strokes } => {
+                    for stroke in strokes {
+                        if stroke.points.is_empty() {
+                            continue;
+                        }
+                        let mask_value = if stroke.erase { 0. } else { stroke.density };
+                        let center_weight = (1. - stroke.feather).clamp(0., 1.);
+                        let _ = write!(
+                            masks_xml,
+                            "{indent}      <{rdf}:li>\n\
+                             {indent}       <{rdf}:Description\n\
+                             {indent}        {crs}:What=\"Mask/Paint\"\n\
+                             {indent}        {crs}:MaskActive=\"true\"\n\
+                             {indent}        {crs}:MaskBlendMode=\"{blend_mode}\"\n\
+                             {indent}        {crs}:MaskInverted=\"{inv_str}\"\n\
+                             {indent}        {crs}:MaskSyncID=\"{}\"\n\
+                             {indent}        {crs}:MaskValue=\"{}\"\n\
+                             {indent}        {crs}:Radius=\"{}\"\n\
+                             {indent}        {crs}:Flow=\"{}\"\n\
+                             {indent}        {crs}:CenterWeight=\"{}\">\n\
+                             {indent}       <{crs}:Dabs>\n\
+                             {indent}        <{rdf}:Seq>\n",
+                            sync_id("mask-paint", gi, mask_idx),
+                            fmt6(mask_value),
+                            fmt6(stroke.radius),
+                            fmt6(stroke.flow),
+                            fmt6(center_weight),
+                        );
+                        mask_idx += 1;
+                        for &pt in stroke.points.iter() {
+                            let u = frame.image.to_unrotated(pt);
+                            let _ = writeln!(
+                                masks_xml,
+                                "{indent}         <{rdf}:li>d {} {}</{rdf}:li>",
+                                fmt6(u[0]),
+                                fmt6(u[1])
+                            );
+                        }
+                        let _ = write!(
+                            masks_xml,
+                            "{indent}        </{rdf}:Seq>\n\
+                             {indent}       </{crs}:Dabs>\n\
+                             {indent}       </{rdf}:Description>\n\
+                             {indent}      </{rdf}:li>\n"
+                        );
+                    }
+                }
+                MaskShape::Linear { from, to } => {
+                    let f = frame.image.to_unrotated(*from);
+                    let t = frame.image.to_unrotated(*to);
+                    let _ = write!(
+                        masks_xml,
+                        "{indent}      <{rdf}:li\n\
+                         {indent}       {crs}:What=\"Mask/Gradient\"\n\
+                         {indent}       {crs}:MaskActive=\"true\"\n\
+                         {indent}       {crs}:MaskBlendMode=\"{blend_mode}\"\n\
+                         {indent}       {crs}:MaskInverted=\"{inv_str}\"\n\
+                         {indent}       {crs}:MaskSyncID=\"{}\"\n\
+                         {indent}       {crs}:MaskValue=\"1.000000\"\n\
+                         {indent}       {crs}:ZeroX=\"{}\"\n\
+                         {indent}       {crs}:ZeroY=\"{}\"\n\
+                         {indent}       {crs}:FullX=\"{}\"\n\
+                         {indent}       {crs}:FullY=\"{}\"/>\n",
+                        sync_id("mask-linear", gi, mask_idx),
+                        fmt6(t[0]),
+                        fmt6(t[1]),
+                        fmt6(f[0]),
+                        fmt6(f[1]),
+                    );
+                    mask_idx += 1;
+                }
+                MaskShape::Radial {
+                    center,
+                    radii,
+                    angle,
+                    feather,
+                } => {
+                    let c = frame.image.to_unrotated(*center);
+                    let half_w = radii[0] / frame.scale[0];
+                    let half_h = radii[1] / frame.scale[1];
+                    let lr_angle = 90. * f32::from(frame.image.turns) - frame.image.handed(*angle);
+                    let lr_angle = ((lr_angle + 180.).rem_euclid(360.) - 180.) + 0.;
+                    let _ = write!(
+                        masks_xml,
+                        "{indent}      <{rdf}:li\n\
+                         {indent}       {crs}:What=\"Mask/CircularGradient\"\n\
+                         {indent}       {crs}:MaskActive=\"true\"\n\
+                         {indent}       {crs}:MaskBlendMode=\"{blend_mode}\"\n\
+                         {indent}       {crs}:MaskInverted=\"{inv_str}\"\n\
+                         {indent}       {crs}:MaskSyncID=\"{}\"\n\
+                         {indent}       {crs}:MaskValue=\"1.000000\"\n\
+                         {indent}       {crs}:Top=\"{}\"\n\
+                         {indent}       {crs}:Left=\"{}\"\n\
+                         {indent}       {crs}:Bottom=\"{}\"\n\
+                         {indent}       {crs}:Right=\"{}\"\n\
+                         {indent}       {crs}:Angle=\"{}\"\n\
+                         {indent}       {crs}:Midpoint=\"50\"\n\
+                         {indent}       {crs}:Roundness=\"0\"\n\
+                         {indent}       {crs}:Feather=\"{}\"\n\
+                         {indent}       {crs}:Flipped=\"true\"/>\n",
+                        sync_id("mask-radial", gi, mask_idx),
+                        fmt6(c[1] - half_h),
+                        fmt6(c[0] - half_w),
+                        fmt6(c[1] + half_h),
+                        fmt6(c[0] + half_w),
+                        fmt6(lr_angle),
+                        fmt6(*feather * 100.),
+                    );
+                    mask_idx += 1;
+                }
+                MaskShape::LuminanceRange { low, high, falloff } => {
+                    let a = (*low - falloff[0]).clamp(0., 1.);
+                    let b = low.clamp(0., 1.);
+                    let c = high.clamp(b, 1.);
+                    let d = (*high + falloff[1]).clamp(c, 1.);
+                    let _ = write!(
+                        masks_xml,
+                        "{indent}      <{rdf}:li>\n\
+                         {indent}       <{rdf}:Description\n\
+                         {indent}        {crs}:What=\"Mask/RangeMask\"\n\
+                         {indent}        {crs}:MaskActive=\"true\"\n\
+                         {indent}        {crs}:MaskBlendMode=\"{blend_mode}\"\n\
+                         {indent}        {crs}:MaskInverted=\"{inv_str}\"\n\
+                         {indent}        {crs}:MaskSyncID=\"{}\"\n\
+                         {indent}        {crs}:MaskValue=\"1.000000\">\n\
+                         {indent}       <{crs}:CorrectionRangeMask\n\
+                         {indent}        {crs}:Version=\"2\"\n\
+                         {indent}        {crs}:Type=\"2\"\n\
+                         {indent}        {crs}:LumRange=\"{} {} {} {}\"/>\n\
+                         {indent}       </{rdf}:Description>\n\
+                         {indent}      </{rdf}:li>\n",
+                        sync_id("mask-lum", gi, mask_idx),
+                        fmt6(a),
+                        fmt6(b),
+                        fmt6(c),
+                        fmt6(d),
+                    );
+                    mask_idx += 1;
+                }
+                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => {}
+            }
+        }
+        if masks_xml.is_empty() {
+            continue;
+        }
+        let adj = &group.adjust;
+        let g = &adj.grading;
+        let _ = write!(
+            items,
+            "{indent}  <{rdf}:li>\n\
+             {indent}   <{rdf}:Description\n\
+             {indent}    {crs}:What=\"Correction\"\n\
+             {indent}    {crs}:CorrectionAmount=\"{}\"\n\
+             {indent}    {crs}:CorrectionActive=\"{}\"\n\
+             {indent}    {crs}:CorrectionName=\"{}\"\n\
+             {indent}    {crs}:CorrectionSyncID=\"{}\"\n\
+             {indent}    {crs}:LocalTemperature=\"{}\"\n\
+             {indent}    {crs}:LocalTint=\"{}\"\n\
+             {indent}    {crs}:LocalExposure2012=\"{}\"\n\
+             {indent}    {crs}:LocalContrast2012=\"{}\"\n\
+             {indent}    {crs}:LocalHighlights2012=\"{}\"\n\
+             {indent}    {crs}:LocalShadows2012=\"{}\"\n\
+             {indent}    {crs}:LocalWhites2012=\"{}\"\n\
+             {indent}    {crs}:LocalBlacks2012=\"{}\"\n\
+             {indent}    {crs}:LocalTexture=\"{}\"\n\
+             {indent}    {crs}:LocalClarity2012=\"{}\"\n\
+             {indent}    {crs}:LocalDehaze=\"{}\"\n\
+             {indent}    {crs}:LocalHue=\"{}\"\n\
+             {indent}    {crs}:LocalSaturation=\"{}\"\n\
+             {indent}    {crs}:LocalSharpness=\"{}\"\n\
+             {indent}    {crs}:LocalLuminanceNoise=\"{}\"\n\
+             {indent}    {crs}:LocalToningHue=\"{}\"\n\
+             {indent}    {crs}:LocalToningSaturation=\"{}\"",
+            fmt6(group.amount),
+            if group.hidden { "false" } else { "true" },
+            escape_attr_clean(&group.name),
+            sync_id("correction", gi, 0),
+            fmt6(adj.temperature),
+            fmt6(adj.tint),
+            fmt6(adj.exposure / 4.),
+            fmt6(adj.contrast),
+            fmt6(adj.highlights),
+            fmt6(adj.shadows),
+            fmt6(adj.whites),
+            fmt6(adj.blacks),
+            fmt6(adj.texture),
+            fmt6(adj.clarity),
+            fmt6(adj.dehaze),
+            fmt6(adj.hue / 180.),
+            fmt6(adj.saturation),
+            fmt6(adj.sharpness),
+            fmt6(adj.noise),
+            fmt6(adj.color[0] * 360.),
+            fmt6(adj.color[1]),
+        );
+        if !g.is_default() {
+            let _ = write!(
+                items,
+                "\n\
+                 {indent}    {crs}:LocalColorGradeShadowHue=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeShadowSat=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeShadowLum=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeMidtoneHue=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeMidtoneSat=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeMidtoneLum=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeHighlightHue=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeHighlightSat=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeHighlightLum=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeGlobalHue=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeGlobalSat=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeGlobalLum=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeBlending=\"{}\"\n\
+                 {indent}    {crs}:LocalColorGradeBalance=\"{}\"",
+                fmt6(g.shadows[0] * 360.),
+                fmt6(g.shadows[1] * 100.),
+                fmt6(g.shadows[2] * 100.),
+                fmt6(g.midtones[0] * 360.),
+                fmt6(g.midtones[1] * 100.),
+                fmt6(g.midtones[2] * 100.),
+                fmt6(g.highlights[0] * 360.),
+                fmt6(g.highlights[1] * 100.),
+                fmt6(g.highlights[2] * 100.),
+                fmt6(g.global[0] * 360.),
+                fmt6(g.global[1] * 100.),
+                fmt6(g.global[2] * 100.),
+                fmt6(g.blending * 100.),
+                fmt6(g.balance * 100.),
+            );
+        }
+        if !group.curves.is_default() {
+            let _ = write!(
+                items,
+                "\n{indent}    {crs}:LocalCurveRefineSaturation=\"{}\"",
+                (group.curves.refine_saturation * 100.).round() as i32
+            );
+        }
+        items.push_str(">\n");
+        let write_local_curve =
+            |out: &mut String, name: &str, c: &crate::color::curve::ToneCurve| {
+                if c.is_identity() {
+                    return;
+                }
+                let _ = write!(out, "{indent}   <{crs}:{name}>\n{indent}    <{rdf}:Seq>\n");
+                for [x, y] in &c.points {
+                    let _ = writeln!(
+                        out,
+                        "{indent}     <{rdf}:li>{}, {}</{rdf}:li>",
+                        (x * 255.).round() as i32,
+                        (y * 255.).round() as i32,
+                    );
+                }
+                let _ = write!(
+                    out,
+                    "{indent}    </{rdf}:Seq>\n{indent}   </{crs}:{name}>\n"
+                );
+            };
+        write_local_curve(&mut items, "MainCurve", &group.curves.master);
+        for (i, name) in ["RedCurve", "GreenCurve", "BlueCurve"].iter().enumerate() {
+            write_local_curve(&mut items, name, &group.curves.channels[i]);
+        }
+        let _ = write!(
+            items,
+            "{indent}   <{crs}:CorrectionMasks>\n\
+             {indent}    <{rdf}:Seq>\n\
+             {masks_xml}\
+             {indent}    </{rdf}:Seq>\n\
+             {indent}   </{crs}:CorrectionMasks>\n\
+             {indent}   </{rdf}:Description>\n\
+             {indent}  </{rdf}:li>\n"
+        );
+    }
+    if items.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{indent}<{crs}:MaskGroupBasedCorrections>\n\
+         {indent} <{rdf}:Seq>\n\
+         {items}\
+         {indent} </{rdf}:Seq>\n\
+         {indent}</{crs}:MaskGroupBasedCorrections>\n"
+    ))
+}

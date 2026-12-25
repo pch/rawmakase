@@ -720,7 +720,13 @@ impl Editor {
             form_row(ui, "", |ui| {
                 ui.checkbox(
                     &mut next.auto_write,
-                    "Automatically write metadata changes to XMP sidecars",
+                    "Automatically write changes to XMP sidecars",
+                );
+            });
+            form_row(ui, "", |ui| {
+                ui.checkbox(
+                    &mut next.write_develop,
+                    "Include Develop settings in XMP sidecars",
                 );
             });
             let naming_label = |naming| match naming {
@@ -766,6 +772,15 @@ impl Editor {
                     "Writes rating, pick/reject flag, color label, keywords, title, caption, \
                      creator, copyright, capture time, and location to sidecars beside master \
                      photos without touching original image files.",
+                );
+            });
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "When Develop settings are included, automatic writes and Save Metadata to \
+                     Files also write Camera Raw adjustments, crop, orientation, profiles, lens \
+                     corrections, spots, red eye, and procedural masks. AI masks, AI Denoise, AI \
+                     Remove, negative/dust tools, History, and snapshots stay in the catalog.",
                 );
             });
             form_row(ui, "", |ui| {
@@ -2264,6 +2279,7 @@ mod tests {
                 crate::app::library::Library::load(&catalog_path, e.context.clone()).unwrap();
             lib.set_sidecar_settings(crate::catalog::SidecarSettings {
                 auto_write: true,
+                write_develop: true,
                 naming: crate::catalog::SidecarNaming::FullExtension,
             })
             .unwrap();
@@ -2292,6 +2308,7 @@ mod tests {
         let mut lib = crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
         lib.set_sidecar_settings(crate::catalog::SidecarSettings {
             auto_write: true,
+            write_develop: true,
             naming: crate::catalog::SidecarNaming::FullExtension,
         })
         .unwrap();
@@ -2348,7 +2365,11 @@ mod tests {
         let retry_btn = find(Some(Role::Button), "Retry Now");
         let checkbox = find(
             Some(Role::CheckBox),
-            "Automatically write metadata changes to XMP sidecars",
+            "Automatically write changes to XMP sidecars",
+        );
+        let develop_checkbox = find(
+            Some(Role::CheckBox),
+            "Include Develop settings in XMP sidecars",
         );
 
         let mid_y = |n: &egui::accesskit::Node| {
@@ -2378,6 +2399,12 @@ mod tests {
             (x0(&checkbox) - x0(&combo_naming)).abs() < 2.0,
             "checkbox left {} vs dropdown left {}",
             x0(&checkbox),
+            x0(&combo_naming)
+        );
+        assert!(
+            (x0(&develop_checkbox) - x0(&combo_naming)).abs() < 2.0,
+            "develop checkbox left {} vs dropdown left {}",
+            x0(&develop_checkbox),
             x0(&combo_naming)
         );
         assert!(
@@ -2477,15 +2504,17 @@ mod tests {
         let sidecar_dir = tempfile::tempdir().unwrap();
         let sidecar_catalog = sidecar_dir.path().join("My Photos.rawmakase");
         crate::catalog::Catalog::create(&sidecar_catalog).unwrap();
-        for (name, auto_write, naming, deferred) in [
+        for (name, auto_write, write_develop, naming, deferred) in [
             (
                 "preferences-catalog-sidecars",
+                false,
                 false,
                 crate::catalog::SidecarNaming::FullExtension,
                 0usize,
             ),
             (
                 "preferences-catalog-sidecars-pending",
+                true,
                 true,
                 crate::catalog::SidecarNaming::StemForRaw,
                 3usize,
@@ -2500,6 +2529,7 @@ mod tests {
                         crate::app::library::Library::load(&catalog_path, ctx.clone()).unwrap();
                     lib.set_sidecar_settings(crate::catalog::SidecarSettings {
                         auto_write,
+                        write_develop,
                         naming,
                     })
                     .unwrap();

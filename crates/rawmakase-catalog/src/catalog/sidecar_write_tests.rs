@@ -261,6 +261,7 @@ fn transactional_queue_cas_and_atomic_snapshot_never_lose_updates() -> Result<()
     // Turn auto_write on.
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
 
@@ -313,6 +314,7 @@ fn transactional_queue_cas_and_atomic_snapshot_never_lose_updates() -> Result<()
     // Turning auto_write off clears sidecar_pending in the same transaction.
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: false,
+        write_develop: false,
         naming: SidecarNaming::StemForRaw,
     })?;
     assert!(cat.pending_sidecars()?.is_empty());
@@ -320,6 +322,7 @@ fn transactional_queue_cas_and_atomic_snapshot_never_lose_updates() -> Result<()
         cat.sidecar_settings()?,
         SidecarSettings {
             auto_write: false,
+            write_develop: false,
             naming: SidecarNaming::StemForRaw,
         }
     );
@@ -333,6 +336,7 @@ fn keyword_operations_and_undo_enqueue_all_affected_masters() -> Result<()> {
     let b = photo_id(&cat, "b.JPG");
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
 
@@ -384,6 +388,7 @@ fn set_copy_as_master_apply_file_metadata_cascade_and_export_catalog() -> Result
     let copy = cat.create_virtual_copy(a)?;
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::StemForRaw,
     })?;
 
@@ -426,6 +431,7 @@ fn set_copy_as_master_apply_file_metadata_cascade_and_export_catalog() -> Result
         exported.sidecar_settings()?,
         SidecarSettings {
             auto_write: false,
+            write_develop: false,
             naming: SidecarNaming::StemForRaw,
         }
     );
@@ -450,6 +456,7 @@ fn digests_are_invariant_across_sidecar_pending_enqueue_and_dequeue() -> Result<
     // Enqueue directly into sidecar_pending without modifying the photo itself.
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
     cat.db
@@ -524,6 +531,7 @@ fn shift_capture_and_restore_metadata_enqueue_exact_field_masks() -> Result<()> 
     let snap_before = cat.metadata_snapshot(&[a])?;
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
 
@@ -598,6 +606,7 @@ fn set_note_never_enqueues_and_set_fields_enqueues_only_changed_texts() -> Resul
     let a = photo_id(&cat, "a.ARW");
     cat.set_sidecar_settings(SidecarSettings {
         auto_write: true,
+        write_develop: false,
         naming: SidecarNaming::FullExtension,
     })?;
 
@@ -662,5 +671,202 @@ fn set_note_never_enqueues_and_set_fields_enqueues_only_changed_texts() -> Resul
         Some("Another private note"),
     )?;
     assert_eq!(cat.pending_sidecar_count()?, 0);
+    Ok(())
+}
+
+#[test]
+fn develop_sidecar_opt_in_enqueue_clear_disable_and_orientation_restore() -> Result<()> {
+    let (dir, _photos, mut cat) = test_catalog()?;
+    let a = photo_id(&cat, "a.ARW");
+    let copy = cat.create_virtual_copy(a)?;
+    let path_a = cat.photos()?.into_iter().find(|p| p.id == a).unwrap().path;
+    let source_a = crate::storage::Identity::read(&path_a)?;
+    let mut recipe = crate::model::recipe::Recipe {
+        exposure: 1.0,
+        ..Default::default()
+    };
+    let export = crate::export_settings::ExportOptions::default();
+
+    // Opt-in: auto_write=true, write_develop=false -> Develop saves enqueue nothing.
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: false,
+        naming: SidecarNaming::FullExtension,
+    })?;
+    cat.save_edit(
+        a,
+        &path_a,
+        &source_a,
+        &recipe,
+        &export,
+        super::super::HistoryUpdate::Keep,
+    )?;
+    assert!(cat.pending_sidecars()?.is_empty());
+
+    // Enable write_develop: master save enqueues DEVELOP, virtual copy does not.
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    cat.save_edit(
+        copy,
+        &path_a,
+        &source_a,
+        &recipe,
+        &export,
+        super::super::HistoryUpdate::Keep,
+    )?;
+    assert!(cat.pending_sidecars()?.is_empty());
+
+    recipe.exposure = 1.5;
+    cat.save_edit(
+        a,
+        &path_a,
+        &source_a,
+        &recipe,
+        &export,
+        super::super::HistoryUpdate::Keep,
+    )?;
+    let snap = cat
+        .sidecar_snapshot(a, "RAWmakase", "2026-12-25T12:00:00Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("DEVELOP queued");
+    assert_eq!(fields, SidecarFields::DEVELOP);
+    assert!(snap.edit.recipe.is_some());
+    assert!(cat.complete_sidecar_write(a, seq)?);
+
+    // Clear edit enqueues DEVELOP | REVERT_DEVELOP.
+    cat.change_edits(
+        &[super::super::EditChange::Clear(super::super::EditToClear {
+            id: a,
+            original: (&path_a).into(),
+            source: &source_a,
+        })],
+    )?;
+    let snap = cat
+        .sidecar_snapshot(a, "RAWmakase", "2026-12-25T12:01:00Z")?
+        .unwrap();
+    let (_, fields) = snap.pending.expect("clear queued");
+    assert_eq!(
+        fields,
+        SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP
+    );
+
+    // Turning write_develop off strips DEVELOP bits while keeping queued metadata bits.
+    cat.set_metadata(a, 5, 0, "")?;
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: false,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    let snap = cat
+        .sidecar_snapshot(a, "RAWmakase", "2026-12-25T12:02:00Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("RATING preserved");
+    assert_eq!(fields, SidecarFields::RATING);
+    assert!(cat.complete_sidecar_write(a, seq)?);
+
+    // Re-enable write_develop and verify Set Copy as Master on an edited copy
+    // queues ALL_WITH_DEVELOP (no REVERT), while promoting an unedited copy
+    // queues ALL_WITH_DEVELOP | REVERT_DEVELOP so the old master's crs:* clears.
+    cat.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    let unedited_copy = cat.create_virtual_copy(a)?;
+    cat.set_copy_as_master(copy)?;
+    let snap = cat
+        .sidecar_snapshot(copy, "RAWmakase", "2026-12-25T12:03:00Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("promoted edited master queued");
+    assert_eq!(fields, SidecarFields::ALL_WITH_DEVELOP);
+    assert!(snap.write_develop);
+    assert!(cat.complete_sidecar_write(copy, seq)?);
+
+    cat.set_copy_as_master(unedited_copy)?;
+    let snap = cat
+        .sidecar_snapshot(unedited_copy, "RAWmakase", "2026-12-25T12:03:30Z")?
+        .unwrap();
+    let (seq, fields) = snap.pending.expect("promoted unedited master queued");
+    assert_eq!(
+        fields,
+        SidecarFields::ALL_WITH_DEVELOP | SidecarFields::REVERT_DEVELOP
+    );
+    assert!(cat.complete_sidecar_write(unedited_copy, seq)?);
+
+    // Read Metadata from Files with tiff:Orientation does NOT enqueue echo writes,
+    // updates photos.orientation, and Undo restores orientation WITHOUT queuing an
+    // echo DEVELOP write that would overwrite or wipe the external sidecar.
+    let read = FileMetadata {
+        descriptive: crate::xmp::descriptive::Read {
+            orientation: Some(crate::model::orientation::Orientation::from_exif(6)),
+            ..Default::default()
+        },
+        develop: None,
+        sidecar_only: false,
+    };
+    let written = cat.apply_file_metadata_with_edits(
+        &[(unedited_copy, path_a.clone(), read)],
+        &[],
+        Merge::Overwrite,
+        None,
+        Vec::new(),
+        &Default::default(),
+    )?;
+    assert!(cat.pending_sidecars()?.is_empty(), "no echo write on read");
+    assert_eq!(
+        cat.edit_record(unedited_copy)?.orientation,
+        Some(crate::model::orientation::Orientation::from_exif(6))
+    );
+    assert_eq!(written.changes.len(), 1);
+    let before_edits: Vec<_> = written.changes.iter().map(|(b, _)| b.clone()).collect();
+    let after_edits: Vec<_> = written.changes.iter().map(|(_, a)| a.clone()).collect();
+    cat.restore_metadata_with_edits(&[], &[], &[], &[], &before_edits, &after_edits)?;
+    assert_eq!(cat.edit_record(unedited_copy)?.orientation, None);
+    assert!(
+        cat.pending_sidecars()?.is_empty(),
+        "no echo DEVELOP write on Undo of Read Metadata from Files"
+    );
+
+    // Embedded XMP tiff:Orientation in a JPEG is ignored (EXIF wins per MWG),
+    // while sidecar tiff:Orientation IS read.
+    let jpg = dir.path().join("orient.jpg");
+    let embedded_xmp = b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" xmp:Rating=\"3\" tiff:Orientation=\"6\"/></rdf:RDF></x:xmpmeta>";
+    let mut payload = Vec::from(crate::xml::ns::JPEG_HEADER);
+    payload.extend_from_slice(embedded_xmp);
+    let len = (payload.len() + 2) as u16;
+    let mut jpeg_bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg_bytes.extend_from_slice(&len.to_be_bytes());
+    jpeg_bytes.extend_from_slice(&payload);
+    jpeg_bytes.extend_from_slice(&[0xFF, 0xD9]);
+    std::fs::write(&jpg, jpeg_bytes)?;
+    let (emb_meta, _) = read_file(&jpg, |_| None);
+    let emb_meta = emb_meta.expect("embedded XMP read");
+    assert_eq!(emb_meta.descriptive.rating, Some(3));
+    assert_eq!(emb_meta.descriptive.orientation, None);
+    std::fs::write(
+        dir.path().join("orient.jpg.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="8"/></rdf:RDF></x:xmpmeta>"#,
+    )?;
+    let (sidecar_meta, _) = read_file(&jpg, |_| None);
+    assert_eq!(
+        sidecar_meta.unwrap().descriptive.orientation,
+        Some(crate::model::orientation::Orientation::from_exif(8))
+    );
+
+    // Export as Catalog resets both auto_write and write_develop to false.
+    let exported_path = dir.path().join("ExportedDev.rawmakase");
+    cat.export_catalog(&ExportScope::Photos(vec![unedited_copy]), &exported_path)?;
+    let exported = Catalog::open(&exported_path)?;
+    assert_eq!(
+        exported.sidecar_settings()?,
+        SidecarSettings {
+            auto_write: false,
+            write_develop: false,
+            naming: SidecarNaming::StemForRaw,
+        }
+    );
     Ok(())
 }
