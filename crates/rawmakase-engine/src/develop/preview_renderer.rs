@@ -714,9 +714,19 @@ impl PreviewRenderer {
         if self.hdr_threshold().is_some() {
             return Ok(Default::default());
         }
-        if let Some((_, Some(pro))) =
-            self.try_camera_raw_sdr(image, recipe, max_edge, None, false, true, cancel)?
-        {
+        let saved_used_gpu = self.backend.used_gpu;
+        let camera_raw = self.judging(|p| {
+            p.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::Whole(max_edge),
+                false,
+                true,
+                cancel,
+            )
+        });
+        if let Some((_, Some(pro))) = camera_raw? {
+            self.backend.used_gpu = saved_used_gpu;
             return Ok(crate::rendered::Judged::of(&pro.pixels));
         }
         let render = |p: &mut Self| p.render_in(image, recipe, max_edge, None, cancel, None, None);
@@ -741,9 +751,19 @@ impl PreviewRenderer {
         if self.hdr_threshold().is_some() {
             return Ok(Box::new(crate::rendered::Histogram::EMPTY));
         }
-        if let Some((_, Some(pro))) =
-            self.try_camera_raw_sdr(image, recipe, max_edge, None, false, true, cancel)?
-        {
+        let saved_used_gpu = self.backend.used_gpu;
+        let camera_raw = self.judging(|p| {
+            p.try_camera_raw_sdr(
+                image,
+                recipe,
+                CameraRawSdrPart::Whole(max_edge),
+                false,
+                true,
+                cancel,
+            )
+        });
+        if let Some((_, Some(pro))) = camera_raw? {
+            self.backend.used_gpu = saved_used_gpu;
             return Ok(crate::rendered::Judged::of(&pro.pixels).histogram);
         }
         struct JudgeOnly<'a> {
@@ -841,8 +861,12 @@ impl PreviewRenderer {
     ) -> Result<Rendered> {
         if self.hdr_threshold().is_none() {
             let need_pro = self.threshold.is_some();
-            if let Some((srgb, pro)) = self
-                .try_camera_raw_sdr(image, recipe, max_edge, region, !need_pro, need_pro, cancel)?
+            let part = match region {
+                None => CameraRawSdrPart::Whole(max_edge),
+                Some(r) => CameraRawSdrPart::Region(r),
+            };
+            if let Some((srgb, pro)) =
+                self.try_camera_raw_sdr(image, recipe, part, !need_pro, need_pro, cancel)?
             {
                 let pixels = if need_pro {
                     pro.expect("prophoto requested")
@@ -876,8 +900,12 @@ impl PreviewRenderer {
         if self.hdr_threshold().is_none() {
             let need_pro = self.threshold.is_some() || !self.unjudged;
             let need_srgb = self.threshold.is_none();
-            if let Some((srgb, pro)) = self
-                .try_camera_raw_sdr(image, recipe, max_edge, region, need_srgb, need_pro, cancel)?
+            let part = match region {
+                None => CameraRawSdrPart::Whole(max_edge),
+                Some(r) => CameraRawSdrPart::Region(r),
+            };
+            if let Some((srgb, pro)) =
+                self.try_camera_raw_sdr(image, recipe, part, need_srgb, need_pro, cancel)?
             {
                 return Ok(self.camera_raw_sdr_output(srgb, pro));
             }
@@ -917,8 +945,7 @@ impl PreviewRenderer {
         &mut self,
         image: &CameraImage,
         recipe: &Recipe,
-        max_edge: u32,
-        region: Option<[u32; 4]>,
+        part: CameraRawSdrPart,
         need_srgb: bool,
         need_prophoto: bool,
         cancel: Cancel<'_>,
@@ -941,12 +968,12 @@ impl PreviewRenderer {
         if quality::check_hdr_master(image, &checked).is_err() {
             return Ok(None);
         }
-        self.backend.used_gpu = false;
         if !self.judging {
+            self.backend.used_gpu = false;
             self.last_filter_notices.clear();
         }
-        let (srgb, pro, notices) = match region {
-            None => quality::render_camera_raw_sdr_whole_pair(
+        let (srgb, pro, notices) = match part {
+            CameraRawSdrPart::Whole(max_edge) => quality::render_camera_raw_sdr_whole_pair(
                 image,
                 &checked,
                 self.ai.as_ref(),
@@ -956,13 +983,28 @@ impl PreviewRenderer {
                 &self.filters,
                 cancel,
             )?,
-            Some(region) => {
+            CameraRawSdrPart::Region(region) => {
                 let plan = self.camera_raw_sdr_plan(image, &checked, cancel)?;
                 quality::render_camera_raw_sdr_region_pair(
                     image,
                     &checked,
                     self.ai.as_ref(),
                     region,
+                    &plan,
+                    need_srgb,
+                    need_prophoto,
+                    &self.filters,
+                    cancel,
+                )?
+            }
+            CameraRawSdrPart::RegionPreview(region) => {
+                let plan = self.camera_raw_sdr_plan(image, &checked, cancel)?;
+                quality::render_camera_raw_sdr_region_preview_pair(
+                    image,
+                    &checked,
+                    self.ai.as_ref(),
+                    region,
+                    PREVIEW_PIXELS,
                     &plan,
                     need_srgb,
                     need_prophoto,
@@ -1349,8 +1391,7 @@ impl PreviewRenderer {
             if let Some((srgb, pro)) = self.try_camera_raw_sdr(
                 image,
                 recipe,
-                0,
-                Some(region),
+                CameraRawSdrPart::RegionPreview(region),
                 !need_pro,
                 need_pro,
                 cancel,
@@ -1381,8 +1422,7 @@ impl PreviewRenderer {
             if let Some((srgb, pro)) = self.try_camera_raw_sdr(
                 image,
                 recipe,
-                0,
-                Some(region),
+                CameraRawSdrPart::RegionPreview(region),
                 need_srgb,
                 need_pro,
                 cancel,
@@ -1662,6 +1702,14 @@ impl PreviewRenderer {
         self.backend.finish(image, recipe, sigma, max_edge, cancel)
     }
 }
+/// What [`PreviewRenderer::try_camera_raw_sdr`] renders.
+#[derive(Clone, Copy)]
+enum CameraRawSdrPart {
+    Whole(u32),
+    Region([u32; 4]),
+    RegionPreview([u32; 4]),
+}
+
 /// What [`PreviewRenderer::render_hdr_file`] renders of an HDR file's master.
 #[derive(Clone, Copy)]
 enum HdrFilePart {

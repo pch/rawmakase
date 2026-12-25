@@ -56,10 +56,12 @@ pub(crate) fn lightroom_has_hdr(text: &str) -> bool {
     }
     for (idx, _) in text.match_indices("HDREditMode") {
         let rest = text[idx + "HDREditMode".len()..].trim_start();
-        let Some(after_eq) = rest.strip_prefix('=') else {
+        // Match Lua / XML attribute (`HDREditMode = 1`, `crs:HDREditMode="1"`)
+        // and XML child-element (`<crs:HDREditMode>1</crs:HDREditMode>`) forms.
+        let Some(after_sep) = rest.strip_prefix('=').or_else(|| rest.strip_prefix('>')) else {
             continue;
         };
-        let value = after_eq
+        let value = after_sep
             .trim_start()
             .trim_start_matches(['"', '\''])
             .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '+' && c != '-')
@@ -297,13 +299,12 @@ pub(crate) fn defaults_may_enable_hdr(defaults: &crate::raw_defaults::DevelopDef
     let s = defaults.settings();
     matches!(s.master, DefaultChoice::Preset { .. })
         || (s.camera_overrides
-            && (s
-                .cameras
+            && s.cameras
                 .iter()
-                .any(|c| matches!(c.choice, DefaultChoice::Preset { .. }))
-                || s.styles
-                    .iter()
-                    .any(|st| matches!(st.choice, DefaultChoice::Preset { .. }))))
+                .any(|c| matches!(c.choice, DefaultChoice::Preset { .. })))
+        || s.styles
+            .iter()
+            .any(|st| matches!(st.choice, DefaultChoice::Preset { .. }))
 }
 /// What a Library preview shows of AI Denoise (docs/rendering-quality.md#ai-denoise).
 /// A preview made with a partial result is never kept.

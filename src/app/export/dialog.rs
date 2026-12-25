@@ -743,10 +743,13 @@ impl Editor {
         // or a space from a later release.
         if let Err(e) = s.check_encoding() {
             form_row(ui, "", |ui| {
-                ui.label(
-                    egui::RichText::new(e.to_string())
-                        .size(text::LABEL)
-                        .color(Color32::from_rgb(230, 170, 100)),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(e.to_string())
+                            .size(text::LABEL)
+                            .color(Color32::from_rgb(230, 170, 100)),
+                    )
+                    .wrap(),
                 );
             });
         }

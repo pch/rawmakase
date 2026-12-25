@@ -421,6 +421,14 @@ impl ScreenPreviews {
             self.recompute_wanted();
         }
     }
+    /// Every photo currently held, pending, or failed in screen previews.
+    pub(crate) fn tracked_ids(&self) -> Vec<PhotoId> {
+        let mut ids: HashSet<PhotoId> = HashSet::new();
+        ids.extend(self.images.keys().map(|k| k.0));
+        ids.extend(self.pending.keys().map(|k| k.0));
+        ids.extend(self.failed.keys().map(|k| k.0));
+        ids.into_iter().collect()
+    }
     #[cfg(test)]
     fn get(
         &mut self,

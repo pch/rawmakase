@@ -556,6 +556,7 @@ impl Editor {
         }
         self.core.session.sdr_rendition = mode;
         let _ = self.save_session();
+        self.preview.library_thumbnail = None;
         if let Some(library) = &mut self.core.library {
             library.set_sdr_rendition(mode);
         }
@@ -2316,9 +2317,6 @@ mod tests {
             x0(&combo_naming)
         );
     }
-    /// The Preferences pages with drop-downs, for `RAWMAKASE_UI_SHOTS`
-    /// ([`crate::app::ui::shots`]): General with Crop's remembered aspect on,
-    /// Catalog's previews, Performance's
     /// Visual shots of the HDR-to-SDR rendition preference in Preferences > General >
     /// Develop, in both `HDR-off` and `Camera Raw` states.
     #[test]
@@ -2348,8 +2346,11 @@ mod tests {
         }
     }
 
-    /// thumbnail cache, Display's theme, Profiles' Raw Defaults with camera
-    /// overrides on and a camera's default, and Shortcuts searched for Space.
+    /// The Preferences pages with drop-downs, for `RAWMAKASE_UI_SHOTS`
+    /// ([`crate::app::ui::shots`]): General with Crop's remembered aspect on,
+    /// Catalog's previews, Performance's thumbnail cache, Display's theme,
+    /// Profiles' Raw Defaults with camera overrides on and a camera's default,
+    /// and Shortcuts searched for Space.
     #[test]
     fn shots_of_preferences() {
         use crate::raw_defaults::{CameraDefault, DefaultChoice, DevelopDefaults, RawDefaults};

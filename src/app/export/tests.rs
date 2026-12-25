@@ -1569,10 +1569,19 @@ fn shots_of_export() {
 fn shots_of_sdr_rendition_export() {
     use crate::color::hdr_output::{HdrGamut, HdrOutput};
     use crate::model::hdr::SdrRenditionMode;
-    let cases: [(&str, SdrRenditionMode, ExportSettings); 4] = [
+    let later = ExportSettings::from_value(serde_json::json!({
+        "sdr_rendition": "FutureMode"
+    }))
+    .unwrap();
+    let cases: [(&str, SdrRenditionMode, ExportSettings); 6] = [
         (
             "export-sdr-rendition-pref",
             SdrRenditionMode::HdrOff,
+            ExportSettings::default(),
+        ),
+        (
+            "export-sdr-rendition-pref-camera-raw",
+            SdrRenditionMode::CameraRaw,
             ExportSettings::default(),
         ),
         (
@@ -1605,6 +1614,11 @@ fn shots_of_sdr_rendition_export() {
                 hdr: Some(HdrOutput::default()),
                 ..Default::default()
             },
+        ),
+        (
+            "export-sdr-rendition-later",
+            SdrRenditionMode::HdrOff,
+            later,
         ),
     ];
     for (name, pref, settings) in cases {

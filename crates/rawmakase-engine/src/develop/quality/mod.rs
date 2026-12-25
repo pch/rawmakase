@@ -295,7 +295,7 @@ pub use hdr::{
 };
 pub(crate) use hdr::{
     build_camera_raw_sdr_plan, hdr_file_recipe, hdr_file_scene, render_camera_raw_sdr_region_pair,
-    render_camera_raw_sdr_whole_pair,
+    render_camera_raw_sdr_region_preview_pair, render_camera_raw_sdr_whole_pair,
 };
 pub use highlights::*;
 pub(crate) use local::*;

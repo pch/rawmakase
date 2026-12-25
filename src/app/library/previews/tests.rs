@@ -1558,4 +1558,55 @@ fn hdr_sdr_rendition_invalidates_only_hdr_edits() {
     let lr_hdr_off = EditSource::Lightroom(lr_hdr.into(), None, SdrRenditionMode::HdrOff);
     let lr_hdr_cr = EditSource::Lightroom(lr_hdr.into(), None, SdrRenditionMode::CameraRaw);
     assert_ne!(lr_hdr_off.tag(), lr_hdr_cr.tag());
+
+    // XML child-element form (<crs:HDREditMode>1</crs:HDREditMode>) is also detected.
+    let lr_elem_hdr = r#"<x:xmpmeta><rdf:RDF><rdf:Description><crs:HDREditMode>1</crs:HDREditMode></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let lr_elem_sdr = r#"<x:xmpmeta><rdf:RDF><rdf:Description><crs:HDREditMode>0</crs:HDREditMode></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    assert_ne!(
+        EditSource::Lightroom(lr_elem_hdr.into(), None, SdrRenditionMode::HdrOff).tag(),
+        EditSource::Lightroom(lr_elem_hdr.into(), None, SdrRenditionMode::CameraRaw).tag(),
+        "XML child-element HDREditMode=1 must invalidate on sdr_rendition change"
+    );
+    assert_eq!(
+        EditSource::Lightroom(lr_elem_sdr.into(), None, SdrRenditionMode::HdrOff).tag(),
+        EditSource::Lightroom(lr_elem_sdr.into(), None, SdrRenditionMode::CameraRaw).tag(),
+        "XML child-element HDREditMode=0 must keep identical cache tag"
+    );
+
+    // Picture-style preset defaults invalidate HDR-capable defaults even when camera_overrides is false.
+    let mut style_defaults = crate::raw_defaults::RawDefaults::default();
+    assert!(!style_defaults.camera_overrides);
+    style_defaults.set_style(
+        "Fujifilm X-T5",
+        "Acros",
+        crate::raw_defaults::DefaultChoice::Preset {
+            id: "hdr-preset".into(),
+            name: "HDR Preset".into(),
+        },
+    );
+    let develop = std::sync::Arc::new(crate::raw_defaults::DevelopDefaults::with_presets(
+        style_defaults,
+        |_| None,
+    ));
+    let def_off = EditSource::Defaults(
+        PreviewDefaults {
+            develop: develop.clone(),
+            profiles: "".into(),
+            sdr_rendition: SdrRenditionMode::HdrOff,
+        },
+        None,
+    );
+    let def_cr = EditSource::Defaults(
+        PreviewDefaults {
+            develop,
+            profiles: "".into(),
+            sdr_rendition: SdrRenditionMode::CameraRaw,
+        },
+        None,
+    );
+    assert_ne!(
+        def_off.tag(),
+        def_cr.tag(),
+        "picture-style preset default must vary cache tag with sdr_rendition even when camera_overrides is off"
+    );
 }

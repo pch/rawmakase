@@ -1280,9 +1280,11 @@ mod compatibility_tests {
         let future: Session = serde_json::from_str(r#"{"sdr_rendition": "future-mode"}"#)?;
         assert_eq!(future.sdr_rendition, SdrRenditionMode::HdrOff);
 
-        // LibraryCore::set_sdr_rendition invalidates cached previews for HDR photos only.
-        let (_d, mut e, ids) = crate::app::testing::editor_with_catalog(&["sdr.RAF", "hdr.RAF"])?;
-        let [sdr_id, hdr_id] = [ids[0], ids[1]];
+        // LibraryCore::set_sdr_rendition invalidates cached previews for HDR photos only,
+        // clears Develop's library_thumbnail guard, and does not mark uncached HDR photos renewing.
+        let (_d, mut e, ids) =
+            crate::app::testing::editor_with_catalog(&["sdr.RAF", "hdr.RAF", "uncached_hdr.RAF"])?;
+        let [sdr_id, hdr_id, uncached_hdr_id] = [ids[0], ids[1], ids[2]];
         let photo_path = |e: &Editor, id| {
             e.core
                 .library
@@ -1298,6 +1300,7 @@ mod compatibility_tests {
         };
         let sdr_path = photo_path(&e, sdr_id);
         let hdr_path = photo_path(&e, hdr_id);
+        let uncached_hdr_path = photo_path(&e, uncached_hdr_id);
         let sdr_recipe = crate::model::recipe::Recipe {
             exposure: 0.3,
             ..Default::default()
@@ -1306,9 +1309,10 @@ mod compatibility_tests {
         hdr_recipe.hdr.enabled = true;
         {
             let lib = e.core.library.as_mut().unwrap();
-            for (id, p, r) in [
-                (sdr_id, &sdr_path, &sdr_recipe),
-                (hdr_id, &hdr_path, &hdr_recipe),
+            for (id, p, r, cached) in [
+                (sdr_id, &sdr_path, &sdr_recipe, true),
+                (hdr_id, &hdr_path, &hdr_recipe, true),
+                (uncached_hdr_id, &uncached_hdr_path, &hdr_recipe, false),
             ] {
                 lib.session.save_edit(
                     id,
@@ -1318,10 +1322,17 @@ mod compatibility_tests {
                     &Default::default(),
                     crate::catalog::HistoryUpdate::Keep,
                 )?;
-                lib.cache.edited_requested.insert(id, 1);
+                if cached {
+                    lib.cache.edited_requested.insert(id, 1);
+                }
             }
         }
+        e.preview.library_thumbnail = Some(hdr_recipe);
         e.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        assert!(
+            e.preview.library_thumbnail.is_none(),
+            "set_sdr_rendition must clear Develop's library_thumbnail guard"
+        );
         let lib = e.core.library.as_ref().unwrap();
         assert_eq!(lib.sdr_rendition(), SdrRenditionMode::CameraRaw);
         assert!(
@@ -1331,6 +1342,10 @@ mod compatibility_tests {
         assert!(
             !lib.cache.edited_requested.contains_key(&hdr_id),
             "HDR thumbnail must be invalidated when sdr_rendition changes"
+        );
+        assert!(
+            !lib.edit_pending(hdr_id) && !lib.edit_pending(uncached_hdr_id),
+            "photos without a rendered edited preview must not be marked renewing"
         );
         Ok(())
     }

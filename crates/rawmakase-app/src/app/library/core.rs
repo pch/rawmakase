@@ -2474,13 +2474,17 @@ impl LibraryCore {
         let catalog = self.session.catalog();
         let filters = &self.extension_filters;
         let ahead_locality = &self.ahead_locality;
+        let sdr_rendition = self.sdr_rendition;
         self.cache.request_ahead_with_filter(
             self.session.photos(),
             (self.shown_version, &self.visible),
             self.grid_shown.end,
             self.ahead_locality_version,
             |path| ahead_locality.allows_ahead(path),
-            |id| edit_source_with_filters(catalog, id, Some(filters)),
+            |id| {
+                edit_source_with_filters(catalog, id, Some(filters))
+                    .map(|s| s.with_sdr_rendition(sdr_rendition))
+            },
         );
     }
     /// How fast edited previews are rendered from now on: at full pace while
@@ -2635,10 +2639,15 @@ impl LibraryCore {
         }
         self.sdr_rendition = mode;
         self.defaults.sdr_rendition = mode;
+        // Inspect only photos actually tracked in the bounded in-memory preview
+        // and screen caches rather than scanning the entire catalog on the UI
+        // thread (empty caches on catalog open cost O(1)).
+        let mut tracked: std::collections::HashSet<PhotoId> =
+            self.cache.tracked_edit_ids().into_iter().collect();
+        tracked.extend(self.screen.tracked_ids());
         let defaults_hdr = super::previews::source::defaults_may_enable_hdr(&self.defaults.develop);
-        let ids: Vec<PhotoId> = self.session.photos().iter().map(|p| p.id).collect();
         let mut invalidated = false;
-        for id in ids {
+        for id in tracked {
             let is_hdr = match self.session.catalog().preview_edit(id) {
                 Ok(crate::catalog::PreviewEdit::Saved(Ok(recipe))) => {
                     recipe.as_rendered().hdr.is_active()
@@ -2650,16 +2659,16 @@ impl LibraryCore {
                 _ => false,
             };
             if is_hdr {
-                self.cache.renew_edited(id);
+                self.cache.invalidate_edited(id);
                 self.screen.forget(id);
                 invalidated = true;
             }
         }
         if invalidated {
             self.ui_signals.gpu_prune_screen = true;
-            self.loupe_stored = None;
-            self.ui_signals.one_to_one_stale = true;
         }
+        self.loupe_stored = None;
+        self.ui_signals.one_to_one_stale = true;
     }
     /// Attaches the app's shared extension filter host and refreshes affected previews
     /// whenever the filter host generation changes (install, enable/disable, dev reload).

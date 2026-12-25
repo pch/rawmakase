@@ -389,6 +389,21 @@ pub(crate) struct SdrToneMapPlan {
     sdr_tone: Option<SdrRenditionTone>,
 }
 
+/// Effective `crs:SDRBlend` in Camera Raw SDR mode: respects
+/// [`crate::model::hdr::SdrRendition::unrendered_for`]'s all-or-nothing rule so an edit
+/// with an unrendered SDR slider (such as `SDRClarity` or an out-of-range luminance
+/// slider) applies none of the SDR rendition sliders, matching the Basic panel note.
+fn effective_sdr_blend(sdr: &crate::model::hdr::SdrRendition) -> f32 {
+    if sdr
+        .unrendered_for(crate::model::hdr::SdrRenditionMode::CameraRaw)
+        .is_some()
+    {
+        0.0
+    } else {
+        sdr.blend.clamp(-1., 1.)
+    }
+}
+
 impl SdrToneMapPlan {
     /// Builds a reusable tone-map plan from a whole-photo pre-limit HDR master.
     pub(crate) fn from_master(
@@ -425,7 +440,7 @@ impl SdrToneMapPlan {
             mh,
             a_map,
             b_map,
-            blend: resolved.hdr.sdr.blend.clamp(-1., 1.),
+            blend: effective_sdr_blend(&resolved.hdr.sdr),
             sdr_tone: SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr),
         })
     }
@@ -641,7 +656,7 @@ pub(crate) fn tone_map_hdr_to_sdr_pair(
     let upsample = downsampled.then(|| guided_upsample_ab(&log_map, &base_map, mw, mh));
     cancel.check("Render superseded")?;
 
-    let blend = resolved.hdr.sdr.blend.clamp(-1., 1.);
+    let blend = effective_sdr_blend(&resolved.hdr.sdr);
     let sdr_tone = SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr);
     let sx = mw as f32 / w as f32;
     let sy = mh as f32 / h as f32;
@@ -783,7 +798,7 @@ pub(crate) fn tone_map_hdr_to_sdr_rendered(
     let upsample = downsampled.then(|| guided_upsample_ab(&log_map, &base_map, mw, mh));
     cancel.check("Render superseded")?;
 
-    let blend = resolved.hdr.sdr.blend.clamp(-1., 1.);
+    let blend = effective_sdr_blend(&resolved.hdr.sdr);
     let sdr_tone = SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr);
     let sx = mw as f32 / w as f32;
     let sy = mh as f32 / h as f32;
@@ -1109,6 +1124,51 @@ mod tests {
                 Cancel::new(&flag)
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sdr_blend_respects_all_or_nothing_when_clarity_is_set() -> Result<()> {
+        let mut pixels = Vec::with_capacity(64 * 48);
+        for y in 0..48 {
+            for x in 0..64 {
+                let v = if x < 32 { 0.15 } else { 2.5 };
+                let s = 1.0 + 0.3 * (y as f32 / 48.0);
+                pixels.push([v * s, v * 0.6, v * 0.4]);
+            }
+        }
+        let master = Rendered {
+            width: 64,
+            height: 48,
+            pixels,
+        };
+        let neutral = default_hdr_recipe();
+        let mut with_blend = neutral.clone();
+        with_blend.hdr.sdr.blend = 0.8;
+        let mut with_blend_and_clarity = with_blend.clone();
+        with_blend_and_clarity.hdr.sdr.clarity = 0.3;
+
+        let out_neutral =
+            tone_map_hdr_to_sdr(&master, &neutral, OutputSpace::Srgb, None, Cancel::NEVER)?;
+        let out_blend =
+            tone_map_hdr_to_sdr(&master, &with_blend, OutputSpace::Srgb, None, Cancel::NEVER)?;
+        let out_both = tone_map_hdr_to_sdr(
+            &master,
+            &with_blend_and_clarity,
+            OutputSpace::Srgb,
+            None,
+            Cancel::NEVER,
+        )?;
+        assert_ne!(
+            out_neutral.pixels(),
+            out_blend.pixels(),
+            "SDRBlend alone renders under Camera Raw"
+        );
+        assert_eq!(
+            out_neutral.pixels(),
+            out_both.pixels(),
+            "adding unrendered SDRClarity zeroes SDRBlend (all-or-nothing contract)"
         );
         Ok(())
     }

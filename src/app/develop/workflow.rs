@@ -593,7 +593,16 @@ impl Editor {
                 .visualized_swatch()
                 .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
             let visualizing = visualize.is_some();
-            let wants_thumbnail = region.is_none() && self.shows_library_edit() && !visualizing;
+            let overlay = self.overlay();
+            let mask_overrides_sdr = matches!(overlay, crate::app::worker::Overlay::Mask { .. })
+                && recipe.hdr.is_active()
+                && (self.core.session.sdr_rendition
+                    == crate::model::hdr::SdrRenditionMode::CameraRaw
+                    || recipe.hdr.sdr != Default::default());
+            let wants_thumbnail = region.is_none()
+                && self.shows_library_edit()
+                && !visualizing
+                && !mask_overrides_sdr;
             // Defer the 640 px library thumbnail readback, UI texture upload and SQLite
             // preview store while a continuous drag/gesture is active; it refreshes once
             // the gesture settles (`flush_deferred_library_thumbnail`).
@@ -608,7 +617,7 @@ impl Editor {
             // A mask's overlay is read from the rendered pixels, and range masks select
             // from the rendition without the SDR rendition's sliders: while it shows,
             // the view renders without them, so it shows what the mask selects.
-            if matches!(self.overlay(), crate::app::worker::Overlay::Mask { .. }) {
+            if matches!(overlay, crate::app::worker::Overlay::Mask { .. }) {
                 recipe.hdr.sdr = Default::default();
             }
             let view = crate::app::develop::state::RenderView {
@@ -619,7 +628,6 @@ impl Editor {
                 max_edge,
             };
             let last = self.preview.last_view.as_ref();
-            let overlay = self.overlay();
             // A running render of a slider's Alt view is no picture of the photo,
             // nor the reverse: only one showing the same kind of view may finish,
             // or Alt let go in a frame that pans would show the view after it ended.

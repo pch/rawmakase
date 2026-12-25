@@ -702,6 +702,31 @@ impl PreviewTextures {
         self.kept.remove(&id);
         self.renewing.insert(id);
     }
+    /// Every photo that currently has a cached, requested, kept, unedited or
+    /// failed stand-in edit preview entry (bounded by in-memory cache size, not
+    /// total catalog size).
+    pub(crate) fn tracked_edit_ids(&self) -> Vec<PhotoId> {
+        let mut ids: HashSet<PhotoId> = HashSet::new();
+        ids.extend(self.edited.keys().copied());
+        ids.extend(self.edited_requested.keys().copied());
+        ids.extend(self.kept.iter().copied());
+        ids.extend(self.unedited.iter().copied());
+        ids.extend(self.stand_ins_failed.keys().copied());
+        ids.into_iter().collect()
+    }
+    /// Invalidates `id`'s edit preview when a display-level preference changes:
+    /// photos currently showing an edited preview keep it while renewing; photos
+    /// without a rendered preview simply clear their request/cache flags without
+    /// setting `renewing`.
+    pub(crate) fn invalidate_edited(&mut self, id: PhotoId) {
+        self.stand_ins_failed.remove(&id);
+        if self.edited.contains_key(&id) {
+            self.renew_edited(id);
+        } else {
+            self.ask_again(id);
+            self.kept.remove(&id);
+        }
+    }
     /// The photo was looked up, shown or ahead, and has no edit. Should its
     /// edit have been taken away (a Sync undone), the file's own preview
     /// shows, not the edit it no longer has, and nothing is renewing.
