@@ -362,6 +362,8 @@ pub struct SessionState {
     pub onboarding_done: bool,
     /// Preferences > Performance's demosaic, for every full-size decode.
     pub demosaic: crate::camera_data::Demosaic,
+    /// Preferences > General > Develop: how HDR edits render SDR outputs and previews.
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
     pub auto_advance: bool,
     pub checksums_paused: bool,
     /// The groups Copy Settings and Synchronize start from.
@@ -414,6 +416,7 @@ impl SessionState {
             solo: session.solo.clone(),
             onboarding_done,
             demosaic: session.demosaic,
+            sdr_rendition: session.sdr_rendition,
             auto_advance: session.auto_advance,
             checksums_paused: session.pause_checksums,
             // A session from before Sync had a scope of its own synced Copy's
@@ -485,6 +488,7 @@ impl SessionState {
             selected_photo: self.place.photo,
             develop: self.place.module == crate::session::Module::Develop,
             demosaic: self.demosaic,
+            sdr_rendition: self.sdr_rendition,
             auto_advance: self.auto_advance,
             no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
             pause_checksums: self.checksums_paused,
@@ -500,6 +504,10 @@ impl SessionState {
             copy_ai_denoise: Some(
                 self.copy_groups
                     .contains(crate::model::settings_groups::SettingGroup::AiDenoise),
+            ),
+            copy_ai_upscale: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::AiUpscale),
             ),
             copy_hdr: Some(
                 self.copy_groups

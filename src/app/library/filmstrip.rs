@@ -1,7 +1,7 @@
-//! Lightroom's filmstrip: one strip across the bottom of the window, below
-//! both side panels, in every Library view and in Develop. It keeps its
-//! width and scroll position as the views change; what a click does is up
-//! to the view shown.
+//! Lightroom's filmstrip: one strip at the bottom of the middle canvas column,
+//! between the left and right side panels, in every Library view and in
+//! Develop. It keeps its width and scroll position as the views change; what a
+//! click does is up to the view shown.
 use super::grid::filter_caption;
 use super::selection::{Mark, Selection};
 use super::views::View;
@@ -92,7 +92,8 @@ impl<
 {
     /// The Library's strip: brings the views up to date, draws the strip
     /// with the active photo, and carries out a click as the view shown
-    /// takes it. Call before the side panels, so it spans the window.
+    /// takes it. Call after the side panels, so it stays scoped to the
+    /// middle canvas column.
     pub(crate) fn library_filmstrip(&mut self, ui: &mut egui::Ui) -> Action {
         self.prepare(ui.ctx());
         let active = self.selection.active;
@@ -254,28 +255,25 @@ impl<
                         let source = self.source_name();
                         // Measured from their text, whether they showed last frame or
                         // not, so they come back once they fit.
-                        let captions = {
-                            let texts = [
-                                Some(source.as_str()),
-                                Some(count.as_str()),
-                                filename.as_deref(),
-                            ];
-                            let shown: Vec<f32> = texts
-                                .into_iter()
-                                .flatten()
-                                .map(|t| {
-                                    ui.painter()
-                                        .layout_no_wrap(
-                                            t.to_string(),
-                                            egui::FontId::proportional(text::SMALL),
-                                            egui::Color32::WHITE,
-                                        )
-                                        .size()
-                                        .x
-                                })
-                                .collect();
-                            let gaps = shown.len().saturating_sub(1) as f32;
-                            shown.iter().sum::<f32>() + gaps * ui.spacing().item_spacing.x
+                        let measure = |t: &str| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    t.to_string(),
+                                    egui::FontId::proportional(text::SMALL),
+                                    egui::Color32::WHITE,
+                                )
+                                .size()
+                                .x
+                        };
+                        let gap = ui.spacing().item_spacing.x;
+                        let source_w = measure(&source);
+                        let count_w = measure(&count);
+                        let filename_w = filename.as_deref().map(measure);
+                        let captions = CaptionWidths {
+                            source: source_w,
+                            count: count_w,
+                            all: source_w + gap + count_w + filename_w.map_or(0., |w| gap + w),
+                            gap,
                         };
                         let (size, show_captions) = layout(
                             ui,
@@ -287,16 +285,30 @@ impl<
                             ui.scope(|ui| (transfer, scope_anchor) = buttons.show(ui, size));
                             ui.add_space(space::L);
                         }
-                        if show_captions {
-                            ui.label(
-                                egui::RichText::new(source)
-                                    .size(text::SMALL)
-                                    .color(palette.tone(Tone::SOFT)),
-                            );
-                            ui.label(filter_caption(&palette, &count));
-                            if let Some(filename) = &filename {
-                                ui.label(filter_caption(&palette, filename));
+                        match show_captions {
+                            Captions::All => {
+                                ui.label(
+                                    egui::RichText::new(source)
+                                        .size(text::SMALL)
+                                        .color(palette.tone(Tone::SOFT)),
+                                );
+                                ui.label(filter_caption(&palette, &count));
+                                if let Some(filename) = &filename {
+                                    ui.label(filter_caption(&palette, filename));
+                                }
                             }
+                            Captions::SourceAndCount => {
+                                ui.label(
+                                    egui::RichText::new(source)
+                                        .size(text::SMALL)
+                                        .color(palette.tone(Tone::SOFT)),
+                                );
+                                ui.label(filter_caption(&palette, &count));
+                            }
+                            Captions::CountOnly => {
+                                ui.label(filter_caption(&palette, &count));
+                            }
+                            Captions::None => {}
                         }
                         if let Some(p) = &photo {
                             ui.add_space((ui.available_width() - width).max(space::M));
@@ -574,30 +586,63 @@ impl<
     }
 }
 
+/// Measured widths of the filmstrip bar's captions.
+#[derive(Clone, Copy)]
+struct CaptionWidths {
+    source: f32,
+    count: f32,
+    all: f32,
+    gap: f32,
+}
+
+/// Which captions fit in the filmstrip bar alongside the buttons and metadata
+/// controls without pushing controls past the bar's right edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Captions {
+    All,
+    SourceAndCount,
+    CountOnly,
+    None,
+}
+
+impl Captions {
+    fn fit(room: f32, widths: CaptionWidths) -> Self {
+        if room >= widths.all {
+            Self::All
+        } else if room >= widths.source + widths.gap + widths.count {
+            Self::SourceAndCount
+        } else if room >= widths.count {
+            Self::CountOnly
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// What Develop's buttons and the captions fit in the bar `ui` lays out, beside the
 /// metadata controls `controls` wide: the buttons with their labels and the
-/// captions `captions` wide; short of room the captions go, then the buttons'
-/// labels, and last the buttons themselves, when the captions come back. Returns
-/// the buttons' size, if they show, and whether the captions do.
+/// captions; short of room the captions go, then the buttons' labels, and last
+/// the buttons themselves, when whichever captions fit come back. Returns the
+/// buttons' size, if they show, and which captions fit.
 fn layout(
     ui: &egui::Ui,
     buttons: Option<TransferButtons>,
     controls: f32,
-    captions: f32,
-) -> (Option<ButtonSize>, bool) {
-    let Some(buttons) = buttons else {
-        return (None, true);
-    };
+    captions: CaptionWidths,
+) -> (Option<ButtonSize>, Captions) {
     let room = ui.available_width() - controls - space::M;
+    let Some(buttons) = buttons else {
+        return (None, Captions::fit(room, captions));
+    };
     let labelled = buttons.width(ui, ButtonSize::Labelled) + space::L;
-    if room >= labelled + captions {
-        (Some(ButtonSize::Labelled), true)
+    if room >= labelled + captions.all {
+        (Some(ButtonSize::Labelled), Captions::All)
     } else if room >= labelled {
-        (Some(ButtonSize::Labelled), false)
+        (Some(ButtonSize::Labelled), Captions::None)
     } else if room >= buttons.width(ui, ButtonSize::Icons) + space::L {
-        (Some(ButtonSize::Icons), false)
+        (Some(ButtonSize::Icons), Captions::None)
     } else {
-        (None, true)
+        (None, Captions::fit(room, captions))
     }
 }
 

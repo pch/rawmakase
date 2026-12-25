@@ -4,6 +4,7 @@ use super::source::{EditSource, PreviewAi};
 use crate::model::recipe::Recipe;
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
+use rawmakase_decode::ai::upscale_cache::UpscaleCache;
 use std::path::Path;
 
 /// A 640 px preview of `path` developed with `source`, as Develop's Fit draws it
@@ -20,8 +21,23 @@ pub fn render_edited(
         .resolved_filters()
         .cloned()
         .unwrap_or_else(|| std::sync::Arc::new(crate::develop::filters::ResolvedFilters::none()));
-    let (rendered, _notices) =
-        crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+    let rendered = if source.sdr_rendition() == crate::model::hdr::SdrRenditionMode::CameraRaw
+        && recipe.as_rendered().hdr.is_active()
+    {
+        let (rendered, _notices) = crate::develop::render_camera_raw_sdr_preview_with_filters(
+            &image,
+            &recipe.checked()?,
+            None,
+            640,
+            &filters,
+            cancel,
+        )?;
+        rendered
+    } else {
+        let (rendered, _notices) =
+            crate::develop::render_fitted_with_filters(&image, &recipe, 640, filters, cancel)?;
+        rendered
+    };
     rgb(rendered)
 }
 /// [`develop_with_ai`] at the Library's preview size.
@@ -43,6 +59,30 @@ pub fn render_edited_with_ai(
         cancel,
     )
 }
+/// [`develop_with_upscale`] at the Library's preview size. Returns `Ok(None)`
+/// if the cached AI Upscale entry is missing or unreadable so the caller can
+/// fall back to a plain preview.
+pub(crate) fn render_edited_with_upscale(
+    path: &Path,
+    libraries: &crate::libraries::Libraries,
+    file: &crate::storage::Identity,
+    source: &EditSource,
+    cache: &UpscaleCache,
+    key: &str,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<Option<image::RgbImage>> {
+    develop_with_upscale(
+        path,
+        libraries,
+        file,
+        source,
+        cache,
+        key,
+        Within::Edge(640),
+        cancel,
+    )
+}
+
 /// How large a preview is made.
 #[derive(Clone, Copy, Debug)]
 pub enum Within {
@@ -55,17 +95,23 @@ pub enum Within {
 }
 impl Within {
     /// The long edge a render of `image` with `recipe` is made within.
-    fn edge(self, image: &crate::camera_data::CameraImage, recipe: &Recipe) -> anyhow::Result<u32> {
+    fn edge(
+        self,
+        image: &crate::camera_data::CameraImage,
+        recipe: &Recipe,
+        ai: Option<&crate::develop::AiSource>,
+    ) -> anyhow::Result<u32> {
         match self {
             Self::Edge(edge) => Ok(edge),
             Self::View(view) => {
-                let (width, height) = crate::develop::quality::rendered_size(image, recipe, 0)?;
+                let (width, height) =
+                    crate::develop::quality::rendered_size_with_ai(image, recipe, ai, 0)?;
                 Ok(crate::develop::quality::fit_edge(width, height, view))
             }
         }
     }
 }
-/// What a render of `source` without an AI Denoise result shows.
+/// What a render of `source` without an AI result shows.
 pub(crate) fn plain_of(source: &EditSource) -> PreviewAi {
     if source.renders_ai() {
         PreviewAi::Plain
@@ -73,31 +119,57 @@ pub(crate) fn plain_of(source: &EditSource) -> PreviewAi {
         PreviewAi::Off
     }
 }
-/// The file at `path` as it is now and the finished AI Denoise result for it in
-/// `ai`, when `source` renders AI Denoise and there is one.
+/// A finished AI cache entry ready for a Library preview.
+pub(crate) enum FinishedAi {
+    Denoise(rawmakase_decode::ai::cache::AiEntry),
+    Upscale { cache: UpscaleCache, key: String },
+}
+/// The file at `path` as it is now and the finished AI Denoise or AI Upscale
+/// result for it in `ai` / `ai_upscale`, when `source` renders one and it exists.
 pub(crate) fn finished_entry(
     path: &Path,
     source: &EditSource,
     ai: Option<&AiCache>,
-) -> Option<(
-    crate::storage::Identity,
-    rawmakase_decode::ai::cache::AiEntry,
-)> {
-    if !source.renders_ai() {
-        return None;
+    ai_upscale: Option<&UpscaleCache>,
+) -> Option<(crate::storage::Identity, FinishedAi)> {
+    if source.renders_ai_upscale() {
+        let cache = ai_upscale?;
+        let file = crate::storage::Identity::read(path).ok()?;
+        let key = crate::ai_upscale::finished(cache, &file)?;
+        return Some((
+            file,
+            FinishedAi::Upscale {
+                cache: cache.clone(),
+                key,
+            },
+        ));
     }
-    let (file, key) = finished_ai(path, ai)?;
-    Some((file, ai?.load(&key)?))
+    if source.renders_ai_denoise() {
+        let (file, key) = finished_ai(path, ai)?;
+        return Some((file, FinishedAi::Denoise(ai?.load(&key)?)));
+    }
+    None
 }
 /// The tags a preview of `source` at `path` may be kept under, in the order it is
-/// looked for: the plain render of an edit with AI Denoise only while no finished
-/// result is there to render from instead. An offline photo shows whichever it has.
-pub(crate) fn preview_tags(path: &Path, source: &EditSource, ai: Option<&AiCache>) -> Vec<String> {
+/// looked for: the plain render of an edit with AI Denoise or AI Upscale only
+/// while no finished result is there to render from instead. An offline photo
+/// shows whichever it has.
+pub(crate) fn preview_tags(
+    path: &Path,
+    source: &EditSource,
+    ai: Option<&AiCache>,
+    ai_upscale: Option<&UpscaleCache>,
+) -> Vec<String> {
     if !source.renders_ai() {
         return vec![source.preview_tag(PreviewAi::Off)];
     }
+    let has_finished = if source.renders_ai_upscale() {
+        finished_upscale(path, ai_upscale).is_some()
+    } else {
+        finished_ai(path, ai).is_some()
+    };
     let mut tags = vec![source.preview_tag(PreviewAi::Finished)];
-    if finished_ai(path, ai).is_none() {
+    if !has_finished {
         tags.push(source.preview_tag(PreviewAi::Plain));
     }
     tags
@@ -108,6 +180,17 @@ fn finished_ai(path: &Path, ai: Option<&AiCache>) -> Option<(crate::storage::Ide
     let ai = ai?;
     let file = crate::storage::Identity::read(path).ok()?;
     let key = crate::ai_denoise::finished(ai, &file)?;
+    Some((file, key))
+}
+/// The file at `path` as it is now and the key of a finished AI Upscale result
+/// for it in `cache`, if there is one.
+fn finished_upscale(
+    path: &Path,
+    ai_upscale: Option<&UpscaleCache>,
+) -> Option<(crate::storage::Identity, String)> {
+    let cache = ai_upscale?;
+    let file = crate::storage::Identity::read(path).ok()?;
+    let key = crate::ai_upscale::finished(cache, &file)?;
     Some((file, key))
 }
 /// `path` developed with `source` for a preview, as large as `within` allows, and what it
@@ -122,11 +205,31 @@ pub fn develop_for_preview(
     ai: Option<&AiCache>,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<(image::RgbImage, PreviewAi)> {
-    if let Some((file, entry)) = finished_entry(path, source, ai) {
-        return Ok((
-            develop_with_ai(path, libraries, &file, source, &entry, within, cancel)?,
-            PreviewAi::Finished,
-        ));
+    develop_for_preview_with_ai(path, libraries, source, within, ai, None, cancel)
+}
+/// Like [`develop_for_preview`], checking both the AI Denoise cache and the AI
+/// Upscale cache when `source` renders either feature.
+pub(crate) fn develop_for_preview_with_ai(
+    path: &Path,
+    libraries: &crate::libraries::Libraries,
+    source: &EditSource,
+    within: Within,
+    ai: Option<&AiCache>,
+    ai_upscale: Option<&UpscaleCache>,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<(image::RgbImage, PreviewAi)> {
+    if let Some((file, finished)) = finished_entry(path, source, ai, ai_upscale) {
+        let image = match finished {
+            FinishedAi::Denoise(entry) => Some(develop_with_ai(
+                path, libraries, &file, source, &entry, within, cancel,
+            )?),
+            FinishedAi::Upscale { cache, key } => {
+                develop_with_upscale(path, libraries, &file, source, &cache, &key, within, cancel)?
+            }
+        };
+        if let Some(image) = image {
+            return Ok((image, PreviewAi::Finished));
+        }
     }
     Ok((
         develop_quickly(path, libraries, Some(source), within, cancel)?,
@@ -161,17 +264,59 @@ fn develop_with_ai(
     )?;
     let ai = crate::develop::AiSource::recover(denoised, cancel)?;
     let mut renderer = crate::develop::PreviewRenderer::default();
+    let edge = within.edge(&plain, &recipe, Some(&ai))?;
     renderer.set_ai(Some(ai));
+    renderer.set_sdr_rendition(source.sdr_rendition());
     if let Some(filters) = source.resolved_filters() {
         renderer.set_filters(filters.clone());
     }
-    let edge = within.edge(&plain, &recipe)?;
     let rendered = renderer.render(&plain, &recipe, edge, None, cancel)?;
     anyhow::ensure!(
         crate::storage::Identity::read(path)? == *file,
         "The photo's file changed while its preview was made"
     );
     rgb(rendered)
+}
+/// The photo at `path` (RAW or rendered), the version `file` names, decoded at
+/// full size and rendered with `source` and its finished 2× AI Upscale result
+/// stored under `key` in `cache`, as large as `within` allows.
+#[allow(clippy::too_many_arguments)]
+fn develop_with_upscale(
+    path: &Path,
+    libraries: &crate::libraries::Libraries,
+    file: &crate::storage::Identity,
+    source: &EditSource,
+    cache: &UpscaleCache,
+    key: &str,
+    within: Within,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<Option<image::RgbImage>> {
+    let opened = crate::photo::open_source(path, &libraries.lenses, cancel)?;
+    let recipe = EditSource::recipe(Some(source), opened.metadata(), path, libraries, cancel)?;
+    let plain = match opened {
+        crate::photo::Opened::Raw(raw) => {
+            raw.develop(crate::camera_data::Decode::Full(Default::default()), cancel)?
+        }
+        crate::photo::Opened::Rendered(image) => image,
+    };
+    let Some(pixels) = cache.load_for(key, &plain) else {
+        return Ok(None);
+    };
+    let upscaled = rawmakase_decode::ai::upscale::assemble(&plain, pixels)?;
+    let ai = crate::develop::AiSource::upscale(upscaled);
+    let edge = within.edge(&plain, &recipe, Some(&ai))?;
+    let mut renderer = crate::develop::PreviewRenderer::default();
+    renderer.set_ai(Some(ai));
+    renderer.set_sdr_rendition(source.sdr_rendition());
+    if let Some(filters) = source.resolved_filters() {
+        renderer.set_filters(filters.clone());
+    }
+    let rendered = renderer.render(&plain, &recipe, edge, None, cancel)?;
+    anyhow::ensure!(
+        crate::storage::Identity::read(path)? == *file,
+        "The photo's file changed while its preview was made"
+    );
+    Ok(Some(rgb(rendered)?))
 }
 /// `path` developed with `edit` (see [`EditSource::recipe`]), as large as `within` allows:
 /// a RAW from the fast half-size decode, a JPEG, PNG or TIFF from the file.
@@ -184,8 +329,19 @@ pub(crate) fn develop_quickly(
 ) -> anyhow::Result<image::RgbImage> {
     let (image, recipe) = open_quickly(path, libraries, edit, cancel)?;
     let filters = edit.and_then(EditSource::resolved_filters);
-    let edge = within.edge(&image, &recipe)?;
-    finish_quickly_with_filters(&image, &recipe, filters.map(|f| f.as_ref()), edge, cancel)
+    let sdr_rendition = edit.map_or(
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+        EditSource::sdr_rendition,
+    );
+    let edge = within.edge(&image, &recipe, None)?;
+    finish_quickly_with_options(
+        &image,
+        &recipe,
+        filters.map(|f| f.as_ref()),
+        sdr_rendition,
+        edge,
+        cancel,
+    )
 }
 /// `path` opened for a quick render, with the recipe `edit` gives it: a RAW from
 /// the fast half-size decode, a JPEG, PNG or TIFF from the file. A RAW whose edit
@@ -239,17 +395,37 @@ pub(crate) fn finish_quickly_with_filters(
     edge: u32,
     cancel: Cancel<'_>,
 ) -> anyhow::Result<image::RgbImage> {
+    finish_quickly_with_options(
+        image,
+        recipe,
+        filters,
+        crate::model::hdr::SdrRenditionMode::HdrOff,
+        edge,
+        cancel,
+    )
+}
+
+/// Like [`finish_quickly_with_filters`], honoring `sdr_rendition` for HDR edits.
+fn finish_quickly_with_options(
+    image: &crate::camera_data::CameraImage,
+    recipe: &Recipe,
+    filters: Option<&crate::develop::filters::ResolvedFilters>,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    edge: u32,
+    cancel: Cancel<'_>,
+) -> anyhow::Result<image::RgbImage> {
     let empty = crate::develop::filters::ResolvedFilters::none();
     let filters = filters.unwrap_or(&empty);
-    let (rendered, _notices) = crate::develop::render_with_filters(
-        image,
-        &recipe.checked()?,
-        None,
-        edge,
-        None,
-        filters,
-        cancel,
-    )?;
+    let checked = recipe.checked()?;
+    let (rendered, _notices) = if sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+        && recipe.as_rendered().hdr.is_active()
+    {
+        crate::develop::render_camera_raw_sdr_preview_with_filters(
+            image, &checked, None, edge, filters, cancel,
+        )?
+    } else {
+        crate::develop::render_with_filters(image, &checked, None, edge, None, filters, cancel)?
+    };
     rgb(rendered)
 }
 

@@ -25,9 +25,10 @@ enum Command {
     Render(Box<Render>),
     /// Render one RAW with several XMP sidecars or presets, developing it once.
     /// `jobs` is a JSON list of {"xmp", "sidecar", "output", "max_edge",
-    /// "color_space"} (each job sets `xmp`, `sidecar`, or both); existing
-    /// outputs are skipped. A job's `color_space` (srgb, adobe-rgb or prophoto)
-    /// replaces --color-space.
+    /// "color_space", "sdr_rendition"} (each job sets `xmp`, `sidecar`, or
+    /// both); existing outputs are skipped. A job's `color_space` (srgb,
+    /// adobe-rgb or prophoto) replaces --color-space, and `sdr_rendition`
+    /// (hdr-off or camera-raw) replaces --sdr-rendition.
     RenderBatch(RenderBatch),
     /// Import Lightroom DCP and look XMP profiles and .cube and HaldCLUT .png
     /// LUTs (as looks), or the folders holding them, into RAWmakase's profile
@@ -52,8 +53,9 @@ enum Command {
     /// Open a photo without developing it and print its decoder metadata and
     /// matching profiles.
     Inspect(Inspect),
-    /// Download and install AI Denoise's model pack (RawNIND UtNet2), verifying
-    /// each file's size, SHA-256 and receipt, or install from a local folder.
+    /// Download and install an AI model pack (`ai-denoise` or `ai-upscale`),
+    /// verifying each file's size, SHA-256 and receipt, or install from a local
+    /// folder.
     InstallModel(InstallModel),
     /// Write a photo's thumbnail from what the file holds (a RAW's embedded
     /// preview or a rendered photo decoded), upright, without developing it or
@@ -191,6 +193,7 @@ fn command_line_context(
     let (folder, limits) = rawmakase_cli::preferences::user_caches();
     libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());
+    libraries.ai_upscale.set_folder(folder.as_deref());
     rawmakase_cli::render_command::context(folder.as_deref(), limits, gpu)
 }
 
@@ -276,7 +279,7 @@ fn main() -> Result<()> {
             rawmakase_cli::commands::inspect(&options, libraries, &mut console)?;
         }
         Command::InstallModel(options) => {
-            let dir = rawmakase_cli::environment::ai_denoise_model();
+            let dir = options.model.default_dir();
             rawmakase_cli::commands::install_model(
                 &options,
                 &dir,
@@ -446,11 +449,13 @@ mod tests {
 
     #[test]
     fn install_model_parses_default_from_and_status() {
+        use rawmakase_cli::commands::ModelPack;
         assert!(matches!(
             Args::try_parse_from(["rawmakase-cli", "install-model"])
                 .unwrap()
                 .command,
             Command::InstallModel(InstallModel {
+                model: ModelPack::AiDenoise,
                 from: None,
                 status: false,
             })
@@ -460,6 +465,7 @@ mod tests {
                 .unwrap()
                 .command,
             Command::InstallModel(InstallModel {
+                model: ModelPack::AiDenoise,
                 from: None,
                 status: true,
             })
@@ -469,6 +475,33 @@ mod tests {
                 .unwrap()
                 .command,
             Command::InstallModel(InstallModel {
+                model: ModelPack::AiDenoise,
+                from: Some(_),
+                status: false,
+            })
+        ));
+        assert!(matches!(
+            Args::try_parse_from(["rawmakase-cli", "install-model", "ai-upscale"])
+                .unwrap()
+                .command,
+            Command::InstallModel(InstallModel {
+                model: ModelPack::AiUpscale,
+                from: None,
+                status: false,
+            })
+        ));
+        assert!(matches!(
+            Args::try_parse_from([
+                "rawmakase-cli",
+                "install-model",
+                "ai-upscale",
+                "--from",
+                "/tmp/pack",
+            ])
+            .unwrap()
+            .command,
+            Command::InstallModel(InstallModel {
+                model: ModelPack::AiUpscale,
                 from: Some(_),
                 status: false,
             })

@@ -144,6 +144,7 @@ fn library_with(make: impl FnOnce(&Path) -> PathBuf) -> Result<(tempfile::TempDi
         profiles: crate::camera_profiles::ProfileLibrary::default()
             .fingerprint()
             .into(),
+        sdr_rendition: Default::default(),
     });
     Ok((directory, library))
 }
@@ -391,6 +392,7 @@ fn other_defaults() -> PreviewDefaults {
             |_| None,
         )),
         profiles: "".into(),
+        sdr_rendition: Default::default(),
     }
 }
 

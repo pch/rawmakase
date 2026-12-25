@@ -164,6 +164,155 @@ fn straighten_is_a_global_parameter_in_degrees() {
     assert_eq!(e.core.document.edit.recipe().straighten, 0.);
 }
 #[test]
+fn detail_parameters_edit_globally_record_history_and_reject_masks() {
+    use crate::model::panels::{Panel, PanelState};
+
+    let (mut e, ctx) = editor();
+    let initial_luma = e.core.document.edit.recipe().noise_luma;
+    let initial_masking = e.core.document.edit.recipe().sharpening_masking;
+    // Switching off the Detail panel turns back on when a Detail parameter changes.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Detail, PanelState::Off);
+
+    e.execute_command(
+        Command::new(Operation::Set(
+            Param::Setting(ParameterId::LuminanceNoise),
+            20.,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert!((e.core.document.edit.recipe().noise_luma - 0.2).abs() < 1e-6);
+    assert_eq!(
+        e.core.document.edit.recipe().panels.state(Panel::Detail),
+        PanelState::On
+    );
+    assert_eq!(json(e.command_state())["values"]["luminance_noise"], 20.);
+
+    e.execute_command(
+        Command::new(Operation::Set(
+            Param::Setting(ParameterId::SharpeningMasking),
+            75.,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert!((e.core.document.edit.recipe().sharpening_masking - 0.75).abs() < 1e-6);
+    assert_eq!(json(e.command_state())["values"]["sharpening_masking"], 75.);
+
+    let history_names: Vec<&str> = e
+        .core
+        .document
+        .edit
+        .history()
+        .steps()
+        .0
+        .iter()
+        .map(|row| row.step().name.as_str())
+        .collect();
+    assert!(
+        history_names.ends_with(&["Luminance Noise Reduction", "Sharpening Masking"]),
+        "unexpected history: {history_names:?}"
+    );
+
+    // Each edit is one undo step.
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(
+        e.core.document.edit.recipe().sharpening_masking,
+        initial_masking
+    );
+    assert!((e.core.document.edit.recipe().noise_luma - 0.2).abs() < 1e-6);
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.recipe().noise_luma, initial_luma);
+
+    // Mask scope is rejected without altering the global recipe.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .masks
+        .push(Default::default());
+    let state = e.command_state();
+    let mut masked = Command::new(Operation::Set(
+        Param::Setting(ParameterId::LuminanceNoise),
+        40.,
+    ));
+    masked.target = Target {
+        mask: Some(0),
+        generation: Some(state.generation),
+        revision: Some(state.revision),
+        ..Default::default()
+    };
+    let err = e.execute_command(masked, &ctx).unwrap_err();
+    assert_eq!(err.code, "unsupported_parameter");
+    assert_eq!(e.core.document.edit.recipe().noise_luma, initial_luma);
+
+    // Relative turns on a Detail parameter turn on a switched-off Detail panel,
+    // coalesce into one undo step, and also reject mask scope.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Detail, PanelState::Off);
+    let initial_amount = e.core.document.edit.recipe().sharpening;
+    let initial_shown = json(e.command_state())["values"]["sharpening_amount"]
+        .as_f64()
+        .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            1,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            2,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        e.core.document.edit.recipe().panels.state(Panel::Detail),
+        PanelState::On
+    );
+    assert!(
+        (json(e.command_state())["values"]["sharpening_amount"]
+            .as_f64()
+            .unwrap()
+            - (initial_shown + 3.))
+            .abs()
+            < 1e-3
+    );
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
+
+    let state = e.command_state();
+    let mut masked_turn = Command::new(Operation::Adjust(
+        Param::Setting(ParameterId::SharpeningAmount),
+        1,
+    ));
+    masked_turn.target = Target {
+        mask: Some(0),
+        generation: Some(state.generation),
+        revision: Some(state.revision),
+        ..Default::default()
+    };
+    let err = e.execute_command(masked_turn, &ctx).unwrap_err();
+    assert_eq!(err.code, "unsupported_parameter");
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
+}
+#[test]
 fn presets_are_listed_and_applied_by_name_as_one_history_step() {
     let (mut e, ctx) = editor();
     let xmp = |exposure: &str| {
@@ -373,6 +522,31 @@ fn named_actions_are_discoverable_and_parameter_values_are_finite() {
                 && v["max"] == 45.
                 && v["mask"] == false)
     );
+    for (name, unit, min, max) in [
+        ("sharpening_amount", "amount", 0., 150.),
+        ("sharpening_radius", "pixels", 0.5, 3.),
+        ("sharpening_detail", "percent", 0., 100.),
+        ("sharpening_masking", "percent", 0., 100.),
+        ("luminance_noise", "percent", 0., 100.),
+        ("luminance_detail", "percent", 0., 100.),
+        ("luminance_contrast", "percent", 0., 100.),
+        ("color_noise", "percent", 0., 100.),
+        ("color_noise_detail", "percent", 0., 100.),
+        ("color_noise_smoothness", "percent", 0., 100.),
+    ] {
+        assert!(
+            capabilities["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == name
+                    && v["unit"] == unit
+                    && v["min"] == min
+                    && v["max"] == max
+                    && v["mask"] == false),
+            "missing capability for {name}"
+        );
+    }
 }
 #[test]
 fn refused_open_does_not_claim_another_photo_opened() -> anyhow::Result<()> {
@@ -643,6 +817,99 @@ fn an_output_in_a_colour_space_its_format_cant_hold_is_refused() -> anyhow::Resu
     }
     let facts = crate::exif::colour_facts(&path).unwrap();
     assert_eq!(facts.color_space, Some(0xffff));
+    Ok(())
+}
+
+/// Control/MCP `Operation::Output` (`preview` and `export`) honors the active
+/// `Session::sdr_rendition` preference on HDR edits.
+#[test]
+fn operation_output_honors_session_sdr_rendition() -> anyhow::Result<()> {
+    use crate::color::OutputSpace;
+    use crate::model::hdr::SdrRenditionMode;
+    let (mut e, ctx) = editor();
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("synthetic.dng");
+    std::fs::write(&source, b"synthetic")?;
+    let metadata = crate::camera_data::Metadata {
+        width: 16,
+        height: 12,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let pixels = (0..16 * 12)
+        .map(|i| {
+            let v = if i % 16 < 8 { 0.08 } else { 0.85 };
+            [v, v * 0.9, v * 0.8]
+        })
+        .collect::<Vec<_>>();
+    e.core.document.metadata = Some(metadata.clone());
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: 16,
+            height: 12,
+            pixels: pixels.into(),
+            metadata: metadata.clone(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+    e.core.document.opened_at(source);
+    let profile = crate::camera_profiles::CameraProfile::creative_for_test(&metadata);
+    e.change_edit(None, |r| {
+        r.profile = Some(std::sync::Arc::new(profile));
+        r.hdr.enabled = true;
+        r.exposure = 2.0;
+    });
+
+    let run = |e: &mut Editor, name: &str| -> anyhow::Result<Vec<u8>> {
+        let path = dir.path().join(name);
+        let id = json(
+            e.execute_command(
+                Command::new(Operation::Output {
+                    path: path.clone(),
+                    max_edge: 16,
+                    space: OutputSpace::Srgb,
+                }),
+                &ctx,
+            )
+            .unwrap(),
+        )["job_id"]
+            .as_u64()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let job = json(
+                e.execute_command(Command::new(Operation::Job(id)), &ctx)
+                    .unwrap(),
+            );
+            if job["status"] != "running" {
+                assert_eq!(job["status"], "completed", "{job}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "output never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(image::open(&path)?.to_rgb8().into_raw())
+    };
+
+    e.core.session.sdr_rendition = SdrRenditionMode::HdrOff;
+    let hdr_off = run(&mut e, "hdr-off.png")?;
+    e.core.session.sdr_rendition = SdrRenditionMode::CameraRaw;
+    let camera_raw = run(&mut e, "camera-raw.png")?;
+    assert_ne!(
+        hdr_off, camera_raw,
+        "Operation::Output must render Camera Raw SDR when Session::sdr_rendition is CameraRaw"
+    );
     Ok(())
 }
 
@@ -1125,7 +1392,7 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
             );
             output.textures_delta.clear();
         }
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
+        ctx.read_response(crate::app::develop::panels::side_tabs::tray_id())
             .is_some()
     };
     let run = |e: &mut Editor| {
@@ -1135,28 +1402,28 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
         )
         .unwrap();
     };
-    // 1200 points leave no room beside the sidebar and adjustments: folded.
+    // Develop opens on Edit sliders; panels:presets switches to Presets and back.
     assert!(!frame(&mut e));
     assert_eq!(e.core.panels.develop_tab, DevelopTab::Presets);
     run(&mut e);
     assert!(frame(&mut e), "panels:presets opens it");
     run(&mut e);
-    assert!(!frame(&mut e), "and folds it again");
-    assert!(e.panel_shown(WorkspacePanel::Presets));
-    // From the Library it folds Develop's, the only one there is.
+    assert!(!frame(&mut e), "and returns to Edit sliders");
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    // From the Library it toggles Develop's presets state.
     e.core.module = Module::Library;
     run(&mut e);
-    assert!(!e.core.panels.develop.shown(WorkspacePanel::Presets));
-    run(&mut e);
     assert!(e.core.panels.develop.shown(WorkspacePanel::Presets));
-    e.core.module = Module::Develop;
-    // A tool's drawer is in the adjustments' place: it neither opens the
-    // panel nor ends when the tab opens.
-    e.view.set_tool(crate::app::develop::state::Tool::Crop);
-    assert!(!frame(&mut e), "Crop's drawer leaves the panel folded");
     run(&mut e);
-    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
-    assert!(frame(&mut e), "the tab shows beside it");
+    assert!(!e.core.panels.develop.shown(WorkspacePanel::Presets));
+    e.core.module = Module::Develop;
+    // Opening Presets while a tool drawer is open switches the right panel to
+    // Presets cleanly (1:1 rail swap).
+    e.view.set_tool(crate::app::develop::state::Tool::Crop);
+    assert!(!frame(&mut e), "Crop's drawer does not open Presets");
+    run(&mut e);
+    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::None);
+    assert!(frame(&mut e), "Presets takes the right panel");
 }
 #[test]
 fn panel_actions_hide_the_open_modules_panels_and_state_reports_them() {

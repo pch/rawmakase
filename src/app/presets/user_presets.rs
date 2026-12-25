@@ -89,6 +89,7 @@ impl Editor {
         let mut groups = groups.clone();
         for group in [
             crate::model::settings_groups::SettingGroup::AiDenoise,
+            crate::model::settings_groups::SettingGroup::AiUpscale,
             crate::model::settings_groups::SettingGroup::NegativeConversion,
             crate::model::settings_groups::SettingGroup::InfraredDustRemoval,
             crate::model::settings_groups::SettingGroup::ExtensionFilters,

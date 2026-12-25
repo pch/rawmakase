@@ -38,6 +38,7 @@ impl Editor {
             self.core.profile_library(),
             self.core.session.demosaic,
             &self.core.extensions.filters,
+            self.core.session.sdr_rendition,
         );
         Some((path, record, identity))
     }
@@ -214,31 +215,28 @@ fn color_image_from_packed(image: PackedRgba) -> egui::ColorImage {
 /// edit) requires live rendering in the Loupe: `(hdr_enabled, requires_live)`.
 /// `hdr_enabled` keeps live rendering on an HDR display so it isn't shown from
 /// an SDR JPEG preview; `requires_live` keeps live rendering on any display
-/// (currently RAW edits that render AI Denoise, which preview builds omit).
+/// (RAW edits that render AI Denoise, or any edit that renders AI Upscale,
+/// which preview builds omit).
 fn edit_live_requirements(
     record: &crate::edits::EditRecord,
     path: &std::path::Path,
     defaults: &crate::raw_defaults::DevelopDefaults,
 ) -> (bool, bool) {
     let is_raw = crate::storage::is_raw(path);
+    let live_ai = |recipe: &crate::model::recipe::Recipe| {
+        let rendered = recipe.as_rendered();
+        (is_raw && rendered.ai_denoise.renders()) || rendered.ai_upscale.renders()
+    };
     if record.recipe.is_some() {
         return match record.stored_recipe() {
-            Ok(Some(recipe)) => (
-                recipe.hdr.enabled,
-                is_raw && recipe.as_rendered().ai_denoise.renders(),
-            ),
+            Ok(Some(recipe)) => (recipe.hdr.enabled, live_ai(&recipe)),
             Ok(None) => (false, false),
             Err(_) => (true, true),
         };
     }
     if let Some(text) = record.lightroom() {
         return crate::edits::lightroom_edit(text, &crate::camera_data::Metadata::default(), &[])
-            .map(|(recipe, _)| {
-                (
-                    recipe.hdr.enabled,
-                    is_raw && recipe.as_rendered().ai_denoise.renders(),
-                )
-            })
+            .map(|(recipe, _)| (recipe.hdr.enabled, live_ai(&recipe)))
             .unwrap_or((true, true));
     }
     // Presets (raw defaults) do not carry AI Denoise; only HDR can be set.

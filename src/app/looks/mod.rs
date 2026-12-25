@@ -49,55 +49,66 @@ impl Editor {
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
+        let caption = crate::app::ui::widgets::panel_caption(ui, "Looks");
+        let gear = egui::Rect::from_center_size(
+            egui::pos2(caption.right() - 14., caption.center().y),
+            Vec2::splat(22.),
+        );
+        if header_icon(ui, gear, Icon::Settings, false, "Manage Profiles")
+            .on_hover_text(
+                "Rename, regroup or remove imported profiles and LUTs, hide groups and choose favorites",
+            )
+            .clicked()
+        {
+            manage = true;
+        }
+        for (k, view, icon, tip, hover) in [
+            (
+                1.,
+                PresetView::List,
+                Icon::ListView,
+                "List",
+                "Show looks as a list",
+            ),
+            (
+                2.,
+                PresetView::Grid,
+                Icon::GridView,
+                "Grid",
+                "Show looks as thumbnails of this photo",
+            ),
+        ] {
+            let rect = gear.translate(Vec2::new(-(k * 24. + space::M), 0.));
+            let on = self.core.looks.view == view;
+            if header_icon(ui, rect, icon, on, tip)
+                .on_hover_text(hover)
+                .clicked()
+                && !on
+            {
+                view_chosen = Some(view);
+            }
+        }
+        ui.add_space(space::M);
+        egui::Frame::new()
+            .inner_margin(design::margin(inset::ADJUSTMENT_CONTENT, 0.))
+            .show(ui, |ui| {
+                crate::app::ui::widgets::search_field(
+                    ui,
+                    &mut self.core.looks.filter,
+                    "Search looks",
+                );
+            });
+        ui.add_space(space::M);
         egui::ScrollArea::vertical()
             .id_salt("look-list")
+            .max_height(ui.available_height())
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::M);
-                    let caption = crate::app::ui::widgets::panel_caption(ui, "Looks");
-                    let gear = egui::Rect::from_center_size(
-                        egui::pos2(caption.right() - 14., caption.center().y),
-                        Vec2::splat(22.),
-                    );
-                    if header_icon(ui, gear, Icon::Settings, false, "Manage Profiles")
-                        .on_hover_text(
-                            "Rename, regroup or remove imported profiles and LUTs, hide groups and choose favorites",
-                        )
-                        .clicked()
-                    {
-                        manage = true;
-                    }
-                    // Grid or List, left of the manage icon and apart from it, as
-                    // the Presets tab's.
-                    for (k, view, icon, tip, hover) in [
-                        (1., PresetView::List, Icon::ListView, "List", "Show looks as a list"),
-                        (
-                            2.,
-                            PresetView::Grid,
-                            Icon::GridView,
-                            "Grid",
-                            "Show looks as thumbnails of this photo",
-                        ),
-                    ] {
-                        let rect = gear.translate(Vec2::new(-(k * 24. + space::M), 0.));
-                        let on = self.core.looks.view == view;
-                        if header_icon(ui, rect, icon, on, tip)
-                            .on_hover_text(hover)
-                            .clicked()
-                            && !on
-                        {
-                            view_chosen = Some(view);
-                        }
-                    }
                     egui::Frame::new()
                         .inner_margin(design::margin(inset::ADJUSTMENT_CONTENT, 0.))
                         .show(ui, |ui| {
-                            crate::app::ui::widgets::search_field(
-                                ui,
-                                &mut self.core.looks.filter,
-                                "Search looks",
-                            );
                             let (sections, selected_key) = self.cached_look_sections(matrix);
                             let query = self.core.looks.filter.trim().to_owned();
                             if sections.is_empty() && !query.is_empty() {

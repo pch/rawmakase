@@ -177,12 +177,20 @@ impl Preset {
             .filter(|a| a.is_finite() && (0. ..=100.).contains(a))
     }
 
+    /// Whether an Enhance filter in this preset requests 2× Super Resolution
+    /// (AI Upscale).
+    pub fn ai_upscale(&self) -> bool {
+        self.settings
+            .get(filter_list::AI_UPSCALE)
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+    }
+
     /// The point-curve key prefixes these settings render, first choice first.
     /// In Camera Raw 19.0.1, `ExtendedToneCurvePV2012` overrides
     /// `ToneCurvePV2012` whenever present. Before process version 2012,
     /// Lightroom renders the `ToneCurve` set and ignores the `ToneCurvePV2012`
     /// set that Lightroom 5 stores beside it (#1079).
-    pub(crate) fn point_curve_keys(&self) -> [&'static str; 3] {
+    pub fn point_curve_keys(&self) -> [&'static str; 3] {
         let legacy = self
             .settings
             .get("ProcessVersion")

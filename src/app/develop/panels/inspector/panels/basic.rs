@@ -1,8 +1,7 @@
 //! The Basic panel: Auto, Treatment, Profile (with its imports, the community
 //! profile offer and Fit Camera Look), White Balance, Tone and Presence.
 use super::super::{
-    SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, profile_menu, profile_offer,
-    stacked_control, subheading, switch_row,
+    SWITCH, SWITCH_TRACK_INSET, basic_control, profile_menu, profile_offer, subheading, switch_row,
 };
 use super::Action;
 use crate::app::develop::clipping;
@@ -54,6 +53,8 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     pub hdr: &'a crate::app::develop::hdr_preview::Presentation,
     /// What it shows of each side beside the edit, named: Before or the reference.
     pub hdr_second: &'a [(&'static str, crate::app::develop::hdr_preview::Presentation)],
+    /// How HDR edits render SDR outputs and previews (from Preferences).
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 
 /// Draws the panel.
@@ -63,7 +64,6 @@ pub(in crate::app::develop::panels::inspector) fn show(
     r: &mut Recipe,
     view: &mut ViewState,
     facts: &View<'_>,
-    palette: &theme::Palette,
 ) -> Vec<Action> {
     let View {
         metadata,
@@ -82,6 +82,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         fit_camera_look_unavailable,
         hdr,
         hdr_second,
+        sdr_rendition,
     } = *facts;
     // A JPEG, TIFF or PNG: its Embedded profile, and relative white balance.
     let rendered = metadata.is_some_and(|m| m.is_rendered());
@@ -142,6 +143,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 hdr_photo.unwrap_or(&raw),
                 hdr,
                 hdr_second,
+                sdr_rendition,
             );
             view.set_visualize_hdr(visualize);
         } else {
@@ -151,14 +153,11 @@ pub(in crate::app::develop::panels::inspector) fn show(
         let old_profile = r.profile.clone();
         // Without a profile the matrix path renders through the DNG default look.
         let matrix = "Default (camera matrix)";
-        stacked_control(ui, "Profile", |ui| {
-            // Browse looks sits at the drop-down's right, as wide as it is tall.
-            let side = crate::app::ui::widgets::DROPDOWN_HEIGHT;
-            let browse = side + ui.spacing().item_spacing.x;
-            let menu_width = (ui.available_width() - browse).max(0.);
+        inline_control_row(ui, "Profile", |ui, menu_width, side| {
             ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
-                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "camera-profile")
-                    .width(menu_width)
+                crate::app::ui::widgets::named_menu(
+                    crate::app::ui::widgets::dropdown_of_height(ui, "camera-profile", side)
+                        .width(menu_width)
                     // Leave room for the import actions as well as the profiles.
                     .height(size::MENU * 12.)
                     .selected_text(r.profile.as_ref().map_or_else(
@@ -248,9 +247,15 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                     }), "Profile");
             });
-            if browse_looks_button(ui, side)
-                .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
-                .clicked()
+            if trailing_icon_button(
+                ui,
+                side,
+                crate::app::ui::icons::Icon::Looks,
+                "Browse looks",
+                false,
+            )
+            .on_hover_text("Browse looks: every profile and look as a thumbnail of this photo")
+            .clicked()
             {
                 actions.push(Action::BrowseLooks);
             }
@@ -335,7 +340,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         // White balance is its own group below the profile, as in Lightroom.
-        ui.add_space(space::L);
+        ui.add_space(space::XS);
         let as_shot = metadata.map(|m| {
             let mut shot = r.clone();
             shot.reset_white_balance(m);
@@ -345,7 +350,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         // A monochrome photo has no white balance: Lightroom disables it.
         let white_balance = basic_keys::enabled(ParameterId::Temperature, photo);
         ui.add_enabled_ui(white_balance, |ui| {
-            stacked_control(ui, "White balance", |ui| {
+            inline_control_row(ui, "WB", |ui, menu_width, side| {
                 // A rendered file's white balance is relative Temp and Tint, which
                 // Auto records too; As Shot is 0 and 0.
                 let (current, as_shot) = if rendered {
@@ -371,38 +376,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         .find(|w| near((w.values().temperature, w.values().tint)))
                         .map_or("Custom", NamedWhiteBalance::name)
                 };
-                // The selector shares the caption line above the full-width menu.
-                let rect = Rect::from_center_size(
-                    Pos2::new(
-                        ui.max_rect().right() - 13.,
-                        ui.max_rect().top() - 15.,
-                    ),
-                    Vec2::new(26., 20.),
-                );
-                let response = ui.interact(rect, ui.id().with("wb-selector"), Sense::click());
-                let picking = view.is(Tool::WhiteBalance);
-                if picking || response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        3.,
-                        palette.tone(if picking {
-                            Tone::PRESSED
-                        } else {
-                            Tone::OUTLINE
-                        }),
-                    );
-                }
-                eyedropper_icon(ui.painter(), rect.center(), picking || response.hovered());
-                if response
-                    .on_hover_text(
-                        "White balance selector (W): click a neutral area of the photo",
-                    )
-                    .clicked()
-                {
-                    view.toggle(Tool::WhiteBalance);
-                }
-                crate::app::ui::widgets::named_menu(crate::app::ui::widgets::dropdown(ui, "white-balance")
-                    .width(ui.available_width())
+                ui.allocate_ui(Vec2::new(menu_width, side), |ui| {
+                    crate::app::ui::widgets::named_menu(
+                        crate::app::ui::widgets::dropdown_of_height(ui, "white-balance", side)
+                            .width(menu_width)
                     .selected_text(selected)
                     .show_ui(ui, |ui| {
                         if ui
@@ -458,6 +435,22 @@ pub(in crate::app::develop::panels::inspector) fn show(
                             egui::Button::selectable(selected == "Custom", "Custom"),
                         );
                     }), "White balance");
+                });
+                let picking = view.is(Tool::WhiteBalance);
+                if trailing_icon_button(
+                    ui,
+                    side,
+                    crate::app::ui::icons::Icon::Eyedropper,
+                    "White balance selector",
+                    picking,
+                )
+                .on_hover_text(
+                    "White balance selector (W): click a neutral area of the photo",
+                )
+                .clicked()
+                {
+                    view.toggle(Tool::WhiteBalance);
+                }
             });
             let moved = view.slider_keys.moved();
             let selected = &mut view.selected_setting;
@@ -469,8 +462,27 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 basic_control(ui, step, r, temp, 0., photo, selected, moved);
                 basic_control(ui, step, r, tint, 0., photo, selected, moved);
             } else {
-                basic_control(ui, step, r, ParameterId::Temperature, 6500., photo, selected, moved);
-                basic_control(ui, step, r, ParameterId::Tint, 0., photo, selected, moved);
+                let (default_temp, default_tint) = as_shot.unwrap_or((6500., 0.));
+                basic_control(
+                    ui,
+                    step,
+                    r,
+                    ParameterId::Temperature,
+                    default_temp,
+                    photo,
+                    selected,
+                    moved,
+                );
+                basic_control(
+                    ui,
+                    step,
+                    r,
+                    ParameterId::Tint,
+                    default_tint,
+                    photo,
+                    selected,
+                    moved,
+                );
             }
         });
         // Auto at the Tone heading's end, as in Lightroom, styled as the
@@ -481,29 +493,30 @@ pub(in crate::app::develop::panels::inspector) fn show(
         } else {
             "Ctrl+Shift+U"
         };
-        ui.scope_builder(
+        let mut auto_ui = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(heading)
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            |ui| {
-                let tip = if auto_in_effect {
-                    "Auto settings are applied".to_owned()
-                } else {
-                    format!("Set the tone sliders automatically · {shortcut}")
-                };
-                let auto = toolbar_action_sized(
-                    ui,
-                    "Auto",
-                    Vec2::new(52., size::CONTROL + 2.),
-                    false,
-                    auto_ready && !auto_in_effect,
-                    0,
-                );
-                if auto.on_hover_text(tip).clicked() {
-                    actions.push(Action::Auto(AutoKind::Settings));
-                }
-            },
         );
+        {
+            let ui = &mut auto_ui;
+            let tip = if auto_in_effect {
+                "Auto settings are applied".to_owned()
+            } else {
+                format!("Set the tone sliders automatically · {shortcut}")
+            };
+            let auto = toolbar_action_sized(
+                ui,
+                "Auto",
+                Vec2::new(52., size::ROW),
+                false,
+                auto_ready && !auto_in_effect,
+                0,
+            );
+            if auto.on_hover_text(tip).clicked() {
+                actions.push(Action::Auto(AutoKind::Settings));
+            }
+        }
         for id in [
             ParameterId::Exposure,
             ParameterId::Contrast,
@@ -593,6 +606,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
 /// on, Lightroom's Preview for SDR display (`sdr_preview`, a view choice, not
 /// saved) shows the SDR rendition instead, and Visualize HDR (`visualize_hdr`,
 /// likewise) colors the photo by its stops above white.
+#[allow(clippy::too_many_arguments)]
 fn hdr_options(
     ui: &mut egui::Ui,
     r: &mut Recipe,
@@ -601,6 +615,7 @@ fn hdr_options(
     metadata: &crate::camera_data::Metadata,
     shown: &crate::app::develop::hdr_preview::Presentation,
     second: &[(&'static str, crate::app::develop::hdr_preview::Presentation)],
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 ) {
     if r.hdr.is_active() {
         ui.add_space(space::XS);
@@ -620,13 +635,19 @@ fn hdr_options(
              the same way. Turns the clipping warning off, as J turns this off. \
              Not saved with the edit.",
         );
-        let text = match crate::model::hdr::check_for(r, metadata) {
+        let master_ok = crate::model::hdr::check_for(r, metadata);
+        let text = match &master_ok {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),
             Ok(()) => presentation_note(shown),
         };
         hdr_note(ui, text);
         if r.hdr.sdr != crate::model::hdr::SdrRendition::default() {
-            hdr_note(ui, sdr_settings_note(&r.hdr.sdr));
+            let effective_mode = if master_ok.is_ok() {
+                sdr_rendition
+            } else {
+                crate::model::hdr::SdrRenditionMode::HdrOff
+            };
+            hdr_note(ui, sdr_settings_note(&r.hdr.sdr, effective_mode));
         }
     }
     second_side_note(ui, r.hdr.is_active(), second);
@@ -700,8 +721,11 @@ fn second_side_note(
 
 /// What the SDR rendition makes of an HDR edit's SDR settings (`crs:SDR*`, from
 /// Lightroom or Camera Raw), which Develop doesn't edit.
-fn sdr_settings_note(sdr: &crate::model::hdr::SdrRendition) -> String {
-    match sdr.unrendered() {
+fn sdr_settings_note(
+    sdr: &crate::model::hdr::SdrRendition,
+    mode: crate::model::hdr::SdrRenditionMode,
+) -> String {
+    match sdr.unrendered_for(mode) {
         None => "The SDR rendition renders this edit's SDR settings, from Lightroom or \
                  Camera Raw."
             .to_owned(),
@@ -741,29 +765,86 @@ fn presentation_note(shown: &crate::app::develop::hdr_preview::Presentation) -> 
     }
 }
 
-/// The square button beside the Profile drop-down that opens the Looks tab,
-/// `side` points across: the drop-down's height.
-fn browse_looks_button(ui: &mut egui::Ui, side: f32) -> egui::Response {
+/// Width of the shared label column for Basic's inline Profile and WB rows.
+const BASIC_LABEL_COLUMN: f32 = 44.;
+
+/// A single-line row with a left label, a drop-down filling the middle, and a
+/// trailing `size::MENU` (24×24 pt) square icon button so Profile and WB align
+/// on the exact same vertical axes.
+fn inline_control_row<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    add: impl FnOnce(&mut egui::Ui, f32, f32) -> R,
+) -> R {
+    let side = size::MENU;
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), side), Sense::hover());
+    let ink = if ui.is_enabled() {
+        Tone::SOFT
+    } else {
+        Tone::DISABLED
+    };
+    ui.painter().text(
+        row.left_center(),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(crate::app::ui::design::text::SMALL),
+        theme::palette(ui.ctx()).tone(ink),
+    );
+    let controls = Rect::from_min_max(
+        Pos2::new(row.left() + BASIC_LABEL_COLUMN + space::S, row.top()),
+        row.max,
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(controls)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = space::XS;
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            let menu_width = (ui.available_width() - side - space::XS).max(0.);
+            add(ui, menu_width, side)
+        },
+    )
+    .inner
+}
+
+/// Square action button beside a Basic inline drop-down (`Browse looks`,
+/// `White balance selector`), `side` points across: the drop-down's height.
+fn trailing_icon_button(
+    ui: &mut egui::Ui,
+    side: f32,
+    icon: crate::app::ui::icons::Icon,
+    label: &str,
+    active: bool,
+) -> egui::Response {
     use crate::app::ui::design::radius;
-    use crate::app::ui::icons::{Icon, paint_at};
+    use crate::app::ui::icons::paint_at;
     let palette = theme::palette(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click());
     let enabled = ui.is_enabled();
     let hovered = enabled && response.hovered();
-    ui.painter().rect_filled(
-        rect,
-        radius::CONTROL,
-        palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
-    );
+    let fill = if !enabled {
+        Tone::CARD
+    } else if active {
+        Tone::PRESSED
+    } else if hovered {
+        Tone::RAISED
+    } else {
+        Tone::CARD
+    };
+    ui.painter()
+        .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     let tint = palette.tone(if !enabled {
         Tone::DISABLED
+    } else if active {
+        Tone::BRIGHT
     } else if hovered {
         Tone::STRONG
     } else {
         Tone::SECONDARY
     });
-    paint_at(ui.painter(), Icon::Looks, rect.center(), 14., tint);
-    let response = crate::app::ui::widgets::named(response, "Browse looks");
+    paint_at(ui.painter(), icon, rect.center(), 14., tint);
+    let response = crate::app::ui::widgets::named(response, label);
     if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
@@ -779,16 +860,37 @@ mod tests {
     /// names the one that keeps it from rendering any.
     #[test]
     fn the_sdr_settings_note_says_what_renders() {
+        use crate::model::hdr::SdrRenditionMode::{CameraRaw, HdrOff};
         let mut sdr = crate::model::hdr::SdrRendition {
             brightness: 0.3,
             ..Default::default()
         };
-        assert!(sdr_settings_note(&sdr).starts_with("The SDR rendition renders"));
+        assert!(sdr_settings_note(&sdr, HdrOff).starts_with("The SDR rendition renders"));
+        assert!(sdr_settings_note(&sdr, CameraRaw).starts_with("The SDR rendition renders"));
+        // Highlight Saturation (`SDRBlend`) is unrendered in HDR-off, but renders natively
+        // under Camera Raw SDR rendition.
+        sdr.blend = 0.4;
+        assert!(
+            sdr_settings_note(&sdr, HdrOff).ends_with("Highlight Saturation."),
+            "{}",
+            sdr_settings_note(&sdr, HdrOff)
+        );
+        assert!(
+            sdr_settings_note(&sdr, CameraRaw).starts_with("The SDR rendition renders"),
+            "{}",
+            sdr_settings_note(&sdr, CameraRaw)
+        );
+        // Clarity remains unrendered under both modes.
         sdr.clarity = 0.2;
         assert!(
-            sdr_settings_note(&sdr).ends_with("Clarity."),
+            sdr_settings_note(&sdr, HdrOff).ends_with("Clarity."),
             "{}",
-            sdr_settings_note(&sdr)
+            sdr_settings_note(&sdr, HdrOff)
+        );
+        assert!(
+            sdr_settings_note(&sdr, CameraRaw).ends_with("Clarity."),
+            "{}",
+            sdr_settings_note(&sdr, CameraRaw)
         );
     }
     use crate::app::develop::hdr_preview::Presentation;

@@ -57,10 +57,11 @@ pub fn omits_extension_filters(r: &Recipe, groups: &GroupSelection) -> bool {
 
 /// The preset for `r`'s settings in `groups`, edited on the photo `shown`.
 pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSelection) -> String {
-    // A preset never carries one photo's Upright correction, so Upright Transforms
-    // brings nothing, not even the Transform panel's switch.
+    // A preset never carries one photo's Upright correction or AI Upscale, so neither
+    // writes settings or its panel's switch.
     let mut groups = groups.clone();
     groups.set(SettingGroup::UprightTransforms, GroupInclusion::Excluded);
+    groups.set(SettingGroup::AiUpscale, GroupInclusion::Excluded);
     let groups = &groups;
     // Lightroom's Amount slider, offered when every setting written scales with it.
     // Spots, masks, a film negative conversion, Infrared Dust Removal and extension

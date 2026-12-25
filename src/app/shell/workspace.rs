@@ -743,15 +743,18 @@ impl Editor {
             self.library_action(sidebar, &ctx);
             // Before the filmstrip and the toolbar, which show the magnifier.
             self.show_magnifier_in_view();
-            if self.panel_shown(WorkspacePanel::Filmstrip) {
-                self.status_bar(ui);
-                self.filmstrip(ui);
-            }
-            // The panels on the right run up to the bar; the toolbar sits
-            // under the photos.
+            let filmstrip = self.panel_shown(WorkspacePanel::Filmstrip);
+            // The right tool rail, Adjustments inspector, and Presets/History
+            // drawers run full window height like the left Catalog sidebar;
+            // the status bar, filmstrip and toolbar stay scoped to the middle
+            // column under the photo.
             self.egui_views.floating_masks =
                 self.core.session.masks_floating && self.mask_list_can_float();
             self.develop_side_panels(ui);
+            if filmstrip {
+                self.status_bar(ui);
+                self.filmstrip(ui);
+            }
             if self.core.chrome.shown(self.core.module) {
                 self.toolbar(ui);
             }
@@ -1834,27 +1837,30 @@ impl Editor {
         // The catalog's sidebar, drawn before the bar, asked for this.
         let mut action = sidebar;
         let filmstrip = self.panel_shown(WorkspacePanel::Filmstrip);
-        if filmstrip {
-            self.library_status_bar(ui);
-        }
-        // The filmstrip runs under the right panel, as in Develop. Hidden,
-        // the views are still brought up to date.
         if let Some(mut library) = self.library_host() {
-            action.then(if filmstrip {
-                library.library_filmstrip(ui)
-            } else {
-                library.prepare(ui.ctx());
-                crate::app::library::Action::None
-            });
+            library.prepare(ui.ctx());
         }
         self.take_library_messages();
+        // The right panel runs full window height, matching the left sidebar
+        // and Develop; the status bar and filmstrip stay scoped to the middle
+        // column.
+        if self.panel_shown(WorkspacePanel::Right) {
+            action.then(self.library_right_panel(ui));
+        }
+        if filmstrip {
+            self.library_status_bar(ui);
+            if let Some(mut library) = self.library_host() {
+                action.then(library.library_filmstrip(ui));
+                self.take_library_messages();
+            }
+        }
+        // Resolve the Loupe's stored preview after the filmstrip may have
+        // changed the selection, so a clicked cached RAW takes the preview
+        // path instead of starting a live RAW load.
         self.loupe_stored_preview();
         let develops = self.core.library.as_ref().and_then(|l| l.loupe_develops());
         if develops != self.core.loupe_tried() {
             self.core.set_loupe_tried(None);
-        }
-        if self.panel_shown(WorkspacePanel::Right) {
-            action.then(self.library_right_panel(ui));
         }
         let chrome = self.core.chrome.shown(self.core.module);
         let area = egui::CentralPanel::default()
@@ -2956,13 +2962,25 @@ impl Editor {
     }
 
     fn develop_side_panels(&mut self, ui: &mut egui::Ui) {
-        // From the window's right edge: the rail, the adjustments or the
-        // open tool's drawer, then Presets or History beside the photo.
-        let tabs = self.develop_rail_edge(ui);
-        if self.panel_shown(WorkspacePanel::Right) && self.develop_adjustments_shown() {
-            self.develop_right_panel(ui);
+        // From the window's right edge: the slim rail, then the single right
+        // panel holding the pinned scopes over either Edit sliders, the open
+        // tool drawer, or Presets / Looks / History.
+        // Activating a drawer tool via shortcut or command folds Presets /
+        // Looks / History when the right panel is visible, just as clicking a
+        // tool on the rail does, without wiping Tab restore while hidden.
+        if self.panel_shown(WorkspacePanel::Right)
+            && crate::app::develop::panels::inspector::has_drawer(self.view.tool())
+            && self.panel_shown(WorkspacePanel::Presets)
+        {
+            self.fold_develop_tabs();
         }
-        self.develop_tab_panel(ui, tabs);
+        let show_tabs = self.develop_rail_edge(ui);
+        let adjustments =
+            self.panel_shown(WorkspacePanel::Right) && self.develop_adjustments_shown();
+        self.cleanup_hidden_develop_tabs(show_tabs);
+        if self.panel_shown(WorkspacePanel::Right) && (adjustments || show_tabs) {
+            self.develop_right_panel(ui, show_tabs);
+        }
     }
     pub(in crate::app) fn mask_list_can_float(&self) -> bool {
         self.core.lights == Lights::On
@@ -3102,7 +3120,7 @@ impl Editor {
             self.scope_menu_items(ui);
         });
     }
-    pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui) {
+    pub(in crate::app) fn develop_right_panel(&mut self, ui: &mut egui::Ui, show_tabs: bool) {
         // Dark as the catalog's sidebar, around the lighter photo.
         let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
         egui::Panel::right("adjustments")
@@ -3111,13 +3129,17 @@ impl Editor {
             .max_size(400.)
             .frame(egui::Frame::side_top_panel(ui.style()).fill(fill))
             .show(ui, |ui| {
+                let enabled =
+                    self.core.document.full().is_some() && !self.view.compare.before_only();
+                self.scope_cards(ui, enabled);
+                if show_tabs {
+                    self.develop_tray_pane(ui);
+                    return;
+                }
                 let _side = crate::app::ui::widgets::SectionSide::enter(
                     ui,
                     crate::app::ui::widgets::SectionGroup::DevelopRight,
                 );
-                let enabled =
-                    self.core.document.full().is_some() && !self.view.compare.before_only();
-                self.scope_cards(ui, enabled);
                 if crate::app::develop::panels::inspector::has_drawer(self.view.tool()) {
                     // The drawers' labels are short: their controls take the room.
                     let _labels = crate::app::ui::widgets::LabelColumn::enter(
@@ -3742,10 +3764,10 @@ fn status_frame(ui: &egui::Ui) -> egui::Frame {
 /// panel dragged narrower is painted only that wide but laid out as wide as
 /// its contents, leaving a strip of the window's black between. Every side
 /// panel fits down to 224 points.
+#[cfg(test)]
 pub(in crate::app) const PRESETS_MIN: f32 = 224.;
 pub(in crate::app) const ADJUSTMENTS_MIN: f32 = 224.;
-/// The adjustments' width until the user drags it; Develop's tab panel folds
-/// by itself when the photo would have too little room beside it.
+/// The single right panel's width until the user drags it.
 pub(in crate::app) const ADJUSTMENTS_DEFAULT: f32 = 330.;
 pub(in crate::app) const LIBRARY_SIDEBAR_MIN: f32 = 224.;
 pub(in crate::app) const LIBRARY_INFO_MIN: f32 = 224.;

@@ -209,6 +209,7 @@ pub(super) fn photo(image: CameraImage, source: &Path, cache: &Path, recipe: Rec
         cache: Some(DecodeCache::new(cache.to_path_buf(), u64::MAX, "test")),
         lenses: crate::photo::LensProfiles::none(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise here"),
+        ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing("no AI Upscale here"),
         file: None,
         filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
     }

@@ -108,6 +108,7 @@ impl Image {
         if self.image.metadata.lateral_ca.get().is_none() {
             reduced.metadata.lateral_ca = Default::default();
         }
+        reduced.recovered = Default::default();
         reduced.pixels.share();
         let _ = reduced.recovered.set(Arc::new(reduced.clone()));
         Ok(Self::new(
@@ -136,6 +137,8 @@ impl Image {
         let rendered = recipe.as_rendered();
         if rendered.ai_denoise.renders() {
             Some("AI Denoise")
+        } else if rendered.ai_upscale.renders() {
+            Some("AI Upscale")
         } else if rendered.film_dust.enabled && rendered.film_dust.asset.is_some() {
             Some("AI Film Dust Removal")
         } else if rendered.infrared_dust.enabled
@@ -288,5 +291,47 @@ impl std::fmt::Debug for Image {
             .field("width", &self.image.width)
             .field("height", &self.image.height)
             .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+    use rawmakase_model::camera_data::{Metadata, Source};
+
+    #[test]
+    fn preview_keeps_fast_flag_on_recovered_when_source_was_already_recovered() {
+        let (w, h) = (64, 48);
+        let mut img = CameraImage {
+            width: w,
+            height: h,
+            pixels: vec![[0.25, 0.35, 0.45]; (w * h) as usize].into(),
+            metadata: Metadata {
+                width: w,
+                height: h,
+                source: Source::Rendered,
+                ..Default::default()
+            },
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.0,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        img.pixels.share();
+        let _ = img.recovered.set(Arc::new(img.clone()));
+        let full = Image::new(Arc::new(img), std::path::Path::new("a.jpg"), None);
+        let preview = full.preview(32, crate::Cancel::NEVER).unwrap();
+        let rec = preview
+            .image
+            .recovered
+            .get()
+            .expect("preview marks itself recovered");
+        assert!(preview.image.fast);
+        assert!(
+            rec.fast,
+            "reduced preview's recovered copy must keep fast = true"
+        );
     }
 }

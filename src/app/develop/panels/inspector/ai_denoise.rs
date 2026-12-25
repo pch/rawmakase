@@ -32,6 +32,9 @@ pub(in crate::app) enum Action {
     Remove,
 }
 
+/// Inline note shown when AI Upscale is active and blocks AI Denoise.
+pub(in crate::app) const DISABLED_BY_AI_UPSCALE: &str = "Turn off AI Upscale to use AI Denoise.";
+
 /// The AI Denoise rows of the Detail panel.
 pub(super) fn controls(
     ui: &mut egui::Ui,
@@ -52,6 +55,24 @@ pub(super) fn controls(
             });
         });
         status(ui, why);
+        return None;
+    }
+    if r.ai_upscale.enabled {
+        ui.add_enabled_ui(false, |ui| {
+            checkbox_row(ui, |ui| {
+                let mut on = r.ai_denoise.enabled;
+                ui.checkbox(&mut on, "AI Denoise")
+                    .on_disabled_hover_text(DISABLED_BY_AI_UPSCALE);
+            });
+            crate::app::ui::widgets::setting_slider(
+                ui,
+                step,
+                ParameterId::AiDenoiseAmount,
+                &mut r.ai_denoise.amount,
+                0.5,
+            );
+        });
+        status(ui, DISABLED_BY_AI_UPSCALE);
         return None;
     }
     checkbox_row(ui, |ui| {

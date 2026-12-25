@@ -552,6 +552,8 @@ pub struct Batch {
     pub fits: rawmakase_decode::camera_look::cache::FitCache,
     /// Where AI Denoise sources come from.
     pub ai: crate::ai_denoise::AiService,
+    /// Where 2× AI Upscale bases come from.
+    pub ai_upscale: rawmakase_decode::ai::upscale::UpscaleService,
     /// Where the program records the temporary files the batch writes, to
     /// delete those left as it ends.
     pub in_flight: super::InFlight,
@@ -992,7 +994,7 @@ fn render<'a>(
         }
     };
     cancel.check("Cancelled")?;
-    let Some(admitted) = shared.gate.admit(memory(&opened), cancel) else {
+    let Some(admitted) = shared.gate.admit(memory(&opened, &recipe), cancel) else {
         return Err(rawmakase_cancel::Cancelled::new("Cancelled").into());
     };
     let image = Arc::new(match opened {
@@ -1030,6 +1032,7 @@ fn render<'a>(
             cache: Some(batch.cache.clone()),
             lenses: batch.lenses.clone(),
             ai: batch.ai.clone(),
+            ai_upscale: batch.ai_upscale.clone(),
             file,
             filters,
         },
@@ -1041,6 +1044,7 @@ fn render<'a>(
         &|p| progress(p * 0.9),
     )?;
     notes.extend(prepared.notice.clone());
+    notes.extend(prepared.sdr_fallback.as_deref().map(job::sdr_fallback_note));
     notes.extend(
         prepared
             .filter_notices
@@ -1051,8 +1055,12 @@ fn render<'a>(
     Ok((prepared, notes, admitted))
 }
 
-/// The memory an export of `opened` is counted as taking.
-fn memory(opened: &Opened) -> u64 {
+/// Fixed working-set memory (tile buffers & ONNX session overhead) reserved alongside
+/// the 4× pixel working set when an export runs AI Upscale.
+const AI_UPSCALE_FIXED_BYTES: u64 = 256 << 20;
+
+/// The memory an export of `opened` with `recipe` is counted as taking.
+fn memory(opened: &Opened, recipe: &crate::model::recipe::Recipe) -> u64 {
     let (width, height) = match opened {
         Opened::Raw(raw) => {
             let m = &raw.metadata;
@@ -1060,7 +1068,15 @@ fn memory(opened: &Opened) -> u64 {
         }
         Opened::Rendered(image) => (image.width, image.height),
     };
-    u64::from(width) * u64::from(height) * lanes::BYTES_PER_PIXEL
+    let base = u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(lanes::BYTES_PER_PIXEL);
+    if recipe.as_rendered().ai_upscale.renders() {
+        base.saturating_mul(4)
+            .saturating_add(AI_UPSCALE_FIXED_BYTES)
+    } else {
+        base
+    }
 }
 
 /// Puts a staged export in place, as `planned` says, unless Cancel came first.

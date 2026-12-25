@@ -313,6 +313,8 @@ struct SideJob {
     hdr: Option<f32>,
     /// Extension filter host generation when this side job was submitted.
     filters_gen: u64,
+    /// How HDR edits render SDR previews.
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 /// The photo a side beside the edit renders, its settings, the 100% region and
 /// the long edge of its whole photo.
@@ -333,6 +335,7 @@ impl PartialEq for SideJob {
             && self.clipping == other.clipping
             && self.hdr == other.hdr
             && self.filters_gen == other.filters_gen
+            && self.sdr_rendition == other.sdr_rendition
     }
 }
 
@@ -517,7 +520,21 @@ impl Editor {
             }
             Side::Before => {
                 let image = self.core.document.full()?.clone();
-                (image, self.before_settings(), self.render_zoom())
+                let before_recipe = self.before_settings();
+                let before_rendered = if before_recipe.panels.all_on() {
+                    before_recipe.clone()
+                } else {
+                    before_recipe.as_rendered().into_owned()
+                };
+                let mut zoom = self.render_zoom();
+                let after_rendered = self.effective_recipe();
+                if let (Some(before_eff), Some(after_eff)) = (
+                    self.effective_image_for(&before_rendered),
+                    self.effective_image_for(&after_rendered),
+                ) {
+                    zoom.level *= after_eff.width as f32 / before_eff.width.max(1) as f32;
+                }
+                (image, before_recipe, zoom)
             }
         };
         // Switched-off panels left out, as the edit's.
@@ -544,7 +561,13 @@ impl Editor {
             }
             return;
         };
-        let geometry = Geometry::new(&image, &recipe, 0);
+        let geom_image = match side {
+            Side::Before => self
+                .effective_image_for(&recipe)
+                .unwrap_or_else(|| image.clone()),
+            Side::Reference => self.reference_effective_image(&image, &recipe),
+        };
+        let geometry = Geometry::new(&geom_image, &recipe, 0);
         // Rendered for the room it is shown in: the reference's panel, or Before's
         // side, the same size as the edit's.
         let viewport = match side {
@@ -569,16 +592,18 @@ impl Editor {
             .ok()
             .map(|due| due.key.headroom());
         let filters_gen = self.core.extensions.filters.generation();
+        let sdr_rendition = self.core.session.sdr_rendition;
         let job = SideJob {
             region,
             max_edge,
-            ai: self.core.document.ai_source(&image, &recipe.ai_denoise),
+            ai: self.core.document.ai_source_for(&image, &recipe),
             image,
             recipe,
             monitor: self.view.display_profile(),
             clipping: self.view.clipping.overlay(),
             hdr,
             filters_gen,
+            sdr_rendition,
         };
         if self.preview.side(side).submitted.as_ref() == Some(&job) {
             return;
@@ -612,6 +637,7 @@ impl Editor {
             }),
             measure_crop: None,
             filters,
+            sdr_rendition: job.sdr_rendition,
         });
     }
     /// A render of `side` arrived.
@@ -694,29 +720,36 @@ impl Editor {
         after: Rect,
     ) -> Option<Rect> {
         let pane = panes.before?;
-        let geometry = self.core.document.full().map(|im| {
-            (
-                Geometry::new(im, &self.before_settings_rendered(), 0),
-                Geometry::new(im, &self.effective_recipe(), 0),
-            )
+        let before_rendered = self.before_settings_rendered();
+        let after_rendered = self.effective_recipe();
+        let same_size = self.core.document.full().is_none_or(|im| {
+            let b = Geometry::new(im, &before_rendered, 0);
+            let a = Geometry::new(im, &after_rendered, 0);
+            (b.width, b.height) == (a.width, a.height)
         });
-        let same_size = geometry
+        let before_eff = self.effective_image_for(&before_rendered);
+        let after_eff = self.effective_image_for(&after_rendered);
+        let before_eff_geometry = before_eff
             .as_ref()
-            .is_none_or(|(b, a)| (b.width, b.height) == (a.width, a.height));
+            .map(|im| Geometry::new(im, &before_rendered, 0));
         let rect = before_rect(after, panes, same_size).unwrap_or_else(|| {
-            let size = geometry
+            let size = before_eff_geometry
                 .as_ref()
-                .map_or([after.width(), after.height()], |(b, _)| {
+                .map_or([after.width(), after.height()], |b| {
                     [b.width as f32, b.height as f32]
                 });
+            let mut zoom = self.render_zoom();
+            if let (Some(b_img), Some(a_img)) = (&before_eff, &after_eff) {
+                zoom.level *= a_img.width as f32 / b_img.width.max(1) as f32;
+            }
             let ppp = ui.ctx().pixels_per_point();
-            crate::app::view::navigator::rect_from_plain(self.render_zoom().photo_rect(
+            crate::app::view::navigator::rect_from_plain(zoom.photo_rect(
                 crate::app::view::navigator::rect_to_plain(pane.area),
                 size,
                 ppp,
             ))
         });
-        if let Some((g, _)) = &geometry {
+        if let Some(g) = &before_eff_geometry {
             self.paint_side(Side::Before, ui, pane, rect, g);
         }
         if matches!(self.view.compare, Compare::Split(_)) {

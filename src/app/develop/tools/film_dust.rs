@@ -256,9 +256,13 @@ impl Editor {
             });
         }
 
-        let found = self.found_film_dust(&im, &ir_dust, &dust);
+        let recipe = self.effective_recipe();
+        let dust_im = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| im.clone());
+        let found = self.found_film_dust(&dust_im, &ir_dust, &dust);
         let heal_error = self
-            .film_dust_heal_error(&im, &ir_dust, &dust)
+            .film_dust_heal_error(&dust_im, &ir_dust, &dust)
             .map(str::to_string);
         if let Some(err) = &detect_error {
             indented(ui, |ui| warning(ui, err));

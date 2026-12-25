@@ -228,7 +228,14 @@ fn heal(
     cancel: Cancel<'_>,
 ) -> Result<Cleaned> {
     let started = std::time::Instant::now();
-    if (map.width, map.height) != (recovered.width, recovered.height) {
+    let scale = if (map.width, map.height) == (recovered.width, recovered.height) {
+        1usize
+    } else if !recovered.fast
+        && (map.width.saturating_mul(2), map.height.saturating_mul(2))
+            == (recovered.width, recovered.height)
+    {
+        2usize
+    } else {
         return Ok(Cleaned {
             key,
             ir_key,
@@ -239,8 +246,8 @@ fn heal(
                 ..Found::default()
             }),
         });
-    }
-    let (w, h) = (recovered.width as usize, recovered.height as usize);
+    };
+    let (w, h) = (map.width as usize, map.height as usize);
     let (threshold, min_contrast) = dust.operating_point();
     let min_contrast_f32 = min_contrast as f32;
 
@@ -325,12 +332,23 @@ fn heal(
             cx: (x0 + x1) as f32 / 2. - 0.5,
             cy: (y0 + y1) as f32 / 2. - 0.5,
             reach: span.max(3.) + 2.,
-            radius: span / long,
+            radius: span * scale as f32 / long,
             members: from..members.len(),
         });
     }
 
-    let excluded_px: Vec<[f32; 2]> = dust.excluded.iter().map(|p| frame.to_source(*p)).collect();
+    let excluded_px: Vec<[f32; 2]> = dust
+        .excluded
+        .iter()
+        .map(|p| {
+            let [sx, sy] = frame.to_source(*p);
+            if scale == 2 {
+                [(sx + 0.5) * 0.5 - 0.5, (sy + 0.5) * 0.5 - 0.5]
+            } else {
+                [sx, sy]
+            }
+        })
+        .collect();
     let owners = exclusion_owners(
         &kept,
         &excluded_px,
@@ -358,7 +376,14 @@ fn heal(
     for (component, excluded_points) in kept.iter().zip(points_of) {
         let is_excluded = !excluded_points.is_empty();
         ui_regions.push(Region {
-            centre: frame.to_image(component.cx, component.cy),
+            centre: if scale == 2 {
+                frame.to_image(
+                    (component.cx + 0.5) * 2. - 0.5,
+                    (component.cy + 0.5) * 2. - 0.5,
+                )
+            } else {
+                frame.to_image(component.cx, component.cy)
+            },
             radius: component.radius,
             excluded: is_excluded,
             excluded_points,
@@ -423,7 +448,16 @@ fn heal(
         });
     }
 
-    let repair_regions = mask::components(&active_mask, w, h);
+    let (heal_w, heal_h) = (w * scale, h * scale);
+    let (active_owned, film_owned);
+    let (heal_mask, heal_film): (&[bool], &[bool]) = if scale == 2 {
+        active_owned = super::infrared::upsample_mask_2x(&active_mask, w, h);
+        film_owned = super::infrared::upsample_mask_2x(&film, w, h);
+        (&active_owned, &film_owned)
+    } else {
+        (&active_mask, &film)
+    };
+    let repair_regions = mask::components(heal_mask, heal_w, heal_h);
     let space = match recovered.metadata.is_rendered() {
         true => repair::Space::Rendered,
         false => repair::Space::Own,
@@ -431,11 +465,12 @@ fn heal(
     let mut pixels = recovered.pixels.to_vec();
     let counts = repair::heal(
         &mut pixels,
-        w,
-        &active_mask,
-        &film,
+        heal_w,
+        heal_mask,
+        heal_film,
         &repair_regions,
         space,
+        scale,
         cancel,
     )?;
     let mut pixels: crate::camera_data::Pixels = pixels.into();
@@ -931,6 +966,52 @@ mod tests {
             .unwrap()
             .image;
         assert!(out.pixels[speck][0] < 0.1, "removal off leaves the speck");
+    }
+
+    /// An exact 2:1 AI Upscale source is healed against the 1× dust map with
+    /// coordinates mapped to 2× pixels.
+    #[test]
+    fn the_ai_upscale_source_is_healed_at_2x_resolution() {
+        use crate::develop::AiSource;
+        use crate::model::recipe::Recipe;
+        let (w, h) = (96u32, 80u32);
+        let (img, dust) = specks(w, h, &[[40, 30]]);
+        let (w2, h2) = (w * 2, h * 2);
+        let mut pixels_2x = vec![[0.0; 3]; (w2 * h2) as usize];
+        for y in 0..h2 {
+            for x in 0..w2 {
+                pixels_2x[(y * w2 + x) as usize] = img.pixels[((y / 2) * w + (x / 2)) as usize];
+            }
+        }
+        let mut upscaled = CameraImage {
+            width: w2,
+            height: h2,
+            pixels: pixels_2x.into(),
+            metadata: img.metadata.scaled_2x(),
+            recovered: Default::default(),
+            infrared: Default::default(),
+            ..(*img).clone()
+        };
+        upscaled.pixels.share();
+        let _ = upscaled.recovered.set(Arc::new(upscaled.clone()));
+        let ai = AiSource::upscale(Arc::new(upscaled));
+        let speck_2x = (60 * w2 + 80) as usize;
+        assert!(ai.image().pixels[speck_2x][0] < 0.1);
+
+        let mut r = Recipe {
+            film_dust: dust,
+            ..Default::default()
+        };
+        r.switch_ai_upscale(true);
+        let out = crate::develop::quality::retouched(&img, &r, Some(&ai), Cancel::NEVER, None)
+            .unwrap()
+            .image;
+        assert_eq!((out.width, out.height), (w2, h2));
+        assert!(
+            out.pixels[speck_2x][0] > 0.4,
+            "2× speck should be healed: {:?}",
+            out.pixels[speck_2x]
+        );
     }
 
     /// The healed image is made of recovered pixels, so it is its own recovered

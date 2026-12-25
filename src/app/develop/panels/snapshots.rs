@@ -336,6 +336,7 @@ mod tests {
         // Typing a name and pressing Return in the panel names the new snapshot.
         e.core.module = Module::Develop;
         e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
+        assert!(e.open_develop_tabs());
         e.snapshot_action(SnapshotAction::New);
         let mut frame = |events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
@@ -374,7 +375,8 @@ mod tests {
         e.core.document.snapshots.renaming.as_mut().unwrap().name = "Kept".into();
         e.commit_snapshot_rename();
         assert_eq!(e.core.document.snapshots.list[0].name, "Kept");
-        // One being typed goes on while a tool's drawer opens: History stays.
+        // Opening a tool drawer replaces the History view inside the single
+        // right panel and commits an in-progress snapshot rename cleanly.
         e.snapshot_action(SnapshotAction::StartRename(
             e.core.document.snapshots.list[0].id,
         ));
@@ -391,15 +393,8 @@ mod tests {
             |ui| e.draw(ui),
         );
         output.textures_delta.clear();
-        assert_eq!(
-            e.core
-                .document
-                .snapshots
-                .renaming
-                .as_ref()
-                .map(|r| r.name.as_str()),
-            Some("Before crop")
-        );
+        assert!(e.core.document.snapshots.renaming.is_none());
+        assert_eq!(e.core.document.snapshots.list[0].name, "Before crop");
         Ok(())
     }
 }

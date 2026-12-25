@@ -1,6 +1,7 @@
 //! Headless Develop document state, edit session ownership, and plain render
 //! metadata types independent of `egui`.
 use crate::app::develop::ai_denoise_state::Photo as AiDenoisePhoto;
+use crate::app::develop::ai_upscale_state::Photo as AiUpscalePhoto;
 use crate::app::shell::undo_log::sequence;
 use crate::app::task::Task;
 use crate::app::worker::OpenedFrom;
@@ -120,6 +121,8 @@ pub struct Document {
     pub image_file: Option<crate::storage::Identity>,
     /// AI Denoise's result for the decoded image and what the Detail panel says of it.
     pub ai: AiDenoisePhoto,
+    /// AI Upscale's result for the decoded image and what the Detail panel says of it.
+    pub ai_upscale: AiUpscalePhoto,
     /// The Auto estimate for this photo; dropping it with the document cancels it.
     pub auto: Task,
     /// Point Color's dropper sampling the photo, off the UI thread.
@@ -545,6 +548,7 @@ impl Document {
         self.color_spread = Default::default();
         // A result belongs to the image it was made for, as does the file it came from.
         self.ai = Default::default();
+        self.ai_upscale = Default::default();
         self.image_file = None;
         // As does a heal for a range sample: the new image is healed on its own.
         self.infrared_heal.invalidate();
@@ -569,6 +573,26 @@ impl Document {
         (own && setting.renders())
             .then(|| self.ai.source().cloned())
             .flatten()
+    }
+    /// The active AI source (AI Denoise or AI Upscale) for `image` under `recipe`,
+    /// when `image` is this document's own decoded photo.
+    pub fn ai_source_for(
+        &self,
+        image: &Arc<CameraImage>,
+        recipe: &Recipe,
+    ) -> Option<crate::develop::AiSource> {
+        let own = self.image.as_ref().is_some_and(|i| Arc::ptr_eq(i, image));
+        if !own {
+            return None;
+        }
+        let rendered = recipe.resolved(&image.metadata);
+        if rendered.ai_upscale.renders() {
+            return self.ai_upscale.source().cloned();
+        }
+        if rendered.ai_denoise.renders() {
+            return self.ai.source().cloned();
+        }
+        None
     }
     /// How the decoded photo's colors spread, through its edit's conversion and crop,
     /// once it is decoded.

@@ -196,6 +196,8 @@ fn quitting_stops_the_workers_in_order() {
             AiRemove,
             AiDenoise,
             AiLoupe,
+            AiUpscale,
+            AiUpscaleLoupe,
             Lensfun,
             Outputs,
             Controls,

@@ -1,8 +1,13 @@
-//! What AI Denoise needs from decoding, with no model knowledge: the visible mosaic
-//! packed as the model reads it and the result assembled back ([`denoise`]), and the
-//! results' disk cache ([`cache`]).
+//! What AI Denoise and AI Upscale need from decoding, with no model knowledge:
+//! - AI Denoise: the visible mosaic packed as the model reads it and the result
+//!   assembled back ([`denoise`]), and its disk cache ([`cache`]).
+//! - AI Upscale: domain-accurate companding/pseudo-scene transforms, 2× `CameraImage`
+//!   assembly and [`upscale::UpscaleBase`] ([`upscale`]), and its banded disk cache
+//!   ([`upscale_cache`]).
 pub mod cache;
 pub mod denoise;
+pub mod upscale;
+pub mod upscale_cache;
 
 /// AI Denoise's failure as an export or a render reports it: "AI Denoise: "
 /// and the whole chain, in one message ([`Failed`]), with the run's error kept

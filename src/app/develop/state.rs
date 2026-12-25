@@ -256,6 +256,14 @@ pub(in crate::app) struct PreviewState {
     /// (`thumbnail == true` without a photo-replacing overlay), used to avoid
     /// re-scheduling if a GPU `CachedHit::Lease` returns `thumbnail: None`.
     pub(in crate::app) thumbnail_requested: Option<u64>,
+    /// The SDR rendition mode and AI source submitted with each pending or
+    /// overtaken render ID, so vectorscope frames record the exact rendition
+    /// context that produced their pixels.
+    pub(in crate::app) sdr_renditions: Vec<(
+        u64,
+        crate::model::hdr::SdrRenditionMode,
+        Option<crate::develop::AiSource>,
+    )>,
     /// What a held slider label shows in place of the edit.
     pub(in crate::app) peek: crate::app::develop::peek::Peek,
     /// Before's render, while it shows beside the edit.
@@ -317,6 +325,7 @@ impl Default for PreviewState {
             library_thumbnail: None,
             deferred_library_thumbnail: false,
             thumbnail_requested: None,
+            sdr_renditions: Vec::new(),
             peek: Default::default(),
             before: Default::default(),
             reference: Default::default(),
@@ -547,12 +556,6 @@ pub(in crate::app) struct ViewState {
     /// [`crate::app::Editor::reconcile_view`] to schedule a re-render only when
     /// view-only state changed.
     pub(in crate::app) last_scheduled_view: (RenderModes, crate::app::worker::Overlay),
-    /// Whether the window had room for Develop's side tab panel beside the
-    /// photo as last laid out.
-    pub(in crate::app) develop_tabs_room: bool,
-    /// Whether a Develop side tab was explicitly opened while the window had no
-    /// room for it beside the photo.
-    pub(in crate::app) develop_tabs_peek: bool,
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -602,7 +605,7 @@ impl Default for ViewState {
             selected_curve: 0,
             copied_curve: None,
             parametric_curve: false,
-            mixer_color: false,
+            mixer_color: true,
             mixer_adjust: 0,
             mixer_tab: MixerTab::Mixer,
             point_color: Default::default(),
@@ -618,8 +621,6 @@ impl Default for ViewState {
             viewport_rect: None,
             glide: None,
             last_scheduled_view: Default::default(),
-            develop_tabs_room: true,
-            develop_tabs_peek: false,
         }
     }
 }
@@ -641,6 +642,7 @@ impl PreviewState {
         } else {
             self.pending = pending;
             self.overtaken.clear();
+            self.sdr_renditions.clear();
             self.task.start()
         }
     }
@@ -658,14 +660,41 @@ impl PreviewState {
                 .map(|(_, p)| p.clone())
         }
     }
+    /// Records the SDR rendition mode and AI source submitted with render `id`.
+    pub(in crate::app) fn note_sdr_rendition(
+        &mut self,
+        id: u64,
+        mode: crate::model::hdr::SdrRenditionMode,
+        ai: Option<crate::develop::AiSource>,
+    ) {
+        self.sdr_renditions.push((id, mode, ai));
+    }
+    /// Returns the SDR rendition mode and AI source recorded for render `id`, or
+    /// `(HdrOff, None)` if unknown.
+    pub(in crate::app) fn sdr_rendition_for(
+        &self,
+        id: u64,
+    ) -> (
+        crate::model::hdr::SdrRenditionMode,
+        Option<crate::develop::AiSource>,
+    ) {
+        self.sdr_renditions
+            .iter()
+            .rev()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, mode, ai)| (*mode, ai.clone()))
+            .unwrap_or_default()
+    }
     /// Forgets render `id`, which the renderer replaced before taking it.
     pub(in crate::app) fn replaced(&mut self, id: u64) {
         self.overtaken.retain(|(i, _)| *i != id);
+        self.sdr_renditions.retain(|(i, _, _)| *i != id);
     }
     /// Notes that render `id`'s result is shown: earlier ones no longer are.
     pub(in crate::app) fn showing(&mut self, id: u64) {
         self.shown = id;
         self.overtaken.retain(|(i, _)| *i >= id);
+        self.sdr_renditions.retain(|(i, _, _)| *i >= id);
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
@@ -705,6 +734,7 @@ impl PreviewState {
         self.library_thumbnail = None;
         self.deferred_library_thumbnail = false;
         self.thumbnail_requested = None;
+        self.sdr_renditions.clear();
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();

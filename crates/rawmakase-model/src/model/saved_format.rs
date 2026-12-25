@@ -70,12 +70,21 @@ pub const MASK_COLOR_GRADING_SCHEMA: u32 = 20;
 /// [`MASK_COLOR_GRADING_SCHEMA`] and refuse it rather than failing on the
 /// unknown `curves` field in `MaskGroup` (`deny_unknown_fields`).
 pub const LOCAL_CURVES_SCHEMA: u32 = 21;
+/// The version a recipe with AI Upscale enabled is written as in saved envelopes
+/// (native presets, legacy sidecars, CLI `--recipe`): releases before AI Upscale
+/// read up to [`LOCAL_CURVES_SCHEMA`] and refuse it rather than rendering at 1×
+/// or dropping the switch when saving. Version-7 catalogs store recipes without
+/// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
+/// render at 1×.
+pub const AI_UPSCALE_SCHEMA: u32 = 22;
 /// The newest version this release reads.
-pub const NEWEST: u32 = LOCAL_CURVES_SCHEMA;
+pub const NEWEST: u32 = AI_UPSCALE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_local_curves() {
+    if !recipe.ai_upscale.is_default() {
+        AI_UPSCALE_SCHEMA
+    } else if recipe.uses_local_curves() {
         LOCAL_CURVES_SCHEMA
     } else if recipe.uses_mask_color_grading() {
         MASK_COLOR_GRADING_SCHEMA
@@ -269,11 +278,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21] {
+        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 22, "pipeline": 22, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 23, "pipeline": 23, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -542,6 +551,35 @@ mod tests {
         }
         // A release that knows nothing of it reads up to 12 only.
         const { assert!(super::AI_DENOISE_SCHEMA > super::LENSFUN_SCHEMA) };
+    }
+
+    /// AI Upscale needs schema 22 only when enabled; a recipe with AI Upscale off
+    /// keeps its existing version and omits the field.
+    #[test]
+    fn ai_upscale_is_saved_as_its_own_schema_only_when_set() {
+        use super::super::{ai_upscale::AiUpscale, recipe::Recipe};
+        let mut r = Recipe::default();
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        assert!(
+            serde_json::to_value(&r)
+                .unwrap()
+                .get("ai_upscale")
+                .is_none()
+        );
+        r.ai_upscale = AiUpscale { enabled: true };
+        assert_eq!(super::schema_for(&r), super::AI_UPSCALE_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": &r,
+        });
+        assert!(!super::reads(&saved, super::LOCAL_CURVES_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(read.ai_upscale, AiUpscale { enabled: true });
+        assert!(read.unknown.is_empty());
+        assert!(read.validate().is_ok());
+        const { assert!(super::AI_UPSCALE_SCHEMA > super::LOCAL_CURVES_SCHEMA) };
     }
 
     /// HDR on needs schema 14, over AI Denoise's 13, and a release that reads up to 13

@@ -29,7 +29,7 @@ pub enum WorkspacePanel {
     Right,
     /// The filmstrip with the status bar above it.
     Filmstrip,
-    /// Develop's Presets and History tabs, beside the adjustments.
+    /// Develop's Presets, Looks and History view inside the single right panel.
     Presets,
     /// Develop's adjustments, which the rail's Edit folds; a tool's drawer
     /// shows in their place either way.
@@ -45,12 +45,10 @@ impl WorkspacePanel {
         Self::Adjustments,
     ];
     /// The side panels `module` has, which Tab hides and shows together.
-    fn sides(module: Module) -> &'static [Self] {
-        match module {
-            // The adjustments' fold is the rail's, under the right panel.
-            Module::Develop => &[Self::Left, Self::Right, Self::Presets],
-            Module::Library => &[Self::Left, Self::Right],
-        }
+    fn sides(_module: Module) -> &'static [Self] {
+        // Both Adjustments and Presets/Looks/History live inside the single
+        // right panel, so Tab hides and restores them together with Right.
+        &[Self::Left, Self::Right]
     }
 }
 
@@ -86,6 +84,9 @@ impl From<String> for Visibility {
 }
 
 impl Visibility {
+    const fn hidden() -> Self {
+        Self::Hidden
+    }
     fn flipped(self) -> Self {
         match self {
             Self::Shown => Self::Hidden,
@@ -95,16 +96,30 @@ impl Visibility {
 }
 
 /// One module's panels.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelLayout {
     pub left: Visibility,
     pub right: Visibility,
     pub filmstrip: Visibility,
-    /// Develop's tab panel; the Library has none.
+    /// Develop's Presets, Looks and History view inside the right panel;
+    /// hidden by default so Develop opens on Edit sliders.
+    #[serde(default = "Visibility::hidden")]
     pub presets: Visibility,
     /// Develop's adjustments; the Library has none.
     pub adjustments: Visibility,
+}
+
+impl Default for PanelLayout {
+    fn default() -> Self {
+        Self {
+            left: Visibility::Shown,
+            right: Visibility::Shown,
+            filmstrip: Visibility::Shown,
+            presets: Visibility::Hidden,
+            adjustments: Visibility::Shown,
+        }
+    }
 }
 
 impl PanelLayout {
@@ -223,12 +238,29 @@ impl From<String> for DevelopTab {
 }
 
 /// Develop's panels and the Library's, as the session keeps them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WorkspacePanels {
     pub develop: PanelLayout,
     pub library: PanelLayout,
     pub develop_tab: DevelopTab,
+    /// Marks sessions written after Presets / Looks / History moved into the
+    /// single right panel so legacy `session.json` files (which saved
+    /// `"presets": "shown"` for the old side-by-side column) migrate once to
+    /// opening Develop on Edit sliders.
+    #[serde(default)]
+    single_right_panel: bool,
+}
+
+impl Default for WorkspacePanels {
+    fn default() -> Self {
+        Self {
+            develop: PanelLayout::default(),
+            library: PanelLayout::default(),
+            develop_tab: DevelopTab::default(),
+            single_right_panel: true,
+        }
+    }
 }
 
 impl WorkspacePanels {
@@ -274,9 +306,18 @@ impl WorkspacePanels {
 /// The session's panels, or all shown if what was saved does not read.
 pub fn lenient_panels<'de, D: Deserializer<'de>>(d: D) -> Result<WorkspacePanels, D::Error> {
     let value = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value::<WorkspacePanels>(value)
+    let mut panels = serde_json::from_value::<WorkspacePanels>(value)
         .unwrap_or_default()
-        .shared())
+        .shared();
+    if !panels.single_right_panel {
+        if panels.develop.presets == Visibility::Shown {
+            panels.develop.adjustments = Visibility::Shown;
+        }
+        panels.develop.presets = Visibility::Hidden;
+        panels.library.presets = Visibility::Hidden;
+        panels.single_right_panel = true;
+    }
+    Ok(panels)
 }
 
 /// Preferences > Standard Preview Size: the fixed long edges offered beside
@@ -380,6 +421,7 @@ mod known_groups {
                         !matches!(
                             g,
                             SettingGroup::AiDenoise
+                                | SettingGroup::AiUpscale
                                 | SettingGroup::HighDynamicRange
                                 | SettingGroup::NegativeConversion
                                 | SettingGroup::InfraredDustRemoval
@@ -479,6 +521,15 @@ pub struct Session {
     /// Which demosaic full-size decodes use.
     #[serde(default, deserialize_with = "lenient")]
     pub demosaic: crate::camera_data::Demosaic,
+    /// Preferences > General > Develop: how HDR edits render SDR outputs and
+    /// previews (`HdrOff` by default, or `CameraRaw`). Omitted at its default so
+    /// earlier releases ignore it cleanly.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "crate::model::hdr::SdrRenditionMode::is_default"
+    )]
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
     /// The user turned off checking for updates, which is on by default.
     #[serde(default, deserialize_with = "lenient")]
     pub no_update_checks: bool,
@@ -612,6 +663,13 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub copy_ai_denoise: Option<bool>,
+    /// Whether Copy Settings includes AI Upscale, apart from `copy_groups`.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub copy_ai_upscale: Option<bool>,
     /// Whether Copy Settings includes High Dynamic Range, apart from `copy_groups`.
     #[serde(
         default,
@@ -838,6 +896,12 @@ impl Session {
             GroupInclusion::Excluded
         };
         groups.set(SettingGroup::AiDenoise, inclusion);
+        let inclusion = if self.copy_ai_upscale.unwrap_or(true) {
+            GroupInclusion::Included
+        } else {
+            GroupInclusion::Excluded
+        };
+        groups.set(SettingGroup::AiUpscale, inclusion);
         let inclusion = if self.copy_hdr.unwrap_or(true) {
             GroupInclusion::Included
         } else {
@@ -1024,6 +1088,25 @@ pub fn user_ai_denoise_cache(libraries: &crate::libraries::Libraries) -> crate::
     ai_denoise_cache_for(libraries, &load_session())
 }
 
+/// The AI Upscale cache of `libraries` as the app keeps it: in the folder
+/// `session`'s Preferences chose for decoded images, or the default one.
+pub fn ai_upscale_cache_for(
+    libraries: &crate::libraries::Libraries,
+    session: &Session,
+) -> crate::ai_upscale_cache::UpscaleCache {
+    let cache = libraries.ai_upscale.clone();
+    cache.set_folder(session.decoded_cache_folder.as_deref());
+    cache
+}
+
+/// The AI Upscale cache of the command line's `libraries`, where the app
+/// keeps it.
+pub fn user_ai_upscale_cache(
+    libraries: &crate::libraries::Libraries,
+) -> crate::ai_upscale_cache::UpscaleCache {
+    ai_upscale_cache_for(libraries, &load_session())
+}
+
 #[cfg(test)]
 mod panel_tests {
     use super::*;
@@ -1036,7 +1119,7 @@ mod panel_tests {
             left,
             right,
             filmstrip,
-            presets: SHOWN,
+            presets: HIDDEN,
             adjustments: SHOWN,
         }
     }
@@ -1142,23 +1225,31 @@ mod panel_tests {
     }
 
     #[test]
-    fn develops_tab_goes_with_its_sides() {
+    fn develops_tab_stays_preserved_across_tab_toggles() {
         let all = PanelLayout::default();
+        assert!(!all.shown(WorkspacePanel::Presets));
         let sides = all.changed(PanelChange::Sides, Module::Develop);
-        assert_eq!(
-            sides,
-            PanelLayout {
-                presets: HIDDEN,
-                ..layout(HIDDEN, HIDDEN, SHOWN)
-            }
-        );
+        assert_eq!(sides, layout(HIDDEN, HIDDEN, SHOWN));
         assert_eq!(sides.changed(PanelChange::Sides, Module::Develop), all);
-        // The tab panel folded alone: Tab hides the rest, then brings all back.
-        let folded = all.changed(
+        // Presets opened inside the right panel: Tab hides Left and Right while
+        // preserving Presets for when Right returns.
+        let presets_open = all.changed(
             PanelChange::Toggle(WorkspacePanel::Presets),
             Module::Develop,
         );
-        assert_eq!(folded.changed(PanelChange::Sides, Module::Develop), sides);
+        assert!(presets_open.shown(WorkspacePanel::Presets));
+        let hidden = presets_open.changed(PanelChange::Sides, Module::Develop);
+        assert_eq!(
+            hidden,
+            PanelLayout {
+                presets: SHOWN,
+                ..layout(HIDDEN, HIDDEN, SHOWN)
+            }
+        );
+        assert_eq!(
+            hidden.changed(PanelChange::Sides, Module::Develop),
+            presets_open
+        );
         // The Library has no tab panel: it never keeps Tab from showing its sides.
         let library_sides = all.changed(PanelChange::Sides, Module::Library);
         assert_eq!(
@@ -1173,6 +1264,7 @@ mod panel_tests {
             develop: layout(HIDDEN, SHOWN, HIDDEN),
             library: PanelLayout::default(),
             develop_tab: DevelopTab::History,
+            single_right_panel: true,
         };
         let json = serde_json::to_value(panels).unwrap();
         assert_eq!(json["develop"]["left"], "hidden");
@@ -1188,8 +1280,60 @@ mod panel_tests {
         assert_eq!(odd.develop, layout(SHOWN, HIDDEN, SHOWN));
         assert_eq!(odd.library, PanelLayout::default());
         assert_eq!(odd.develop_tab, DevelopTab::Presets);
-        // Sessions from before the tab panel show it.
-        assert!(odd.develop.shown(WorkspacePanel::Presets));
+        // Missing presets field defaults to hidden so Develop opens on Edit sliders.
+        assert!(!odd.develop.shown(WorkspacePanel::Presets));
+
+        // A legacy session.json from before the single-right-panel layout saved
+        // `"presets": "shown"` without `single_right_panel`: upgrading resets
+        // Develop to open on Edit sliders instead of Presets.
+        let legacy: WorkspacePanels = lenient_panels(serde_json::json!({
+            "develop": {"left": "shown", "right": "shown", "filmstrip": "shown", "presets": "shown", "adjustments": "shown"},
+            "library": {"left": "shown", "right": "shown", "filmstrip": "shown"},
+            "develop_tab": "presets",
+        }))
+        .unwrap();
+        assert!(!legacy.develop.shown(WorkspacePanel::Presets));
+        assert!(legacy.develop.shown(WorkspacePanel::Adjustments));
+        assert!(!legacy.library.shown(WorkspacePanel::Presets));
+        assert!(legacy.single_right_panel);
+        // Legacy session that had folded Adjustments while keeping Presets open
+        // unfolds Adjustments on migration instead of landing on a bare rail.
+        let legacy_folded_edit: WorkspacePanels = lenient_panels(serde_json::json!({
+            "develop": {"left": "shown", "right": "shown", "filmstrip": "shown", "presets": "shown", "adjustments": "hidden"},
+            "library": {"left": "shown", "right": "shown", "filmstrip": "shown", "presets": "shown"},
+            "develop_tab": "presets",
+        }))
+        .unwrap();
+        assert!(!legacy_folded_edit.develop.shown(WorkspacePanel::Presets));
+        assert!(
+            legacy_folded_edit
+                .develop
+                .shown(WorkspacePanel::Adjustments)
+        );
+        assert!(!legacy_folded_edit.library.shown(WorkspacePanel::Presets));
+        // Legacy session that deliberately folded both stays folded.
+        let legacy_both_folded: WorkspacePanels = lenient_panels(serde_json::json!({
+            "develop": {"left": "shown", "right": "shown", "filmstrip": "shown", "presets": "hidden", "adjustments": "hidden"},
+            "library": {"left": "shown", "right": "shown", "filmstrip": "shown"},
+            "develop_tab": "presets",
+        }))
+        .unwrap();
+        assert!(!legacy_both_folded.develop.shown(WorkspacePanel::Presets));
+        assert!(
+            !legacy_both_folded
+                .develop
+                .shown(WorkspacePanel::Adjustments)
+        );
+        // Once migrated, explicitly keeping Presets open persists across launches.
+        let migrated: WorkspacePanels = lenient_panels(serde_json::json!({
+            "develop": {"left": "shown", "right": "shown", "filmstrip": "shown", "presets": "shown", "adjustments": "shown"},
+            "library": {"left": "shown", "right": "shown", "filmstrip": "shown"},
+            "develop_tab": "looks",
+            "single_right_panel": true,
+        }))
+        .unwrap();
+        assert!(migrated.develop.shown(WorkspacePanel::Presets));
+        assert_eq!(migrated.develop_tab, DevelopTab::Looks);
     }
 }
 
@@ -1378,12 +1522,14 @@ mod copy_groups_tests {
                 GroupInclusion::Excluded
             };
             groups.set(SettingGroup::AiDenoise, inclusion);
+            groups.set(SettingGroup::AiUpscale, inclusion);
             groups.set(SettingGroup::HighDynamicRange, inclusion);
             groups.set(SettingGroup::NegativeConversion, inclusion);
             groups.set(SettingGroup::InfraredDustRemoval, inclusion);
             let session = Session {
                 copy_groups: Some(groups.clone()),
                 copy_ai_denoise: Some(groups.contains(SettingGroup::AiDenoise)),
+                copy_ai_upscale: Some(groups.contains(SettingGroup::AiUpscale)),
                 copy_hdr: Some(groups.contains(SettingGroup::HighDynamicRange)),
                 copy_negative: Some(groups.contains(SettingGroup::NegativeConversion)),
                 copy_infrared_dust: Some(groups.contains(SettingGroup::InfraredDustRemoval)),
@@ -1392,6 +1538,8 @@ mod copy_groups_tests {
             let json = serde_json::to_value(&session).unwrap();
             let names = json["copy_groups"].as_array().unwrap();
             assert!(!names.iter().any(|n| n == "ai_denoise"), "{names:?}");
+            assert!(!names.iter().any(|n| n == "ai_upscale"), "{names:?}");
+            assert_eq!(json["copy_ai_upscale"], included);
             assert!(
                 !names.iter().any(|n| n == "high_dynamic_range"),
                 "{names:?}"
@@ -1417,6 +1565,7 @@ mod copy_groups_tests {
         let groups = older.copy_groups().unwrap();
         assert!(groups.contains(SettingGroup::Exposure));
         assert!(groups.contains(SettingGroup::AiDenoise));
+        assert!(groups.contains(SettingGroup::AiUpscale));
         assert!(groups.contains(SettingGroup::HighDynamicRange));
         assert!(groups.contains(SettingGroup::NegativeConversion));
         // Infrared Dust Removal is chosen by hand.

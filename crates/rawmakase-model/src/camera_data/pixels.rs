@@ -282,6 +282,11 @@ impl Pixels {
     pub fn shares_buffer(&self, other: &Self) -> bool {
         matches!((self.held(), other.held()), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
     }
+    /// Whether `self` and `other` share the exact same underlying buffer with no
+    /// differing patch pixels (both [`Repr::Shared`] pointing to the same `Arc`).
+    pub fn shares_identical_buffer(&self, other: &Self) -> bool {
+        matches!((&self.0, &other.0), (Repr::Shared(a), Repr::Shared(b)) if Arc::ptr_eq(a, b))
+    }
     /// The indices of the pixels this image keeps as differing from the buffer
     /// it holds with another image ([`Pixels::pair`]), ascending; none for
     /// every other image.

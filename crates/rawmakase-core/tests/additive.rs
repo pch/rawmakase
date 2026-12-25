@@ -130,6 +130,7 @@ fn an_export_request_is_written_the_same_with_every_feature() {
     let ExportSettings {
         color_space: _,
         hdr: _,
+        sdr_rendition: _,
         quality,
         jxl_lossy: _,
         size_limit: _,
@@ -190,4 +191,20 @@ fn ai_denoise_joins_a_request_through_a_method() {
     request.set_ai_denoise(None);
     assert_eq!(request, ExportRequest::new("out.jpg"));
     shared::<AiDenoise>();
+}
+
+/// What `ai-upscale` gives: a request is given its service by a method, not a
+/// field, so the request above is written the same with it or without it.
+#[cfg(feature = "ai-upscale")]
+#[test]
+fn ai_upscale_joins_a_request_through_a_method() {
+    use rawmakase_core::{AiUpscale, ExportRequest};
+
+    let ctx = Context::builder().build().unwrap();
+    let mut request = ExportRequest::new("out.jpg");
+    request.set_ai_upscale(Some(ctx.ai_upscale()));
+    assert_ne!(request, ExportRequest::new("out.jpg"));
+    request.set_ai_upscale(None);
+    assert_eq!(request, ExportRequest::new("out.jpg"));
+    shared::<AiUpscale>();
 }

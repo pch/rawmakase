@@ -203,6 +203,26 @@ model itself took 1.15 s on the Neural Engine against 1.92 s on the GPU, and the
 (packing, tiles, gain fit) 1.9–2.1 s against 3.4–3.8 s; the CPU took 18.8 s. On an M1
 iPad Pro the same model ran a tile in 13 ms against 56 ms on its GPU.
 
+## AI Upscale
+
+Detail › AI Upscale non-destructively doubles a photo's width and height (2×) on
+this computer using SPAN (`spanx2_ch48`, Apache-2.0, 1.66 MB static `512×512 →
+1024×1024` ONNX, `overlap = 24` hard-crop streaming). It supports both RAW
+(Bayer, X-Trans, DNG) and rendered formats (JPEG, PNG, TIFF, WebP, AVIF, HEIF,
+JPEG XL), stays mutually exclusive with AI Denoise, and leaves manual Sharpening
+and Noise Reduction untouched. For RAWs, the highlight-recovered camera image is
+green-anchored with its immutable `Metadata` white balance and transformed through
+reversible pedestal-shifted HDR log companding (`pedestal = clamp(-min, 0.02,
+0.25)`, `peak = max(4.0, max_val)`, `k = 32.0`) before tiling and inverted after;
+for rendered files, pixels convert through `rendered_from_scene` /
+`scene_from_rendered`. At render time, `develop::effective_base` primes 1×
+`auto_ca::prime(plain)` and swaps to the 2× base before `Geometry::new` so crops,
+masks, spots, sharpening, grain, and vignette stay aligned. Photos larger than
+65 MP or whose 2× output exceeds 32,768 px on either edge, and offline editable
+previews, are refused with an inline note; HDR rendered files fall back to their
+2× SDR rendition via `check_hdr_file`. Finished results are stored in a streaming
+256-row banded `flate2` f16 disk cache (`ai-upscale`, 10 GiB cap).
+
 ## Tone and highlights
 
 Profile-based recipes also store a camera exposure baseline independently of the Exposure slider. The verified X100F DR100 reference baseline is +0.15 EV; unverified camera/DR combinations use zero. Point curves use a natural cubic spline and the sRGB transfer function in ProPhoto primaries, with a hue-preserving master pass followed by independent RGB curves. Clipped input endpoints and 0–255 point editing are supported. Contrast preserves endpoints. See the comparison report for reference-derived metadata and limits.

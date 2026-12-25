@@ -39,6 +39,16 @@ pub fn fit_size(width: u32, height: u32, viewport: [u32; 2]) -> (u32, u32) {
 /// for the photo as the render resolves it (a panel switched off included),
 /// then scaled and rounded as its Fit is.
 pub fn rendered_size(image: &CameraImage, recipe: &Recipe, max_edge: u32) -> Result<(u32, u32)> {
+    rendered_size_with_ai(image, recipe, None, max_edge)
+}
+/// [`rendered_size`] accounting for an active 2× AI Upscale source when provided.
+pub fn rendered_size_with_ai(
+    image: &CameraImage,
+    recipe: &Recipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+) -> Result<(u32, u32)> {
+    let (image, _) = crate::develop::effective_base(image, recipe, ai);
     let checked = recipe.checked()?;
     let full = resolve(image, &checked).geometry;
     Ok(output_size(full.width, full.height, max_edge))
@@ -287,12 +297,16 @@ mod render;
 mod samples;
 pub(crate) use detail::*;
 pub use hdr::{
-    CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_with_filters, render_hdr,
+    CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_preview_with_filters,
+    render_camera_raw_sdr_with_filters, render_camera_raw_sdr_with_sharpening, render_hdr,
     render_hdr_and_camera_raw_sdr_with_filters, render_hdr_preview,
     render_hdr_preview_with_filters, render_hdr_region, render_hdr_region_with_filters,
     render_hdr_with_filters, threshold_master, threshold_master_with_filters,
 };
-pub(crate) use hdr::{hdr_file_recipe, hdr_file_scene};
+pub(crate) use hdr::{
+    build_camera_raw_sdr_plan, hdr_file_recipe, hdr_file_scene, render_camera_raw_sdr_region_pair,
+    render_camera_raw_sdr_region_preview_pair, render_camera_raw_sdr_whole_pair,
+};
 pub use highlights::*;
 pub(crate) use local::*;
 pub(crate) use prepare::{Resolved, resolve, resolve_hdr};

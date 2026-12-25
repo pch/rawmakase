@@ -27,8 +27,8 @@
 use anyhow::{Context as _, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_core::{
-    self as library, AiDenoise, Context, Decode, Existing, ExportRequest, ExportSettings, Film,
-    GuidedUpright, Parameter, RawDefaults,
+    self as library, AiDenoise, AiUpscale, Context, Decode, Existing, ExportRequest,
+    ExportSettings, Film, GuidedUpright, Parameter, RawDefaults, SdrRenditionMode,
 };
 use rawmakase_decode::{camera_look, decode, libraries, photo};
 use rawmakase_denoise as ai_denoise;
@@ -40,6 +40,7 @@ use rawmakase_model::camera_data;
 use rawmakase_model::color::OutputSpace;
 use rawmakase_model::color::hdr_output::HdrOutput;
 use rawmakase_model::{model, rendered, storage};
+use rawmakase_upscale as ai_upscale;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,8 +79,8 @@ pub enum HdrGamutArg {
     Rec709,
 }
 
-/// `render --sdr-rendition`: how an HDR edit renders SDR outputs (plain SDR exports
-/// and gain-map bases).
+/// `render --sdr-rendition` / `render-batch --sdr-rendition`: how an HDR edit renders
+/// SDR outputs (plain SDR exports and gain-map bases).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum SdrRenditionArg {
     /// Render as the edit with HDR off plus any measured `crs:SDR*` curves (default).
@@ -88,6 +89,15 @@ pub enum SdrRenditionArg {
     /// Tone-map from the pre-limit HDR master using Camera Raw–style SDR tone mapping
     /// (falling back to HDR-off if the HDR master is refused).
     CameraRaw,
+}
+
+impl From<SdrRenditionArg> for SdrRenditionMode {
+    fn from(arg: SdrRenditionArg) -> Self {
+        match arg {
+            SdrRenditionArg::HdrOff => Self::HdrOff,
+            SdrRenditionArg::CameraRaw => Self::CameraRaw,
+        }
+    }
 }
 
 /// `render --negative`.
@@ -234,7 +244,7 @@ impl Render {
 }
 
 // `rawmakase render-batch`'s options, parsed by clap.
-#[derive(Clone, Debug, clap::Args)]
+#[derive(Clone, Debug, Default, clap::Args)]
 pub struct RenderBatch {
     pub input: PathBuf,
     // A JSON list of [`Job`]s.
@@ -264,6 +274,11 @@ pub struct RenderBatch {
     /// instead of skipping them with warnings.
     #[arg(long)]
     pub strict: bool,
+    /// How an HDR edit renders SDR outputs for jobs without their own `sdr_rendition`:
+    /// hdr-off (default) or camera-raw (tone-mapped from the pre-limit HDR master,
+    /// falling back to hdr-off when the HDR master is refused).
+    #[arg(long, value_enum, default_value_t = SdrRenditionArg::HdrOff)]
+    pub sdr_rendition: SdrRenditionArg,
 }
 
 /// One job of a `render-batch` list. Each job specifies `xmp`, `sidecar`, or
@@ -280,6 +295,8 @@ struct Job {
     max_edge: u32,
     #[serde(default)]
     color_space: Option<String>,
+    #[serde(default)]
+    sdr_rendition: Option<String>,
 }
 
 /// A color space by the names `--color-space` and the automation socket use.
@@ -484,6 +501,15 @@ fn ensure_ai_denoise_installed(ai: Option<&AiDenoise>) -> Result<()> {
     ensure!(
         ai.is_none_or(AiDenoise::is_installed),
         "AI Denoise is on but its model is not installed"
+    );
+    Ok(())
+}
+
+/// Refuses AI Upscale without its model in the command's words.
+fn ensure_ai_upscale_installed(ai: Option<&AiUpscale>) -> Result<()> {
+    ensure!(
+        ai.is_none_or(AiUpscale::is_installed),
+        "AI Upscale is on but its model is not installed"
     );
     Ok(())
 }
@@ -708,13 +734,7 @@ pub fn render(
     }
     let raw_edit = model::saved_format::from_text(&edit.to_json())?;
     let has_filters = raw_edit.has_active_filters();
-    let camera_raw_sdr = o.sdr_rendition == SdrRenditionArg::CameraRaw && edit.hdr();
-    if o.tap.is_some()
-        || o.hdr
-        || o.fast
-        || camera_raw_sdr
-        || (has_filters && desktop.filter_resolver.is_some())
-    {
+    if o.tap.is_some() || o.hdr || o.fast || (has_filters && desktop.filter_resolver.is_some()) {
         // Let go of the library's decode first, to hold one image at a time:
         // the engine decodes its own, unless the desktop's cache has it.
         drop(decoded);
@@ -741,10 +761,13 @@ pub fn render(
     );
     let ai = edit.uses_ai_denoise().then(|| ctx.ai_denoise());
     ensure_ai_denoise_installed(ai.as_ref())?;
+    let upscale = edit.uses_ai_upscale().then(|| ctx.ai_upscale());
+    ensure_ai_upscale_installed(upscale.as_ref())?;
     let mut request = ExportRequest::new(output);
     request.settings = ExportSettings {
         color_space: o.color_space,
         hdr: o.hdr_output(),
+        sdr_rendition: o.sdr_rendition.into(),
         quality: o
             .jxl_quality
             .or(o.quality)
@@ -759,9 +782,13 @@ pub fn render(
         Existing::Refuse
     };
     request.set_ai_denoise(ai.clone());
+    request.set_ai_upscale(upscale.clone());
     let exported = photo.export(&edit, &request, cancel, |_| {});
     if let Some(ai) = ai {
         ai.stop(AI_DENOISE_DEADLINE);
+    }
+    if let Some(upscale) = upscale {
+        upscale.stop(AI_DENOISE_DEADLINE);
     }
     let exported = exported?;
     // What the export had to say of the file, as the desktop's says it.
@@ -999,11 +1026,15 @@ fn developer_output(
         writeln!(console.err, "{}: {}", output.display(), issue.message())?;
     }
     if let Some(tap) = o.tap {
-        // A stage tap renders without AI Denoise: refused rather than written as if
-        // the recipe had none.
+        // A stage tap renders without AI Denoise or AI Upscale: refused rather
+        // than written as if the recipe had none.
         ensure!(
             !edit.as_rendered().ai_denoise.renders(),
             "--tap does not render AI Denoise; switch it off in the recipe"
+        );
+        ensure!(
+            !edit.as_rendered().ai_upscale.renders(),
+            "--tap does not render AI Upscale; switch it off in the recipe"
         );
         let stage = match tap {
             Tap::SceneInput => develop::quality::Stage::SceneInput,
@@ -1019,7 +1050,7 @@ fn developer_output(
     }
     let developed = started.elapsed();
     let im = Arc::new(im);
-    let ai = ai_denoise_source(desktop, input, &file, &im, &edit, cancel)?;
+    let ai = ai_source(desktop, input, &file, &im, &edit, cancel)?;
     let backend = if o.gpu {
         crate::environment::export_backend()
     } else {
@@ -1165,8 +1196,9 @@ fn developer_output(
         if let Some(why) = rendered.fallback_reason {
             writeln!(
                 console.err,
-                "{}: Camera Raw SDR rendition unavailable ({why}); fell back to HDR-off",
-                output.display()
+                "{}: {}",
+                output.display(),
+                export::job::sdr_fallback_note(&why)
             )?;
         }
         (rendered.image, rendered.notices)
@@ -1222,13 +1254,13 @@ fn developer_output(
     Ok(())
 }
 
-/// The AI Denoise source of a developer's output of `path` (its full-size
-/// plain `image`, decoded from the file as `file` identifies it) when `edit`
-/// renders AI Denoise: from the model installed where the app keeps it, run on
-/// a service of the command's own, which is stopped with a deadline once the
-/// source is made, so its worker and model are gone before the render. Never
-/// the plain image in its place: without one, the error says why.
-fn ai_denoise_source(
+/// The AI source (AI Denoise or AI Upscale) of a developer's output of `path`
+/// (its full-size plain `image`, decoded from the file as `file` identifies it)
+/// when `edit` renders one: from the model installed where the app keeps it,
+/// run on a service of the command's own, which is stopped with a deadline once
+/// the source is made, so its worker and model are gone before the render.
+/// Never the plain image in its place: without one, the error says why.
+fn ai_source(
     desktop: &Desktop<'_>,
     path: &Path,
     file: &storage::Identity,
@@ -1237,7 +1269,31 @@ fn ai_denoise_source(
     cancel: Cancel<'_>,
 ) -> Result<Option<develop::AiSource>> {
     use rawmakase_decode::ai::denoise::AiBase;
-    if !edit.as_rendered().ai_denoise.renders() {
+    use rawmakase_decode::ai::upscale::UpscaleBase;
+    let rendered = edit.as_rendered();
+    if rendered.ai_upscale.renders() {
+        ensure!(
+            !image.fast,
+            "AI Upscale needs the full-size image; render without --fast"
+        );
+        let model = crate::environment::ai_upscale_model();
+        ensure!(
+            ai_upscale::pack::is_installed_in(&model),
+            "AI Upscale is on but its model is not installed"
+        );
+        let service = ai_upscale::Service::new(
+            desktop.libraries.ai_upscale.clone(),
+            crate::environment::onnx_runtime(),
+        );
+        service.set_model(Some(model));
+        let source = service
+            .get(path, file, image, cancel)
+            .map(develop::AiSource::upscale)
+            .map_err(rawmakase_decode::ai::upscale::failed);
+        service.stop_within(AI_DENOISE_DEADLINE);
+        return source.map(Some);
+    }
+    if !rendered.ai_denoise.renders() {
         return Ok(None);
     }
     ensure!(
@@ -1294,6 +1350,7 @@ pub fn render_batch(
         .recipe;
     let adobe_base = photo.adobe_default()?;
     let mut ai: Option<AiDenoise> = None;
+    let mut upscale: Option<AiUpscale> = None;
     for job in jobs.iter().filter(|j| !j.output.exists()) {
         // What the job had to say, in the desktop's words.
         let rendered = (|| -> Result<Vec<String>> {
@@ -1348,14 +1405,28 @@ pub fn render_batch(
             if edit.uses_ai_denoise() {
                 ensure_ai_denoise_installed(ai.as_ref())?;
             }
+            if edit.uses_ai_upscale() && upscale.is_none() {
+                upscale = Some(ctx.ai_upscale());
+            }
+            if edit.uses_ai_upscale() {
+                ensure_ai_upscale_installed(upscale.as_ref())?;
+            }
+            let sdr_rendition = match &job.sdr_rendition {
+                Some(name) => SdrRenditionMode::from_key(name).ok_or_else(|| {
+                    anyhow!("unknown sdr_rendition {name:?}; use hdr-off or camera-raw")
+                })?,
+                None => o.sdr_rendition.into(),
+            };
             let mut request = ExportRequest::new(&job.output);
             request.settings = ExportSettings {
                 color_space: space,
+                sdr_rendition,
                 quality: o.quality.unwrap_or(ExportSettings::default().quality),
                 long_edge: (job.max_edge > 0).then_some(job.max_edge),
                 ..command_line_settings()
             };
             request.set_ai_denoise(ai.clone());
+            request.set_ai_upscale(upscale.clone());
             let notices = match preview.as_ref().filter(|reduced| reduced.can_export(&edit)) {
                 Some(reduced) => {
                     photo
@@ -1380,6 +1451,9 @@ pub fn render_batch(
     }
     if let Some(ai) = ai {
         ai.stop(AI_DENOISE_DEADLINE);
+    }
+    if let Some(upscale) = upscale {
+        upscale.stop(AI_DENOISE_DEADLINE);
     }
     Ok(())
 }

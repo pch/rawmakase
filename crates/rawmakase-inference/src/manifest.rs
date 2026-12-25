@@ -123,6 +123,116 @@ pub fn denoise_files() -> Vec<PinnedFile> {
         .collect()
 }
 
+/// AI Upscale's model contract: SPAN 2× (`spanx2_ch48`), which upscales RGB tiles by 2×.
+/// Everything the tiler and installer need lives here.
+#[derive(Debug, Clone, Copy)]
+pub struct UpscaleSpec {
+    pub id: &'static str,
+    /// Version of the adapter: the model file, tiling, mirror padding, companding and
+    /// assembly. Part of every cache key, so a change here recomputes results.
+    pub version: u32,
+    /// The ONNX graph.
+    pub model: PinnedFile,
+    /// The licence, credit (`NOTICE`, the bytes of [`UpscaleSpec::attribution`] and a
+    /// line feed) and model card, installed and verified with the model.
+    pub notices: [PinnedFile; 3],
+    pub input: &'static str,
+    pub output: &'static str,
+    /// Input side of a static square tile: `[1, 3, tile, tile]` in,
+    /// `[1, 3, scale × tile, scale × tile]` out.
+    pub tile: usize,
+    /// Input pixels of mirrored or real context on each side of a tile's kept core.
+    pub overlap: usize,
+    /// Integer upscaling factor (2 for 2×).
+    pub scale: usize,
+    /// Providers the model may run on.
+    pub providers: &'static [crate::runtime::Provider],
+    pub license: &'static str,
+    /// The credit text shown in the UI and installed as `NOTICE`.
+    pub attribution: &'static str,
+}
+
+/// The mirror's commit that holds `span-x2-ch48/`.
+pub const UPSCALE_MIRROR: &str =
+    "https://huggingface.co/pch/rawmakase-models/resolve/b30064fadff9b0fcd86efbd547e5a7de7d188459";
+
+macro_rules! upscale_file {
+    ($name:literal, $size:expr, $sha:expr) => {
+        PinnedFile {
+            name: $name,
+            size_bytes: $size,
+            sha256: $sha,
+            url: concat!(
+                "https://huggingface.co/pch/rawmakase-models/resolve/b30064fadff9b0fcd86efbd547e5a7de7d188459",
+                "/span-x2-ch48/",
+                $name
+            ),
+            fallback: None,
+        }
+    };
+}
+
+/// Official `spanx2_ch48` (SPAN 2×, 48 feature channels, Apache-2.0), converted from
+/// pinned `2x-spanx2-ch48.pth` (`0b20caeea7af5507ec3bdc63ff5a141a28506279d2cfec909c417ecb308d3f93`)
+/// to static `512×512 → 1024×1024` opset-17 ONNX via `scripts/models/export_span_x2.py`.
+pub const SPAN_X2: UpscaleSpec = UpscaleSpec {
+    id: "span-x2-ch48",
+    version: 1,
+    model: upscale_file!(
+        "model_x2.onnx",
+        1_656_556,
+        "51ddc75f7edd818753c176bdfb4a1f57a09f133cf1aff981c108b19928f95e10"
+    ),
+    notices: [
+        upscale_file!(
+            "LICENSE",
+            11_358,
+            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        ),
+        upscale_file!("NOTICE", UPSCALE_NOTICE_BYTES, UPSCALE_NOTICE_SHA256),
+        upscale_file!(
+            "MODEL_CARD.md",
+            UPSCALE_MODEL_CARD_BYTES,
+            UPSCALE_MODEL_CARD_SHA256
+        ),
+    ],
+    input: "input",
+    output: "output",
+    tile: 512,
+    overlap: 24,
+    scale: 2,
+    providers: &[
+        crate::runtime::Provider::Cpu,
+        crate::runtime::Provider::CoreML,
+    ],
+    license: "Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).",
+    attribution: SPAN_X2_CREDIT,
+};
+
+/// The credit text for AI Upscale, once (see [`UpscaleSpec::attribution`]).
+const SPAN_X2_CREDIT: &str = "AI Upscale uses SPAN (Swift Parameter-free Attention Network, \
+spanx2_ch48) by Cheng Wan, Hongyuan Yu, Zhiqi Li, Yihang Chen, Yajun Zou, Yuqing Liu, \
+Xuanwu Yin, and Kunlong Zuo, licensed under the Apache License 2.0 \
+(https://www.apache.org/licenses/LICENSE-2.0). Source: https://github.com/hongyuanyu/SPAN. \
+Paper: Cheng Wan et al., Swift Parameter-free Attention Network for Efficient \
+Super-Resolution, CVPR Workshops (NTIRE 2024), arXiv:2311.12770 \
+(https://arxiv.org/abs/2311.12770). Converted by RAWmakase from the original PyTorch \
+checkpoint (2x-spanx2-ch48.pth) to static 512x512 ONNX; the weights are unchanged. \
+Provided as is, without warranties. RAWmakase is not endorsed by the authors.";
+const UPSCALE_NOTICE_BYTES: u64 = SPAN_X2_CREDIT.len() as u64 + 1;
+const UPSCALE_NOTICE_SHA256: &str =
+    "689e1de5147866714bd419b600a1eb3589361eab0d8dd7e82dcf972c0fe883b3";
+const UPSCALE_MODEL_CARD_BYTES: u64 = 2_259;
+const UPSCALE_MODEL_CARD_SHA256: &str =
+    "2a254720e35bed277eb4112499f7b1f1a336f777ab2ee7f09d88c6d9c045f627";
+
+/// Every file AI Upscale needs, in a folder of its own.
+pub fn upscale_files() -> Vec<PinnedFile> {
+    std::iter::once(SPAN_X2.model)
+        .chain(SPAN_X2.notices)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +267,36 @@ mod tests {
         assert!(RAWNIND.attribution.contains("Benoit Brummer"));
         assert!(RAWNIND.attribution.contains("CC BY 4.0"));
         assert!(RAWNIND.attribution.contains("not endorsed"));
+    }
+
+    #[test]
+    fn the_upscaler_is_pinned_and_its_notice_is_the_manifests_credit() {
+        use sha2::{Digest, Sha256};
+        let files = upscale_files();
+        assert_eq!(
+            files.iter().map(|f| f.name).collect::<Vec<_>>(),
+            ["model_x2.onnx", "LICENSE", "NOTICE", "MODEL_CARD.md"]
+        );
+        for file in &files {
+            assert_eq!(file.sha256.len(), 64, "{}", file.name);
+            assert!(file.url.starts_with(UPSCALE_MIRROR), "{}", file.url);
+            assert!(file.url.ends_with(&format!("/span-x2-ch48/{}", file.name)));
+            assert_eq!(file.fallback, None, "{}", file.name);
+        }
+        let commit = UPSCALE_MIRROR.rsplit('/').next().unwrap();
+        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()));
+        let notice = format!("{}\n", SPAN_X2.attribution);
+        assert_eq!(SPAN_X2.notices[1].size_bytes, notice.len() as u64);
+        let digest: String = Sha256::digest(notice.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(SPAN_X2.notices[1].sha256, digest);
+        assert!(SPAN_X2.attribution.contains("SPAN"));
+        assert!(SPAN_X2.attribution.contains("Apache License 2.0"));
+        assert!(SPAN_X2.attribution.contains("not endorsed"));
+        assert_eq!(SPAN_X2.tile, 512);
+        assert_eq!(SPAN_X2.overlap, 24);
+        assert_eq!(SPAN_X2.scale, 2);
     }
 }

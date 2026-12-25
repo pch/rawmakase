@@ -341,6 +341,7 @@ fn a_cancel_seen_after_the_render_still_stores_nothing() {
         ticket: None,
         asked: true,
         filters: None,
+        sdr_rendition: Default::default(),
     };
     let outcome = build_one(
         &item,
@@ -1450,6 +1451,7 @@ fn a_photo_too_large_for_a_jpeg_fails_with_why() {
         ticket: None,
         asked: true,
         filters: None,
+        sdr_rendition: Default::default(),
     };
     let outcome = build_one(
         &item,
@@ -1690,6 +1692,7 @@ fn a_jpeg_preview_renders_from_the_file() -> anyhow::Result<()> {
         ticket: None,
         asked: true,
         filters: None,
+        sdr_rendition: Default::default(),
     };
     let preview = render(&item, &ExportBackend::cpu_only(), Cancel::NEVER)?;
     assert_eq!(preview.dimensions(), (48, 32));
@@ -2161,4 +2164,69 @@ fn a_jpeg_s_file_is_framed_as_its_edit_frames_it() {
     let stamp = library.session.catalog().edit_stamp(a).unwrap();
     let found = e.look_up_one_to_one(a, stamp).unwrap().unwrap();
     assert_eq!(found.framing, Some(Framing::of(&recipe)));
+}
+
+#[test]
+fn preview_build_identity_changes_only_for_hdr_edits_under_sdr_rendition() {
+    use crate::model::hdr::SdrRenditionMode;
+    use rawmakase_app::app::library::preview_build_worker::identity_with_options;
+
+    let defaults = Default::default();
+    let demosaic = Demosaic::default();
+
+    let sdr_record = EditRecord {
+        recipe: Some(crate::model::stored_recipe::to_text(&Recipe {
+            exposure: 0.4,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let mut hdr_recipe = Recipe {
+        exposure: 0.4,
+        ..Default::default()
+    };
+    hdr_recipe.hdr.enabled = true;
+    let hdr_record = EditRecord {
+        recipe: Some(crate::model::stored_recipe::to_text(&hdr_recipe)),
+        ..Default::default()
+    };
+
+    assert_eq!(
+        identity_with_options(
+            &sdr_record,
+            &defaults,
+            "",
+            demosaic,
+            None,
+            SdrRenditionMode::HdrOff
+        ),
+        identity_with_options(
+            &sdr_record,
+            &defaults,
+            "",
+            demosaic,
+            None,
+            SdrRenditionMode::CameraRaw
+        ),
+        "SDR edits keep identical Standard/1:1 preview identity"
+    );
+    assert_ne!(
+        identity_with_options(
+            &hdr_record,
+            &defaults,
+            "",
+            demosaic,
+            None,
+            SdrRenditionMode::HdrOff
+        ),
+        identity_with_options(
+            &hdr_record,
+            &defaults,
+            "",
+            demosaic,
+            None,
+            SdrRenditionMode::CameraRaw
+        ),
+        "HDR edits must get distinct Standard/1:1 preview identity under Camera Raw SDR"
+    );
 }

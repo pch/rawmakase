@@ -197,8 +197,8 @@ impl std::fmt::Debug for Frame {
 /// A frame ([`Renderer::render`]) is finished on the GPU and read back as
 /// 8-bit RGBA.
 ///
-/// It doesn't run AI Denoise: a recipe with it on renders as if it were off,
-/// where an export runs it with the `ai-denoise` feature.
+/// It doesn't run AI Denoise or AI Upscale: a recipe with either on renders as if
+/// it were off, where an export runs them with the `ai-denoise` / `ai-upscale` features.
 pub struct Renderer {
     preview: PreviewRenderer,
     fit: Drafts,

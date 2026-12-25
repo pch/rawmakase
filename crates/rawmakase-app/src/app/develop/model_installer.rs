@@ -34,6 +34,15 @@ pub(crate) const DENOISE: Pack = Pack {
     removed: Event::ModelRemoved,
 };
 
+/// AI Upscale's model.
+pub(crate) const UPSCALE: Pack = Pack {
+    files: crate::ai_upscale::pack::files,
+    bytes: crate::ai_upscale::pack::bytes,
+    is_installed_in: crate::ai_upscale::pack::is_installed_in,
+    finished: Event::UpscaleModelInstalled,
+    removed: Event::UpscaleModelRemoved,
+};
+
 /// The face models finding people runs.
 pub(crate) const FACES: Pack = Pack {
     files: rawmakase_faces::pack::files,
@@ -82,6 +91,10 @@ impl Installer {
     /// AI Denoise's pack in `dir`.
     pub fn new(dir: PathBuf) -> Self {
         Self::of(DENOISE, dir)
+    }
+    /// AI Upscale's pack in `dir`.
+    pub fn upscale(dir: PathBuf) -> Self {
+        Self::of(UPSCALE, dir)
     }
     /// The face models' pack in `dir`.
     pub fn faces(dir: PathBuf) -> Self {

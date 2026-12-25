@@ -205,10 +205,12 @@ impl Editor {
         Rect,
     )> {
         use crate::app::develop::viewport::hdr_drawn_at;
-        let (Ok(due), Some(image)) = (self.hdr_preview_due(), self.core.document.full()) else {
+        let recipe = self.effective_recipe();
+        let (Ok(due), Some(image)) = (self.hdr_preview_due(), self.effective_image_for(&recipe))
+        else {
             return Vec::new();
         };
-        let g = crate::develop::Geometry::new(image, &self.effective_recipe(), 0);
+        let g = crate::develop::Geometry::new(&image, &recipe, 0);
         let (slot, other) = due.slots(None);
         let mut reads = vec![(
             slot,

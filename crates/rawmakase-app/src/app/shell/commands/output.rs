@@ -135,6 +135,7 @@ impl Outputs {
         path: PathBuf,
         edge: u32,
         space: crate::color::OutputSpace,
+        sdr_rendition: crate::model::hdr::SdrRenditionMode,
         // The editor's exports in flight, which its quit deletes what is left
         // of: this output's file is one of them while it is written.
         in_flight: crate::export::InFlight,
@@ -173,6 +174,7 @@ impl Outputs {
             ..Default::default()
         };
         settings.choose_color_space(space);
+        settings.choose_sdr_rendition(Some(sdr_rendition));
         // A format that can't hold the space is refused now, never exported in
         // another space or format.
         settings

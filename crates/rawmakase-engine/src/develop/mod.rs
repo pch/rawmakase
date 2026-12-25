@@ -51,7 +51,7 @@ pub mod targeted;
 pub mod texture;
 mod tone_lut;
 pub mod upright;
-pub use ai_denoise::AiSource;
+pub use ai_denoise::{AiSource, effective_base};
 pub use export_image::{ExportFormat, ExportImage, ExportPixels};
 pub use gpu::{
     EXPORT_GPU_ENV, ExportBackend, ExportBackendPolicy, ExportBackendStatus, ExportFallbackKind,
@@ -89,7 +89,8 @@ pub use pipeline::{
     render_with_filters,
 };
 pub use quality::{
-    CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_with_filters, render_hdr,
+    CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_preview_with_filters,
+    render_camera_raw_sdr_with_filters, render_camera_raw_sdr_with_sharpening, render_hdr,
     render_hdr_and_camera_raw_sdr_with_filters, render_hdr_preview,
     render_hdr_preview_with_filters, render_hdr_region, render_hdr_region_with_filters,
     render_hdr_with_filters, threshold_master, threshold_master_with_filters,

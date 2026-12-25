@@ -738,3 +738,166 @@ fn a_lossless_hdr_jpeg_xl_of_grain_beside_black_opens() -> Result<()> {
     }
     Ok(())
 }
+
+/// Camera Raw SDR rendition works through `job::run` for plain SDR exports (with
+/// output sharpening), produces a gain-map base matching the plain Camera Raw SDR
+/// export, and falls back to HDR-off with a `sdr_fallback` note when the HDR master
+/// refuses the edit.
+#[test]
+fn camera_raw_sdr_export_gain_map_and_fallback() -> Result<()> {
+    use crate::model::hdr::SdrRenditionMode;
+    use crate::model::output_sharpening::{OutputSharpening, SharpenAmount, SharpenMedia};
+
+    let dir = tempfile::tempdir()?;
+    let image = synthetic(96, 64);
+    let mut recipe = hdr_recipe(&image);
+    recipe.hdr.sdr.blend = 0.6;
+    let p = photo(
+        image.clone(),
+        &dir.path().join("in.dng"),
+        dir.path(),
+        recipe.clone(),
+    );
+
+    let mut s_off = settings(None);
+    s_off.choose_format(Format::Png);
+    let off_path = dir.path().join("off.png");
+    let off_noted = job::run(
+        p.clone(),
+        &s_off,
+        &off_path,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    assert!(off_noted.sdr_fallback.is_none());
+
+    let mut s_cr = s_off.clone();
+    s_cr.choose_sdr_rendition(Some(SdrRenditionMode::CameraRaw));
+    let cr_path = dir.path().join("cr.png");
+    let cr_noted = job::run(
+        p.clone(),
+        &s_cr,
+        &cr_path,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    assert!(cr_noted.sdr_fallback.is_none());
+    let off_bytes = image::open(&off_path)?.to_rgb8().into_raw();
+    let cr_bytes = image::open(&cr_path)?.to_rgb8().into_raw();
+    assert_ne!(
+        off_bytes, cr_bytes,
+        "Camera Raw SDR must differ from HDR-off"
+    );
+
+    // Output sharpening applies on the Camera Raw SDR plain export path.
+    let mut s_sharp = s_cr.clone();
+    s_sharp.output_sharpening = OutputSharpening {
+        enabled: true,
+        media: SharpenMedia::Screen,
+        amount: SharpenAmount::High,
+        ..Default::default()
+    };
+    let sharp_path = dir.path().join("cr_sharp.png");
+    job::run(
+        p.clone(),
+        &s_sharp,
+        &sharp_path,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    assert_ne!(
+        image::open(&sharp_path)?.to_rgb8().into_raw(),
+        cr_bytes,
+        "output sharpening must apply to Camera Raw SDR export"
+    );
+
+    // Gain-map JPEG base uses Camera Raw SDR and matches a plain Camera Raw SDR JPEG.
+    let mut gm = ExportSettings {
+        include: Include::AllExceptCameraRaw,
+        quality: 95,
+        ..Default::default()
+    };
+    gm.choose_format(Format::Jpeg);
+    gm.choose_sdr_rendition(Some(SdrRenditionMode::CameraRaw));
+    let plain_jpg = dir.path().join("plain_cr.jpg");
+    job::run(
+        p.clone(),
+        &gm,
+        &plain_jpg,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    gm.choose_hdr(Some(HdrOutput {
+        gamut: HdrGamut::Rec709,
+        gain_map: true,
+        ..Default::default()
+    }));
+    let gm_jpg = dir.path().join("gm_cr.jpg");
+    let gm_noted = job::run(
+        p,
+        &gm,
+        &gm_jpg,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    assert!(gm_noted.sdr_fallback.is_none());
+    assert_eq!(
+        image::open(&gm_jpg)?.to_rgb8().into_raw(),
+        image::open(&plain_jpg)?.to_rgb8().into_raw(),
+        "gain-map base must match plain Camera Raw SDR JPEG"
+    );
+
+    // Master-refused HDR edit falls back to HDR-off and populates sdr_fallback.
+    let mut refused_recipe = recipe;
+    refused_recipe.whites = 0.9;
+    let refused_photo = photo(
+        image,
+        &dir.path().join("refused.dng"),
+        dir.path(),
+        refused_recipe,
+    );
+    let refused_off_path = dir.path().join("refused_off.png");
+    job::run(
+        refused_photo.clone(),
+        &s_off,
+        &refused_off_path,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    let refused_cr_path = dir.path().join("refused_cr.png");
+    let refused_noted = job::run(
+        refused_photo,
+        &s_cr,
+        &refused_cr_path,
+        Replace::NoClobber,
+        None,
+        Cancel::NEVER,
+        |_| {},
+    )?;
+    assert!(
+        refused_noted
+            .sdr_fallback
+            .as_deref()
+            .is_some_and(|r| r.contains("Whites")),
+        "{:?}",
+        refused_noted.sdr_fallback
+    );
+    assert_eq!(
+        image::open(&refused_cr_path)?.to_rgb8().into_raw(),
+        image::open(&refused_off_path)?.to_rgb8().into_raw(),
+        "refused HDR edit must fall back to exact HDR-off pixels"
+    );
+    Ok(())
+}

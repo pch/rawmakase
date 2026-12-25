@@ -209,6 +209,10 @@ const WORK: &[Row] = &[
     core_row(Kind::AiDenoise),
     // The Loupe's load of a finished AI Denoise result.
     core_row(Kind::AiLoupe),
+    // Detail's AI Upscale status line; its model installer is stopped with it.
+    core_row(Kind::AiUpscale),
+    // The Loupe's load of a finished AI Upscale result.
+    core_row(Kind::AiUpscaleLoupe),
     core_row(Kind::Auto),
     core_row(Kind::CameraLook),
     core_row(Kind::Upright),

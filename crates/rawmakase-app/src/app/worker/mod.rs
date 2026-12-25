@@ -72,9 +72,16 @@ pub enum Event {
     AiDenoise(Box<crate::ai_denoise::Update>),
     /// An AI Denoise result was stored for the photo at this path, by any job.
     AiDenoiseStored(std::path::PathBuf),
+    /// News of AI Upscale for a photo Develop asked for (`app::develop::ai_upscale`).
+    AiUpscale(u64, Box<crate::ai_upscale::Update>),
+    /// An AI Upscale result was stored for the photo at this path, by any job.
+    AiUpscaleStored(std::path::PathBuf),
     /// AI Denoise's model finished installing, or why not.
     ModelInstalled(Result<(), crate::model_install::InstallError>),
     ModelRemoved(Result<(), String>),
+    /// AI Upscale's model finished installing, or why not.
+    UpscaleModelInstalled(Result<(), crate::model_install::InstallError>),
+    UpscaleModelRemoved(Result<(), String>),
     /// AI Film Dust Removal's model pack finished installing or removing.
     FilmDustModelInstalled(Result<(), crate::model_install::InstallError>),
     FilmDustModelRemoved(Result<(), String>),
@@ -418,7 +425,7 @@ impl OpenedFrom {
     /// What Develop calls a photo opened from its editable preview.
     pub const EDITABLE_PREVIEW: &'static str = "Editable Preview";
     /// What that means, on hover.
-    pub const EDITABLE_PREVIEW_DETAIL: &'static str = "Editing its editable preview: the original is offline. Edits are saved for the original and render from it once it is back and the photo is opened again. AI masks, AI Denoise, Fit Camera Look and Export need the original.";
+    pub const EDITABLE_PREVIEW_DETAIL: &'static str = "Editing its editable preview: the original is offline. Edits are saved for the original and render from it once it is back and the photo is opened again. AI masks, AI Denoise, AI Upscale, Fit Camera Look and Export need the original.";
     /// The editable preview opened, if it was one.
     pub fn editable_preview(&self) -> Option<&EditablePreviewSource> {
         match self {

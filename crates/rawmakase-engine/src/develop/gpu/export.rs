@@ -611,6 +611,7 @@ impl ExportBackend {
         if let Some(params) = &output_sharpening {
             params.validate()?;
         }
+        let (image, ai) = crate::develop::effective_base(image, recipe, ai);
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
         let (stripped, checked);
@@ -825,6 +826,7 @@ impl ExportBackend {
         cancel.check("Render superseded")?;
         ensure!(recipe.hdr.is_active(), "This edit has HDR off");
         crate::model::hdr::check_for(recipe, &image.metadata)?;
+        let (image, ai) = crate::develop::effective_base(image, recipe, ai);
 
         let session_disabled = {
             let meta = self.lock_meta();
@@ -988,6 +990,7 @@ impl ExportBackend {
         cancel.check("Render superseded")?;
         ensure!(recipe.hdr.is_active(), "This edit has HDR off");
         crate::model::hdr::check_for(recipe, &image.metadata)?;
+        let (image, ai) = crate::develop::effective_base(image, recipe, ai);
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
         let (stripped, checked);

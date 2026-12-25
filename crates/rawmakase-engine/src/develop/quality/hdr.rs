@@ -38,6 +38,7 @@ pub fn render_hdr(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let empty = crate::develop::filters::ResolvedFilters::none();
     let mut notices = Vec::new();
     master(
@@ -66,6 +67,7 @@ pub fn render_hdr_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let out = master(
         im,
@@ -91,6 +93,7 @@ pub fn render_hdr_region(
     region: [u32; 4],
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let empty = crate::develop::filters::ResolvedFilters::none();
     let mut notices = Vec::new();
     master(
@@ -118,6 +121,7 @@ pub fn render_hdr_region_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let out = master(
         im,
@@ -178,7 +182,44 @@ fn preview_master(
     runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
-    let reduce = max_edge.saturating_mul(2);
+    let unlimited =
+        preview_master_unlimited(im, r, ai, max_edge, filters, runtime_notices, cancel)?;
+    let mut out = apply_hdr_limit(unlimited.image, unlimited.peak);
+    if mark && let Some(outside) = &unlimited.outside {
+        for (p, &out_px) in out.pixels.iter_mut().zip(outside) {
+            if out_px {
+                *p = [f32::NAN; 3];
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Pre-limit HDR master of a preview copy of `im` reduced to twice `max_edge`
+/// (healing film dust and reducing the AI Denoise source at full size first, as
+/// [`preview_master`] does).
+#[allow(clippy::too_many_arguments)]
+fn preview_master_unlimited(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    filters: &crate::develop::filters::ResolvedFilters,
+    runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
+    cancel: Cancel<'_>,
+) -> Result<UnlimitedMaster> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    // Account for crop when reducing the source so tight crops keep available
+    // detail up to the full decoded resolution (`im.width.max(im.height)`).
+    let resolved = r.resolved_hdr(&im.metadata);
+    let full = Geometry::new(im, &resolved, 0);
+    let cropped_long = full.width.max(full.height).max(1) as u64;
+    let raw_long = im.width.max(im.height).max(1) as u64;
+    let reduce = (max_edge as u64)
+        .saturating_mul(2)
+        .saturating_mul(raw_long)
+        .div_ceil(cropped_long)
+        .min(raw_long) as u32;
     // A dust map fits the photo's own size, so AI Film Dust Removal heals before
     // the photo is reduced, as the full-size master heals it, and is left off for
     // the copy. An HDR file keeps its own path: its light is reduced with it.
@@ -204,13 +245,12 @@ fn preview_master(
         None => ai.filter(|a| a.fits(im)).cloned(),
     }
     .map(|a| a.reduced(reduce));
-    master(
+    master_unlimited(
         &reduced,
         develop::filters::photo_dimensions(im),
         r,
         ai.as_ref(),
         Part::Whole(max_edge),
-        mark,
         filters,
         runtime_notices,
         cancel,
@@ -247,6 +287,7 @@ pub fn threshold_master_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let img = match part {
         Ok(region) => master(
@@ -277,17 +318,21 @@ pub fn threshold_master_with_filters(
 }
 
 /// Which part of the master to render: the whole photo within a long edge (0 for
-/// full size), or a region at 100%.
+/// full size), a region at 100%, or a reduced sub-rectangle of the full photo.
 #[derive(Clone, Copy)]
 enum Part {
     Whole(u32),
     Region([u32; 4]),
+    Subrect {
+        normalized: [f32; 4],
+        output: (u32, u32),
+    },
 }
 impl Part {
     /// The region `self` renders of a photo `g` lays out, checked to lie within it.
     fn region(self, g: &Geometry) -> Result<[u32; 4]> {
         let [x, y, w, h] = match self {
-            Part::Whole(_) => [0, 0, g.width, g.height],
+            Part::Whole(_) | Part::Subrect { .. } => [0, 0, g.width, g.height],
             Part::Region(region) => region,
         };
         ensure!(
@@ -302,7 +347,7 @@ impl Part {
     fn max_edge(self) -> u32 {
         match self {
             Part::Whole(edge) => edge,
-            Part::Region(_) => 0,
+            Part::Region(_) | Part::Subrect { .. } => 0,
         }
     }
 }
@@ -333,23 +378,6 @@ fn stripped_visualize_range(r: &ValidRecipe) -> Option<Recipe> {
         })
 }
 
-/// Returns the output-grid `outside_photo` mask for `unlimited` when geometry or source
-/// coverage leaves uncovered canvas pixels (`None` on standard full-coverage renders).
-fn outside_mask(im: &CameraImage, unlimited: &UnlimitedMaster) -> Option<Vec<bool>> {
-    if !unlimited.geometry.uncovers() && im.metadata.coverage.is_none() {
-        return None;
-    }
-    let mut on = unlimited.geometry;
-    (on.width, on.height) = (unlimited.image.width, unlimited.image.height);
-    let region = [0, 0, on.width, on.height];
-    Some(crate::develop::pipeline::outside_photo(
-        im,
-        &unlimited.recipe,
-        &on,
-        region,
-    ))
-}
-
 /// Renders an SDR export in `space` using Camera Raw–style HDR-to-SDR tone mapping
 /// when `r` has HDR enabled and its HDR master renders ([`check_hdr_master`]).
 ///
@@ -367,12 +395,40 @@ pub fn render_camera_raw_sdr_with_filters(
     filters: &crate::develop::filters::ResolvedFilters,
     cancel: Cancel<'_>,
 ) -> Result<CameraRawSdrRender> {
+    render_camera_raw_sdr_with_sharpening(im, r, ai, max_edge, space, filters, None, cancel)
+}
+
+/// [`render_camera_raw_sdr_with_filters`] with optional post-resize output sharpening
+/// applied to the finished SDR pixels in `space`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_camera_raw_sdr_with_sharpening(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    output_sharpening: Option<crate::model::output_sharpening::OutputSharpenParams>,
+    cancel: Cancel<'_>,
+) -> Result<CameraRawSdrRender> {
+    if let Some(params) = &output_sharpening {
+        params.validate()?;
+    }
+    let (im, ai) = develop::effective_base(im, r, ai);
     let stripped = stripped_visualize_range(r);
     let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
     let r = checked.as_ref().unwrap_or(r);
     if !r.hdr.is_active() {
-        let (image, notices) =
-            super::render_export_with_filters(im, r, ai, max_edge, space, filters, cancel)?;
+        let (image, notices) = super::render_export_with_sharpening(
+            im,
+            r,
+            ai,
+            max_edge,
+            space,
+            filters,
+            output_sharpening,
+            cancel,
+        )?;
         return Ok(CameraRawSdrRender {
             image,
             notices,
@@ -380,8 +436,16 @@ pub fn render_camera_raw_sdr_with_filters(
         });
     }
     if let Err(why) = check_hdr_master(im, r) {
-        let (image, notices) =
-            super::render_export_with_filters(im, r, ai, max_edge, space, filters, cancel)?;
+        let (image, notices) = super::render_export_with_sharpening(
+            im,
+            r,
+            ai,
+            max_edge,
+            space,
+            filters,
+            output_sharpening,
+            cancel,
+        )?;
         return Ok(CameraRawSdrRender {
             image,
             notices,
@@ -399,19 +463,288 @@ pub fn render_camera_raw_sdr_with_filters(
         &mut notices,
         cancel,
     )?;
-    let outside = outside_mask(im, &unlimited);
-    let image = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr(
+    let mut pixels = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr_rendered(
         &unlimited.image,
         &unlimited.recipe,
         space,
-        outside.as_deref(),
+        unlimited.outside.as_deref(),
         cancel,
     )?;
+    if let Some(params) = &output_sharpening {
+        super::output_sharpen(&mut pixels, params, space, cancel)?;
+    }
     Ok(CameraRawSdrRender {
-        image,
+        image: crate::develop::ExportImage::rendered_in(pixels, space),
         notices,
         fallback_reason: None,
     })
+}
+
+/// Renders a whole-photo sRGB preview of `im` within `max_edge` using Camera Raw–style
+/// HDR-to-SDR tone mapping when `r` has HDR enabled and [`check_hdr_master`] passes,
+/// reducing the decoded image to twice `max_edge` first (as [`render_hdr_preview`] does)
+/// for fast Library thumbnails and screen previews. Falls back cleanly to HDR-off when
+/// HDR is off or [`check_hdr_master`] refuses the edit.
+pub fn render_camera_raw_sdr_preview_with_filters(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    crate::rendered::Rendered,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    let stripped = stripped_visualize_range(r);
+    let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
+    let r = checked.as_ref().unwrap_or(r);
+    if !r.hdr.is_active() || check_hdr_master(im, r).is_err() {
+        return super::render_with_filters(im, r, ai, max_edge, None, filters, cancel);
+    }
+    let mut notices = Vec::new();
+    let unlimited = if max_edge > 0 {
+        preview_master_unlimited(im, r, ai, max_edge, filters, &mut notices, cancel)?
+    } else {
+        master_unlimited(
+            im,
+            develop::filters::photo_dimensions(im),
+            r,
+            ai,
+            Part::Whole(0),
+            filters,
+            &mut notices,
+            cancel,
+        )?
+    };
+    let rendered = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr_rendered(
+        &unlimited.image,
+        &unlimited.recipe,
+        crate::color::OutputSpace::Srgb,
+        unlimited.outside.as_deref(),
+        cancel,
+    )?;
+    Ok((rendered, notices))
+}
+
+/// Builds a reusable 512 px whole-photo [`SdrToneMapPlan`](crate::develop::sdr_tonemap::SdrToneMapPlan)
+/// for seam-free 100% region and drag previews of an HDR edit under Camera Raw SDR rendition.
+pub(crate) fn build_camera_raw_sdr_plan(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<crate::develop::sdr_tonemap::SdrToneMapPlan> {
+    let mut notices = Vec::new();
+    let unlimited = preview_master_unlimited(
+        im,
+        r,
+        ai,
+        crate::develop::local_tone::MAP_EDGE,
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    crate::develop::sdr_tonemap::SdrToneMapPlan::from_master(
+        &unlimited.image,
+        &unlimited.recipe,
+        unlimited.outside.as_deref(),
+        cancel,
+    )
+}
+
+/// Renders a whole-photo Fit preview (or full-size photo when `max_edge == 0`) under
+/// Camera Raw SDR rendition, producing sRGB and/or ProPhoto (with outside-photo pixels
+/// marked NaN for Melissa RGB judging / threshold views) in a single pre-limit HDR
+/// master pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_camera_raw_sdr_whole_pair(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    need_srgb: bool,
+    need_prophoto: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    Option<crate::rendered::Rendered>,
+    Option<crate::rendered::Rendered>,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    let mut notices = Vec::new();
+    let unlimited = if max_edge > 0 {
+        preview_master_unlimited(im, r, ai, max_edge, filters, &mut notices, cancel)?
+    } else {
+        master_unlimited(
+            im,
+            develop::filters::photo_dimensions(im),
+            r,
+            ai,
+            Part::Whole(0),
+            filters,
+            &mut notices,
+            cancel,
+        )?
+    };
+    let (srgb, pro) = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr_pair(
+        &unlimited.image,
+        &unlimited.recipe,
+        need_srgb,
+        need_prophoto,
+        unlimited.outside.as_deref(),
+        cancel,
+    )?;
+    Ok((srgb, pro, notices))
+}
+
+/// Renders a 100% `region` under Camera Raw SDR rendition using a whole-photo `plan`,
+/// producing sRGB and/or ProPhoto (with outside-photo pixels marked NaN) in one pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_camera_raw_sdr_region_pair(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    region: [u32; 4],
+    plan: &crate::develop::sdr_tonemap::SdrToneMapPlan,
+    need_srgb: bool,
+    need_prophoto: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    Option<crate::rendered::Rendered>,
+    Option<crate::rendered::Rendered>,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    let mut notices = Vec::new();
+    let unlimited = master_unlimited(
+        im,
+        develop::filters::photo_dimensions(im),
+        r,
+        ai,
+        Part::Region(region),
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    let (srgb, pro) = plan.apply_subrect_pair(
+        &unlimited.image,
+        unlimited.region,
+        [unlimited.geometry.width, unlimited.geometry.height],
+        need_srgb,
+        need_prophoto,
+        unlimited.outside.as_deref(),
+        cancel,
+    )?;
+    Ok((srgb, pro, notices))
+}
+
+/// Renders a reduced-resolution (at most half-size per axis, `<= max_pixels` pixels)
+/// drag preview of a 100% `region` under Camera Raw SDR rendition using the whole-photo
+/// `plan`, keeping 100% slider drags fast and avoiding duplicate full-resolution passes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_camera_raw_sdr_region_preview_pair(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    region: [u32; 4],
+    max_pixels: u64,
+    plan: &crate::develop::sdr_tonemap::SdrToneMapPlan,
+    need_srgb: bool,
+    need_prophoto: bool,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    Option<crate::rendered::Rendered>,
+    Option<crate::rendered::Rendered>,
+    Vec<crate::develop::filters::FilterNotice>,
+)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    let [rx, ry, rw, rh] = region;
+    let resolved = r.resolved_hdr(&im.metadata);
+    let full = Geometry::new(im, &resolved, 0);
+    ensure!(
+        rw > 0
+            && rh > 0
+            && rx.checked_add(rw).is_some_and(|v| v <= full.width)
+            && ry.checked_add(rh).is_some_and(|v| v <= full.height),
+        "Invalid viewport region"
+    );
+    let mut k = 1u32;
+    while (rw as u64 * rh as u64) >> (2 * k) > max_pixels && k < 4 {
+        k += 1;
+    }
+    let out_w = rw.div_ceil(1 << k).max(1);
+    let out_h = rh.div_ceil(1 << k).max(1);
+    if out_w >= rw && out_h >= rh {
+        return render_camera_raw_sdr_region_pair(
+            im,
+            r,
+            ai,
+            region,
+            plan,
+            need_srgb,
+            need_prophoto,
+            filters,
+            cancel,
+        );
+    }
+    let reduce = im.width.max(im.height).div_ceil(1 << k);
+    let heals = im.hdr().is_none()
+        && crate::develop::retouch::film_dust::applies(im, &r.film_dust).is_some();
+    let without = heals.then(|| {
+        let mut recipe = (**r).clone();
+        recipe.film_dust.enabled = false;
+        recipe
+    });
+    let healed;
+    let r_full = r;
+    let (reduced, r_eff) = match &without {
+        Some(recipe) => {
+            healed = recipe.checked()?;
+            (healed_preview(im, r, reduce, cancel)?, &healed)
+        }
+        None => (crate::develop::preview(im, reduce), r),
+    };
+    let ai_reduced = match &without {
+        Some(_) => ai_source(im, r_full, ai, cancel)?,
+        None => ai.filter(|a| a.fits(im)).cloned(),
+    }
+    .map(|a| a.reduced(reduce));
+    let normalized = [
+        rx as f32 / full.width as f32,
+        ry as f32 / full.height as f32,
+        (rx + rw) as f32 / full.width as f32,
+        (ry + rh) as f32 / full.height as f32,
+    ];
+    let mut notices = Vec::new();
+    let unlimited = master_unlimited(
+        &reduced,
+        develop::filters::photo_dimensions(im),
+        r_eff,
+        ai_reduced.as_ref(),
+        Part::Subrect {
+            normalized,
+            output: (out_w, out_h),
+        },
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    let (srgb, pro) = plan.apply_subrect_pair(
+        &unlimited.image,
+        region,
+        [full.width, full.height],
+        need_srgb,
+        need_prophoto,
+        unlimited.outside.as_deref(),
+        cancel,
+    )?;
+    Ok((srgb, pro, notices))
 }
 
 /// Renders both the HDR master (with `HDRMaxValue` roll-off) and its Camera Raw–style
@@ -432,6 +765,7 @@ pub fn render_hdr_and_camera_raw_sdr_with_filters(
     crate::develop::ExportImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let stripped = stripped_visualize_range(r);
     let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
     let r = checked.as_ref().unwrap_or(r);
@@ -446,12 +780,11 @@ pub fn render_hdr_and_camera_raw_sdr_with_filters(
         &mut notices,
         cancel,
     )?;
-    let outside = outside_mask(im, &unlimited);
     let base = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr(
         &unlimited.image,
         &unlimited.recipe,
         crate::color::OutputSpace::Srgb,
-        outside.as_deref(),
+        unlimited.outside.as_deref(),
         cancel,
     )?;
     let hdr = apply_hdr_limit(unlimited.image, unlimited.peak);
@@ -467,6 +800,9 @@ struct UnlimitedMaster {
     geometry: Geometry,
     region: [u32; 4],
     recipe: crate::model::recipe::Recipe,
+    /// Output-grid mask of pixels outside the photo (or panorama coverage), computed
+    /// against the exact `CameraImage` that built `geometry` (reduced or full-size).
+    outside: Option<Vec<bool>>,
 }
 
 /// Applies the HDR limit roll-off to a pre-limit HDR master buffer in place.
@@ -507,22 +843,12 @@ fn master(
         cancel,
     )?;
     let mut out = apply_hdr_limit(unlimited.image, unlimited.peak);
-    if mark {
-        let mut rendered = crate::rendered::Rendered {
-            width: out.width,
-            height: out.height,
-            pixels: out.pixels,
-        };
-        let (mut on, region) = (unlimited.geometry, unlimited.region);
-        let region = match part {
-            Part::Region(_) => region,
-            Part::Whole(_) => {
-                (on.width, on.height) = (rendered.width, rendered.height);
-                [0, 0, rendered.width, rendered.height]
+    if mark && let Some(outside) = &unlimited.outside {
+        for (p, &out_px) in out.pixels.iter_mut().zip(outside) {
+            if out_px {
+                *p = [f32::NAN; 3];
             }
-        };
-        crate::develop::threshold::mark_outside(&mut rendered, im, &unlimited.recipe, &on, region);
-        out.pixels = rendered.pixels;
+        }
     }
     Ok(out)
 }
@@ -557,7 +883,26 @@ fn master_unlimited(
     } else {
         (im, ai)
     };
-    let geometry = Geometry::new(im, &recipe, 0);
+    let mut geometry = Geometry::new(im, &recipe, 0);
+    let subrect_frame = match part {
+        Part::Subrect {
+            normalized: [nx0, ny0, nx1, ny1],
+            output: (pw, ph),
+        } => {
+            geometry.subrect([nx0, ny0, nx1, ny1], pw, ph);
+            let span_x = (nx1 - nx0).max(f32::EPSILON) as f64;
+            let span_y = (ny1 - ny0).max(f32::EPSILON) as f64;
+            let full_w = (pw as f64 / span_x).round().max(pw as f64) as u32;
+            let full_h = (ph as f64 / span_y).round().max(ph as f64) as u32;
+            let origin_x = (nx0 as f64 * full_w as f64).round().max(0.) as u32;
+            let origin_y = (ny0 as f64 * full_h as f64).round().max(0.) as u32;
+            Some((
+                [origin_x, origin_y],
+                [full_w.max(origin_x + pw), full_h.max(origin_y + ph)],
+            ))
+        }
+        _ => None,
+    };
     let [x, y, w, h] = part.region(&geometry)?;
     let resolved = Resolved { recipe, geometry };
     let source = resolved.source(im, ai, cancel, None)?;
@@ -577,6 +922,10 @@ fn master_unlimited(
     let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, defringe_halo);
     let base = expand_region([x, y, w, h], [g.width, g.height], halo_x, halo_y, align);
     let [left, top, _, _] = base;
+    let (finish_origin, finish_full) = match subrect_frame {
+        Some(([ox, oy], full)) => ([ox + left, oy + top], full),
+        None => ([left, top], [g.width, g.height]),
+    };
     let (toned, tonal_recipe) = local_stage(&source.image, &source, r, scale, cancel, None, None)?;
     let srgb = crate::color::OutputSpace::Srgb;
     let (mut out, weights) = develop::render_base(
@@ -584,7 +933,7 @@ fn master_unlimited(
         &tonal_recipe,
         &g,
         base,
-        ([base[0], base[1]], [g.width, g.height]),
+        (finish_origin, finish_full),
         photo_size,
         0.,
         scale,
@@ -600,8 +949,8 @@ fn master_unlimited(
             &mut out.pixels,
             out.width as usize,
             out.height as usize,
-            [left, top],
-            [g.width, g.height],
+            finish_origin,
+            finish_full,
             photo_size,
             scale,
             weights.as_deref(),
@@ -629,8 +978,8 @@ fn master_unlimited(
         crate::develop::effects::hdr_spatial_finish(
             out,
             r,
-            [left, top],
-            [g.width, g.height],
+            finish_origin,
+            finish_full,
             scale,
             &response,
         );
@@ -655,8 +1004,8 @@ fn master_unlimited(
                     &mut out.pixels,
                     out.width as usize,
                     out.height as usize,
-                    [left, top],
-                    [g.width, g.height],
+                    finish_origin,
+                    finish_full,
                     photo_size,
                     scale,
                     weights.as_deref(),
@@ -682,8 +1031,8 @@ fn master_unlimited(
                 &mut out.pixels,
                 out.width as usize,
                 out.height as usize,
-                [left, top],
-                [g.width, g.height],
+                finish_origin,
+                finish_full,
                 photo_size,
                 scale,
                 weights.as_deref(),
@@ -694,12 +1043,32 @@ fn master_unlimited(
         super::render::crop(out, [x - left, y - top, w, h])
     };
     check_cancel(cancel)?;
+    let recipe = resolved.recipe.into_owned();
+    let outside = if g.uncovers() || im.metadata.coverage.is_some() {
+        let mut on = g;
+        let outside_region = match part {
+            Part::Region(_) => [x, y, w, h],
+            Part::Whole(_) | Part::Subrect { .. } => {
+                (on.width, on.height) = (resized.width, resized.height);
+                [0, 0, on.width, on.height]
+            }
+        };
+        Some(crate::develop::pipeline::outside_photo(
+            im,
+            &recipe,
+            &on,
+            outside_region,
+        ))
+    } else {
+        None
+    };
     Ok(UnlimitedMaster {
         image: resized,
         peak,
         geometry: g,
         region: [x, y, w, h],
-        recipe: resolved.recipe.into_owned(),
+        recipe,
+        outside,
     })
 }
 
@@ -2530,6 +2899,121 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn the_master_and_preview_render_ai_upscale_at_2x() -> Result<()> {
+        let im = grays(&[0.05, 0.2, 1.2, 4.064, 0.4, 2.]);
+        let (w2, h2) = (im.width * 2, im.height * 2);
+        let mut pixels_2x = vec![[0.0; 3]; (w2 * h2) as usize];
+        for y in 0..h2 {
+            for x in 0..w2 {
+                pixels_2x[(y * w2 + x) as usize] =
+                    im.pixels[((y / 2) * im.width + (x / 2)) as usize].map(|v| v * 1.5);
+            }
+        }
+        let mut up = CameraImage {
+            width: w2,
+            height: h2,
+            pixels: pixels_2x.into(),
+            metadata: im.metadata.scaled_2x(),
+            recovered: Default::default(),
+            ..im.clone()
+        };
+        up.pixels.share();
+        let _ = up.recovered.set(Arc::new(up.clone()));
+        let ai = crate::develop::AiSource::upscale(Arc::new(up));
+        let mut r = hdr_recipe(&im);
+        r.switch_ai_upscale(true);
+        assert_eq!(
+            crate::develop::quality::rendered_size_with_ai(&im, &r, Some(&ai), 0)?,
+            (w2, h2)
+        );
+        let r = r.checked()?;
+        let plain = render_hdr(&im, &r, None, 0, Cancel::NEVER)?;
+        let whole = render_hdr(&im, &r, Some(&ai), 0, Cancel::NEVER)?;
+        assert_eq!((whole.width, whole.height), (w2, h2));
+        let whole_col1 =
+            crate::develop::scene_tone::luminance(whole.pixels[8 * whole.width as usize + 16 + 8]);
+        let ratio = whole_col1 / centre(&plain, 1);
+        assert!(
+            ratio > 1.2,
+            "AI Upscale master should use 2× source: {ratio}"
+        );
+        let reduced = render_hdr_preview(&im, &r, Some(&ai), 12, Cancel::NEVER)?;
+        let reduced_plain = render_hdr_preview(&im, &r, None, 12, Cancel::NEVER)?;
+        let luma = |o: &crate::rendered::HdrImage, x: usize| {
+            crate::develop::scene_tone::luminance(o.pixels[o.width as usize + x])
+        };
+        assert!(
+            luma(&reduced, 2) / luma(&reduced_plain, 2) > 1.2,
+            "HDR preview must preserve AI Upscale source"
+        );
+        // Camera Raw SDR rendition paths (whole, preview, 100% region, drag preview,
+        // and gain-map paired render) must also swap to the 2× upscaled base.
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        let (cr_preview, _) = render_camera_raw_sdr_preview_with_filters(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!((cr_preview.width, cr_preview.height), (w2, h2));
+        let (cr_whole, _, _) = render_camera_raw_sdr_whole_pair(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        let cr_whole = cr_whole.expect("sRGB requested");
+        assert_eq!((cr_whole.width, cr_whole.height), (w2, h2));
+        let plan = build_camera_raw_sdr_plan(&im, &r, Some(&ai), &empty, Cancel::NEVER)?;
+        // A 2× region extending past the 1× bounds (`im.width`, `im.height`) proves
+        // `effective_base` runs before `Geometry::new` region validation.
+        let region_2x = [im.width, im.height, im.width, im.height];
+        let (cr_reg, _, _) = render_camera_raw_sdr_region_pair(
+            &im,
+            &r,
+            Some(&ai),
+            region_2x,
+            &plan,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        let cr_reg = cr_reg.expect("sRGB region requested");
+        assert_eq!((cr_reg.width, cr_reg.height), (im.width, im.height));
+        let (cr_drag, _, _) = render_camera_raw_sdr_region_preview_pair(
+            &im,
+            &r,
+            Some(&ai),
+            region_2x,
+            16,
+            &plan,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert!(cr_drag.is_some());
+        let (paired_hdr, paired_sdr, _) = render_hdr_and_camera_raw_sdr_with_filters(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!((paired_hdr.width, paired_hdr.height), (w2, h2));
+        assert_eq!((paired_sdr.width(), paired_sdr.height()), (w2, h2));
+        Ok(())
+    }
+
     /// A dust map fits the photo's own size, so the preview heals the photo before
     /// reducing it, as the full-size master does, and the reduced copy counts as
     /// recovered already.
@@ -2788,6 +3272,413 @@ mod tests {
         assert_eq!(scaled_gm_base.pixels()[0], [1.0; 3]);
         let center = (raw.height as usize / 2) * raw.width as usize + raw.width as usize / 2;
         assert!(scaled_sdr.image.pixels()[center][1] < 0.8);
+        Ok(())
+    }
+
+    #[test]
+    fn camera_raw_sdr_preview_renderer_and_sharpening() -> Result<()> {
+        use crate::develop::PreviewRenderer;
+        use crate::model::hdr::SdrRenditionMode;
+        use crate::model::output_sharpening::{OutputSharpening, SharpenAmount, SharpenMedia};
+        use crate::model::recipe::Recipe;
+
+        // Build a 64x48 synthetic high-contrast raw with HDR headroom and a sharp edge.
+        let mut im = grays(&[0.05, 0.25, 1.5, 4.0]);
+        for y in 0..im.height {
+            for x in 0..im.width {
+                let edge = if x < im.width / 2 { 0.12 } else { 2.8 };
+                let stripe = if (x + y) % 4 == 0 { 0.4 } else { 0.0 };
+                let v = edge + stripe;
+                im.pixels[(y * im.width + x) as usize] = [v, v, v];
+            }
+        }
+        let mut r = hdr_recipe(&im);
+        r.exposure = 1.0;
+        r.hdr.sdr.blend = 0.7;
+        let checked = r.checked()?;
+        let empty = crate::develop::filters::ResolvedFilters::default();
+        let srgb = crate::color::OutputSpace::Srgb;
+
+        // 1. Output sharpening changes pixels in render_camera_raw_sdr_with_sharpening.
+        let unsharpened = render_camera_raw_sdr_with_sharpening(
+            &im,
+            &checked,
+            None,
+            0,
+            srgb,
+            &empty,
+            None,
+            Cancel::NEVER,
+        )?;
+        assert!(unsharpened.fallback_reason.is_none());
+        let sharpen = OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Screen,
+            amount: SharpenAmount::High,
+            ..Default::default()
+        };
+        let sharpened = render_camera_raw_sdr_with_sharpening(
+            &im,
+            &checked,
+            None,
+            0,
+            srgb,
+            &empty,
+            sharpen.resolve(240),
+            Cancel::NEVER,
+        )?;
+        assert!(sharpened.fallback_reason.is_none());
+        assert_ne!(
+            unsharpened.image.storage(),
+            sharpened.image.storage(),
+            "output sharpening must be applied to Camera Raw SDR exports"
+        );
+
+        // 2. PreviewRenderer honours SdrRenditionMode in Fit, 100% region, and histogram.
+        let mut renderer = PreviewRenderer::default();
+        renderer.set_sdr_rendition(SdrRenditionMode::HdrOff);
+        let off_fit = renderer.render(&im, &checked, 0, None, Cancel::NEVER)?;
+        let off_hist = renderer.judge_histogram(&im, &checked, 0, Cancel::NEVER)?;
+
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        let cr_fit = renderer.render(&im, &checked, 0, None, Cancel::NEVER)?;
+        let cr_hist = renderer.judge_histogram(&im, &checked, 0, Cancel::NEVER)?;
+        assert_ne!(off_fit.pixels, cr_fit.pixels);
+        assert_ne!(off_hist, cr_hist);
+
+        // 3. 100% region render uses the whole-photo tone-map plan so the crop matches the whole fit.
+        let region = [4, 2, 16, 4];
+        let cr_region = renderer.render(&im, &checked, 0, Some(region), Cancel::NEVER)?;
+        assert_eq!((cr_region.width, cr_region.height), (16, 4));
+        let mut max_diff = 0.0f32;
+        for ry in 0..4 {
+            for rx in 0..16 {
+                let a = cr_region.pixels[(ry * 16 + rx) as usize];
+                let b = cr_fit.pixels[((ry + 2) * cr_fit.width + (rx + 4)) as usize];
+                for c in 0..3 {
+                    max_diff = max_diff.max((a[c] - b[c]).abs());
+                }
+            }
+        }
+        assert!(
+            max_diff <= 0.01,
+            "100% region Camera Raw SDR preview must match full frame without seams (max diff {max_diff})"
+        );
+
+        // 4. Switching back to HdrOff returns exact HdrOff pixels (no stale Camera Raw cache).
+        renderer.set_sdr_rendition(SdrRenditionMode::HdrOff);
+        let off_again = renderer.render(&im, &checked, 0, None, Cancel::NEVER)?;
+        assert_eq!(off_again.pixels, off_fit.pixels);
+
+        // 5. Refused HDR edit falls back cleanly to HdrOff in PreviewRenderer.
+        let mut refused = Recipe {
+            whites: 0.9,
+            ..r.clone()
+        };
+        refused.hdr.enabled = true;
+        let checked_refused = refused.checked()?;
+        renderer.set_sdr_rendition(SdrRenditionMode::HdrOff);
+        let refused_off = renderer.render(&im, &checked_refused, 0, None, Cancel::NEVER)?;
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        let refused_cr = renderer.render(&im, &checked_refused, 0, None, Cancel::NEVER)?;
+        assert_eq!(refused_cr.pixels, refused_off.pixels);
+
+        // 6. judge / judge_histogram preserve last_filter_notices under Camera Raw.
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        let _ = renderer.render(&im, &checked, 0, None, Cancel::NEVER)?;
+        let _ = renderer.judge(&im, &checked, 0, Cancel::NEVER)?;
+        let _ = renderer.judge_histogram(&im, &checked, 0, Cancel::NEVER)?;
+        Ok(())
+    }
+
+    /// Panorama `Metadata::coverage` at reduced `max_edge` (`preview_master_unlimited`)
+    /// must evaluate `outside_photo` on the reduced image matching `unlimited.geometry`,
+    /// not the full-size `im`, and `render_region_preview` must return a reduced preview.
+    #[test]
+    fn panorama_coverage_outside_mask_and_region_preview_match_reduced_grid() -> Result<()> {
+        use crate::camera_data::Coverage;
+        use crate::develop::PreviewRenderer;
+        use crate::model::hdr::SdrRenditionMode;
+
+        // 200×120 synthetic panorama where the left 10% and right 10% of the canvas
+        // are empty (uncovered), and the middle 80% is valid photo content.
+        let (w, h) = (200u32, 120u32);
+        let mask_w = 20u32;
+        let mask_h = 12u32;
+        let mut mask = vec![0u8; (mask_w * mask_h) as usize];
+        for my in 0..mask_h {
+            for mx in 0..mask_w {
+                // Columns 2..18 are covered; columns 0..2 and 18..20 are empty.
+                if (2..18).contains(&mx) {
+                    mask[(my * mask_w + mx) as usize] = 255;
+                }
+            }
+        }
+        let coverage = Coverage::new(mask_w, mask_h, mask).expect("valid coverage");
+        let metadata = Metadata {
+            width: w,
+            height: h,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            coverage: Some(std::sync::Arc::new(coverage)),
+            ..Default::default()
+        };
+        let pixels = (0..w * h)
+            .map(|i| {
+                let x = i % w;
+                let v = if x < w / 2 { 0.1 } else { 0.7 };
+                [v, v * 0.9, v * 0.8]
+            })
+            .collect();
+        let im = CameraImage {
+            width: w,
+            height: h,
+            recovered: Default::default(),
+            pixels,
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let mut r = hdr_recipe(&im);
+        r.exposure = 2.0;
+        let checked = r.checked()?;
+        let empty = crate::develop::filters::ResolvedFilters::default();
+
+        // Reduced preview (`max_edge = 40` -> reduced `80×48` < full `200×120`).
+        let (preview, _) = render_camera_raw_sdr_preview_with_filters(
+            &im,
+            &checked,
+            None,
+            40,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!(preview.width, 40);
+        // Interior dark pixel (x = width / 4, y = mid_y) is inside coverage -> must NOT be painted white.
+        let mid_y = preview.height / 2;
+        let interior_px = preview.pixels[(mid_y * preview.width + preview.width / 4) as usize];
+        assert!(
+            interior_px[1] < 0.9,
+            "interior panorama pixel was falsely marked outside: {interior_px:?}"
+        );
+        // Far-left and far-right pixels (x = 0 and x = width - 1) are outside coverage -> white.
+        let left_px = preview.pixels[(mid_y * preview.width) as usize];
+        let right_px = preview.pixels[(mid_y * preview.width + preview.width - 1) as usize];
+        assert_eq!(left_px, [1.0; 3], "left uncovered edge must stay white");
+        assert_eq!(right_px, [1.0; 3], "right uncovered edge must stay white");
+
+        // Same check on `threshold_master` at reduced `max_edge = 40`: interior is finite,
+        // right uncovered edge is NaN (previously right edge mapped onto interior!).
+        let marked = threshold_master(&im, &checked, None, Err(40), Cancel::NEVER)?;
+        let marked_center = marked.pixels[(mid_y * marked.width + marked.width / 2) as usize];
+        let marked_right = marked.pixels[(mid_y * marked.width + marked.width - 1) as usize];
+        assert!(
+            marked_center.iter().all(|v| v.is_finite()),
+            "interior panorama pixel in threshold_master must stay finite: {marked_center:?}"
+        );
+        assert!(
+            marked_right.iter().all(|v| v.is_nan()),
+            "right uncovered panorama edge in threshold_master must be NaN: {marked_right:?}"
+        );
+
+        // `PreviewRenderer::render_region_preview` produces a reduced (<= half per axis)
+        // preview under Camera Raw SDR rather than rendering full resolution twice,
+        // rejects invalid region bounds, and preserves sub-pixel edge alignment even on
+        // odd region origins.
+        let mut renderer = PreviewRenderer::default();
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        let region = [40, 20, 80, 60];
+        let draft = renderer.render_region_preview(&im, &checked, region, Cancel::NEVER)?;
+        assert!(
+            draft.width < region[2] && draft.height < region[3],
+            "render_region_preview must render reduced dimensions, got {}x{} for {}x{}",
+            draft.width,
+            draft.height,
+            region[2],
+            region[3]
+        );
+        for bad in [
+            [0, 0, 0, 20],
+            [0, 0, 20, 0],
+            [180, 0, 40, 20],
+            [0, 110, 20, 20],
+        ] {
+            assert!(
+                renderer
+                    .render_region_preview(&im, &checked, bad, Cancel::NEVER)
+                    .is_err(),
+                "invalid region {bad:?} must be rejected"
+            );
+        }
+
+        // Odd-origin region straddling the sharp vertical edge at x = w / 2 (100):
+        // edge transition in the reduced preview must map within 0.5 preview px of
+        // the full-resolution region's edge.
+        let odd_region = [53, 31, 90, 50];
+        let full_region = renderer.render(&im, &checked, 0, Some(odd_region), Cancel::NEVER)?;
+        let odd_draft = renderer.render_region_preview(&im, &checked, odd_region, Cancel::NEVER)?;
+        let find_edge = |img: &crate::rendered::Rendered| -> f32 {
+            let row = (img.height / 2) as usize;
+            let mut best_x = 0usize;
+            let mut best_d = -1.0f32;
+            for x in 1..img.width as usize {
+                let a = img.pixels[row * img.width as usize + x - 1][1];
+                let b = img.pixels[row * img.width as usize + x][1];
+                let d = (b - a).abs();
+                if d > best_d {
+                    best_d = d;
+                    best_x = x;
+                }
+            }
+            best_x as f32 / img.width as f32
+        };
+        let full_edge = find_edge(&full_region);
+        let draft_edge = find_edge(&odd_draft);
+        let shift_px = (full_edge - draft_edge).abs() * odd_draft.width as f32;
+        assert!(
+            shift_px < 1.0,
+            "Camera Raw region preview shifted sharp edge by {shift_px:.2} preview px \
+             (full={full_edge:.4}, draft={draft_edge:.4})"
+        );
+
+        // Tight crop on a larger image must keep detail up to cropped dimensions rather
+        // than reducing before cropping and losing resolution.
+        let mut cropped_r = hdr_recipe(&im);
+        cropped_r.exposure = 1.5;
+        cropped_r.crop = [0.25, 0.25, 0.5, 0.5]; // 50x30 cropped region out of 200x120
+        let cropped_checked = cropped_r.checked()?;
+        let (cropped_prev, _) = render_camera_raw_sdr_preview_with_filters(
+            &im,
+            &cropped_checked,
+            None,
+            40,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!(
+            cropped_prev.width, 40,
+            "tightly cropped Camera Raw preview must reach requested max_edge"
+        );
+
+        // Region draft preserves whole-photo vignette geometry: on the top-left
+        // quadrant of a uniform gray image with strong negative vignette, the outer
+        // photo corner (0, 0) must be noticeably darker than the photo-center corner
+        // (w-1, h-1), rather than centering the vignette on the subrect itself.
+        let uniform = CameraImage {
+            width: 160,
+            height: 160,
+            recovered: Default::default(),
+            pixels: vec![[0.35, 0.35, 0.35]; 160 * 160].into(),
+            metadata: Metadata {
+                width: 160,
+                height: 160,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let mut vig_r = hdr_recipe(&uniform);
+        vig_r.effects.vignette = -1.0;
+        let vig_checked = vig_r.checked()?;
+        let corner_draft = renderer.render_region_preview(
+            &uniform,
+            &vig_checked,
+            [0, 0, 80, 80],
+            Cancel::NEVER,
+        )?;
+        let outer_corner = corner_draft.pixels[0][1];
+        let photo_center =
+            corner_draft.pixels[(corner_draft.height * corner_draft.width - 1) as usize][1];
+        assert!(
+            outer_corner < photo_center - 0.1,
+            "region draft vignette must darken outer photo corner ({outer_corner:.3}) relative to photo center ({photo_center:.3})"
+        );
+
+        // ProPhoto-only `judge` / `judge_histogram` under Camera Raw strips Point Color
+        // `Visualize Range` rather than falling back to HDR-off.
+        let mut vis_r = r.clone();
+        let mut swatch = crate::model::point_color::PointColor::sampled([1.0, 0.5, 0.4]);
+        swatch.view = crate::model::point_color::SwatchView::VisualizeRange;
+        vis_r.point_colors.push(swatch);
+        let plain_hist = renderer.judge_histogram(&im, &r, 50, Cancel::NEVER)?;
+        let vis_hist = renderer.judge_histogram(&im, &vis_r, 50, Cancel::NEVER)?;
+        assert_eq!(
+            plain_hist, vis_hist,
+            "Visualize Range must not change Camera Raw histogram"
+        );
+        // `render_to` must also judge in Camera Raw under `Visualize Range` so Fit
+        // histograms and clipping warnings agree with `judge` / `judge_histogram`
+        // (and differ from HDR-off), while aligning `Judged` to `srgb` dimensions
+        // even on aspect-ratio rounding boundaries (`max_edge = 64`: 64×38 vs 64×39).
+        let vis_judged = renderer.judge(&im, &vis_r, 50, Cancel::NEVER)?;
+        let crate::develop::quality::Output::Pixels(vis_srgb, render_to_judged) =
+            renderer.render_to(&im, &vis_r, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("CPU Visualize Range render should return Pixels");
+        };
+        assert_eq!(render_to_judged.histogram, vis_judged.histogram);
+        renderer.set_sdr_rendition(SdrRenditionMode::HdrOff);
+        let hdr_off_judged = renderer.judge(&im, &vis_r, 50, Cancel::NEVER)?;
+        assert_ne!(
+            render_to_judged.histogram, hdr_off_judged.histogram,
+            "Visualize Range render_to must judge in Camera Raw rather than HDR-off"
+        );
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        // On a fully covered 200×120 photo at `max_edge = 64` (rounding boundary
+        // 64×38 vs 64×39), `match_dimensions` aligns `round_judged` to `round_srgb`
+        // so the judged pixel count equals `round_srgb.pixels.len()` (2432, not 2496).
+        let mut full_im = im.clone();
+        full_im.metadata.coverage = None;
+        let crate::develop::quality::Output::Pixels(round_srgb, round_judged) =
+            renderer.render_to(&full_im, &vis_r, 64, None, Cancel::NEVER, None)?
+        else {
+            panic!("CPU Visualize Range render should return Pixels");
+        };
+        let judged_pixels: u32 = round_judged.histogram.bins[0].iter().sum();
+        assert_eq!(
+            judged_pixels as usize,
+            round_srgb.pixels.len(),
+            "match_dimensions must align Camera Raw judged pixels to sRGB buffer size"
+        );
+        // When Panel::ColorMixer is turned off, `vis_r` is no longer visualizing a
+        // range swatch once `as_rendered()` applies, so `render_to` stays in Camera Raw SDR.
+        let mut mixer_off_vis = vis_r.clone();
+        mixer_off_vis.panels.set(
+            crate::model::panels::Panel::ColorMixer,
+            crate::model::panels::PanelState::Off,
+        );
+        let crate::develop::quality::Output::Pixels(mixer_off_srgb, _) =
+            renderer.render_to(&full_im, &mixer_off_vis, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("Camera Raw render with ColorMixer off should return Pixels");
+        };
+        let mut mixer_off_plain = r.clone();
+        mixer_off_plain.panels.set(
+            crate::model::panels::Panel::ColorMixer,
+            crate::model::panels::PanelState::Off,
+        );
+        let crate::develop::quality::Output::Pixels(plain_srgb, _) =
+            renderer.render_to(&full_im, &mixer_off_plain, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("Camera Raw render should return Pixels");
+        };
+        assert_eq!(
+            mixer_off_srgb.pixels, plain_srgb.pixels,
+            "ColorMixer Off must keep render_to in Camera Raw SDR even if swatch view is VisualizeRange"
+        );
+        let _ = vis_srgb;
         Ok(())
     }
 }

@@ -4337,6 +4337,7 @@ dependencies = [
  "rawmakase-pack",
  "rawmakase-pano",
  "rawmakase-protocol",
+ "rawmakase-upscale",
  "rayon",
  "rfd",
  "rusqlite",
@@ -4377,6 +4378,7 @@ dependencies = [
  "rawmakase-selection",
  "serde_json",
  "tempfile",
+ "winresource",
 ]
 
 [[package]]
@@ -4421,6 +4423,7 @@ dependencies = [
  "rawmakase-pack",
  "rawmakase-pano",
  "rawmakase-protocol",
+ "rawmakase-upscale",
  "rayon",
  "rusqlite",
  "rustix 1.1.6",
@@ -4490,6 +4493,7 @@ dependencies = [
  "rawmakase-pack",
  "rawmakase-protocol",
  "rawmakase-s3",
+ "rawmakase-upscale",
  "rayon",
  "serde",
  "serde_json",
@@ -4515,6 +4519,7 @@ dependencies = [
  "rawmakase-interop",
  "rawmakase-model",
  "rawmakase-pack",
+ "rawmakase-upscale",
  "rayon",
  "tempfile",
  "wgpu",
@@ -4535,6 +4540,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "flate2",
  "half",
  "image",
  "jxl-oxide",
@@ -4822,6 +4828,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "winresource",
 ]
 
 [[package]]
@@ -4833,6 +4840,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "winresource",
 ]
 
 [[package]]
@@ -4941,6 +4949,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-normalization",
+ "winresource",
 ]
 
 [[package]]
@@ -4958,6 +4967,20 @@ dependencies = [
 [[package]]
 name = "rawmakase-tiff"
 version = "0.1.0"
+
+[[package]]
+name = "rawmakase-upscale"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rawmakase-cancel",
+ "rawmakase-decode",
+ "rawmakase-engine",
+ "rawmakase-inference",
+ "rawmakase-model",
+ "rawmakase-pack",
+ "tempfile",
+]
 
 [[package]]
 name = "rawmakase-wasm"

@@ -1358,6 +1358,12 @@ fn drafts_and_a_switched_off_panel_count() {
     // AI Denoise on waits for its result, unless Detail switched off bypasses it.
     e.change_edit(None, |r| r.ai_denoise.enabled = true);
     assert!(e.ai_remove_unavailable().is_some());
+    // AI Upscale on also waits for its result, and shows its own message.
+    e.change_edit(None, |r| r.switch_ai_upscale(true));
+    assert_eq!(
+        e.ai_remove_unavailable().as_deref(),
+        Some("Available once AI Upscale has finished")
+    );
     e.change_edit(None, |r| {
         r.panels.set(
             crate::model::panels::Panel::Detail,
@@ -1367,6 +1373,7 @@ fn drafts_and_a_switched_off_panel_count() {
     assert_eq!(e.ai_remove_unavailable(), None);
     e.change_edit(None, |r| {
         r.ai_denoise.enabled = false;
+        r.ai_upscale.enabled = false;
         r.panels.set(
             crate::model::panels::Panel::Detail,
             crate::model::panels::PanelState::On,

@@ -7,6 +7,7 @@
 use crate::app::Module;
 use crate::app::develop::state::Tool;
 use crate::app::ui::design::{Tone, radius};
+use crate::app::ui::icons::{self, Icon};
 use crate::app::{Editor, history::Step, ui::theme};
 use crate::color::curve::MAX_POINTS;
 use crate::develop::targeted::{
@@ -15,7 +16,7 @@ use crate::develop::targeted::{
 };
 use crate::model::recipe::Recipe;
 use crate::model::recipe::Treatment;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Rect, Sense, Vec2};
 use rawmakase_cancel::Cancel;
 
 /// A drag with the tool, from the press to the sample's arrival or the release,
@@ -186,7 +187,14 @@ impl Editor {
         }
         if let Some(drag) = &self.view.targeted {
             let at = rect.min + Vec2::new(drag.at[0], drag.at[1]) * rect.size();
-            target_icon(ui.painter(), at, 9., Color32::WHITE);
+            icons::paint_at(
+                ui.painter(),
+                Icon::Crosshair,
+                at + Vec2::splat(1.),
+                18.,
+                Color32::from_black_alpha(140),
+            );
+            icons::paint_at(ui.painter(), Icon::Crosshair, at, 18., Color32::WHITE);
         }
     }
     /// Starts a drag at `at` (0–1) of the shown photo, sampling the color there.
@@ -368,8 +376,8 @@ impl Editor {
     }
 }
 
-/// The tool's button in a panel: a target, lit while the tool is open. Returns
-/// whether it was clicked.
+/// The tool's button in a panel: a crosshair scope, lit while the tool is open.
+/// Returns whether it was clicked.
 pub(in crate::app) fn target_button(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -383,39 +391,20 @@ pub(in crate::app) fn target_button(
     let fill = if active {
         palette.tone(Tone::PRESSED)
     } else if response.hovered() {
-        palette.tone(Tone::OUTLINE)
+        palette.tone(Tone::HOVER)
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, radius::CONTROL, fill);
-    let ink = palette.tone(if active || response.hovered() {
-        Tone::STRONG
-    } else {
-        Tone::LABEL
-    });
-    target_icon(ui.painter(), rect.center(), rect.height() * 0.32, ink);
-    response.clicked()
-}
-
-/// A target with up and down arrows, `radius` points across its ring.
-fn target_icon(painter: &egui::Painter, c: Pos2, radius: f32, ink: Color32) {
-    let stroke = Stroke::new(1.3, ink);
-    painter.circle_stroke(c, radius, stroke);
-    painter.circle_filled(c, 1.4, ink);
-    let arrow = radius * 0.55;
-    for dir in [-1., 1.] {
-        let tip = c + Vec2::new(0., dir * (radius + arrow + 1.));
-        let base = tip - Vec2::new(0., dir * arrow);
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                tip,
-                base + Vec2::new(arrow * 0.8, 0.),
-                base - Vec2::new(arrow * 0.8, 0.),
-            ],
-            ink,
-            Stroke::NONE,
-        ));
+    if fill != Color32::TRANSPARENT {
+        ui.painter().rect_filled(rect, radius::CONTROL, fill);
     }
+    let ink = palette.tone(if active || response.hovered() {
+        Tone::BRIGHT
+    } else {
+        Tone::SECONDARY
+    });
+    icons::paint_at(ui.painter(), Icon::Crosshair, rect.center(), 14., ink);
+    response.clicked()
 }
 
 /// What the HSL target button adjusts for the Adjust tab `index` (0 Hue, 1
@@ -429,6 +418,7 @@ mod tests {
     use super::*;
     use crate::camera_data::{CameraImage, Metadata};
     use crate::model::panels::{Panel, PanelState};
+    use eframe::egui::Pos2;
     use std::sync::Arc;
 
     /// An editor showing a 200 × 200 photo: an orange left half, a gray right one.

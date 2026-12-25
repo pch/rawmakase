@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath Artifact Configuration for RAWmakase Windows Inno Setup installers
+  (Pass 2).
+
+  Upload this XML to SignPath under Project "rawmakase" -> Artifact Configurations
+  with slug "windows-installers".
+-->
+<artifact-configuration
+  xmlns="http://signpath.io/artifact-configuration/v1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://signpath.io/artifact-configuration/v1 https://app.signpath.io/Web/artifact-configuration/v1.xsd">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="RAWmakase" product-version="${version}">
+      <include path="rawmakase-v${version}-x86_64-pc-windows-msvc-setup.exe" />
+      <include path="rawmakase-v${version}-aarch64-pc-windows-msvc-setup.exe" />
+      <for-each>
+        <authenticode-sign />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

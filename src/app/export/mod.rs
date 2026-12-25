@@ -760,6 +760,7 @@ impl Editor {
             cache: Some(self.core.libraries.decoded.clone()),
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
+            ai_upscale: self.ai_upscale_service(),
             file: self.core.document.image_file.clone(),
             filters,
         })
@@ -1113,10 +1114,14 @@ impl Editor {
             .filter(|e| e.write != batch::Write::Skip)
             .map(|e| e.target.clone())
             .collect();
+        let mut settings = pending.settings;
+        if settings.sdr_rendition.is_none() {
+            settings.sdr_rendition = Some(self.core.session.sdr_rendition);
+        }
         let batch = batch::Batch {
             photos: pending.batch,
             plan,
-            settings: pending.settings,
+            settings,
             defaults: self.core.raw_defaults().clone(),
             watermark: pending.watermark,
             demosaic: self.core.session.demosaic,
@@ -1126,6 +1131,7 @@ impl Editor {
             fits: self.core.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
+            ai_upscale: self.ai_upscale_service(),
             in_flight: self.exports.in_flight.clone(),
             filter_resolver: Some(rawmakase_export::export::batch::FilterResolver(
                 std::sync::Arc::new(move |r| (*filter_host.resolve(r)).clone()),

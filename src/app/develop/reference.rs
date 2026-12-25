@@ -237,7 +237,8 @@ impl Editor {
     pub(in crate::app) fn reference_size(&self) -> (Vec2, [u32; 2]) {
         if let Some(side) = self.reference_side() {
             let recipe = side.recipe.as_rendered();
-            let g = Geometry::new(&side.image, &recipe, 0);
+            let geom_image = self.reference_effective_image(&side.image, &recipe);
+            let g = Geometry::new(&geom_image, &recipe, 0);
             return (
                 Vec2::new(g.width as f32, g.height as f32),
                 [side.image.width, side.image.height],
@@ -849,7 +850,8 @@ impl Editor {
     fn reference_rect(&self, ui: &egui::Ui, pane: Pane) -> Option<(Rect, Geometry)> {
         let side = self.reference_side()?;
         let recipe = side.recipe.as_rendered();
-        let g = Geometry::new(&side.image, &recipe, 0);
+        let geom_image = self.reference_effective_image(&side.image, &recipe);
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let size = [g.width as f32, g.height as f32];
         let ppp = ui.ctx().pixels_per_point();
         Some((
@@ -907,7 +909,8 @@ impl Editor {
             return;
         };
         let recipe = side.recipe.as_rendered();
-        let g = Geometry::new(&side.image, &recipe, 0);
+        let geom_image = self.reference_effective_image(&side.image, &recipe);
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let zoomed_in = self.reference.zoom.on
             && (rect.width() > pane.area.width() + 0.5 || rect.height() > pane.area.height() + 0.5);
         // Where the magnifier's lens shows here (`Editor::magnifier_ui`): not

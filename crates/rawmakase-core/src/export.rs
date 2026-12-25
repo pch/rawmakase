@@ -8,6 +8,7 @@ use rawmakase_export::export::{Replace, job};
 use rawmakase_interop::export_settings::{Format, Include};
 use rawmakase_model::color::OutputSpace;
 use rawmakase_model::color::hdr_output::HdrOutput;
+use rawmakase_model::model::hdr::SdrRenditionMode;
 use std::path::PathBuf;
 
 /// How a file is encoded: its color space or HDR encoding, quality, size and
@@ -27,6 +28,9 @@ pub struct ExportSettings {
     /// `color_space`: a TIFF, a JPEG XL, or a JPEG with a gain map. The edit
     /// must have HDR on.
     pub hdr: Option<HdrOutput>,
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases):
+    /// [`SdrRenditionMode::HdrOff`] (default) or [`SdrRenditionMode::CameraRaw`].
+    pub sdr_rendition: SdrRenditionMode,
     /// A JPEG's quality, and a lossy JPEG XL's, from 1 to 100.
     pub quality: u8,
     /// A JPEG XL is lossy, at `quality`, rather than lossless.
@@ -61,6 +65,7 @@ impl Default for ExportSettings {
         Self {
             color_space: d.color_space,
             hdr: d.hdr,
+            sdr_rendition: d.sdr_rendition.unwrap_or_default(),
             quality: d.quality,
             jxl_lossy: d.jxl_lossy,
             size_limit: d.limit_size.then_some(d.size_limit),
@@ -125,6 +130,9 @@ impl ExportSettings {
         s.choose_format(format);
         s.choose_color_space(self.color_space);
         s.choose_hdr(self.hdr);
+        s.choose_sdr_rendition(
+            (self.sdr_rendition != SdrRenditionMode::HdrOff).then_some(self.sdr_rendition),
+        );
         s
     }
 }
@@ -167,6 +175,11 @@ pub struct ExportRequest {
     /// feature.
     #[cfg(feature = "ai-denoise")]
     ai_denoise: Option<crate::AiDenoise>,
+    /// The AI Upscale service an edit with AI Upscale on is exported with,
+    /// given by [`ExportRequest::set_ai_upscale`]; without one, such an edit
+    /// is refused.
+    #[cfg(feature = "ai-upscale")]
+    ai_upscale: Option<crate::AiUpscale>,
 }
 
 impl ExportRequest {
@@ -179,6 +192,8 @@ impl ExportRequest {
             existing: Existing::Refuse,
             #[cfg(feature = "ai-denoise")]
             ai_denoise: None,
+            #[cfg(feature = "ai-upscale")]
+            ai_upscale: None,
         }
     }
 
@@ -189,6 +204,15 @@ impl ExportRequest {
     #[cfg(feature = "ai-denoise")]
     pub fn set_ai_denoise(&mut self, ai: Option<crate::AiDenoise>) {
         self.ai_denoise = ai;
+    }
+
+    /// The AI Upscale service an edit with AI Upscale on is exported with,
+    /// made by [`Context::ai_upscale`](crate::Context::ai_upscale) for the
+    /// context the photo was opened in. With the `ai-upscale` feature;
+    /// without a service, such an edit is refused.
+    #[cfg(feature = "ai-upscale")]
+    pub fn set_ai_upscale(&mut self, ai: Option<crate::AiUpscale>) {
+        self.ai_upscale = ai;
     }
 }
 
@@ -221,7 +245,7 @@ pub enum Existing {
 }
 
 /// What an export has to say about a file it wrote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
     /// No JPEG quality made the file fit [`ExportSettings::size_limit`]: the
@@ -236,17 +260,27 @@ pub enum Notice {
     /// exported, and its guides could not be solved as drawn: why, which
     /// prints in Develop's words. What it could correct was corrected.
     GuidedUpright(UprightIssue),
+    /// Camera Raw SDR rendition was requested on an HDR edit whose HDR master
+    /// could not render, so the export fell back to HDR-off.
+    SdrRenditionFallback {
+        /// Why the HDR master could not render.
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for Notice {
     /// The desktop's wording, as its Export reports it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
+        match self {
             Notice::OverSizeLimit { limit, written } => {
-                let note = rawmakase_export::export::OverLimit { limit, written };
+                let note = rawmakase_export::export::OverLimit {
+                    limit: *limit,
+                    written: *written,
+                };
                 write!(f, "{note}")
             }
             Notice::GuidedUpright(why) => why.fmt(f),
+            Notice::SdrRenditionFallback { reason } => f.write_str(&job::sdr_fallback_note(reason)),
         }
     }
 }
@@ -356,6 +390,7 @@ impl Photo {
             }
         }
         let ai = ai_service(self.context(), recipe, request)?;
+        let ai_upscale = ai_upscale_service(self.context(), recipe, request)?;
         if recipe.0.has_active_filters() {
             return Err(Error::new(
                 crate::ErrorKind::Unsupported,
@@ -391,6 +426,7 @@ impl Photo {
             cache: ctx.decoded().cloned(),
             lenses: ctx.lenses().clone(),
             ai,
+            ai_upscale,
             file: self.identity().cloned(),
             filters: std::sync::Arc::new(
                 rawmakase_engine::develop::filters::ResolvedFilters::none(),
@@ -430,6 +466,11 @@ impl Photo {
             limit: n.limit,
             written: n.written,
         }));
+        notices.extend(
+            noted
+                .sdr_fallback
+                .map(|reason| Notice::SdrRenditionFallback { reason }),
+        );
         Ok(Exported {
             width: noted.size.0,
             height: noted.size.1,
@@ -464,6 +505,42 @@ fn ai_service(ctx: &crate::Context, recipe: &Recipe, request: &ExportRequest) ->
         Err(Error::of(
             rawmakase_decode::ai::denoise::Unsupported(
                 "This build of the library doesn't run AI Denoise (its `ai-denoise` feature); switch it off in the recipe",
+            )
+            .into(),
+        ))
+    }
+}
+
+/// What an export of `recipe` asks for AI Upscale: the request's service when
+/// the edit has it on, and a refusal otherwise.
+fn ai_upscale_service(
+    ctx: &crate::Context,
+    recipe: &Recipe,
+    request: &ExportRequest,
+) -> Result<rawmakase_decode::ai::upscale::UpscaleService> {
+    use rawmakase_decode::ai::upscale::UpscaleService;
+    let refusing = UpscaleService::refusing("The edit has AI Upscale off");
+    if !recipe.uses_ai_upscale() {
+        return Ok(refusing);
+    }
+    #[cfg(feature = "ai-upscale")]
+    {
+        let ai = request.ai_upscale.as_ref().ok_or_else(|| {
+            Error::of(
+                rawmakase_model::error::Invalid::new(
+                    "The edit has AI Upscale on: give the export an AI Upscale service",
+                )
+                .into(),
+            )
+        })?;
+        Ok(UpscaleService(std::sync::Arc::new(ai.ready(ctx)?)))
+    }
+    #[cfg(not(feature = "ai-upscale"))]
+    {
+        let _ = (ctx, request, refusing);
+        Err(Error::of(
+            rawmakase_decode::ai::upscale::UpscaleUnsupported(
+                "This build of the library doesn't run AI Upscale (its `ai-upscale` feature); switch it off in the recipe",
             )
             .into(),
         ))

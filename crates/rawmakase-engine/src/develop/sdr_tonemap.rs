@@ -375,24 +375,265 @@ fn apply_prophoto_blend(loc: [f32; 3], blend: f32) -> [f32; 3] {
     ]
 }
 
-/// Tone-maps an unclipped pre-limit HDR master (`master`: linear ProPhoto RGB, 1 = graphics
-/// white) into a finished SDR [`ExportImage`] encoded in `space`.
-///
-/// `resolved` is the photo's resolved HDR recipe (`Recipe::resolved_hdr`), from which this
-/// stage reads `highlights`, `shadows` (for the bounded compression scalar), and `hdr.sdr`
-/// (`blend` natively in ProPhoto RGB, plus any measured luminance sliders via
-/// [`SdrRenditionTone::new_ignoring_blend`]).
-///
-/// When `outside` is `Some`, uncovered canvas pixels (`outside[i] == true`) are excluded
-/// from whole-photo scene quantiles and written as encoded white (`[1.0; 3]`), matching
-/// SDR exports.
-pub(crate) fn tone_map_hdr_to_sdr(
+/// Reusable whole-photo tone-map plan built from a whole-photo pre-limit HDR master
+/// (typically `<= 512 px` on the long edge), enabling seam-free 100% region and drag
+/// previews that match the whole-photo export's global quantiles and local Laplacian base.
+#[derive(Clone)]
+pub(crate) struct SdrToneMapPlan {
+    stats: SceneStats,
+    mw: usize,
+    mh: usize,
+    a_map: Vec<f32>,
+    b_map: Vec<f32>,
+    blend: f32,
+    sdr_tone: Option<SdrRenditionTone>,
+}
+
+/// Effective `crs:SDRBlend` in Camera Raw SDR mode: respects
+/// [`crate::model::hdr::SdrRendition::unrendered_for`]'s all-or-nothing rule so an edit
+/// with an unrendered SDR slider (such as `SDRClarity` or an out-of-range luminance
+/// slider) applies none of the SDR rendition sliders, matching the Basic panel note.
+fn effective_sdr_blend(sdr: &crate::model::hdr::SdrRendition) -> f32 {
+    if sdr
+        .unrendered_for(crate::model::hdr::SdrRenditionMode::CameraRaw)
+        .is_some()
+    {
+        0.0
+    } else {
+        sdr.blend.clamp(-1., 1.)
+    }
+}
+
+impl SdrToneMapPlan {
+    /// Builds a reusable tone-map plan from a whole-photo pre-limit HDR master.
+    pub(crate) fn from_master(
+        master: &Rendered,
+        resolved: &Recipe,
+        outside: Option<&[bool]>,
+        cancel: Cancel<'_>,
+    ) -> Result<Self> {
+        let (w, h) = (master.width as usize, master.height as usize);
+        ensure!(
+            w > 0 && h > 0 && master.pixels.len() == w * h,
+            "Invalid HDR master buffer for SDR tone mapping"
+        );
+        ensure!(
+            outside.is_none_or(|mask| mask.len() == w * h),
+            "Outside-photo mask does not match HDR master dimensions"
+        );
+        cancel.check("Render superseded")?;
+
+        let (log_map, map_outside, mw, mh, _downsampled) = build_log_map(master, outside);
+        cancel.check("Render superseded")?;
+
+        let base_map = laplacian_base_cpu(&log_map, mw, mh);
+        cancel.check("Render superseded")?;
+
+        let hs_compress = ((-resolved.highlights).max(0.) + resolved.shadows.max(0.)).clamp(0., 2.);
+        let stats = SceneStats::from_log_map(&log_map, map_outside.as_deref(), hs_compress);
+        let (a_map, b_map) = guided_upsample_ab(&log_map, &base_map, mw, mh);
+        cancel.check("Render superseded")?;
+
+        Ok(Self {
+            stats,
+            mw,
+            mh,
+            a_map,
+            b_map,
+            blend: effective_sdr_blend(&resolved.hdr.sdr),
+            sdr_tone: SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr),
+        })
+    }
+
+    /// Applies this whole-photo plan to a sub-rectangle `region = [rx, ry, rw, rh]` inside
+    /// `full = [fw, fh]` (where `src` may be rendered at full resolution `rw × rh` or reduced
+    /// for a drag preview), producing encoded sRGB (white outside photo) and/or encoded
+    /// ProPhoto (NaN outside photo, for Melissa RGB judging and threshold views) in one pass.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn apply_subrect_pair(
+        &self,
+        src: &Rendered,
+        region: [u32; 4],
+        full: [u32; 2],
+        need_srgb: bool,
+        need_prophoto: bool,
+        outside: Option<&[bool]>,
+        cancel: Cancel<'_>,
+    ) -> Result<(Option<Rendered>, Option<Rendered>)> {
+        let (w, h) = (src.width as usize, src.height as usize);
+        ensure!(
+            w > 0 && h > 0 && src.pixels.len() == w * h,
+            "Invalid HDR master region buffer for SDR tone mapping"
+        );
+        ensure!(
+            outside.is_none_or(|mask| mask.len() == w * h),
+            "Outside-photo mask does not match HDR region dimensions"
+        );
+        cancel.check("Render superseded")?;
+
+        let [rx, ry, rw, rh] = region;
+        let [fw, fh] = full;
+        let step_x = rw as f32 / w as f32;
+        let step_y = rh as f32 / h as f32;
+        let sx = self.mw as f32 / fw.max(1) as f32;
+        let sy = self.mh as f32 / fh.max(1) as f32;
+
+        let mut srgb_pixels = need_srgb.then(|| vec![[0f32; 3]; w * h]);
+        let mut pro_pixels = need_prophoto.then(|| vec![[0f32; 3]; w * h]);
+
+        match (srgb_pixels.as_mut(), pro_pixels.as_mut()) {
+            (Some(srgb), Some(pro)) => {
+                srgb.par_chunks_exact_mut(w)
+                    .zip(pro.par_chunks_exact_mut(w))
+                    .enumerate()
+                    .for_each(|(y, (srgb_row, pro_row))| {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        let src_row = &src.pixels[y * w..(y + 1) * w];
+                        let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                        let fy = ry as f32 + (y as f32 + 0.5) * step_y;
+                        let gy = fy * sy - 0.5;
+                        for x in 0..w {
+                            if out_row.is_some_and(|row| row[x]) {
+                                srgb_row[x] = [1.0; 3];
+                                pro_row[x] = [f32::NAN; 3];
+                                continue;
+                            }
+                            let fx = rx as f32 + (x as f32 + 0.5) * step_x;
+                            let gx = fx * sx - 0.5;
+                            let out_pro = self.map_pixel(src_row[x], gx, gy);
+                            srgb_row[x] =
+                                finish_space(out_pro, self.sdr_tone.as_ref(), OutputSpace::Srgb);
+                            pro_row[x] = finish_space(
+                                out_pro,
+                                self.sdr_tone.as_ref(),
+                                OutputSpace::ProPhoto,
+                            );
+                        }
+                    });
+            }
+            (Some(srgb), None) => {
+                srgb.par_chunks_exact_mut(w)
+                    .enumerate()
+                    .for_each(|(y, dst_row)| {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        let src_row = &src.pixels[y * w..(y + 1) * w];
+                        let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                        let fy = ry as f32 + (y as f32 + 0.5) * step_y;
+                        let gy = fy * sy - 0.5;
+                        for x in 0..w {
+                            if out_row.is_some_and(|row| row[x]) {
+                                dst_row[x] = [1.0; 3];
+                                continue;
+                            }
+                            let fx = rx as f32 + (x as f32 + 0.5) * step_x;
+                            let gx = fx * sx - 0.5;
+                            let out_pro = self.map_pixel(src_row[x], gx, gy);
+                            dst_row[x] =
+                                finish_space(out_pro, self.sdr_tone.as_ref(), OutputSpace::Srgb);
+                        }
+                    });
+            }
+            (None, Some(pro)) => {
+                pro.par_chunks_exact_mut(w)
+                    .enumerate()
+                    .for_each(|(y, dst_row)| {
+                        if cancel.is_cancelled() {
+                            return;
+                        }
+                        let src_row = &src.pixels[y * w..(y + 1) * w];
+                        let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                        let fy = ry as f32 + (y as f32 + 0.5) * step_y;
+                        let gy = fy * sy - 0.5;
+                        for x in 0..w {
+                            if out_row.is_some_and(|row| row[x]) {
+                                dst_row[x] = [f32::NAN; 3];
+                                continue;
+                            }
+                            let fx = rx as f32 + (x as f32 + 0.5) * step_x;
+                            let gx = fx * sx - 0.5;
+                            let out_pro = self.map_pixel(src_row[x], gx, gy);
+                            dst_row[x] = finish_space(
+                                out_pro,
+                                self.sdr_tone.as_ref(),
+                                OutputSpace::ProPhoto,
+                            );
+                        }
+                    });
+            }
+            (None, None) => {}
+        }
+        cancel.check("Render superseded")?;
+
+        Ok((
+            srgb_pixels.map(|pixels| Rendered {
+                width: src.width,
+                height: src.height,
+                pixels,
+            }),
+            pro_pixels.map(|pixels| Rendered {
+                width: src.width,
+                height: src.height,
+                pixels,
+            }),
+        ))
+    }
+
+    #[inline]
+    fn map_pixel(&self, raw: [f32; 3], gx: f32, gy: f32) -> [f32; 3] {
+        let clean = sanitize_prophoto(raw);
+        let lum = OutputSpace::ProPhoto.luminance(clean).max(LUM_FLOOR);
+        let log_y = lum.log2();
+        let a = sample_bilinear(&self.a_map, self.mw, self.mh, gx, gy);
+        let b = sample_bilinear(&self.b_map, self.mw, self.mh, gx, gy);
+        let base = a * log_y + b;
+        let delta = self.stats.eval_delta(base, log_y - base);
+        let gain = delta.exp2();
+        let loc = [clean[0] * gain, clean[1] * gain, clean[2] * gain];
+        apply_prophoto_blend(loc, self.blend)
+    }
+}
+
+/// Applies optional `sdr_tone` and encodes a tone-mapped linear ProPhoto pixel `out_pro`
+/// into `space`.
+#[inline]
+fn finish_space(
+    mut out_pro: [f32; 3],
+    sdr_tone: Option<&SdrRenditionTone>,
+    space: OutputSpace,
+) -> [f32; 3] {
+    match space {
+        OutputSpace::ProPhoto => {
+            if let Some(tone) = sdr_tone {
+                let s = tone.scale(OutputSpace::ProPhoto.luminance(out_pro));
+                out_pro = [out_pro[0] * s, out_pro[1] * s, out_pro[2] * s];
+            }
+            out_pro.map(|v| OutputSpace::ProPhoto.encode(v.clamp(0., 1.)))
+        }
+        OutputSpace::Srgb | OutputSpace::AdobeRgb => {
+            let mut lin_srgb = mul(PRO_TO_RGB, out_pro);
+            if let Some(tone) = sdr_tone {
+                lin_srgb = tone.apply(lin_srgb);
+            }
+            space.from_srgb_linear(lin_srgb)
+        }
+    }
+}
+
+/// Tone-maps a whole-photo pre-limit HDR master into encoded sRGB (white outside photo)
+/// and/or encoded ProPhoto (NaN outside photo, for Melissa RGB judging and threshold
+/// views) in a single pass.
+pub(crate) fn tone_map_hdr_to_sdr_pair(
     master: &Rendered,
     resolved: &Recipe,
-    space: OutputSpace,
+    need_srgb: bool,
+    need_prophoto: bool,
     outside: Option<&[bool]>,
     cancel: Cancel<'_>,
-) -> Result<ExportImage> {
+) -> Result<(Option<Rendered>, Option<Rendered>)> {
     let (w, h) = (master.width as usize, master.height as usize);
     ensure!(
         w > 0 && h > 0 && master.pixels.len() == w * h,
@@ -415,7 +656,149 @@ pub(crate) fn tone_map_hdr_to_sdr(
     let upsample = downsampled.then(|| guided_upsample_ab(&log_map, &base_map, mw, mh));
     cancel.check("Render superseded")?;
 
-    let blend = resolved.hdr.sdr.blend.clamp(-1., 1.);
+    let blend = effective_sdr_blend(&resolved.hdr.sdr);
+    let sdr_tone = SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr);
+    let sx = mw as f32 / w as f32;
+    let sy = mh as f32 / h as f32;
+
+    let mut srgb_pixels = need_srgb.then(|| vec![[0f32; 3]; w * h]);
+    let mut pro_pixels = need_prophoto.then(|| vec![[0f32; 3]; w * h]);
+
+    let map_px = |raw: [f32; 3], x: usize, y: usize, gy: f32| -> [f32; 3] {
+        let clean = sanitize_prophoto(raw);
+        let lum = OutputSpace::ProPhoto.luminance(clean).max(LUM_FLOOR);
+        let log_y = lum.log2();
+        let base = match &upsample {
+            Some((a_map, b_map)) => {
+                let gx = (x as f32 + 0.5) * sx - 0.5;
+                let a = sample_bilinear(a_map, mw, mh, gx, gy);
+                let b = sample_bilinear(b_map, mw, mh, gx, gy);
+                a * log_y + b
+            }
+            None => base_map[y * w + x],
+        };
+        let delta = stats.eval_delta(base, log_y - base);
+        let gain = delta.exp2();
+        let loc = [clean[0] * gain, clean[1] * gain, clean[2] * gain];
+        apply_prophoto_blend(loc, blend)
+    };
+
+    match (srgb_pixels.as_mut(), pro_pixels.as_mut()) {
+        (Some(srgb), Some(pro)) => {
+            srgb.par_chunks_exact_mut(w)
+                .zip(pro.par_chunks_exact_mut(w))
+                .enumerate()
+                .for_each(|(y, (srgb_row, pro_row))| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let src_row = &master.pixels[y * w..(y + 1) * w];
+                    let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                    let gy = (y as f32 + 0.5) * sy - 0.5;
+                    for x in 0..w {
+                        if out_row.is_some_and(|row| row[x]) {
+                            srgb_row[x] = [1.0; 3];
+                            pro_row[x] = [f32::NAN; 3];
+                            continue;
+                        }
+                        let out_pro = map_px(src_row[x], x, y, gy);
+                        srgb_row[x] = finish_space(out_pro, sdr_tone.as_ref(), OutputSpace::Srgb);
+                        pro_row[x] =
+                            finish_space(out_pro, sdr_tone.as_ref(), OutputSpace::ProPhoto);
+                    }
+                });
+        }
+        (Some(srgb), None) => {
+            srgb.par_chunks_exact_mut(w)
+                .enumerate()
+                .for_each(|(y, dst_row)| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let src_row = &master.pixels[y * w..(y + 1) * w];
+                    let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                    let gy = (y as f32 + 0.5) * sy - 0.5;
+                    for x in 0..w {
+                        if out_row.is_some_and(|row| row[x]) {
+                            dst_row[x] = [1.0; 3];
+                            continue;
+                        }
+                        let out_pro = map_px(src_row[x], x, y, gy);
+                        dst_row[x] = finish_space(out_pro, sdr_tone.as_ref(), OutputSpace::Srgb);
+                    }
+                });
+        }
+        (None, Some(pro)) => {
+            pro.par_chunks_exact_mut(w)
+                .enumerate()
+                .for_each(|(y, dst_row)| {
+                    if cancel.is_cancelled() {
+                        return;
+                    }
+                    let src_row = &master.pixels[y * w..(y + 1) * w];
+                    let out_row = outside.map(|mask| &mask[y * w..(y + 1) * w]);
+                    let gy = (y as f32 + 0.5) * sy - 0.5;
+                    for x in 0..w {
+                        if out_row.is_some_and(|row| row[x]) {
+                            dst_row[x] = [f32::NAN; 3];
+                            continue;
+                        }
+                        let out_pro = map_px(src_row[x], x, y, gy);
+                        dst_row[x] =
+                            finish_space(out_pro, sdr_tone.as_ref(), OutputSpace::ProPhoto);
+                    }
+                });
+        }
+        (None, None) => {}
+    }
+    cancel.check("Render superseded")?;
+
+    Ok((
+        srgb_pixels.map(|pixels| Rendered {
+            width: master.width,
+            height: master.height,
+            pixels,
+        }),
+        pro_pixels.map(|pixels| Rendered {
+            width: master.width,
+            height: master.height,
+            pixels,
+        }),
+    ))
+}
+
+/// Tone-maps an unclipped pre-limit HDR master (`master`: linear ProPhoto RGB, 1 = graphics
+/// white) into a finished SDR [`Rendered`] buffer encoded in `space`.
+pub(crate) fn tone_map_hdr_to_sdr_rendered(
+    master: &Rendered,
+    resolved: &Recipe,
+    space: OutputSpace,
+    outside: Option<&[bool]>,
+    cancel: Cancel<'_>,
+) -> Result<Rendered> {
+    let (w, h) = (master.width as usize, master.height as usize);
+    ensure!(
+        w > 0 && h > 0 && master.pixels.len() == w * h,
+        "Invalid HDR master buffer for SDR tone mapping"
+    );
+    ensure!(
+        outside.is_none_or(|mask| mask.len() == w * h),
+        "Outside-photo mask does not match HDR master dimensions"
+    );
+    cancel.check("Render superseded")?;
+
+    let (log_map, map_outside, mw, mh, downsampled) = build_log_map(master, outside);
+    cancel.check("Render superseded")?;
+
+    let base_map = laplacian_base_cpu(&log_map, mw, mh);
+    cancel.check("Render superseded")?;
+
+    let hs_compress = ((-resolved.highlights).max(0.) + resolved.shadows.max(0.)).clamp(0., 2.);
+    let stats = SceneStats::from_log_map(&log_map, map_outside.as_deref(), hs_compress);
+    let upsample = downsampled.then(|| guided_upsample_ab(&log_map, &base_map, mw, mh));
+    cancel.check("Render superseded")?;
+
+    let blend = effective_sdr_blend(&resolved.hdr.sdr);
     let sdr_tone = SdrRenditionTone::new_ignoring_blend(&resolved.hdr.sdr);
     let sx = mw as f32 / w as f32;
     let sy = mh as f32 / h as f32;
@@ -451,35 +834,39 @@ pub(crate) fn tone_map_hdr_to_sdr(
                 let delta = stats.eval_delta(base, log_y - base);
                 let gain = delta.exp2();
                 let loc = [clean[0] * gain, clean[1] * gain, clean[2] * gain];
-                let mut out_pro = apply_prophoto_blend(loc, blend);
-                dst_row[x] = match space {
-                    OutputSpace::ProPhoto => {
-                        if let Some(tone) = &sdr_tone {
-                            let s = tone.scale(OutputSpace::ProPhoto.luminance(out_pro));
-                            out_pro = [out_pro[0] * s, out_pro[1] * s, out_pro[2] * s];
-                        }
-                        out_pro.map(|v| OutputSpace::ProPhoto.encode(v.clamp(0., 1.)))
-                    }
-                    OutputSpace::Srgb | OutputSpace::AdobeRgb => {
-                        let mut lin_srgb = mul(PRO_TO_RGB, out_pro);
-                        if let Some(tone) = &sdr_tone {
-                            lin_srgb = tone.apply(lin_srgb);
-                        }
-                        space.from_srgb_linear(lin_srgb)
-                    }
-                };
+                let out_pro = apply_prophoto_blend(loc, blend);
+                dst_row[x] = finish_space(out_pro, sdr_tone.as_ref(), space);
             }
         });
     cancel.check("Render superseded")?;
 
-    Ok(ExportImage::rendered_in(
-        Rendered {
-            width: master.width,
-            height: master.height,
-            pixels: out_pixels,
-        },
-        space,
-    ))
+    Ok(Rendered {
+        width: master.width,
+        height: master.height,
+        pixels: out_pixels,
+    })
+}
+
+/// Tone-maps an unclipped pre-limit HDR master (`master`: linear ProPhoto RGB, 1 = graphics
+/// white) into a finished SDR [`ExportImage`] encoded in `space`.
+///
+/// `resolved` is the photo's resolved HDR recipe (`Recipe::resolved_hdr`), from which this
+/// stage reads `highlights`, `shadows` (for the bounded compression scalar), and `hdr.sdr`
+/// (`blend` natively in ProPhoto RGB, plus any measured luminance sliders via
+/// [`SdrRenditionTone::new_ignoring_blend`]).
+///
+/// When `outside` is `Some`, uncovered canvas pixels (`outside[i] == true`) are excluded
+/// from whole-photo scene quantiles and written as encoded white (`[1.0; 3]`), matching
+/// SDR exports.
+pub(crate) fn tone_map_hdr_to_sdr(
+    master: &Rendered,
+    resolved: &Recipe,
+    space: OutputSpace,
+    outside: Option<&[bool]>,
+    cancel: Cancel<'_>,
+) -> Result<ExportImage> {
+    let rendered = tone_map_hdr_to_sdr_rendered(master, resolved, space, outside, cancel)?;
+    Ok(ExportImage::rendered_in(rendered, space))
 }
 
 #[cfg(test)]
@@ -737,6 +1124,51 @@ mod tests {
                 Cancel::new(&flag)
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sdr_blend_respects_all_or_nothing_when_clarity_is_set() -> Result<()> {
+        let mut pixels = Vec::with_capacity(64 * 48);
+        for y in 0..48 {
+            for x in 0..64 {
+                let v = if x < 32 { 0.15 } else { 2.5 };
+                let s = 1.0 + 0.3 * (y as f32 / 48.0);
+                pixels.push([v * s, v * 0.6, v * 0.4]);
+            }
+        }
+        let master = Rendered {
+            width: 64,
+            height: 48,
+            pixels,
+        };
+        let neutral = default_hdr_recipe();
+        let mut with_blend = neutral.clone();
+        with_blend.hdr.sdr.blend = 0.8;
+        let mut with_blend_and_clarity = with_blend.clone();
+        with_blend_and_clarity.hdr.sdr.clarity = 0.3;
+
+        let out_neutral =
+            tone_map_hdr_to_sdr(&master, &neutral, OutputSpace::Srgb, None, Cancel::NEVER)?;
+        let out_blend =
+            tone_map_hdr_to_sdr(&master, &with_blend, OutputSpace::Srgb, None, Cancel::NEVER)?;
+        let out_both = tone_map_hdr_to_sdr(
+            &master,
+            &with_blend_and_clarity,
+            OutputSpace::Srgb,
+            None,
+            Cancel::NEVER,
+        )?;
+        assert_ne!(
+            out_neutral.pixels(),
+            out_blend.pixels(),
+            "SDRBlend alone renders under Camera Raw"
+        );
+        assert_eq!(
+            out_neutral.pixels(),
+            out_both.pixels(),
+            "adding unrendered SDRClarity zeroes SDRBlend (all-or-nothing contract)"
         );
         Ok(())
     }

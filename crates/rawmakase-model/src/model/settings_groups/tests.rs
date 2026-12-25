@@ -72,9 +72,10 @@ fn everything_changed() -> Recipe {
         noise_luma: 0.3,
         noise_chroma: 0.4,
         ai_denoise: crate::model::ai_denoise::AiDenoise {
-            enabled: true,
+            enabled: false,
             amount: 0.7,
         },
+        ai_upscale: crate::model::ai_upscale::AiUpscale { enabled: true },
         // HDR off, with values kept for when it is switched back on.
         hdr: crate::model::hdr::HdrSettings {
             enabled: false,
@@ -282,7 +283,8 @@ fn each_group_transfers_exactly_its_settings() {
             SettingGroup::Sharpening
             | SettingGroup::LuminanceNoiseReduction
             | SettingGroup::ColorNoiseReduction
-            | SettingGroup::AiDenoise => {
+            | SettingGroup::AiDenoise
+            | SettingGroup::AiUpscale => {
                 expected.insert("panels".into());
             }
             _ => {}
@@ -998,6 +1000,66 @@ fn ai_denoise_is_not_synced_onto_a_rendered_file() {
     );
     assert_eq!(out.recipe.ai_denoise, source.ai_denoise);
     assert!(out.notes.is_empty());
+}
+
+#[test]
+fn ai_upscale_and_ai_denoise_resolve_conflicts_on_transfer() {
+    let raw = camera("Sony", "ILCE-7M2");
+    let jpeg = jpeg();
+    let lensfun = crate::lens::lensfun::installed::Handle::none();
+
+    // Syncing AI Upscale onto a RAW with AI Denoise turns AI Denoise off (restoring
+    // Color NR defaults) and keeps the resulting recipe valid.
+    let mut src_upscale = Recipe::default();
+    src_upscale.switch_ai_upscale(true);
+    let mut dst_denoise = Recipe::default();
+    dst_denoise.switch_ai_denoise(true);
+    let mut upscale_only = GroupSelection::none();
+    upscale_only.set(SettingGroup::AiUpscale, GroupInclusion::Included);
+    let out = transfer(
+        from(&src_upscale, &raw),
+        &dst_denoise,
+        &upscale_only,
+        Target {
+            metadata: &raw,
+            profiles: &[],
+        },
+        &lensfun,
+    );
+    assert!(out.recipe.ai_upscale.enabled && !out.recipe.ai_denoise.enabled);
+    assert_eq!(out.recipe.noise_chroma, 0.25);
+    assert!(out.recipe.validate().is_ok());
+
+    // Symmetrically, syncing AI Denoise onto a RAW with AI Upscale clears AI Upscale.
+    let mut denoise_only = GroupSelection::none();
+    denoise_only.set(SettingGroup::AiDenoise, GroupInclusion::Included);
+    let out = transfer(
+        from(&dst_denoise, &raw),
+        &src_upscale,
+        &denoise_only,
+        Target {
+            metadata: &raw,
+            profiles: &[],
+        },
+        &lensfun,
+    );
+    assert!(out.recipe.ai_denoise.enabled && !out.recipe.ai_upscale.enabled);
+    assert!(out.recipe.validate().is_ok());
+
+    // AI Upscale also transfers onto rendered files (JPEG/TIFF).
+    let out = transfer(
+        from(&src_upscale, &raw),
+        &Recipe::for_rendered(&jpeg),
+        &upscale_only,
+        Target {
+            metadata: &jpeg,
+            profiles: &[],
+        },
+        &lensfun,
+    );
+    assert!(out.recipe.ai_upscale.enabled);
+    assert!(out.notes.is_empty());
+    assert!(out.recipe.validate().is_ok());
 }
 
 #[test]
@@ -1903,4 +1965,61 @@ fn inspector_sections_hold_every_group_once() {
             .collect();
         assert!(holding.len() <= 1, "{panel:?} is under {holding:?}");
     }
+}
+
+#[test]
+fn copy_as_set_preserves_ai_denoise_and_ai_upscale_mutual_exclusion() {
+    let mut from_upscale = Recipe::default();
+    from_upscale.switch_ai_upscale(true);
+    let mut to_denoise = Recipe::default();
+    to_denoise.switch_ai_denoise(true);
+
+    let mut sel_upscale = GroupSelection::none();
+    sel_upscale.set(SettingGroup::AiUpscale, GroupInclusion::Included);
+    sel_upscale.copy_as_set(&from_upscale, &mut to_denoise);
+    assert!(to_denoise.ai_upscale.enabled);
+    assert!(!to_denoise.ai_denoise.enabled);
+    assert!(to_denoise.validate().is_ok());
+
+    let mut from_denoise = Recipe::default();
+    from_denoise.switch_ai_denoise(true);
+    let mut to_upscale = Recipe::default();
+    to_upscale.switch_ai_upscale(true);
+
+    let mut sel_denoise = GroupSelection::none();
+    sel_denoise.set(SettingGroup::AiDenoise, GroupInclusion::Included);
+    sel_denoise.copy_as_set(&from_denoise, &mut to_upscale);
+    assert!(to_upscale.ai_denoise.enabled);
+    assert!(!to_upscale.ai_upscale.enabled);
+    assert!(to_upscale.validate().is_ok());
+
+    // Copying both AiDenoise (off) and AiUpscale (on) without ColorNoiseReduction
+    // restores default Color NR (0.25) when destination had AiDenoise on at 0.
+    let mut to_denoise_both = Recipe::default();
+    to_denoise_both.switch_ai_denoise(true);
+    assert_eq!(to_denoise_both.noise_chroma, 0.);
+    let mut sel_both = GroupSelection::none();
+    sel_both.set(SettingGroup::AiDenoise, GroupInclusion::Included);
+    sel_both.set(SettingGroup::AiUpscale, GroupInclusion::Included);
+    sel_both.copy_as_set(&from_upscale, &mut to_denoise_both);
+    assert!(to_denoise_both.ai_upscale.enabled && !to_denoise_both.ai_denoise.enabled);
+    assert_eq!(to_denoise_both.noise_chroma, 0.25);
+
+    // Same via transfer() onto a RAW target.
+    let raw = camera("Sony", "ILCE-7M2");
+    let lensfun = crate::lens::lensfun::installed::Handle::none();
+    let mut dst_raw = Recipe::default();
+    dst_raw.switch_ai_denoise(true);
+    let out = transfer(
+        from(&from_upscale, &raw),
+        &dst_raw,
+        &sel_both,
+        Target {
+            metadata: &raw,
+            profiles: &[],
+        },
+        &lensfun,
+    );
+    assert!(out.recipe.ai_upscale.enabled && !out.recipe.ai_denoise.enabled);
+    assert_eq!(out.recipe.noise_chroma, 0.25);
 }

@@ -44,6 +44,56 @@ pub fn limit_containing(peak: f32) -> f32 {
     limit
 }
 
+/// How an HDR edit renders SDR outputs and previews (plain SDR exports, gain-map
+/// bases, Develop SDR previews, and Library previews).
+///
+/// This is an application and export preference, never saved inside a [`Recipe`](super::recipe::Recipe)
+/// or written to XMP.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SdrRenditionMode {
+    /// Render as the edit with HDR off plus any measured `crs:SDR*` curves (default).
+    #[default]
+    HdrOff,
+    /// Tone-map from the pre-limit HDR master using Camera Raw–style SDR tone mapping
+    /// (falling back to HDR-off if the HDR master is refused).
+    CameraRaw,
+}
+
+impl SdrRenditionMode {
+    /// All supported SDR rendition modes, in display order.
+    pub const ALL: [Self; 2] = [Self::HdrOff, Self::CameraRaw];
+
+    /// Whether this mode is the default ([`Self::HdrOff`]).
+    pub fn is_default(&self) -> bool {
+        *self == Self::HdrOff
+    }
+
+    /// Human-readable name shown in Preferences and the Export dialog.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HdrOff => "HDR-off",
+            Self::CameraRaw => "Camera Raw",
+        }
+    }
+
+    /// Stable CLI / kebab-case identifier.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::HdrOff => "hdr-off",
+            Self::CameraRaw => "camera-raw",
+        }
+    }
+
+    /// Parses a mode from its stable kebab-case identifier.
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "hdr-off" => Some(Self::HdrOff),
+            "camera-raw" => Some(Self::CameraRaw),
+            _ => None,
+        }
+    }
+}
+
 /// An edit's HDR settings: its mode, limit and SDR rendition.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -89,18 +139,29 @@ impl SdrRendition {
     /// ("Highlight Saturation") changes saturation, neither measured to render. All the
     /// sliders render or none does, so an edit's SDR rendition is never half of them.
     pub fn unrendered(&self) -> Option<&'static str> {
-        let ranges: [(&'static str, f32, std::ops::RangeInclusive<f32>); 7] = [
+        self.unrendered_for(SdrRenditionMode::HdrOff)
+    }
+
+    /// [`Self::unrendered`] under `mode`: under [`SdrRenditionMode::CameraRaw`],
+    /// Highlight Saturation (`crs:SDRBlend`) renders natively in linear ProPhoto RGB
+    /// rather than blocking the luminance sliders, while Clarity and out-of-range
+    /// luminance sliders remain unrendered.
+    pub fn unrendered_for(&self, mode: SdrRenditionMode) -> Option<&'static str> {
+        let ranges: [(&'static str, f32, std::ops::RangeInclusive<f32>); 6] = [
             ("Brightness below −50", self.brightness, -0.5..=1.),
             ("Contrast above +50", self.contrast, -1. ..=0.5),
             ("Whites above +50", self.whites, -1. ..=0.5),
             ("Positive Shadows", self.shadows, -1. ..=0.),
             ("Negative Highlights", self.highlights, 0. ..=1.),
             ("Clarity", self.clarity, 0. ..=0.),
-            ("Highlight Saturation", self.blend, 0. ..=0.),
         ];
         ranges
             .into_iter()
             .find_map(|(name, v, range)| (!range.contains(&v)).then_some(name))
+            .or_else(|| {
+                (mode == SdrRenditionMode::HdrOff && !(0. ..=0.).contains(&self.blend))
+                    .then_some("Highlight Saturation")
+            })
     }
     /// The sliders in the order of Camera Raw's keys,
     /// [`crate::model::camera_raw::SDR_RENDITION`].
@@ -198,7 +259,7 @@ const DEHAZE_MEASURED: f32 = -0.5;
 /// tables and curve, [`crate::camera_profiles::hdr_look`], at any Profile Amount, and
 /// their own settings checked as the user's), and what works
 /// on the camera's samples before tone: lens corrections, geometry, noise reduction,
-/// AI Denoise, Red Eye, Heal and Clone, and output sharpening. The SDR rendition's sliders never
+/// AI Denoise, AI Upscale, Red Eye, Heal and Clone, and output sharpening. The SDR rendition's sliders never
 /// change the master, so they are not checked.
 pub fn check_recipe(r: &super::recipe::Recipe) -> Result<()> {
     check(r, true)
@@ -447,7 +508,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
             && c.points.last() == Some(&[1., 1.])
             && c.points.iter().all(|p| p[0] == p[1])
     };
-    let refused: [(&str, bool); 16] = [
+    let refused: [(&str, bool); 17] = [
         // The master renders the file's light with Exposure applied first
         // (`quality::hdr_file_scene`); a conversion reading it after would take a
         // brighter Exposure for denser film. The SDR rendition renders it.
@@ -497,6 +558,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
                 || r.noise_chroma != d.noise_chroma,
         ),
         ("AI Denoise", r.ai_denoise.enabled),
+        ("AI Upscale", r.ai_upscale.enabled),
         (
             "Lens corrections",
             r.lens_builtin != d.lens_builtin
@@ -599,7 +661,7 @@ mod tests {
         fine.hdr.sdr.brightness = 0.1;
         assert!(check_for(&fine, &file).is_ok());
         type Change = fn(&mut super::super::recipe::Recipe);
-        let refusals: [(&str, Change); 9] = [
+        let refusals: [(&str, Change); 10] = [
             ("White balance", |r| r.incremental_temperature = 10.),
             // The master renders the file's light after its Exposure, which a
             // conversion would then read as the scan: Exposure would run backwards.
@@ -611,6 +673,7 @@ mod tests {
             ("Tone", |r| r.contrast = 10.),
             ("Detail", |r| r.sharpening = 40.),
             ("AI Denoise", |r| r.ai_denoise.enabled = true),
+            ("AI Upscale", |r| r.ai_upscale.enabled = true),
             ("Transform", |r| r.transform.vertical = 10.),
             ("Color", |r| r.saturation = 10.),
             ("Presence and Effects", |r| r.effects.clarity = 10.),
@@ -1182,5 +1245,48 @@ mod tests {
             hdr.sdr.blend = value;
             assert!(hdr.validate().is_err(), "{value}");
         }
+    }
+
+    #[test]
+    fn sdr_rendition_mode_keys_labels_and_unrendered_for() {
+        assert_eq!(SdrRenditionMode::default(), SdrRenditionMode::HdrOff);
+        assert!(SdrRenditionMode::HdrOff.is_default());
+        assert!(!SdrRenditionMode::CameraRaw.is_default());
+        for mode in SdrRenditionMode::ALL {
+            assert_eq!(SdrRenditionMode::from_key(mode.key()), Some(mode));
+            assert!(!mode.label().is_empty());
+            let json = serde_json::to_string(&mode).unwrap();
+            let back: SdrRenditionMode = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, mode);
+        }
+        assert_eq!(SdrRenditionMode::from_key("unknown"), None);
+
+        let with_blend = SdrRendition {
+            brightness: 0.25,
+            blend: 0.6,
+            ..Default::default()
+        };
+        assert_eq!(
+            with_blend.unrendered_for(SdrRenditionMode::HdrOff),
+            Some("Highlight Saturation")
+        );
+        assert_eq!(with_blend.unrendered_for(SdrRenditionMode::CameraRaw), None);
+
+        let with_clarity = SdrRendition {
+            clarity: 0.2,
+            ..with_blend
+        };
+        assert_eq!(
+            with_clarity.unrendered_for(SdrRenditionMode::CameraRaw),
+            Some("Clarity")
+        );
+        let with_positive_shadows = SdrRendition {
+            shadows: 0.1,
+            ..with_blend
+        };
+        assert_eq!(
+            with_positive_shadows.unrendered_for(SdrRenditionMode::CameraRaw),
+            Some("Positive Shadows")
+        );
     }
 }

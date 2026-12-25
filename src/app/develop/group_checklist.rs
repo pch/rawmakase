@@ -86,6 +86,7 @@ impl GroupsFor {
                 group,
                 SettingGroup::UprightTransforms
                     | SettingGroup::AiDenoise
+                    | SettingGroup::AiUpscale
                     | SettingGroup::NegativeConversion
                     | SettingGroup::InfraredDustRemoval
             )

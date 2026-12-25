@@ -1022,7 +1022,12 @@ fn a_hovered_knob_at_either_end_stays_on_the_rail() {
         } else {
             row.right() - 4.
         };
-        let over = egui::Event::PointerMoved(Pos2::new(x, row.bottom() - 8.));
+        let over = egui::Event::PointerMoved(Pos2::new(
+            x,
+            row.bottom()
+                - (crate::app::ui::widgets::SLIDER_ROW - crate::app::ui::widgets::SLIDER_LABEL)
+                    / 2.,
+        ));
         frame(vec![over.clone()]);
         let shapes = frame(vec![over]);
         let circles: Vec<_> = shapes
@@ -1134,7 +1139,12 @@ impl SliderHarness {
     }
     /// The knob's centre at `value`'s rail position for 0, the rail's middle.
     fn centre(&self) -> Pos2 {
-        Pos2::new(self.row.center().x, self.row.bottom() - 12.)
+        Pos2::new(
+            self.row.center().x,
+            self.row.bottom()
+                - (crate::app::ui::widgets::SLIDER_ROW - crate::app::ui::widgets::SLIDER_LABEL)
+                    / 2.,
+        )
     }
     fn button(&mut self, at: Pos2, pressed: bool, modifiers: egui::Modifiers) {
         self.frame(
@@ -1251,6 +1261,21 @@ fn shift_after_dragging_past_a_sliders_end_responds_immediately() {
     assert!(h.value < 1. && h.value > 0.9, "{}", h.value);
 }
 
+/// Starting a Shift-drag inside a slider's end margin clamps its start to the
+/// rail's travel immediately instead of stalling across 10× the margin.
+#[test]
+fn shift_drag_started_in_end_margin_responds_immediately() {
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    let edge = Pos2::new(h.row.right() - 0.5, c.y);
+    h.drag(edge, &[(edge - Vec2::new(20., 0.), SHIFT)]);
+    assert!(
+        h.value < 0.995 && h.value > 0.9,
+        "Shift-drag from end margin stalled at {}",
+        h.value
+    );
+}
+
 /// Escape during a drag puts the slider back where the drag began, takes the
 /// key from the rest of the window, and leaves the slider still until the
 /// button is let go.
@@ -1351,7 +1376,10 @@ fn escape_during_a_temp_drag(released_with_escape: bool) {
         .expect("the Temp slider");
     let b = temp.bounds().unwrap();
     // The rail runs under the label line the number sits on, to its right end.
-    let rail = Pos2::new(b.x1 as f32 - 60., (b.y0 + b.y1) as f32 / 2. + 21.);
+    let rail = Pos2::new(
+        b.x1 as f32 - 60.,
+        (b.y0 + b.y1) as f32 / 2. + crate::app::ui::widgets::SLIDER_ROW / 2.,
+    );
     let start = e.core.document.edit.recipe().clone();
     let button = |at: Pos2, pressed| {
         vec![
@@ -1480,7 +1508,10 @@ fn escape_during_a_drag_of_the_number_puts_it_back() {
     let none = egui::Modifiers::NONE;
     let mut h = SliderHarness::new();
     // The number sits at the right of the label line, above the rail's end.
-    let number = Pos2::new(h.row.right() - 3., h.centre().y - 21.);
+    let number = Pos2::new(
+        h.row.right() - 3.,
+        h.centre().y - crate::app::ui::widgets::SLIDER_ROW / 2.,
+    );
     h.button(number, true, none);
     h.frame(
         vec![egui::Event::PointerMoved(number + Vec2::new(40., 0.))],
@@ -1501,4 +1532,537 @@ fn escape_during_a_drag_of_the_number_puts_it_back() {
     assert!(!h.escape_left, "the slider takes it");
     h.button(number + Vec2::new(80., 0.), false, none);
     assert_eq!(h.value, 0.);
+}
+
+/// Dragging away from 0 starts unarmed and moves smoothly without sticking.
+#[test]
+fn magnetic_detent_has_no_stickiness_when_starting_at_zero() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    // Lower egui's click-vs-drag threshold so even 1 pt of drag registers,
+    // proving our detent starts unarmed at 0 with zero stickiness.
+    h.ctx.options_mut(|o| o.input_options.max_click_dist = 0.);
+    let c = h.centre();
+    h.button(c, true, none);
+    let mut prev = h.value;
+    for dx in [1., 2., 3., 4., 5., 6., 8.] {
+        h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(dx, 0.))], none);
+        assert!(
+            h.value > prev,
+            "stuck at dx={dx}: value {} did not rise above {prev}",
+            h.value
+        );
+        prev = h.value;
+    }
+    h.button(c + Vec2::new(8., 0.), false, none);
+}
+
+/// Returning toward 0 after arming catches cleanly at exact 0, holds within
+/// the escape threshold, and releases smoothly with zero value jump. A fast
+/// swipe across 0 also catches cleanly; one-sided 0..1 sliders never catch.
+#[test]
+fn magnetic_detent_catches_on_return_and_crossing_and_escapes_smoothly() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    // Arm by dragging 40 pt right from 0.
+    h.button(c, true, none);
+    h.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(40., 0.))],
+        none,
+    );
+    assert!(h.value > 0.15, "{}", h.value);
+    // Return within DETENT_CATCH_PX (4.5 pt) of neutral -> catches at exact 0.
+    h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(3., 0.))], none);
+    assert_eq!(h.value, 0., "expected detent catch at +3 pt from neutral");
+    // While caught, pointer staying within DETENT_ESCAPE_PX (6 pt) of neutral
+    // holds exact 0 symmetrically on either side.
+    h.frame(vec![egui::Event::PointerMoved(c - Vec2::new(5., 0.))], none);
+    assert_eq!(h.value, 0., "5 pt past neutral should stay caught");
+    // Moving 1 pt past DETENT_ESCAPE_PX (at -7 pt from neutral) releases
+    // smoothly with zero value jump.
+    h.frame(vec![egui::Event::PointerMoved(c - Vec2::new(7., 0.))], none);
+    assert!(
+        h.value < 0. && h.value > -0.02,
+        "expected smooth release with zero jump, got {}",
+        h.value
+    );
+    h.button(c - Vec2::new(7., 0.), false, none);
+
+    // Crossing neutral into the detent zone in one frame catches cleanly at 0.
+    let mut cross = SliderHarness::new();
+    let c = cross.centre();
+    cross.button(c, true, none);
+    cross.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(30., 0.))],
+        none,
+    );
+    assert!(cross.value > 0.1);
+    cross.frame(vec![egui::Event::PointerMoved(c - Vec2::new(5., 0.))], none);
+    assert_eq!(
+        cross.value, 0.,
+        "crossing neutral into the detent band must catch"
+    );
+    cross.button(c - Vec2::new(5., 0.), false, none);
+
+    // A fast whip far past neutral (30 pt past escape) must follow the cursor
+    // instead of freezing at 0 far behind the pointer.
+    let mut whip = SliderHarness::new();
+    let c = whip.centre();
+    whip.button(c, true, none);
+    whip.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(30., 0.))],
+        none,
+    );
+    whip.frame(
+        vec![egui::Event::PointerMoved(c - Vec2::new(30., 0.))],
+        none,
+    );
+    assert!(
+        whip.value < -0.1,
+        "fast whip far past neutral must follow cursor, got {}",
+        whip.value
+    );
+    whip.button(c - Vec2::new(30., 0.), false, none);
+
+    // One-sided 0..1 slider (Tick::Hidden) has no detent near its default 0.5.
+    let ctx = egui::Context::default();
+    let mut feather = 0.5f32;
+    let row = std::cell::Cell::new(Rect::NOTHING);
+    let mut time = 0.;
+    let mut run = |v: &mut f32, events: Vec<egui::Event>| {
+        time += 0.05;
+        widget_frame(&ctx, time, events, |ui| {
+            let top = ui.cursor().min;
+            crate::app::ui::widgets::slider(
+                ui,
+                &mut Default::default(),
+                "Feather",
+                v,
+                0. ..=1.,
+                0.5,
+            );
+            row.set(Rect::from_min_max(
+                top,
+                Pos2::new(ui.max_rect().right(), ui.cursor().top()),
+            ));
+        });
+    };
+    run(&mut feather, vec![]);
+    let r = row.get();
+    let mid = Pos2::new(
+        r.center().x,
+        r.bottom()
+            - (crate::app::ui::widgets::SLIDER_ROW - crate::app::ui::widgets::SLIDER_LABEL) / 2.,
+    );
+    let btn = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: none,
+            },
+        ]
+    };
+    run(&mut feather, btn(mid, true));
+    run(
+        &mut feather,
+        vec![egui::Event::PointerMoved(mid + Vec2::new(40., 0.))],
+    );
+    run(
+        &mut feather,
+        vec![egui::Event::PointerMoved(mid + Vec2::new(2., 0.))],
+    );
+    assert!(
+        (feather - 0.5).abs() > 1e-3,
+        "one-sided slider must not snap to its 0.5 default, got {feather}"
+    );
+    run(&mut feather, btn(mid + Vec2::new(2., 0.), false));
+}
+
+/// Holding Shift bypasses magnetic snapping both when crossing neutral and
+/// when releasing a currently caught detent.
+#[test]
+fn magnetic_detent_shift_bypasses_snap() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    // Arm by dragging right, then cross neutral while holding Shift.
+    h.button(c, true, none);
+    h.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(20., 0.))],
+        none,
+    );
+    // Switch to Shift and move left 220 pt (22 pt scaled -> crosses neutral to -2 pt).
+    h.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(20., 0.))],
+        SHIFT,
+    );
+    h.frame(
+        vec![egui::Event::PointerMoved(c - Vec2::new(200., 0.))],
+        SHIFT,
+    );
+    assert!(
+        h.value < 0.,
+        "Shift-drag must cross neutral smoothly without catching, got {}",
+        h.value
+    );
+    h.button(c - Vec2::new(200., 0.), false, SHIFT);
+
+    // Holding Shift while already caught immediately releases without waiting
+    // for DETENT_ESCAPE_PX.
+    let mut caught = SliderHarness::new();
+    let c = caught.centre();
+    caught.button(c, true, none);
+    caught.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(30., 0.))],
+        none,
+    );
+    caught.frame(vec![egui::Event::PointerMoved(c + Vec2::new(2., 0.))], none);
+    assert_eq!(caught.value, 0.);
+    caught.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(2., 0.))],
+        SHIFT,
+    );
+    caught.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(22., 0.))],
+        SHIFT,
+    );
+    assert!(
+        caught.value > 0.,
+        "Shift must release a caught detent immediately, got {}",
+        caught.value
+    );
+    caught.button(c + Vec2::new(22., 0.), false, SHIFT);
+}
+
+/// A single click on the rail within DETENT_CATCH_PX of neutral (when not
+/// clicking on the knob) snaps cleanly to the neutral default; clicking on a
+/// knob already near neutral leaves it where it is.
+#[test]
+fn magnetic_detent_click_near_neutral_snaps_to_origin() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    h.value = 0.5;
+    h.frame(vec![], none);
+    let near = h.centre() + Vec2::new(3., 0.);
+    h.button(near, true, none);
+    h.button(near, false, none);
+    assert_eq!(h.value, 0., "off-knob click near neutral must snap to 0");
+
+    // Clicking on a knob that is already just 1.5 pt from neutral must NOT
+    // snap it back to 0.
+    let mut on_knob = SliderHarness::new();
+    on_knob.value = 0.01;
+    on_knob.frame(vec![], none);
+    let c = on_knob.centre();
+    on_knob.button(c, true, none);
+    on_knob.button(c, false, none);
+    assert!(
+        (on_knob.value - 0.01).abs() < 1e-6,
+        "clicking directly on the knob must not snap it, got {}",
+        on_knob.value
+    );
+}
+
+/// Temp's As Shot neutral tick snaps cleanly on return even on its reciprocal
+/// mired rail scale.
+#[test]
+fn magnetic_detent_temp_snaps_to_as_shot_tick() {
+    let none = egui::Modifiers::NONE;
+    let ctx = egui::Context::default();
+    let as_shot = 5200.0f32;
+    let mut temp = as_shot;
+    let row = std::cell::Cell::new(Rect::NOTHING);
+    let mut time = 0.;
+    let mut run = |v: &mut f32, events: Vec<egui::Event>| {
+        time += 0.05;
+        widget_frame(&ctx, time, events, |ui| {
+            let top = ui.cursor().min;
+            crate::app::ui::widgets::setting_slider(
+                ui,
+                &mut Default::default(),
+                crate::model::params::ParameterId::Temperature,
+                v,
+                as_shot,
+            );
+            row.set(Rect::from_min_max(
+                top,
+                Pos2::new(ui.max_rect().right(), ui.cursor().top()),
+            ));
+        });
+    };
+    run(&mut temp, vec![]);
+    let r = row.get();
+    let rail_y = r.bottom()
+        - (crate::app::ui::widgets::SLIDER_ROW - crate::app::ui::widgets::SLIDER_LABEL) / 2.;
+    let d = crate::model::params::ParameterId::Temperature.descriptor();
+    let travel_left = r.left() + 6.5;
+    let travel_right = r.right() - 6.5;
+    let t = d.scale().position(as_shot, &d.interactive);
+    let neutral_x = egui::lerp(travel_left..=travel_right, t);
+    let start = Pos2::new(neutral_x, rail_y);
+    let btn = |pos, pressed| {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: none,
+            },
+        ]
+    };
+    run(&mut temp, btn(start, true));
+    run(
+        &mut temp,
+        vec![egui::Event::PointerMoved(start + Vec2::new(40., 0.))],
+    );
+    assert!(temp > as_shot + 500., "dragged temp: {temp}");
+    run(
+        &mut temp,
+        vec![egui::Event::PointerMoved(start + Vec2::new(3., 0.))],
+    );
+    assert_eq!(
+        temp, as_shot,
+        "returning near Temp's As Shot tick must snap cleanly"
+    );
+    run(&mut temp, btn(start + Vec2::new(3., 0.), false));
+}
+
+/// Pressing Escape while caught in a magnetic detent restores the value from
+/// before the drag started.
+#[test]
+fn magnetic_detent_escape_cancels_back_to_drag_start() {
+    let none = egui::Modifiers::NONE;
+    let mut h = SliderHarness::new();
+    h.value = 0.5;
+    h.frame(vec![], none);
+    let c = h.centre();
+    let travel_half = h.row.width() / 2. - 6.5;
+    let knob = Pos2::new(c.x + travel_half * 0.5, c.y);
+    h.button(knob, true, none);
+    h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(2., 0.))], none);
+    assert_eq!(h.value, 0., "caught in detent before Escape");
+    h.escape(none);
+    assert_eq!(h.value, 0.5, "Escape must put back pre-drag value");
+    assert!(!h.escape_left);
+    h.button(c + Vec2::new(2., 0.), false, none);
+    assert_eq!(h.value, 0.5);
+}
+
+/// Starting slightly off neutral (within the arming band, e.g. +0.05 EV on
+/// Exposure) and dragging across 0 must not falsely catch or leave the knob
+/// offset from the cursor; and crossing 0 back and forth after catching must
+/// recenter the knob on the cursor with zero lasting drift.
+#[test]
+fn magnetic_detent_keeps_knob_centered_on_cursor_without_drift() {
+    let none = egui::Modifiers::NONE;
+    let knob_x = |h: &SliderHarness| {
+        let travel_left = h.row.left() + 6.5;
+        let travel_right = h.row.right() - 6.5;
+        let t = (h.value + 1.) / 2.;
+        egui::lerp(travel_left..=travel_right, t)
+    };
+
+    // 1. Starting ~1.5 pt right of 0 and dragging left must not catch at 0 or
+    //    develop a lasting offset from the cursor.
+    let mut near = SliderHarness::new();
+    near.value = 0.01;
+    near.frame(vec![], none);
+    let c = near.centre();
+    let start = Pos2::new(knob_x(&near), c.y);
+    near.button(start, true, none);
+    let left_8 = Pos2::new(c.x - 8., c.y);
+    near.frame(vec![egui::Event::PointerMoved(left_8)], none);
+    assert!(
+        near.value < 0.,
+        "dragging left from +0.01 must not falsely catch at 0, got {}",
+        near.value
+    );
+    let left_40 = Pos2::new(c.x - 40., c.y);
+    near.frame(vec![egui::Event::PointerMoved(left_40)], none);
+    assert!(
+        (knob_x(&near) - left_40.x).abs() < 0.5,
+        "knob at {} drifted from cursor at {}",
+        knob_x(&near),
+        left_40.x
+    );
+    near.button(left_40, false, none);
+
+    // 2. Arm, catch at 0, escape left, drag to -40, return & catch at 0,
+    //    escape right, drag to +40: knob stays centered on cursor with zero
+    //    accumulated drift in both directions.
+    let mut h = SliderHarness::new();
+    let c = h.centre();
+    h.button(c, true, none);
+    h.frame(
+        vec![egui::Event::PointerMoved(c + Vec2::new(40., 0.))],
+        none,
+    );
+    // Catch at 0 while approaching from the right.
+    h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(3., 0.))], none);
+    assert_eq!(h.value, 0.);
+    // Escape left and continue to -40: knob must recenter on cursor.
+    for dx in [-4., -7., -12., -20., -40.] {
+        h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(dx, 0.))], none);
+    }
+    assert!(
+        (knob_x(&h) - (c.x - 40.)).abs() < 0.5,
+        "after escaping left, knob at {} drifted from cursor at {}",
+        knob_x(&h),
+        c.x - 40.
+    );
+    // Return right, catch at 0, escape right, and continue to +40.
+    h.frame(vec![egui::Event::PointerMoved(c - Vec2::new(3., 0.))], none);
+    assert_eq!(h.value, 0.);
+    for dx in [4., 7., 12., 20., 40.] {
+        h.frame(vec![egui::Event::PointerMoved(c + Vec2::new(dx, 0.))], none);
+    }
+    assert!(
+        (knob_x(&h) - (c.x + 40.)).abs() < 0.5,
+        "after escaping right, knob at {} drifted from cursor at {}",
+        knob_x(&h),
+        c.x + 40.
+    );
+    h.button(c + Vec2::new(40., 0.), false, none);
+}
+
+/// Visual shots of the compact slider states: unmodified resting rows,
+/// modified rows, keyboard-selected pill, active inline DragValue text edit,
+/// and active magnetic detent snap (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_of_slider_states() {
+    use crate::app::ui::widgets::{SLIDER_LABEL, SLIDER_ROW, keyed_setting_slider, setting_slider};
+    use crate::model::params::ParameterId;
+    use std::cell::Cell;
+
+    // 1. Resting unmodified vs modified vs keyboard-selected + active inline edit.
+    let exp_field = std::rc::Rc::new(Cell::new(Pos2::ZERO));
+    let exp_field_draw = exp_field.clone();
+    let mut vals_edit = (5200.0f32, 0.0f32, 0.65f32, 0.0f32, -0.35f32, 0.0f32);
+    crate::app::ui::shots::shot_after(
+        "slider-states-and-inline-edit",
+        Vec2::new(330., 290.),
+        |_, _| {},
+        move |_, ctx| {
+            crate::app::ui::shots::panel(ctx, 310., |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
+                let mut step = Default::default();
+                setting_slider(
+                    ui,
+                    &mut step,
+                    ParameterId::Temperature,
+                    &mut vals_edit.0,
+                    5200.,
+                );
+                setting_slider(ui, &mut step, ParameterId::Tint, &mut vals_edit.1, 0.);
+                let top = ui.cursor().min;
+                keyed_setting_slider(
+                    ui,
+                    &mut step,
+                    ParameterId::Exposure,
+                    &mut vals_edit.2,
+                    0.,
+                    false,
+                    true,
+                );
+                exp_field_draw.set(Pos2::new(
+                    ui.max_rect().right() - 16.,
+                    top.y + crate::app::ui::widgets::SLIDER_GAP + SLIDER_LABEL / 2.,
+                ));
+                keyed_setting_slider(
+                    ui,
+                    &mut step,
+                    ParameterId::Contrast,
+                    &mut vals_edit.3,
+                    0.,
+                    true,
+                    true,
+                );
+                setting_slider(ui, &mut step, ParameterId::Highlights, &mut vals_edit.4, 0.);
+                setting_slider(ui, &mut step, ParameterId::Shadows, &mut vals_edit.5, 0.);
+            });
+        },
+        move |harness| {
+            let at = exp_field.get();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(at));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(2);
+        },
+    );
+
+    // 2. Active magnetic detent snap (Contrast caught at 0 while dragging).
+    let rail_center = std::rc::Rc::new(Cell::new(Pos2::ZERO));
+    let rail_center_draw = rail_center.clone();
+    let mut vals_detent = (0.35f32, 0.0f32, 0.0f32);
+    crate::app::ui::shots::shot_after(
+        "slider-detent-active",
+        Vec2::new(330., 160.),
+        |_, _| {},
+        move |_, ctx| {
+            crate::app::ui::shots::panel(ctx, 310., |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
+                let mut step = Default::default();
+                setting_slider(ui, &mut step, ParameterId::Exposure, &mut vals_detent.0, 0.);
+                let top = ui.cursor().min;
+                setting_slider(ui, &mut step, ParameterId::Contrast, &mut vals_detent.1, 0.);
+                rail_center_draw.set(Pos2::new(
+                    ui.max_rect().center().x,
+                    top.y
+                        + crate::app::ui::widgets::SLIDER_GAP
+                        + SLIDER_LABEL
+                        + (SLIDER_ROW - SLIDER_LABEL) / 2.,
+                ));
+                setting_slider(
+                    ui,
+                    &mut step,
+                    ParameterId::Highlights,
+                    &mut vals_detent.2,
+                    0.,
+                );
+            });
+        },
+        move |harness| {
+            let c = rail_center.get();
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(c));
+            harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: c,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run_steps(1);
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(c + Vec2::new(40., 0.)));
+            harness.run_steps(1);
+            harness
+                .input_mut()
+                .events
+                .push(egui::Event::PointerMoved(c + Vec2::new(2., 0.)));
+            harness.run_steps(2);
+        },
+    );
 }

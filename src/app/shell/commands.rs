@@ -431,6 +431,7 @@ impl Editor {
                     .ok_or_else(|| Error::new("not_ready", "The photo is not ready to export"))?;
                 let revision = self.core.automation.revision;
                 let wake = self.core.wake.clone();
+                let sdr_rendition = self.core.session.sdr_rendition;
                 return self
                     .core
                     .automation
@@ -440,6 +441,7 @@ impl Editor {
                         path,
                         max_edge,
                         space,
+                        sdr_rendition,
                         self.exports.in_flight(),
                         self.core.document.load_id(),
                         revision,

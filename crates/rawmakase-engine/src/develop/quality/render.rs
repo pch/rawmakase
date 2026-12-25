@@ -791,6 +791,7 @@ pub fn render_with_ai(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<Rendered> {
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
     let srgb = crate::color::OutputSpace::Srgb;
     let empty = crate::develop::filters::ResolvedFilters::none();
     let mut notices = Vec::new();
@@ -819,6 +820,7 @@ pub fn render_with_filters(
     filters: &crate::develop::filters::ResolvedFilters,
     cancel: Cancel<'_>,
 ) -> Result<(Rendered, Vec<crate::develop::filters::FilterNotice>)> {
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
     let srgb = crate::color::OutputSpace::Srgb;
     let mut notices = Vec::new();
     let out = render_preview(
@@ -886,6 +888,7 @@ pub fn render_export_with_sharpening(
     if let Some(params) = &output_sharpening {
         params.validate()?;
     }
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
     use crate::model::point_color::{SwatchView, without_visualization};
     let (stripped, checked);
     let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {

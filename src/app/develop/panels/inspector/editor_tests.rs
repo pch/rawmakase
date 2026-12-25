@@ -193,7 +193,7 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
         assert_eq!(count(&labels, absent), 0, "{absent}: {labels:?}");
     }
     // Close it, then open the WB menu: no Kelvin presets.
-    let closed = controls_frame(
+    controls_frame(
         &ctx,
         &mut editor,
         vec![egui::Event::Key {
@@ -204,6 +204,10 @@ fn the_basic_panel_offers_relative_white_balance_for_a_jpeg() {
             modifiers: egui::Modifiers::NONE,
         }],
     );
+    // Let the closed Profile popup leave egui's previous-frame hit layer before
+    // clicking the WB drop-down directly underneath it.
+    controls_frame(&ctx, &mut editor, vec![]);
+    let closed = controls_frame(&ctx, &mut editor, vec![]);
     let [down, up] = press_and_release(centre(&white_balance));
     controls_frame(&ctx, &mut editor, down);
     controls_frame(&ctx, &mut editor, up);
@@ -2027,6 +2031,50 @@ fn every_right_panel_view_fits_every_panel_width() {
     );
 }
 
+/// Visual shots of the Basic panel's HDR SDR-settings note when `SDRBlend` is set,
+/// showing that Highlight Saturation is flagged unrendered under `HDR-off` and rendered
+/// under `Camera Raw`.
+#[test]
+fn shots_of_hdr_sdr_rendition_note() {
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+    use crate::model::hdr::SdrRenditionMode;
+
+    for (name, mode) in [
+        ("basic-hdr-sdr-note-hdr-off", SdrRenditionMode::HdrOff),
+        ("basic-hdr-sdr-note-camera-raw", SdrRenditionMode::CameraRaw),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(320., 680.),
+            move |e, ctx| {
+                *e = crate::app::testing::editor_with_blue_photo(ctx, Default::default(), true).0;
+                e.core.session.sdr_rendition = mode;
+                e.core.document.edit.setup_mut().hdr.enabled = true;
+                e.core.document.edit.setup_mut().hdr.sdr.blend = 0.4;
+                e.core.document.edit.setup_mut().hdr.sdr.brightness = 0.2;
+            },
+            |e, ctx| {
+                let fill =
+                    crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+                egui::Area::new(egui::Id::new("basic-hdr-sdr-shot"))
+                    .fixed_pos(Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        egui::Frame::side_top_panel(&ctx.global_style())
+                            .fill(fill)
+                            .show(ui, |ui| {
+                                let size = Vec2::new(304., 664.);
+                                ui.set_min_size(size);
+                                ui.set_max_size(size);
+                                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                                set_section_open(ui, "Basic", true);
+                                e.controls(ui);
+                            });
+                    });
+            },
+        );
+    }
+}
+
 /// Develop's right panel at its narrowest width (`ADJUSTMENTS_MIN`), across the
 /// sections and tool drawers whose layouts adapt to it, for `RAWMAKASE_UI_SHOTS`.
 #[test]
@@ -2889,4 +2937,661 @@ fn the_experimental_tag_keeps_clear_of_the_drawer_caption_at_every_panel_width()
             );
         }
     }
+}
+
+/// Pins Basic's layout invariants via AccessKit bounds across every width in
+/// `ADJUSTMENTS_MIN..=ADJUSTMENTS_DEFAULT`: Auto button height (`size::ROW`)
+/// and vertical midline alignment with the "Tone" heading, exact 12 pt
+/// clearance from the Tone heading row to the Exposure slider label, and zero
+/// overlap between Basic controls.
+#[test]
+fn basic_tone_auto_button_and_heading_clearance_invariants() {
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::design::{size, space};
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+
+    for panel in [ADJUSTMENTS_MIN, 260., 300., ADJUSTMENTS_DEFAULT] {
+        let width = panel - 2. * 8.;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 2000.))),
+                ..Default::default()
+            },
+            |ui| {
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                for name in [
+                    "Tone Curve",
+                    "Color Mixer",
+                    "B&W",
+                    "Color Grading",
+                    "Detail",
+                    "Lens Corrections",
+                    "Transform",
+                    "Effects",
+                    "Calibration",
+                    "Negative",
+                ] {
+                    set_section_open(ui, name, false);
+                }
+                set_section_open(ui, "Basic", true);
+                let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 2000.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                    e.controls(ui);
+                });
+            },
+        );
+        output.textures_delta.clear();
+        let tree = output
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accessibility is on");
+
+        // Profile and WB inline rows align their dropdowns on the same left/right
+        // edges and center each trailing square icon button on its dropdown midline.
+        let profile_combo = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Profile"))
+            .and_then(|n| n.bounds())
+            .expect("Profile combo");
+        let wb_combo = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| {
+                n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("White balance")
+            })
+            .and_then(|n| n.bounds())
+            .expect("White balance combo");
+        let looks_btn = labelled(tree, "Browse looks")
+            .and_then(|n| n.bounds())
+            .expect("Browse looks button");
+        let wb_btn = labelled(tree, "White balance selector")
+            .and_then(|n| n.bounds())
+            .expect("White balance selector button");
+        assert!(
+            (profile_combo.x0 - wb_combo.x0).abs() <= 0.5
+                && (profile_combo.x1 - wb_combo.x1).abs() <= 0.5,
+            "Profile {profile_combo:?} and WB {wb_combo:?} dropdowns misaligned at {panel} pt"
+        );
+        assert!(
+            (looks_btn.x0 - wb_btn.x0).abs() <= 0.5 && (looks_btn.x1 - wb_btn.x1).abs() <= 0.5,
+            "Browse looks {looks_btn:?} and WB selector {wb_btn:?} buttons misaligned at {panel} pt"
+        );
+        let mid = |b: egui::accesskit::Rect| ((b.y0 + b.y1) / 2.) as f32;
+        assert!(
+            (mid(profile_combo) - mid(looks_btn)).abs() <= 0.5,
+            "Profile dropdown and Browse looks button off midline at {panel} pt"
+        );
+        assert!(
+            (mid(wb_combo) - mid(wb_btn)).abs() <= 0.5,
+            "WB dropdown and eyedropper button off midline at {panel} pt"
+        );
+
+        // Locate painted "Tone" heading text.
+        let tone_text = output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Tone" => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .expect("Tone heading text is painted");
+
+        // Locate Auto button and Exposure SpinButton via AccessKit.
+        let auto = labelled(tree, "Auto")
+            .and_then(|n| n.bounds())
+            .expect("Auto button");
+        let exposure = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| {
+                n.role() == egui::accesskit::Role::SpinButton && n.label() == Some("Exposure")
+            })
+            .and_then(|n| n.bounds())
+            .expect("Exposure spin button");
+
+        let auto_h = (auto.y1 - auto.y0) as f32;
+        assert!(
+            (auto_h - size::ROW).abs() <= 0.5,
+            "Auto height {auto_h} != {} at {panel} pt",
+            size::ROW
+        );
+        let auto_mid = ((auto.y0 + auto.y1) / 2.) as f32;
+        assert!(
+            (auto_mid - tone_text.center().y).abs() <= 1.0,
+            "Auto midline {auto_mid:.1} off Tone heading {:.1} at {panel} pt",
+            tone_text.center().y
+        );
+        // Clear space from bottom of Tone heading / Auto button to Exposure label top.
+        let clearance = exposure.y0 as f32 - auto.y1 as f32;
+        assert!(
+            (clearance - space::L).abs() <= 0.5,
+            "Tone-to-Exposure clearance {clearance:.1} != {} at {panel} pt",
+            space::L
+        );
+
+        // No overlapping interactive AccessKit widgets inside Basic.
+        let mut rects: Vec<(&str, Rect)> = tree
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| {
+                let role = n.role();
+                if matches!(
+                    role,
+                    egui::accesskit::Role::Button
+                        | egui::accesskit::Role::CheckBox
+                        | egui::accesskit::Role::ComboBox
+                        | egui::accesskit::Role::SpinButton
+                ) {
+                    let b = n.bounds()?;
+                    let r = Rect::from_min_max(
+                        Pos2::new(b.x0 as f32, b.y0 as f32),
+                        Pos2::new(b.x1 as f32, b.y1 as f32),
+                    );
+                    if r.width() > 0. && r.height() > 0. {
+                        return Some((n.label().unwrap_or(""), r));
+                    }
+                }
+                None
+            })
+            .collect();
+        rects.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let inter = rects[i].1.intersect(rects[j].1);
+                assert!(
+                    inter.width() <= 0.5 || inter.height() <= 0.5,
+                    "overlap between {:?} ({:?}) and {:?} ({:?}) at {panel} pt",
+                    rects[i].0,
+                    rects[i].1,
+                    rects[j].0,
+                    rects[j].1,
+                );
+            }
+        }
+    }
+}
+
+/// First-item subheadings inside a section (e.g. Detail's Sharpening) omit the
+/// top hairline, while mid-section subheadings (Noise Reduction, AI Denoise)
+/// draw a 1 pt `Tone::CARD` hairline above them.
+#[test]
+fn first_item_subheading_omits_hairline_and_mid_section_draws_it() {
+    use crate::app::shell::workspace::ADJUSTMENTS_DEFAULT;
+    use crate::app::ui::design::Tone;
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    let width = ADJUSTMENTS_DEFAULT - 2. * 8.;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 2000.))),
+            ..Default::default()
+        },
+        |ui| {
+            let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+            for name in [
+                "Basic",
+                "Tone Curve",
+                "Color Mixer",
+                "B&W",
+                "Color Grading",
+                "Lens Corrections",
+                "Transform",
+                "Effects",
+                "Calibration",
+                "Negative",
+            ] {
+                set_section_open(ui, name, false);
+            }
+            set_section_open(ui, "Detail", true);
+            let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 2000.));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                e.controls(ui);
+            });
+        },
+    );
+    output.textures_delta.clear();
+    let card = crate::app::ui::theme::palette(&ctx).tone(Tone::CARD);
+    let text_y = |label: &str| {
+        output
+            .shapes
+            .iter()
+            .find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.y),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no heading {label:?}"))
+    };
+    let shar = text_y("Sharpening");
+    let nr = text_y("Noise Reduction");
+    let ai = text_y("AI Denoise");
+    let hairlines: Vec<f32> = output
+        .shapes
+        .iter()
+        .filter_map(|c| match &c.shape {
+            egui::Shape::LineSegment { points, stroke }
+                if (points[0].y - points[1].y).abs() < 0.5
+                    && (points[1].x - points[0].x) > 100.
+                    && stroke.color == card =>
+            {
+                Some(points[0].y)
+            }
+            _ => None,
+        })
+        .collect();
+    // No hairline just above Sharpening (first item in Detail).
+    assert!(
+        !hairlines.iter().any(|&y| y < shar && shar - y < 30.),
+        "first-item subheading Sharpening should omit top hairline; lines={hairlines:?}, shar={shar}"
+    );
+    // Hairlines sit ~10-15 pt above Noise Reduction and AI Denoise.
+    assert!(
+        hairlines.iter().any(|&y| y < nr && nr - y < 25.),
+        "mid-section Noise Reduction should have a hairline above it; lines={hairlines:?}, nr={nr}"
+    );
+    assert!(
+        hairlines.iter().any(|&y| y < ai && ai - y < 25.),
+        "mid-section AI Denoise should have a hairline above it; lines={hairlines:?}, ai={ai}"
+    );
+}
+
+/// Visual shots of the redesigned Develop Basic panel on a laptop viewport
+/// height and of Detail's first-item vs mid-section subheadings
+/// (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_of_develop_basic_redesign() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::workspace::ADJUSTMENTS_DEFAULT;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+
+    let draw_panel = |ctx: &egui::Context, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+        let inner = ADJUSTMENTS_DEFAULT - 2. * 8.;
+        let fill = crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+        egui::Area::new(egui::Id::new("basic-redesign-shot"))
+            .fixed_pos(Pos2::ZERO)
+            .show(ctx, |ui| {
+                egui::Frame::side_top_panel(&ctx.global_style())
+                    .fill(fill)
+                    .show(ui, |ui| {
+                        let size = Vec2::new(inner, height);
+                        ui.set_min_size(size);
+                        ui.set_max_size(size);
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        add(ui);
+                    });
+            });
+    };
+
+    fn only_open(ui: &egui::Ui, keep: &[&str]) {
+        for name in [
+            "Basic",
+            "Tone Curve",
+            "Color Mixer",
+            "B&W",
+            "Color Grading",
+            "Detail",
+            "Lens Corrections",
+            "Transform",
+            "Effects",
+            "Calibration",
+            "Negative",
+        ] {
+            set_section_open(ui, name, keep.contains(&name));
+        }
+    }
+
+    // Laptop right-panel height (~830 pt): Histogram + Basic with a realistic
+    // mix of unmodified (dimmed) and modified (bright) sliders.
+    crate::app::ui::shots::shot(
+        "develop-basic-laptop",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 846.),
+        |e, _| {
+            let r = e.core.document.edit.setup_mut();
+            r.exposure = 0.45;
+            r.highlights = -0.32;
+            r.shadows = 0.28;
+            r.vibrance = 0.18;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 830., &mut |ui| {
+                e.scope_cards(ui, true);
+                only_open(ui, &["Basic"]);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    e.controls(ui);
+                });
+            });
+        },
+    );
+
+    // First-item subheading (Sharpening, no hairline) vs mid-section
+    // subheadings (Noise Reduction, AI Denoise, with hairline).
+    crate::app::ui::shots::shot(
+        "develop-subheadings-detail",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 760.),
+        |e, _| {
+            let r = e.core.document.edit.setup_mut();
+            r.noise_luma = 0.25;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 744., &mut |ui| {
+                only_open(ui, &["Detail"]);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    e.controls(ui);
+                });
+            });
+        },
+    );
+
+    // Decluttered Crop & Straighten drawer at default adjustments width.
+    crate::app::ui::shots::shot(
+        "develop-crop-drawer",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 360.),
+        |e, _| {
+            e.view.set_tool(Tool::Crop);
+            e.core.document.edit.setup_mut().straighten = -5.34;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 344., &mut |ui| {
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            });
+        },
+    );
+
+    // Color Mixer opening in default Color (swatches) mode with two modified
+    // bands so the swatch indicator dots and compact 3-slider layout show.
+    crate::app::ui::shots::shot(
+        "develop-color-mixer-color",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 420.),
+        |e, _| {
+            e.view.selected_band = 1; // Orange
+            let r = e.core.document.edit.setup_mut();
+            r.hsl[1] = [-0.08, 0.14, 0.10];
+            r.hsl[5] = [-0.12, -0.18, -0.14];
+        },
+        |e, ctx| {
+            draw_panel(ctx, 404., &mut |ui| {
+                only_open(ui, &["Color Mixer"]);
+                e.controls(ui);
+            });
+        },
+    );
+
+    // Tone Curve at default adjustments width showing the right-aligned
+    // crosshair targeted adjustment button.
+    crate::app::ui::shots::shot(
+        "develop-tone-curve",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 440.),
+        |e, _| {
+            e.view.parametric_curve = false;
+        },
+        |e, ctx| {
+            draw_panel(ctx, 424., &mut |ui| {
+                only_open(ui, &["Tone Curve"]);
+                e.controls(ui);
+            });
+        },
+    );
+}
+
+/// Pin layout and interaction invariants for the decluttered Crop & Straighten
+/// drawer and Color Mixer panel via AccessKit node bounds.
+#[test]
+fn crop_drawer_and_color_mixer_declutter_invariants() {
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::crop_tool::{Guide, GuideShow};
+    use crate::app::shell::workspace::ADJUSTMENTS_DEFAULT;
+    use crate::app::ui::widgets::{LabelColumn, SectionGroup, SectionSide, set_section_open};
+    use egui::accesskit::Role;
+
+    // 1. Crop drawer: trailing lock/swap aligned with Aspect dropdown, Ruler
+    //    and Auto aligned on the Straighten row above Angle, and Overlay menu
+    //    sets both guide and visibility.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut e, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    e.view.set_tool(Tool::Crop);
+    let mut time = 0.;
+    let mut crop_frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        time += 0.05;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(ADJUSTMENTS_DEFAULT, 600.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                let _l = LabelColumn::enter(
+                    ui,
+                    crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                );
+                e.ensure_aspect_read();
+                e.tool_drawer(ui);
+                e.reconcile_view();
+            },
+        );
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.unwrap()
+    };
+    crop_frame(&mut e, vec![]);
+    let tree = crop_frame(&mut e, vec![]);
+    let find_bounds = |role: Role, label: &str| {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == role && n.label() == Some(label))
+            .and_then(|n| n.bounds())
+            .unwrap_or_else(|| panic!("missing {role:?} {label:?}"))
+    };
+    let aspect = find_bounds(Role::ComboBox, "Aspect");
+    let lock = find_bounds(Role::Button, "Aspect locked");
+    let swap = find_bounds(Role::Button, "Swap portrait and landscape · X");
+    assert!(
+        aspect.x1 <= lock.x0 && lock.x1 <= swap.x0,
+        "Aspect dropdown must precede trailing lock and swap: aspect={aspect:?} lock={lock:?} swap={swap:?}"
+    );
+    let mid = |b: egui::accesskit::Rect| (b.y0 + b.y1) / 2.;
+    assert!((mid(aspect) - mid(lock)).abs() < 1.5);
+    assert!((mid(aspect) - mid(swap)).abs() < 1.5);
+
+    let ruler_node = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::Button && n.label() == Some("Ruler"))
+        .expect("Ruler button");
+    assert_eq!(ruler_node.toggled(), Some(egui::accesskit::Toggled::False));
+    let ruler = ruler_node.bounds().unwrap();
+    let auto = find_bounds(Role::Button, "Auto");
+    let angle = find_bounds(Role::SpinButton, "Angle");
+    assert!(
+        ruler.x1 <= auto.x0 && (mid(ruler) - mid(auto)).abs() < 1.5,
+        "Ruler and Auto must sit side-by-side on Straighten's row: ruler={ruler:?} auto={auto:?}"
+    );
+    assert!(
+        auto.y1 < angle.y0,
+        "Straighten tools must sit above Angle slider: auto={auto:?} angle={angle:?}"
+    );
+    // Arming the Ruler reports toggled=True to AccessKit.
+    let [down, up] = press_and_release(Pos2::new(
+        (ruler.x0 + ruler.x1) as f32 / 2.,
+        (ruler.y0 + ruler.y1) as f32 / 2.,
+    ));
+    crop_frame(&mut e, down);
+    crop_frame(&mut e, up);
+    let armed_tree = crop_frame(&mut e, vec![]);
+    let armed_ruler = armed_tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::Button && n.label() == Some("Ruler"))
+        .expect("armed Ruler button");
+    assert_eq!(armed_ruler.toggled(), Some(egui::accesskit::Toggled::True));
+
+    // Open Overlay menu and pick Show -> Always.
+    let overlay = find_bounds(Role::ComboBox, "Overlay");
+    let overlay_center = Pos2::new(
+        (overlay.x0 + overlay.x1) as f32 / 2.,
+        (overlay.y0 + overlay.y1) as f32 / 2.,
+    );
+    let [down, up] = press_and_release(overlay_center);
+    crop_frame(&mut e, down);
+    crop_frame(&mut e, up);
+    let open = crop_frame(&mut e, vec![]);
+    let always = open
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() != Role::ComboBox && n.label() == Some("Always"))
+        .and_then(|n| n.bounds())
+        .expect("Always item inside Overlay menu");
+    let [down, up] = press_and_release(Pos2::new(
+        (always.x0 + always.x1) as f32 / 2.,
+        (always.y0 + always.y1) as f32 / 2.,
+    ));
+    crop_frame(&mut e, down);
+    crop_frame(&mut e, up);
+    crop_frame(&mut e, vec![]);
+    assert_eq!(e.view.crop_guides.show(), GuideShow::Always);
+    assert_eq!(e.view.crop_guides.guide(), Guide::Thirds);
+
+    // 2. Color Mixer: defaults to Color mode with selected radio states;
+    //    switching to HSL and toggling between Hue and All keeps both the Hue
+    //    tab and the Color/HSL view switch stationary.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut e, _) = editor_with_blue_photo(&ctx, Default::default(), true);
+    assert!(
+        e.view.mixer_color,
+        "Color Mixer should default to Color mode"
+    );
+    let mut time = 0.;
+    let mut mixer_frame = |e: &mut Editor, events: Vec<egui::Event>| {
+        time += 0.05;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(ADJUSTMENTS_DEFAULT, 800.),
+                )),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                for name in [
+                    "Basic",
+                    "Tone Curve",
+                    "Color Mixer",
+                    "B&W",
+                    "Color Grading",
+                    "Detail",
+                    "Lens Corrections",
+                    "Transform",
+                    "Effects",
+                    "Calibration",
+                    "Negative",
+                ] {
+                    set_section_open(ui, name, name == "Color Mixer");
+                }
+                e.controls(ui);
+            },
+        );
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.unwrap()
+    };
+    mixer_frame(&mut e, vec![]);
+    let color_tree = mixer_frame(&mut e, vec![]);
+    fn find_radio<'a>(
+        tree: &'a egui::accesskit::TreeUpdate,
+        label: &str,
+    ) -> &'a egui::accesskit::Node {
+        tree.nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.role() == Role::RadioButton && n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing radio {label:?}"))
+    }
+    assert_eq!(
+        find_radio(&color_tree, "Color").toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert_eq!(
+        find_radio(&color_tree, "HSL").toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    assert_eq!(
+        find_radio(&color_tree, "Red").toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let hsl_btn = find_radio(&color_tree, "HSL").bounds().unwrap();
+    let hsl_x_color = hsl_btn.x0;
+    let [down, up] = press_and_release(Pos2::new(
+        (hsl_btn.x0 + hsl_btn.x1) as f32 / 2.,
+        (hsl_btn.y0 + hsl_btn.y1) as f32 / 2.,
+    ));
+    mixer_frame(&mut e, down);
+    mixer_frame(&mut e, up);
+    let hsl_tree = mixer_frame(&mut e, vec![]);
+    assert!(!e.view.mixer_color);
+    assert_eq!(
+        find_radio(&hsl_tree, "HSL").toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert_eq!(
+        find_radio(&hsl_tree, "Hue").toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let hue_x_single = find_radio(&hsl_tree, "Hue").bounds().unwrap().x0;
+    let hsl_x_single = find_radio(&hsl_tree, "HSL").bounds().unwrap().x0;
+    assert!(
+        (hsl_x_color - hsl_x_single).abs() < 0.5,
+        "HSL switch jumped horizontally between Color ({hsl_x_color}) and HSL ({hsl_x_single})"
+    );
+    let all_btn = find_radio(&hsl_tree, "All").bounds().unwrap();
+    let [down, up] = press_and_release(Pos2::new(
+        (all_btn.x0 + all_btn.x1) as f32 / 2.,
+        (all_btn.y0 + all_btn.y1) as f32 / 2.,
+    ));
+    mixer_frame(&mut e, down);
+    mixer_frame(&mut e, up);
+    let all_tree = mixer_frame(&mut e, vec![]);
+    assert_eq!(e.view.mixer_adjust, 3);
+    assert_eq!(
+        find_radio(&all_tree, "All").toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    let hue_x_all = find_radio(&all_tree, "Hue").bounds().unwrap().x0;
+    let hsl_x_all = find_radio(&all_tree, "HSL").bounds().unwrap().x0;
+    assert!(
+        (hue_x_single - hue_x_all).abs() < 0.5,
+        "Hue tab jumped horizontally between Hue ({hue_x_single}) and All ({hue_x_all})"
+    );
+    assert!(
+        (hsl_x_single - hsl_x_all).abs() < 0.5,
+        "HSL switch jumped horizontally between Hue ({hsl_x_single}) and All ({hsl_x_all})"
+    );
 }

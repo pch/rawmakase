@@ -22,6 +22,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use panels::transform::GuidedAction;
 
 mod ai_denoise;
+mod ai_upscale;
 mod lens_profile;
 pub(in crate::app) mod lensfun;
 mod panels;
@@ -488,10 +489,7 @@ impl Editor {
                 egui::FontId::proportional(text::LABEL),
             );
             let aspect_controls = |ui: &mut egui::Ui| {
-                let w = (ui.available_width() - 2. * (CROP_CONTROL + 4.)).max(0.);
-                if aspect_lock(ui, locked).clicked() {
-                    action = Some(CropAction::ToggleLock);
-                }
+                let w = (ui.available_width() - 2. * (CROP_CONTROL + space::XS)).max(0.);
                 ui.allocate_ui(Vec2::new(w, CROP_CONTROL), |ui| {
                     crate::app::ui::widgets::keep_style(ui, |ui| {
                         crate::app::ui::widgets::named_menu(
@@ -516,88 +514,81 @@ impl Editor {
                         );
                     });
                 });
+                if aspect_lock(ui, locked, &palette).clicked() {
+                    action = Some(CropAction::ToggleLock);
+                }
                 if crop_icon_button(
                     ui,
                     Icon::SwapOrientation,
                     CROP_CONTROL,
                     "Swap portrait and landscape · X",
+                    &palette,
                 )
                 .clicked()
                 {
                     action = Some(CropAction::Swap);
                 }
             };
-            if ui.available_width() - control_left(ui) - 2. * (CROP_CONTROL + 4.) >= 90. {
+            if ui.available_width() - control_left(ui) - 2. * (CROP_CONTROL + space::XS) >= 90. {
                 control_row(ui, "Aspect", aspect_controls);
             } else {
                 stacked_control(ui, "Aspect", aspect_controls);
             }
+            control_row(ui, "Orientation", |ui| {
+                crop_orientation_strip(ui, &palette, r);
+            });
+            let heading = subheading(ui, "Straighten");
+            let auto_width = 48.;
+            let auto_rect = Rect::from_center_size(
+                Pos2::new(heading.right() - auto_width / 2., heading.center().y),
+                Vec2::new(auto_width, size::ROW),
+            );
+            let mut auto_ui = ui.new_child(egui::UiBuilder::new().max_rect(auto_rect));
+            auto_ui.spacing_mut().interact_size = Vec2::new(0., size::ROW);
+            auto_ui.spacing_mut().button_padding = Vec2::new(space::S, 0.);
+            let auto_button = auto_ui
+                .add_enabled_ui(!analysing, |ui| {
+                    ui.add_sized(
+                        [auto_width, size::ROW],
+                        egui::Button::new(
+                            egui::RichText::new("Auto")
+                                .size(text::SMALL)
+                                .color(palette.tone(if !analysing {
+                                    Tone::TEXT
+                                } else {
+                                    Tone::DISABLED
+                                })),
+                        )
+                        .fill(palette.tone(Tone::FIELD))
+                        .stroke(Stroke::NONE),
+                    )
+                })
+                .inner
+                .on_hover_text("Level the photo as Upright's Level would, by its angle alone");
+            if auto_button.clicked() {
+                action = Some(CropAction::AutoStraighten);
+            }
+            let armed = self.view.ruler == Ruler::Armed;
+            let ruler_width = 24.;
+            let ruler_rect = Rect::from_center_size(
+                Pos2::new(
+                    auto_rect.left() - space::S - ruler_width / 2.,
+                    heading.center().y,
+                ),
+                Vec2::new(ruler_width, size::ROW),
+            );
+            let mut ruler_ui = ui.new_child(egui::UiBuilder::new().max_rect(ruler_rect));
+            if crop_ruler_button(&mut ruler_ui, ruler_rect.size(), armed, &palette).clicked() {
+                self.view.ruler = if armed { Ruler::Off } else { Ruler::Armed };
+            }
             crate::model::edit::change_setting(r, ParameterId::Straighten, None, |r| {
                 setting_slider(ui, step, ParameterId::Straighten, &mut r.straighten, 0.)
             });
-            control_row(ui, "Straighten", |ui| {
-                let w = (ui.available_width() - 4.) / 2.;
-                let armed = self.view.ruler == Ruler::Armed;
-                if ui
-                    .add_sized(
-                        [w, CROP_CONTROL],
-                        egui::Button::new("Ruler").selected(armed),
-                    )
-                    .on_hover_text(
-                        "Drag along a horizon or vertical to level it · or Cmd-drag on the photo",
-                    )
-                    .clicked()
-                {
-                    self.view.ruler = if armed { Ruler::Off } else { Ruler::Armed };
-                }
-                if ui
-                    .add_enabled_ui(!analysing, |ui| {
-                        ui.add_sized([w, CROP_CONTROL], egui::Button::new("Auto"))
-                    })
-                    .inner
-                    .on_hover_text("Level the photo as Upright's Level would, by its angle alone")
-                    .clicked()
-                {
-                    action = Some(CropAction::AutoStraighten);
-                }
-            });
-            control_row(ui, "Orientation", |ui| {
-                use crate::model::orientation::{Mirror, QuarterTurn, mirror, turn};
-                let w = (ui.available_width() - 3. * 4.) / 4.;
-                for (icon, tip, apply) in [
-                    (
-                        Icon::RotateLeft,
-                        "Rotate left",
-                        (|r| turn(r, QuarterTurn::Left)) as fn(&mut Recipe),
-                    ),
-                    (Icon::RotateRight, "Rotate right", |r| {
-                        turn(r, QuarterTurn::Right)
-                    }),
-                    (Icon::FlipHorizontal, "Flip horizontal", |r| {
-                        mirror(r, Mirror::Horizontal)
-                    }),
-                    (Icon::FlipVertical, "Flip vertical", |r| {
-                        mirror(r, Mirror::Vertical)
-                    }),
-                ] {
-                    if crop_icon_button(ui, icon, w, tip).clicked() {
-                        apply(r);
-                    }
-                }
-            });
-            let mut show_inline = false;
+            crop_divider(ui, &palette);
             control_row(ui, "Overlay", |ui| {
-                let show = 88.;
-                show_inline = ui.available_width() >= 180.;
-                let guide_width = if show_inline {
-                    ui.available_width() - show - 4.
-                } else {
-                    ui.available_width()
-                };
-                // A drop-down widens to its text up to the room it's given, so
-                // a long overlay name would push Show past the panel's edge:
-                // give it only its share of the row, as the aspect's has.
-                ui.allocate_ui(Vec2::new(guide_width.max(0.), CROP_CONTROL), |ui| {
+                let width = ui.available_width();
+                let summary = format!("{} · {}", guides.guide().name(), guides.show().name());
+                ui.allocate_ui(Vec2::new(width.max(0.), CROP_CONTROL), |ui| {
                     crate::app::ui::widgets::keep_style(ui, |ui| {
                         crate::app::ui::widgets::named_menu(
                             crate::app::ui::widgets::dropdown_of_height(
@@ -605,8 +596,9 @@ impl Editor {
                                 "crop-guide",
                                 CROP_CONTROL,
                             )
-                            .width(guide_width)
-                            .selected_text(guides.guide().name())
+                            .width(width)
+                            .height(320.)
+                            .selected_text(summary)
                             .show_ui(ui, |ui| {
                                 for guide in Guide::ALL {
                                     if ui
@@ -616,104 +608,67 @@ impl Editor {
                                         guides.pick(guide);
                                     }
                                 }
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new("Show")
+                                        .size(text::MICRO)
+                                        .color(palette.tone(Tone::MUTED)),
+                                );
+                                for when in GuideShow::ALL {
+                                    if ui
+                                        .selectable_label(guides.show() == when, when.name())
+                                        .clicked()
+                                    {
+                                        guides.set_show(when);
+                                    }
+                                }
                             }),
                             "Overlay",
                         )
                         .response
-                        .on_hover_text("O cycles the overlays, Shift+O turns them");
+                        .on_hover_text(
+                            "O cycles the overlays, Shift+O turns them · Show sets Always, Auto, or Never",
+                        );
                     });
                 });
-                if show_inline {
-                    crate::app::ui::widgets::named_menu(
-                        crate::app::ui::widgets::dropdown_of_height(
-                            ui,
-                            "crop-guide-show",
-                            CROP_CONTROL,
-                        )
-                        .width(show)
-                        .selected_text(guides.show().name())
-                        .show_ui(ui, |ui| {
-                            for when in GuideShow::ALL {
-                                if ui
-                                    .selectable_label(guides.show() == when, when.name())
-                                    .clicked()
-                                {
-                                    guides.set_show(when);
-                                }
-                            }
-                        }),
-                        "Show overlay",
-                    )
-                    .response
-                    .on_hover_text(
-                        "When the overlay shows: always, with the pointer over the photo, or never",
-                    );
-                }
             });
-            if !show_inline {
-                control_row(ui, "Show", |ui| {
-                    crate::app::ui::widgets::named_menu(
-                        crate::app::ui::widgets::dropdown_of_height(
-                            ui,
-                            "crop-guide-show",
-                            CROP_CONTROL,
+            crop_divider(ui, &palette);
+            ui.allocate_ui_with_layout(
+                Vec2::new(ui.available_width(), CROP_CONTROL),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = space::M;
+                    if ui
+                        .add_sized(
+                            [68., CROP_CONTROL],
+                            egui::Button::new(
+                                egui::RichText::new("Done")
+                                    .color(palette.on_accent_text(Tone::BRIGHT)),
+                            )
+                            .fill(palette.accent())
+                            .stroke(Stroke::NONE),
                         )
-                        .width(ui.available_width())
-                        .selected_text(guides.show().name())
-                        .show_ui(ui, |ui| {
-                            for when in GuideShow::ALL {
-                                if ui
-                                    .selectable_label(guides.show() == when, when.name())
-                                    .clicked()
-                                {
-                                    guides.set_show(when);
-                                }
-                            }
-                        }),
-                        "Show overlay",
-                    )
-                    .response
-                    .on_hover_text(
-                        "When the overlay shows: always, with the pointer over the photo, or never",
-                    );
-                });
-            }
-            ui.add_space(space::S);
-            ui.horizontal(|ui| {
-                ui.add_space(control_left(ui));
-                let w = (ui.available_width() - 4.) / 2.;
-                if ui
-                    .add_sized([w, 24.], egui::Button::new("Reset"))
-                    .on_hover_text("Remove the crop, straightening, rotation and flips")
-                    .clicked()
-                {
-                    crate::model::orientation::reset_crop(r);
-                }
-                if ui
-                    .add_sized(
-                        [w, 24.],
-                        egui::Button::new(
-                            egui::RichText::new("Done").color(palette.on_accent_text(Tone::BRIGHT)),
+                        .on_hover_text("Finish cropping · Enter or R")
+                        .clicked()
+                    {
+                        self.view.set_tool(Tool::None);
+                    }
+                    if ui
+                        .add_sized(
+                            [56., CROP_CONTROL],
+                            egui::Button::new(
+                                egui::RichText::new("Reset").color(palette.tone(Tone::SECONDARY)),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(Stroke::NONE),
                         )
-                        .fill(palette.accent()),
-                    )
-                    .on_hover_text("Finish cropping · Enter or R")
-                    .clicked()
-                {
-                    self.view.set_tool(Tool::None);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(control_left(ui));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new("Drag the frame or its corners on the photo.")
-                            .size(text::MICRO)
-                            .color(palette.tone(Tone::FAINT)),
-                    )
-                    .wrap(),
-                );
-            });
+                        .on_hover_text("Remove the crop, straightening, rotation and flips")
+                        .clicked()
+                    {
+                        crate::model::orientation::reset_crop(r);
+                    }
+                },
+            );
         });
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
@@ -778,6 +733,31 @@ impl Editor {
                 .document
                 .opened_from_copy()
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
+        };
+        let (upscale_unavailable, upscale_allow_disable) = if self.core.document.opened_from_copy()
+        {
+            (
+                Some(crate::app::develop::ai_upscale::OFFLINE_FOR_AI_UPSCALE.to_string()),
+                false,
+            )
+        } else if let Some(im) = self.core.document.full().filter(|im| !im.fast) {
+            (
+                rawmakase_decode::ai::upscale::check_limits(im.width, im.height)
+                    .err()
+                    .map(|e| e.to_string()),
+                true,
+            )
+        } else {
+            (None, false)
+        };
+        let upscale_view = ai_upscale::View {
+            installed: self.core.ai_upscale_model.installed(),
+            progress: self.core.ai_upscale_model.progress(),
+            install_failure: self.core.ai_upscale_model.failure().map(str::to_string),
+            megabytes: crate::ai_upscale::pack::megabytes(),
+            status: self.core.document.ai_upscale.status().cloned(),
+            unavailable: upscale_unavailable,
+            allow_disable: upscale_allow_disable,
         };
         // Cached per camera: this scans Adobe's profile folders.
         let metadata = self.core.document.metadata.clone();
@@ -848,6 +828,7 @@ impl Editor {
             fit_camera_look_unavailable,
             hdr: &hdr,
             hdr_second: &hdr_second,
+            sdr_rendition: self.core.session.sdr_rendition,
         };
         let negative_view = panels::negative::View {
             decoded: self.core.document.full().is_some(),
@@ -874,14 +855,7 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
-            requests.add(panels::basic::show(
-                ui,
-                step,
-                r,
-                view,
-                &basic_view,
-                &palette,
-            ));
+            requests.add(panels::basic::show(ui, step, r, view, &basic_view));
             requests.add(panels::tone_curve::show(
                 ui,
                 step,
@@ -906,7 +880,14 @@ impl Editor {
                 ui, step, r, view, &photo, targeted, &palette,
             ));
             panels::color_grading::show(ui, step, r, view, grading_document);
-            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            requests.add(panels::detail::show(
+                ui,
+                step,
+                r,
+                view,
+                &ai_view,
+                &upscale_view,
+            ));
             requests.add(panels::lens_corrections::show(
                 ui,
                 step,
@@ -982,7 +963,7 @@ impl Editor {
     )> {
         let image = self.core.document.full()?;
         let recipe = self.effective_recipe();
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        let ai = self.shown_ai_source_for(image, &recipe);
         Some((
             crate::app::develop::curve_histogram::Key::new(image, &recipe, ai.as_ref()),
             image.clone(),
@@ -1012,6 +993,7 @@ impl Editor {
             offer: offer_action,
             import_lens,
             ai_denoise: ai_action,
+            ai_upscale: upscale_action,
             lensfun: lensfun_action,
             import_folder,
             import_luts,
@@ -1077,6 +1059,16 @@ impl Editor {
             Some(ai_denoise::Action::Remove) => self.remove_ai_denoise_model(),
             Some(ai_denoise::Action::Cancel) => {
                 self.core.ai_denoise_model.cancel();
+            }
+            None => {}
+        }
+        match upscale_action {
+            Some(ai_upscale::Action::Install) => {
+                self.install_upscale_model();
+            }
+            Some(ai_upscale::Action::Remove) => self.remove_ai_upscale_model(),
+            Some(ai_upscale::Action::Cancel) => {
+                self.core.ai_upscale_model.cancel();
             }
             None => {}
         }
@@ -1277,19 +1269,43 @@ fn targeted_shortcut(key: &str) -> String {
         format!("Ctrl+Alt+Shift+{key}")
     }
 }
-/// Group heading with space separating it from the previous adjustments.
+/// Group heading with a `12 / 10 / 12 pt` rhythm: when it follows earlier
+/// controls inside a section, a 1 pt hairline separates it with 12 pt above
+/// and 10 pt below; at the top of a section the hairline is omitted. Leaves
+/// 12 pt clear space between the heading row and the first slider's label.
 fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
     crate::app::ui::widgets::set_edit_context(ui, text);
-    ui.add_space(space::XXL);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.), Sense::hover());
+    let at_top = crate::app::ui::widgets::at_section_top(ui);
+    let item_y = ui.spacing().item_spacing.y;
+    if !at_top {
+        let above = (space::L - item_y).max(0.);
+        if above > 0. {
+            ui.add_space(above);
+        }
+        let (line, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), space::HAIR), Sense::hover());
+        ui.painter().line_segment(
+            [line.left_center(), line.right_center()],
+            Stroke::new(space::HAIR, theme::palette(ui.ctx()).tone(Tone::CARD)),
+        );
+        let below = (space::M + space::XXS - item_y).max(0.);
+        if below > 0. {
+            ui.add_space(below);
+        }
+    }
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), size::ROW), Sense::hover());
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
         text,
-        egui::FontId::proportional(text::LARGE),
-        theme::palette(ui.ctx()).tone(Tone::BRIGHT),
+        egui::FontId::proportional(text::BODY),
+        theme::palette(ui.ctx()).tone(Tone::STRONG),
     );
-    ui.add_space(space::M);
+    let after = (space::L - item_y - crate::app::ui::widgets::SLIDER_GAP).max(0.);
+    if after > 0. {
+        ui.add_space(after);
+    }
     rect
 }
 /// Where a tool button, such as a color selector, sits on a [`subheading`]'s
@@ -1297,21 +1313,22 @@ fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
 fn subheading_tool_rect(row: Rect) -> Rect {
     Rect::from_center_size(
         Pos2::new(row.right() - 13., row.center().y),
-        Vec2::new(26., 20.),
+        Vec2::new(26., size::ROW),
     )
 }
-/// A caption above a full-width control, such as a drop-down, on the slider grid.
+/// A caption above a full-width control, such as a drop-down, on the slider grid:
+/// 14 pt caption, 4 pt gap, 24 pt control.
 fn stacked_control<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.add_space(space::M);
-    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.), Sense::hover());
+    ui.add_space(space::XS);
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.), Sense::hover());
     ui.painter().text(
-        row.left_top() + Vec2::new(0., 9.),
+        row.left_top() + Vec2::new(0., 7.),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(text::SMALL),
         theme::palette(ui.ctx()).tone(Tone::SOFT),
     );
-    let rect = Rect::from_min_max(row.min + Vec2::new(0., 22.), row.max);
+    let rect = Rect::from_min_max(row.min + Vec2::new(0., 18.), row.max);
     ui.scope_builder(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -1545,40 +1562,222 @@ pub(in crate::app) const DRAWER_TOOLS: [(Tool, &str, &str); 4] = [
 /// The slider grid's label column in the tool drawers, wide enough for
 /// their longest captions ("Orientation", "Range High").
 pub(in crate::app) const DRAWER_LABEL_COLUMN: f32 = 68.;
-/// The height of the Crop drawer's controls, centred in their 26 pt rows.
-const CROP_CONTROL: f32 = 22.;
-/// The Crop aspect's padlock, a button: closed while drags keep the crop's aspect,
-/// open while it is Free. Clicking it, or A, locks or unlocks it.
-fn aspect_lock(ui: &mut egui::Ui, locked: bool) -> egui::Response {
+/// The height of the Crop drawer's controls, matching Basic's inline rows.
+const CROP_CONTROL: f32 = size::MENU;
+/// A 1 pt hairline separating functional bands inside the Crop drawer.
+fn crop_divider(ui: &mut egui::Ui, palette: &theme::Palette) {
+    ui.add_space(space::XS);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(1., palette.tone(Tone::CARD)),
+    );
+    ui.add_space(space::XS);
+}
+/// The Crop aspect's padlock, a quiet neutral toggle button: closed while
+/// drags keep the crop's aspect, open while it is Free. Clicking it, or A,
+/// locks or unlocks it.
+fn aspect_lock(ui: &mut egui::Ui, locked: bool, palette: &theme::Palette) -> egui::Response {
     let (icon, label, hint) = if locked {
         (Icon::AspectLocked, "Aspect locked", "Unlock aspect · A")
     } else {
         (Icon::AspectUnlocked, "Aspect unlocked", "Lock aspect · A")
     };
-    // Selected while locked, as the Ruler button is while armed: the shackle alone
-    // is too small a difference to see.
-    let response = ui.add_sized(
-        [CROP_CONTROL, CROP_CONTROL],
-        egui::Button::new("").selected(locked),
-    );
-    let ink = if locked {
-        ui.visuals().selection.stroke.color
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(CROP_CONTROL), Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        palette.tone(Tone::PRESSED)
+    } else if response.hovered() {
+        palette.tone(Tone::HOVER)
+    } else if locked {
+        palette.tone(Tone::FIELD)
     } else {
-        ui.style().interact(&response).fg_stroke.color
+        palette.tone(Tone::CARD)
     };
-    icons::paint_at(ui.painter(), icon, response.rect.center(), 14., ink);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let stroke = palette.tone(if locked || response.hovered() {
+        Tone::OUTLINE_STRONG
+    } else {
+        Tone::OUTLINE
+    });
+    let ink = palette.tone(if locked || response.hovered() {
+        Tone::BRIGHT
+    } else {
+        Tone::SECONDARY
+    });
+    ui.painter().rect(
+        rect,
+        radius::CONTROL,
+        fill,
+        Stroke::new(1., stroke),
+        egui::StrokeKind::Inside,
+    );
+    icons::paint_at(ui.painter(), icon, rect.center(), 14., ink);
+    let enabled = ui.is_enabled();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, locked, label)
+    });
     response.on_hover_text(hint)
 }
-/// A Crop drawer button showing `icon`, `width` wide, named for screen readers
-/// by its hover text `hover`.
-fn crop_icon_button(ui: &mut egui::Ui, icon: Icon, width: f32, hover: &str) -> egui::Response {
-    let response = ui.add_sized([width, CROP_CONTROL], egui::Button::new(""));
-    let ink = ui.style().interact(&response).fg_stroke.color;
-    icons::paint_at(ui.painter(), icon, response.rect.center(), 14., ink);
+/// A Crop drawer trailing icon button matching `Basic`'s trailing icon style.
+fn crop_icon_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    width: f32,
+    hover: &str,
+    palette: &theme::Palette,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CROP_CONTROL), Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        palette.tone(Tone::PRESSED)
+    } else if response.hovered() {
+        palette.tone(Tone::HOVER)
+    } else {
+        palette.tone(Tone::CARD)
+    };
+    let stroke = palette.tone(if response.hovered() {
+        Tone::OUTLINE_STRONG
+    } else {
+        Tone::OUTLINE
+    });
+    let ink = palette.tone(if response.hovered() {
+        Tone::BRIGHT
+    } else {
+        Tone::SECONDARY
+    });
+    ui.painter().rect(
+        rect,
+        radius::CONTROL,
+        fill,
+        Stroke::new(1., stroke),
+        egui::StrokeKind::Inside,
+    );
+    icons::paint_at(ui.painter(), icon, rect.center(), 14., ink);
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, hover));
     response.on_hover_text(hover)
+}
+/// Unified 4-cell icon strip for Crop's rotate/flip actions.
+fn crop_orientation_strip(ui: &mut egui::Ui, palette: &theme::Palette, r: &mut Recipe) {
+    use crate::model::orientation::{Mirror, QuarterTurn, mirror, turn};
+    struct Action {
+        icon: Icon,
+        tip: &'static str,
+        apply: fn(&mut Recipe),
+    }
+    let actions = [
+        Action {
+            icon: Icon::RotateLeft,
+            tip: "Rotate left",
+            apply: |r| turn(r, QuarterTurn::Left),
+        },
+        Action {
+            icon: Icon::RotateRight,
+            tip: "Rotate right",
+            apply: |r| turn(r, QuarterTurn::Right),
+        },
+        Action {
+            icon: Icon::FlipHorizontal,
+            tip: "Flip horizontal",
+            apply: |r| mirror(r, Mirror::Horizontal),
+        },
+        Action {
+            icon: Icon::FlipVertical,
+            tip: "Flip vertical",
+            apply: |r| mirror(r, Mirror::Vertical),
+        },
+    ];
+    let width = ui.available_width();
+    let (strip, _) = ui.allocate_exact_size(Vec2::new(width, CROP_CONTROL), Sense::hover());
+    ui.painter().rect(
+        strip,
+        radius::CONTROL,
+        palette.tone(Tone::CARD),
+        Stroke::new(1., palette.tone(Tone::OUTLINE)),
+        egui::StrokeKind::Inside,
+    );
+    let count = actions.len() as f32;
+    for (i, action) in actions.iter().enumerate() {
+        let x0 = strip.left() + width * (i as f32 / count);
+        let x1 = strip.left() + width * ((i + 1) as f32 / count);
+        let cell = Rect::from_min_max(Pos2::new(x0, strip.top()), Pos2::new(x1, strip.bottom()));
+        let response = ui.interact(cell, ui.id().with(("crop-orient", i)), Sense::click());
+        if response.is_pointer_button_down_on() || response.hovered() {
+            let fill = palette.tone(if response.is_pointer_button_down_on() {
+                Tone::PRESSED
+            } else {
+                Tone::HOVER
+            });
+            ui.painter()
+                .rect_filled(cell.shrink(1.), radius::SMALL, fill);
+        }
+        if i > 0 {
+            ui.painter().vline(
+                x0,
+                strip.top() + 3. ..=strip.bottom() - 3.,
+                Stroke::new(1., palette.tone(Tone::OUTLINE)),
+            );
+        }
+        let ink = palette.tone(if response.hovered() {
+            Tone::BRIGHT
+        } else {
+            Tone::SECONDARY
+        });
+        icons::paint_at(ui.painter(), action.icon, cell.center(), 14., ink);
+        let enabled = ui.is_enabled();
+        response.widget_info(move || {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, action.tip)
+        });
+        if response.on_hover_text(action.tip).clicked() {
+            (action.apply)(r);
+        }
+    }
+}
+/// Compact flat icon button for the Straighten ruler on `Straighten`'s
+/// subheading row.
+fn crop_ruler_button(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    armed: bool,
+    palette: &theme::Palette,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if armed {
+        palette.accent()
+    } else if response.is_pointer_button_down_on() {
+        palette.tone(Tone::PRESSED)
+    } else if response.hovered() {
+        palette.tone(Tone::HOVER)
+    } else {
+        palette.tone(Tone::FIELD)
+    };
+    let ink = if armed {
+        palette.on_accent_text(Tone::BRIGHT)
+    } else if response.hovered() {
+        palette.tone(Tone::BRIGHT)
+    } else {
+        palette.tone(Tone::TEXT)
+    };
+    ui.painter().rect_filled(rect, radius::CONTROL, fill);
+    let c = rect.center();
+    let ruler = Rect::from_center_size(c, Vec2::new(12., 5.5));
+    let stroke = Stroke::new(1.15, ink);
+    ui.painter()
+        .rect_stroke(ruler, 1., stroke, egui::StrokeKind::Inside);
+    for (dx, len) in [(-3., 2.2), (0., 3.0), (3., 2.2)] {
+        ui.painter().line_segment(
+            [
+                Pos2::new(c.x + dx, ruler.top()),
+                Pos2::new(c.x + dx, ruler.top() + len),
+            ],
+            stroke,
+        );
+    }
+    let enabled = ui.is_enabled();
+    response.widget_info(move || {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, armed, "Ruler")
+    });
+    response
+        .on_hover_text("Drag along a horizon or vertical to level it · or Cmd-drag on the photo")
 }
 /// A tool drawer's contents, at the adjustments sections' margins.
 fn drawer_frame() -> egui::Frame {

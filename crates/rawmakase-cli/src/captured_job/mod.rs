@@ -33,6 +33,7 @@ use crate::safe_path::{AllowedRoots, OpenedLocalFile, ValidatedOutputPath};
 use anyhow::{Context, Result, anyhow, ensure};
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::denoise::AiService;
+use rawmakase_decode::ai::upscale::UpscaleService;
 use rawmakase_decode::camera_look;
 use rawmakase_decode::camera_look::cache::FitCache;
 use rawmakase_decode::decode_cache::DecodeCache;
@@ -41,7 +42,7 @@ use rawmakase_decode::raster;
 use rawmakase_denoise as ai_denoise;
 use rawmakase_engine::develop::{self, ExportBackend, Measures, black_white::TreatmentChoice};
 use rawmakase_export::export::{Replace, job as export_job};
-use rawmakase_inference::{Provider, RAWNIND};
+use rawmakase_inference::{Provider, RAWNIND, SPAN_X2};
 use rawmakase_interop::export_settings::{ExportSettings, Format, Include};
 use rawmakase_interop::presets::find_preset;
 use rawmakase_interop::raw_defaults::{DevelopDefaults, RawDefaults};
@@ -57,6 +58,7 @@ use rawmakase_model::model::retouch::patch_ids;
 use rawmakase_model::model::saved_format;
 use rawmakase_model::storage;
 use rawmakase_s3::{S3Client, S3Error, UploadReceipt, WritePolicy};
+use rawmakase_upscale as ai_upscale;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -238,6 +240,31 @@ impl AiDenoiseIdentity {
     }
 }
 
+/// Captured AI Upscale model identity (present only when AI Upscale is active).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiUpscaleIdentity {
+    /// Pinned model contract ID (`SPAN_X2.id`).
+    pub model_id: String,
+    /// Pinned model contract version (`SPAN_X2.version`).
+    pub model_version: u32,
+    /// Pinned ONNX model SHA-256 digest (`SPAN_X2.model.sha256`).
+    pub model_sha256: String,
+    /// Selected execution provider name.
+    pub provider: String,
+}
+
+impl AiUpscaleIdentity {
+    /// Captures the pinned AI Upscale model identity for `provider`.
+    pub fn current(provider: Provider) -> Self {
+        Self {
+            model_id: SPAN_X2.id.to_string(),
+            model_version: SPAN_X2.version,
+            model_sha256: SPAN_X2.model.sha256.to_string(),
+            provider: provider.name().to_string(),
+        }
+    }
+}
+
 /// Photo input source in a [`RenderRequest`].
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -378,6 +405,9 @@ pub enum CapturedSource {
         /// checked against `opened.identity`: execution renders this copy, so
         /// a file rewritten after capture cannot change what the job renders.
         staged: Arc<tempfile::TempPath>,
+        /// Content identity of `staged` on disk (used for `ExportPhoto.file`
+        /// so AI Denoise / AI Upscale identity checks compare against `staged`).
+        staged_identity: storage::Identity,
         /// SHA-256 of `staged`: the source's identity in the digests.
         sha256: String,
         /// Photo dimensions probed before queueing (`width`, `height`, `is_raw`).
@@ -471,6 +501,8 @@ pub struct CapturedJob {
     pub assets: Arc<AssetSnapshot>,
     /// Captured AI Denoise model identity when AI Denoise is active.
     pub ai_denoise: Option<AiDenoiseIdentity>,
+    /// Captured AI Upscale model identity when AI Upscale is active.
+    pub ai_upscale: Option<AiUpscaleIdentity>,
     /// Captured build/engine version identity.
     pub build: BuildIdentity,
     /// Validated output specification and destination.
@@ -572,7 +604,7 @@ impl fmt::Display for CaptureError {
             ),
             Self::DestinationConflict(m) => write!(f, "destination conflict: {m}"),
             Self::UnsupportedCapability(m) => write!(f, "unsupported capability: {m}"),
-            Self::MissingModel(m) => write!(f, "missing AI Denoise model: {m}"),
+            Self::MissingModel(m) => write!(f, "missing AI model: {m}"),
             Self::MemoryLimitExceeded { required, limit } => write!(
                 f,
                 "job requires {:.1} MiB, exceeding hard memory limit of {:.1} MiB",
@@ -599,6 +631,8 @@ pub struct CaptureContext<'a> {
     pub memory: &'a MemoryLimiter,
     pub ai_denoise_model_dir: Option<&'a Path>,
     pub ai_denoise_provider: Provider,
+    pub ai_upscale_model_dir: Option<&'a Path>,
+    pub ai_upscale_provider: Provider,
     pub staging_dir: &'a Path,
 }
 
@@ -612,28 +646,120 @@ pub struct CaptureContext<'a> {
 /// conservatively as on (and `apply` will reject it).
 fn predicts_ai_denoise(
     base_recipe: Option<&Recipe>,
+    default_preset: Option<&XmpPreset>,
     sidecar: Option<&CapturedXmp>,
     xmp: Option<&CapturedXmp>,
 ) -> bool {
     use rawmakase_model::model::panels::{Panel, PanelState};
-    let ai_on = match xmp
-        .and_then(|x| x.preset.ai_denoise_amount())
-        .or_else(|| sidecar.and_then(|s| s.preset.ai_denoise_amount()))
-    {
-        Some(amount) => amount > 0.0,
-        None => base_recipe.is_some_and(|r| r.ai_denoise.renders()),
+    let ai_on = if xmp.is_some_and(|x| x.preset.ai_upscale()) {
+        false
+    } else if let Some(amount) = xmp.and_then(|x| x.preset.ai_denoise_amount()) {
+        amount > 0.0
+    } else if sidecar.is_some_and(|s| s.preset.ai_upscale()) {
+        false
+    } else if let Some(amount) = sidecar.and_then(|s| s.preset.ai_denoise_amount()) {
+        amount > 0.0
+    } else if let Some(base) = base_recipe {
+        base.ai_denoise.renders()
+    } else if default_preset.is_some_and(|p| p.ai_upscale()) {
+        false
+    } else if let Some(amount) = default_preset.and_then(|p| p.ai_denoise_amount()) {
+        amount > 0.0
+    } else {
+        false
     };
     if !ai_on {
         return false;
     }
-    for layer in [xmp, sidecar].into_iter().flatten() {
-        match layer.preset.panel_state(Panel::Detail) {
+    for layer in [
+        xmp.map(|c| &c.preset),
+        sidecar.map(|c| &c.preset),
+        base_recipe.is_none().then_some(default_preset).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match layer.panel_state(Panel::Detail) {
             Ok(Some(state)) => return state == PanelState::On,
             Err(_) => return true,
             Ok(None) => {}
         }
     }
     base_recipe.is_none_or(|r| r.panels.state(Panel::Detail) == PanelState::On)
+}
+
+/// Predicts whether `base_recipe` (or a master raw-default preset when neither
+/// `base_recipe` nor `sidecar` is present on a RAW) layered with `sidecar` and
+/// `xmp` will render AI Upscale.
+///
+/// Mirrors [`XmpPreset::apply`]: AI Upscale renders if and only if the final
+/// `ai_upscale` setting is enabled and the Detail panel ends up on.
+fn predicts_ai_upscale(
+    base_recipe: Option<&Recipe>,
+    default_preset: Option<&XmpPreset>,
+    sidecar: Option<&CapturedXmp>,
+    xmp: Option<&CapturedXmp>,
+) -> bool {
+    use rawmakase_model::model::panels::{Panel, PanelState};
+    let ai_on = if xmp.is_some_and(|x| x.preset.ai_upscale()) {
+        true
+    } else if xmp.and_then(|x| x.preset.ai_denoise_amount()).is_some() {
+        false
+    } else if sidecar.is_some_and(|s| s.preset.ai_upscale()) {
+        true
+    } else if sidecar.and_then(|s| s.preset.ai_denoise_amount()).is_some() {
+        false
+    } else if let Some(base) = base_recipe {
+        base.ai_upscale.renders()
+    } else {
+        default_preset.is_some_and(|p| p.ai_upscale())
+    };
+    if !ai_on {
+        return false;
+    }
+    for layer in [
+        xmp.map(|c| &c.preset),
+        sidecar.map(|c| &c.preset),
+        base_recipe.is_none().then_some(default_preset).flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match layer.panel_state(Panel::Detail) {
+            Ok(Some(state)) => return state == PanelState::On,
+            Err(_) => return true,
+            Ok(None) => {}
+        }
+    }
+    base_recipe.is_none_or(|r| r.panels.state(Panel::Detail) == PanelState::On)
+}
+
+/// The unconditional master raw-default XMP preset that applies to a RAW with no
+/// explicit base recipe or sidecar, when no camera or picture-style overrides can
+/// replace it.
+fn master_raw_default_preset<'a>(
+    assets: &'a AssetSnapshot,
+    source: &CapturedSource,
+    edit: &CapturedEdit,
+) -> Option<&'a XmpPreset> {
+    if edit.base_recipe.is_some() || edit.sidecar.is_some() {
+        return None;
+    }
+    let is_raw = match source {
+        CapturedSource::Local { is_raw, .. } => *is_raw,
+        CapturedSource::S3 { .. } => false,
+    };
+    if !is_raw {
+        return None;
+    }
+    let settings = assets.raw_defaults.settings();
+    if settings.camera_overrides || !settings.styles.is_empty() {
+        return None;
+    }
+    let rawmakase_interop::raw_defaults::DefaultChoice::Preset { id, .. } = &settings.master else {
+        return None;
+    };
+    assets.raw_defaults.presets().iter().find(|p| p.id == *id)
 }
 
 /// Whether `base_recipe` heals a film scan's dust from its infrared plane. An XMP
@@ -735,8 +861,10 @@ pub fn capture_job(
         ));
     }
 
+    let default_preset = master_raw_default_preset(&ctx.assets, &source, &edit);
     let recipe_uses_ai = predicts_ai_denoise(
         edit.base_recipe.as_deref(),
+        default_preset,
         edit.sidecar.as_ref(),
         edit.xmp.as_ref(),
     );
@@ -756,6 +884,28 @@ pub fn capture_job(
         None
     };
 
+    let recipe_uses_upscale = predicts_ai_upscale(
+        edit.base_recipe.as_deref(),
+        default_preset,
+        edit.sidecar.as_ref(),
+        edit.xmp.as_ref(),
+    );
+    let ai_upscale = if recipe_uses_upscale {
+        let model_dir = ctx.ai_upscale_model_dir.ok_or_else(|| {
+            CaptureError::MissingModel(
+                "AI Upscale is on but no model directory is configured".into(),
+            )
+        })?;
+        if !ai_upscale::pack::is_installed_in(model_dir) {
+            return Err(CaptureError::MissingModel(
+                "AI Upscale is on but its model is not installed".into(),
+            ));
+        }
+        Some(AiUpscaleIdentity::current(ctx.ai_upscale_provider))
+    } else {
+        None
+    };
+
     // 5. Estimate peak memory and verify it can fit within the hard memory limit.
     let estimated_memory_bytes = match &source {
         CapturedSource::Local {
@@ -771,6 +921,7 @@ pub fn capture_job(
             format: output.format,
             hdr: output.settings.hdr,
             ai_denoise: ai_denoise.is_some(),
+            ai_upscale: ai_upscale.is_some(),
             infrared_dust: heals_infrared_dust(edit.base_recipe.as_deref()),
         }),
         CapturedSource::S3 {
@@ -784,6 +935,7 @@ pub fn capture_job(
             output.format,
             output.settings.hdr,
             ai_denoise.is_some(),
+            ai_upscale.is_some(),
             heals_infrared_dust(edit.base_recipe.as_deref()),
         ),
     };
@@ -802,6 +954,7 @@ pub fn capture_job(
         &edit,
         &ctx.assets,
         ai_denoise.as_ref(),
+        ai_upscale.as_ref(),
         &ctx.build,
         &output,
     );
@@ -812,6 +965,7 @@ pub fn capture_job(
         edit,
         assets: Arc::clone(&ctx.assets),
         ai_denoise,
+        ai_upscale,
         build: ctx.build.clone(),
         output,
         estimated_memory_bytes,
@@ -1181,6 +1335,7 @@ fn capture_source(
             Ok(CapturedSource::Local {
                 opened,
                 staged: Arc::new(staged.file),
+                staged_identity: staged.identity,
                 sha256: staged.sha256,
                 width,
                 height,
@@ -1260,6 +1415,7 @@ fn compute_digests(
     edit: &CapturedEdit,
     assets: &AssetSnapshot,
     ai_denoise: Option<&AiDenoiseIdentity>,
+    ai_upscale: Option<&AiUpscaleIdentity>,
     build: &BuildIdentity,
     output: &CapturedOutput,
 ) -> (String, String) {
@@ -1313,6 +1469,17 @@ fn compute_digests(
     hash_str(&mut h, &assets.raw_defaults_digest);
 
     match ai_denoise {
+        Some(ai) => {
+            h.update([1]);
+            hash_str(&mut h, &ai.model_id);
+            h.update(ai.model_version.to_le_bytes());
+            hash_str(&mut h, &ai.model_sha256);
+            hash_str(&mut h, &ai.provider);
+        }
+        None => h.update([0]),
+    }
+
+    match ai_upscale {
         Some(ai) => {
             h.update([1]);
             hash_str(&mut h, &ai.model_id);
@@ -1522,6 +1689,7 @@ pub struct ExecutionEnv {
     pub decode_cache: Option<DecodeCache>,
     pub fit_cache: FitCache,
     pub ai_denoise: Option<ai_denoise::Service>,
+    pub ai_upscale: Option<ai_upscale::Service>,
     pub max_s3_source_bytes: u64,
     /// Optional hook invoked after memory reservation for deterministic tests.
     pub before_render_hook: Option<ExecutionHook>,
@@ -1829,11 +1997,15 @@ fn stage_source(
     cancel: Cancel<'_>,
 ) -> Result<(Arc<tempfile::TempPath>, storage::Identity), StageError> {
     match &job.source {
-        CapturedSource::Local { opened, staged, .. } => {
+        CapturedSource::Local {
+            staged,
+            staged_identity,
+            ..
+        } => {
             if cancel.is_cancelled() {
                 return Err(StageError::Cancelled);
             }
-            Ok((Arc::clone(staged), opened.identity.clone()))
+            Ok((Arc::clone(staged), staged_identity.clone()))
         }
         CapturedSource::S3 {
             profile,
@@ -1922,14 +2094,20 @@ fn render_to_staged_file(
     if matches!(job.source, CapturedSource::S3 { .. }) {
         let (width, height, is_raw) =
             probe_dimensions(staged_source, &job.assets.lenses).map_err(map_err)?;
+        let (eff_w, eff_h) = if job.ai_upscale.is_some() {
+            (width.saturating_mul(2), height.saturating_mul(2))
+        } else {
+            (width, height)
+        };
         let exact = estimate_job_bytes(&MemoryEstimateInput {
             width,
             height,
             is_raw,
-            long_edge: Some(job.output.settings.max_edge_for(width, height)).filter(|&e| e > 0),
+            long_edge: Some(job.output.settings.max_edge_for(eff_w, eff_h)).filter(|&e| e > 0),
             format: job.output.format,
             hdr: job.output.settings.hdr,
             ai_denoise: job.ai_denoise.is_some(),
+            ai_upscale: job.ai_upscale.is_some(),
             infrared_dust: heals_infrared_dust(job.edit.base_recipe.as_deref()),
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
@@ -1989,33 +2167,45 @@ fn render_to_staged_file(
         .transpose()
         .map_err(map_err)?;
 
-    // Decide AI Denoise and grow the memory reservation BEFORE decoding full
-    // pixels (`Opened::Raw` has not demosaiced yet), so we never drop a
-    // reservation while holding a decoded `CameraImage`.
+    // Decide AI Denoise / AI Upscale and grow the memory reservation BEFORE
+    // decoding full pixels (`Opened::Raw` has not demosaiced yet), so we never
+    // drop a reservation while holding a decoded `CameraImage`.
     let mut ai_reserved = job.ai_denoise.is_some();
+    let mut upscale_reserved = job.ai_upscale.is_some();
     let planned_ai = predicts_ai_denoise(
         Some(&recipe),
+        None,
         job.edit.sidecar.as_ref(),
         job.edit.xmp.as_ref(),
     );
-    if planned_ai && !ai_reserved {
+    let planned_upscale = predicts_ai_upscale(
+        Some(&recipe),
+        None,
+        job.edit.sidecar.as_ref(),
+        job.edit.xmp.as_ref(),
+    );
+    if (planned_ai && !ai_reserved) || (planned_upscale && !upscale_reserved) {
         if !matches!(&opened, Opened::Raw(_)) {
             return Err(RenderPhaseError::Failed(
-                "AI Denoise cannot expand memory reservation after image decode".into(),
+                "AI feature cannot expand memory reservation after image decode".into(),
             ));
         }
+        let w = metadata.width.max(metadata.raw_width);
+        let h = metadata.height.max(metadata.raw_height);
+        let (eff_w, eff_h) = if planned_upscale {
+            (w.saturating_mul(2), h.saturating_mul(2))
+        } else {
+            (w, h)
+        };
         let exact = estimate_job_bytes(&MemoryEstimateInput {
-            width: metadata.width.max(metadata.raw_width),
-            height: metadata.height.max(metadata.raw_height),
+            width: w,
+            height: h,
             is_raw: true,
-            long_edge: Some(job.output.settings.max_edge_for(
-                metadata.width.max(metadata.raw_width),
-                metadata.height.max(metadata.raw_height),
-            ))
-            .filter(|&e| e > 0),
+            long_edge: Some(job.output.settings.max_edge_for(eff_w, eff_h)).filter(|&e| e > 0),
             format: job.output.format,
             hdr: job.output.settings.hdr,
-            ai_denoise: true,
+            ai_denoise: planned_ai,
+            ai_upscale: planned_upscale,
             infrared_dust: heals_infrared_dust(job.edit.base_recipe.as_deref()),
         });
         reservation.adjust(exact, cancel).map_err(|e| match e {
@@ -2023,7 +2213,8 @@ fn render_to_staged_file(
             ReserveError::ExceedsHardLimit { .. } => RenderPhaseError::MemoryLimit(e.to_string()),
             other => RenderPhaseError::Failed(other.to_string()),
         })?;
-        ai_reserved = true;
+        ai_reserved = planned_ai;
+        upscale_reserved = planned_upscale;
     }
 
     // Decode full-size image with cancellation.
@@ -2147,6 +2338,22 @@ fn render_to_staged_file(
         AiService::refusing("AI Denoise is off")
     };
 
+    let ai_upscale_service = if recipe.as_rendered().ai_upscale.renders() {
+        if !upscale_reserved {
+            return Err(RenderPhaseError::Failed(
+                "AI Upscale was activated after memory reservation".into(),
+            ));
+        }
+        let svc = env.ai_upscale.clone().ok_or_else(|| {
+            RenderPhaseError::Failed(
+                "AI Upscale is on but no AI Upscale service is configured".into(),
+            )
+        })?;
+        UpscaleService(Arc::new(svc))
+    } else {
+        UpscaleService::refusing("AI Upscale is off")
+    };
+
     let export_photo = export_job::Photo {
         image,
         source: staged_source.to_path_buf(),
@@ -2158,6 +2365,7 @@ fn render_to_staged_file(
         cache: env.decode_cache.clone(),
         lenses: job.assets.lenses.clone(),
         ai: ai_service,
+        ai_upscale: ai_upscale_service,
         file: Some(source_identity.clone()),
         filters: Arc::new(develop::filters::ResolvedFilters::none()),
     };

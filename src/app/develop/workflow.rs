@@ -533,16 +533,18 @@ impl Editor {
     /// size instead. See
     /// [`Zoom::render_region`](crate::app::view::navigator::Zoom::render_region).
     pub(in crate::app) fn region(&self) -> Option<[u32; 4]> {
-        let im = self.core.document.full()?;
-        self.region_in(&Geometry::new(im, &self.effective_recipe(), 0))
+        let recipe = self.effective_recipe();
+        let im = self.effective_image_for(&recipe)?;
+        self.region_in(&Geometry::new(&im, &recipe, 0))
     }
-    /// The zoom in pixels of the decoded image rather than of the full-size photo
+    /// The zoom in pixels of the effective image rather than of the full-size photo
     /// ([`Self::zoom_geometry`]): a RAW's half-size draft is drawn at twice the
     /// level, so it fills the view as the full-size image will.
     pub(in crate::app) fn render_zoom(&self) -> crate::app::view::navigator::Zoom {
         let mut zoom = self.view.zoom;
-        if let (Some(im), Some(full)) = (self.core.document.full(), self.zoom_geometry()) {
-            let decoded = Geometry::new(im, &self.effective_recipe(), 0);
+        let recipe = self.effective_recipe();
+        if let (Some(im), Some(full)) = (self.effective_image_for(&recipe), self.zoom_geometry()) {
+            let decoded = Geometry::new(&im, &recipe, 0);
             zoom.level *= full.width as f32 / decoded.width as f32;
         }
         zoom
@@ -581,24 +583,41 @@ impl Editor {
             self.view.pinch_render = None;
             self.yield_sides();
             self.yield_magnifier();
-            let region = self.region();
+            let effective_recipe = self.effective_recipe();
+            let effective_image = self
+                .effective_image_for(&effective_recipe)
+                .unwrap_or_else(|| image.clone());
+            let geometry = Geometry::new(&effective_image, &effective_recipe, 0);
+            let region = self.region_in(&geometry);
             self.preview.last_region = region;
-            let geometry = Geometry::new(&image, &self.effective_recipe(), 0);
             let RenderEdges { fit, max_edge } = self.render_edges(&geometry);
             self.preview.last_fit_edge = fit;
             // Visualize Range renders the selected swatch's selection instead of its
             // adjustment; never as the photo's thumbnail.
-            let mut recipe = self.effective_recipe();
+            let mut recipe = effective_recipe;
             let visualize = self
                 .visualized_swatch()
                 .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
             let visualizing = visualize.is_some();
-            let wants_thumbnail = region.is_none() && self.shows_library_edit() && !visualizing;
+            let overlay = self.overlay();
+            let mask_overrides_sdr = self.mask_overrides_sdr(overlay, &recipe);
+            let wants_thumbnail = region.is_none()
+                && self.shows_library_edit()
+                && !visualizing
+                && !mask_overrides_sdr;
             // Defer the 640 px library thumbnail readback, UI texture upload and SQLite
-            // preview store while a continuous drag/gesture is active; it refreshes once
-            // the gesture settles (`flush_deferred_library_thumbnail`).
-            let thumbnail_deferred =
-                wants_thumbnail && self.core.document.edit.current_gesture().is_some();
+            // preview store while a continuous drag/gesture is active, or while a mask
+            // overlay overrides the HDR SDR rendition so it refreshes once the overlay
+            // clears or Develop leaves the photo (`flush_deferred_library_thumbnail` /
+            // `handoff_deferred_library_thumbnail`).
+            let thumbnail_deferred = (wants_thumbnail
+                && self.core.document.edit.current_gesture().is_some())
+                || (region.is_none()
+                    && self.shows_library_edit()
+                    && !visualizing
+                    && mask_overrides_sdr
+                    && self.preview.library_thumbnail.as_ref()
+                        != Some(self.core.document.edit.recipe()));
             if thumbnail_deferred {
                 self.preview.deferred_library_thumbnail = true;
             }
@@ -608,7 +627,7 @@ impl Editor {
             // A mask's overlay is read from the rendered pixels, and range masks select
             // from the rendition without the SDR rendition's sliders: while it shows,
             // the view renders without them, so it shows what the mask selects.
-            if matches!(self.overlay(), crate::app::worker::Overlay::Mask { .. }) {
+            if matches!(overlay, crate::app::worker::Overlay::Mask { .. }) {
                 recipe.hdr.sdr = Default::default();
             }
             let view = crate::app::develop::state::RenderView {
@@ -619,7 +638,6 @@ impl Editor {
                 max_edge,
             };
             let last = self.preview.last_view.as_ref();
-            let overlay = self.overlay();
             // A running render of a slider's Alt view is no picture of the photo,
             // nor the reverse: only one showing the same kind of view may finish,
             // or Alt let go in a frame that pans would show the view after it ended.
@@ -634,10 +652,10 @@ impl Editor {
                     }
                 };
             self.preview.last_view = Some(view);
-            let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
+            let ai = self.shown_ai_source_for(&image, &recipe);
             let rendered_ai = match &ai {
                 None => crate::app::develop::state::RenderedAi::None,
-                Some(_) if self.core.document.ai.is_complete() => {
+                Some(src) if src.is_upscale() || self.core.document.ai.is_complete() => {
                     crate::app::develop::state::RenderedAi::Complete
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
@@ -668,6 +686,7 @@ impl Editor {
             self.preview.thumbnail_requested =
                 (thumbnail && !overlay.replaces_photo()).then_some(id);
             self.request_ai_denoise(&image, &geometry, region);
+            self.request_ai_upscale(&image);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
             let hdr = self.hdr_job();
@@ -681,6 +700,16 @@ impl Editor {
             };
             self.preview.submitted_filters =
                 Some((id, self.core.filters_render_gen, filters.clone()));
+            // A mask's overlay is read from the rendered pixels, and range masks select
+            // from the HDR-off rendition without the SDR rendition's sliders: while it
+            // shows, render HDR-off so the overlay shows what the mask selects.
+            let sdr_rendition = if matches!(overlay, crate::app::worker::Overlay::Mask { .. }) {
+                crate::model::hdr::SdrRenditionMode::HdrOff
+            } else {
+                self.core.session.sdr_rendition
+            };
+            self.preview
+                .note_sdr_rendition(id, sdr_rendition, ai.clone());
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,
@@ -700,12 +729,23 @@ impl Editor {
                 hdr,
                 measure_crop,
                 filters,
+                sdr_rendition,
             });
             if let Some(replaced) = replaced {
                 self.preview.replaced(replaced);
             }
         }
         self.schedule_sides();
+    }
+    /// Whether an active mask overlay forces Develop to render without the
+    /// edit's SDR rendition (so the mask overlay shows what range masks select),
+    /// meaning the rendered pixels must not be stored as the photo's Library
+    /// thumbnail.
+    fn mask_overrides_sdr(&self, overlay: crate::app::worker::Overlay, recipe: &Recipe) -> bool {
+        matches!(overlay, crate::app::worker::Overlay::Mask { .. })
+            && recipe.hdr.is_active()
+            && (self.core.session.sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+                || recipe.hdr.sdr != Default::default())
     }
     /// Schedules a Fit thumbnail refresh after a continuous editing gesture ends if an
     /// earlier whole-photo render deferred its Library thumbnail while dragging.
@@ -722,15 +762,19 @@ impl Editor {
         if self.preview.task.is_running() {
             return;
         }
-        if self.visualized_swatch().is_some() || self.overlay().replaces_photo() {
+        let overlay = self.overlay();
+        if self.visualized_swatch().is_some()
+            || overlay.replaces_photo()
+            || self.mask_overrides_sdr(overlay, self.core.document.edit.recipe())
+        {
             return;
         }
         if self.shows_library_edit() {
             if let Some(image) = self.core.document.full() {
+                let recipe = self.core.document.edit.recipe();
                 let partial_ai = self
-                    .shown_ai_source(image, &self.core.document.edit.recipe().ai_denoise)
-                    .is_some()
-                    && !self.core.document.ai.is_complete();
+                    .shown_ai_source_for(image, recipe)
+                    .is_some_and(|src| src.is_denoise() && !self.core.document.ai.is_complete());
                 if !partial_ai {
                     self.schedule();
                 }

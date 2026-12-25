@@ -1856,7 +1856,8 @@ fn bar_at(
 }
 
 /// Short of room the bar drops its captions first, then shows the buttons as icons,
-/// still named, and leaves them out only when even those don't fit.
+/// still named, and leaves them out only when even those don't fit (showing
+/// whichever captions still fit without pushing metadata controls past the edge).
 #[test]
 fn a_narrow_bar_drops_the_captions_then_the_labels() -> anyhow::Result<()> {
     let ctx = egui::Context::default();
@@ -1871,7 +1872,7 @@ fn a_narrow_bar_drops_the_captions_then_the_labels() -> anyhow::Result<()> {
             (true, Some(w)) if w > 40. => 0,
             (false, Some(w)) if w > 40. => 1,
             (false, Some(_)) => 2,
-            (true, None) => 3,
+            (_, None) => 3,
             other => panic!("at {width} pt: {other:?}"),
         };
         if stages.last() != Some(&stage) {

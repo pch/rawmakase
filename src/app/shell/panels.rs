@@ -35,7 +35,7 @@ impl Editor {
                         return false;
                     }
                 }
-                (Module::Develop, WorkspacePanel::Presets) => {
+                (Module::Develop, WorkspacePanel::Presets | WorkspacePanel::Right) => {
                     self.end_preset_hover();
                     self.end_look_hover();
                     self.commit_snapshot_rename();
@@ -178,7 +178,7 @@ impl Editor {
     }
 }
 /// The side panels the user resizes by dragging their inner edge, by id.
-const RESIZABLE: [&str; 4] = ["library-sidebar", "library-info", "presets", "adjustments"];
+const RESIZABLE: [&str; 3] = ["library-sidebar", "library-info", "adjustments"];
 /// Shows the resize cursor over a side panel's edge, or while it is dragged.
 /// The edge's grab area reaches over the Library's grid, whose cells are
 /// drawn after the panel and so take the hover: egui then never shows its

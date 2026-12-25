@@ -482,6 +482,46 @@ fn a_plane_of_another_size_is_never_used() {
     assert!(found(&photo, &ON).is_none());
 }
 
+/// An exact 2:1 AI Upscale image carrying its 1× infrared plane uses the plane
+/// and scales the repair constants to match the 2× resolution.
+#[test]
+fn a_2x_upscaled_image_uses_exact_2_to_1_plane_and_heals() {
+    let film = Film::default();
+    let marks = [Mark::Speck([100, 80], 4, 0.3)];
+    let photo_1x = film.photo(&marks, Plane::Own);
+    let (w2, h2) = (photo_1x.width * 2, photo_1x.height * 2);
+    let mut pixels_2x = vec![[0.0; 3]; (w2 * h2) as usize];
+    for y in 0..h2 {
+        for x in 0..w2 {
+            pixels_2x[(y * w2 + x) as usize] =
+                photo_1x.pixels[((y / 2) * photo_1x.width + (x / 2)) as usize];
+        }
+    }
+    let upscaled = CameraImage {
+        width: w2,
+        height: h2,
+        recovered: Default::default(),
+        pixels: pixels_2x.into(),
+        metadata: photo_1x.metadata.scaled_2x(),
+        infrared: photo_1x.infrared.clone(),
+        ..(*photo_1x).clone()
+    };
+    assert!(applies(&upscaled, &ON).is_some());
+    let before = recovered(&upscaled);
+    let after = cleaned(&before, &ON, Cancel::NEVER).unwrap();
+    assert!(!Arc::ptr_eq(&after, &before));
+    let speck_2x = (160 * w2 + 200) as usize;
+    let clean_2x = (160 * w2 + 240) as usize;
+    assert!(
+        (after.pixels[speck_2x][0] - after.pixels[clean_2x][0]).abs() < 0.02
+            && after.pixels[speck_2x][0] > before.pixels[speck_2x][0] + 0.04,
+        "2× speck should be healed to background: before={:?}, after={:?}, clean={:?}",
+        before.pixels[speck_2x],
+        after.pixels[speck_2x],
+        after.pixels[clean_2x]
+    );
+}
+
 /// The analysis is made once a photo, the mask and healing once a sensitivity:
 /// asked again, the same image; at another sensitivity, another, without analysing
 /// again; and what was found at the last sensitivity is never shown for another.
@@ -848,6 +888,7 @@ fn a_long_diagonal_scratch_is_healed_in_bounded_pieces() {
         &inside.inside,
         &regions,
         repair::Space::Rendered,
+        1,
         Cancel::NEVER,
     )
     .unwrap();
@@ -896,6 +937,7 @@ fn a_dense_cluster_healed_in_pieces_meets_the_film_around_it() {
         &film,
         &regions,
         repair::Space::Own,
+        1,
         Cancel::NEVER,
     )
     .unwrap();

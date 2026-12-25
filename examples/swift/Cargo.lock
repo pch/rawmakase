@@ -1373,6 +1373,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "flate2",
  "half",
  "image",
  "jxl-oxide",

@@ -126,21 +126,34 @@ pub(super) fn sample(im: Source, x: f32, y: f32) -> [f32; 3] {
 /// over the same footprints, or shared when the photo is small enough already: the
 /// one derived image that keeps it (docs/records/hdr-stage4-design.md).
 pub fn preview(im: &CameraImage, max: u32) -> CameraImage {
-    let copy = preview_source(im.into(), max);
-    let Some(light) = im.hdr() else {
-        return copy;
-    };
-    if (copy.width, copy.height) == (im.width, im.height) {
-        return copy.shares_hdr(im);
+    let mut copy = preview_source(im.into(), max);
+    if let Some(light) = im.hdr() {
+        copy = if (copy.width, copy.height) == (im.width, im.height) {
+            copy.shares_hdr(im)
+        } else {
+            let (w, h) = (copy.width, copy.height);
+            let reduced = light.reduced(w, h, |p| {
+                box_reduce_slice(p, light.width(), light.height(), w, h)
+            });
+            match reduced.and_then(|light| copy.clone().with_hdr(std::sync::Arc::new(light))) {
+                Some(paired) => paired,
+                None => unreachable!("a light reduced to its preview's size pairs with it"),
+            }
+        };
     }
-    let (w, h) = (copy.width, copy.height);
-    let reduced = light.reduced(w, h, |p| {
-        box_reduce_slice(p, light.width(), light.height(), w, h)
-    });
-    match reduced.and_then(|light| copy.clone().with_hdr(std::sync::Arc::new(light))) {
-        Some(paired) => paired,
-        None => unreachable!("a light reduced to its preview's size pairs with it"),
+    // If `im`'s own pixels are already highlight-recovered (a 2× AI Upscale
+    // base or a dust-healed copy whose `recovered` shares the exact same buffer
+    // with no patch differences), preserve that marker on the reduced copy so
+    // non-idempotent RAW highlight reconstruction does not run a second time.
+    if im
+        .recovered
+        .get()
+        .is_some_and(|rec| im.pixels.shares_identical_buffer(&rec.pixels))
+    {
+        copy.pixels.share();
+        let _ = copy.recovered.set(std::sync::Arc::new(copy.clone()));
     }
+    copy
 }
 /// The photo reduced to `max` for measuring it. A DNG's OpcodeList3 GainMap (its lens
 /// shading) and FixVignetteRadial are part of the photo as Camera Raw measures it, so

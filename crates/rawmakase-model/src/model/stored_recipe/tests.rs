@@ -259,3 +259,17 @@ fn a_looks_lightroom_settings_are_stored_beside_its_profile() {
         .insert(LOOK_SOURCE.into(), serde_json::json!(source_asset.id));
     assert!(to_stored(&stale).0.get(LOOK_SOURCE).is_none());
 }
+
+#[test]
+fn stored_recipe_resolves_older_build_denoise_and_upscale_conflict() {
+    let text = r#"{"ai_denoise":{"enabled":true,"amount":0.5},"ai_upscale":{"enabled":true}}"#;
+    // Direct deserialization + validate() remains strict.
+    let direct: Recipe = serde_json::from_str(text).unwrap();
+    assert!(direct.validate().is_err());
+
+    // Stored v8 catalog edit resolves the older-build conflict by honoring AI Denoise.
+    let loaded = from_text(&Assets::default(), text).unwrap();
+    assert!(loaded.ai_denoise.enabled);
+    assert!(!loaded.ai_upscale.enabled);
+    assert!(loaded.validate().is_ok());
+}

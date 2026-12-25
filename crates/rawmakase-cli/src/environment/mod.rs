@@ -62,6 +62,13 @@ pub fn ai_denoise_model() -> std::path::PathBuf {
     rawmakase_denoise::pack::dir(&crate::environment::local_data_dir())
 }
 
+/// Where AI Upscale's model pack is kept, installed or not: in this
+/// computer's own data folder, where the app installs it and its command line
+/// looks for it.
+pub fn ai_upscale_model() -> std::path::PathBuf {
+    rawmakase_upscale::pack::dir(&crate::environment::local_data_dir())
+}
+
 /// The ONNX Runtime libraries AI Denoise runs on, found once as the desktop
 /// has always looked for them, and tried in this order until one loads
 /// ([`runtime_search`]). Empty when there is none: AI Denoise's jobs then fail

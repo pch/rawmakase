@@ -48,53 +48,44 @@ pub(in crate::app::develop::panels::inspector) fn show(
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::ToneCurve);
     if switched_section(ui, step, "Tone Curve", &mut switch.state, |ui, step| {
-        // One toolbar: the targeted tool, the curve's kind and, for the point
-        // curve, its channel as colored dots at the end (or on a second row
-        // when the panel is too narrow to fit both side by side).
+        // One toolbar: the curve's kind, the point curve's channel dots (or on
+        // a second row when the panel is too narrow), and the targeted tool
+        // anchored at the trailing right edge.
         let mut channels_below = false;
+        let tip = if view.parametric_curve {
+            format!(
+                "Targeted adjustment: drag up or down on the photo to move the region of the tone curve there · {}",
+                targeted_shortcut("T")
+            )
+        } else {
+            let channel_name = CURVE_CHANNEL_NAMES[view.selected_curve.min(3)];
+            format!(
+                "Targeted adjustment: drag up or down on the photo to adjust the {channel_name} curve there · {}",
+                targeted_shortcut("T")
+            )
+        };
+        const TARGET_SIZE: f32 = 22.;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = space::S;
-            let (button, _) = ui.allocate_exact_size(Vec2::new(22., 22.), Sense::hover());
-            let tip = if view.parametric_curve {
-                format!(
-                    "Targeted adjustment: drag up or down on the photo to move the region of the tone curve there · {}",
-                    targeted_shortcut("T")
-                )
-            } else {
-                let channel_name = CURVE_CHANNEL_NAMES[view.selected_curve.min(3)];
-                format!(
-                    "Targeted adjustment: drag up or down on the photo to adjust the {channel_name} curve there · {}",
-                    targeted_shortcut("T")
-                )
-            };
-            if target_button(
-                ui,
-                button,
-                view.is(Tool::Targeted(Target::ToneCurve)),
-                &tip,
-            ) {
-                actions.push(Action::Targeted(Target::ToneCurve));
-            }
-            // The channels' room is kept first when both fit on one row; in a
-            // narrow panel they move below so the segments and dots never
-            // overflow past the scroll bar.
+            // Reserve the trailing target button first; keep channel dots
+            // inline too whenever all three fit on one row.
+            let after_target = (ui.available_width() - TARGET_SIZE - space::S).max(0.);
             let inline_channels = !view.parametric_curve && {
-                let room_with_dots = (ui.available_width() - CURVE_CHANNELS_WIDTH - space::S).max(0.);
-                // A child that allocates nothing in the row, so measuring
-                // doesn't move the cursor and shrink the segments' room.
-                let probe = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    Vec2::new(room_with_dots, button.height()),
-                )));
+                let room_with_dots = (after_target - CURVE_CHANNELS_WIDTH - space::S).max(0.);
+                let probe =
+                    ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        Vec2::new(room_with_dots, TARGET_SIZE),
+                    )));
                 segments_fit(&probe, &["Parametric", "Point"])
             };
             channels_below = !view.parametric_curve && !inline_channels;
             let room = if inline_channels {
-                ui.available_width() - CURVE_CHANNELS_WIDTH - space::S
+                (after_target - CURVE_CHANNELS_WIDTH - space::S).max(0.)
             } else {
-                ui.available_width()
+                after_target
             };
-            ui.allocate_ui(Vec2::new(room.max(0.), button.height()), |ui| {
+            ui.allocate_ui(Vec2::new(room, TARGET_SIZE), |ui| {
                 segmented(
                     ui,
                     &mut view.parametric_curve,
@@ -102,11 +93,21 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     room.min(132.),
                 );
             });
+            let trailing = if inline_channels {
+                CURVE_CHANNELS_WIDTH + space::S + TARGET_SIZE
+            } else {
+                TARGET_SIZE
+            };
+            ui.add_space((ui.available_width() - trailing).max(0.));
             if inline_channels {
-                // At the row's end, in RGB, R, G, B order.
-                ui.add_space((ui.available_width() - CURVE_CHANNELS_WIDTH).max(0.));
-                ui.spacing_mut().item_spacing.x = 0.;
-                curve_channels(ui, &mut view.selected_curve);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.;
+                    curve_channels(ui, &mut view.selected_curve);
+                });
+            }
+            let (button, _) = ui.allocate_exact_size(Vec2::splat(TARGET_SIZE), Sense::hover());
+            if target_button(ui, button, view.is(Tool::Targeted(Target::ToneCurve)), &tip) {
+                actions.push(Action::Targeted(Target::ToneCurve));
             }
         });
         if channels_below {
@@ -176,50 +177,52 @@ pub(in crate::app::develop::panels::inspector) fn show(
             let shown = chosen.name(saved_curves).to_string();
             stacked_control(ui, "Point Curve", |ui| {
                 crate::app::ui::widgets::named_menu(
-                    crate::app::ui::widgets::dropdown(ui, "point-curve")
-                        .width(ui.available_width())
-                        .selected_text(&shown)
-                        .show_ui(ui, |ui| {
-                            use crate::presets::curves::BuiltinCurve;
-                            for curve in BuiltinCurve::ALL {
-                                if ui
-                                    .selectable_label(
-                                        chosen == ShownCurve::Builtin(curve),
-                                        curve.name(),
-                                    )
-                                    .clicked()
-                                {
-                                    actions.push(Action::Curve(CurveChoice::Builtin(
-                                        CurveTarget::Global,
-                                        curve,
-                                    )));
-                                }
-                            }
-                            if !saved_curves.is_empty() {
-                                ui.separator();
-                            }
-                            for (i, saved) in saved_curves.iter().enumerate() {
-                                if ui
-                                    .selectable_label(chosen == ShownCurve::Saved(i), &saved.name)
-                                    .clicked()
-                                {
-                                    actions.push(Action::Curve(CurveChoice::Saved(
-                                        CurveTarget::Global,
-                                        saved.clone(),
-                                    )));
-                                }
-                            }
-                            ui.separator();
+                    crate::app::ui::widgets::dropdown_of_height(
+                        ui,
+                        "point-curve",
+                        crate::app::ui::design::size::MENU,
+                    )
+                    .width(ui.available_width())
+                    .selected_text(&shown)
+                    .show_ui(ui, |ui| {
+                        use crate::presets::curves::BuiltinCurve;
+                        for curve in BuiltinCurve::ALL {
                             if ui
-                                .selectable_label(false, "Save…")
-                                .on_hover_text(
-                                    "Save the RGB, Red, Green and Blue curves under a name",
+                                .selectable_label(
+                                    chosen == ShownCurve::Builtin(curve),
+                                    curve.name(),
                                 )
                                 .clicked()
                             {
-                                actions.push(Action::Curve(CurveChoice::Save(CurveTarget::Global)));
+                                actions.push(Action::Curve(CurveChoice::Builtin(
+                                    CurveTarget::Global,
+                                    curve,
+                                )));
                             }
-                        }),
+                        }
+                        if !saved_curves.is_empty() {
+                            ui.separator();
+                        }
+                        for (i, saved) in saved_curves.iter().enumerate() {
+                            if ui
+                                .selectable_label(chosen == ShownCurve::Saved(i), &saved.name)
+                                .clicked()
+                            {
+                                actions.push(Action::Curve(CurveChoice::Saved(
+                                    CurveTarget::Global,
+                                    saved.clone(),
+                                )));
+                            }
+                        }
+                        ui.separator();
+                        if ui
+                            .selectable_label(false, "Save…")
+                            .on_hover_text("Save the RGB, Red, Green and Blue curves under a name")
+                            .clicked()
+                        {
+                            actions.push(Action::Curve(CurveChoice::Save(CurveTarget::Global)));
+                        }
+                    }),
                     "Point Curve",
                 );
             });

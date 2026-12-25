@@ -401,8 +401,9 @@ fn panel_keys_bring_the_hidden_chrome_back_as_it_was() {
             WorkspacePanel::Filmstrip,
             WorkspacePanel::Presets,
         ] {
-            assert!(
+            assert_eq!(
                 e.panel_shown(panel),
+                layout.develop.shown(panel),
                 "{panel:?} after {modifiers:?} {key:?}"
             );
         }
