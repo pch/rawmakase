@@ -834,6 +834,7 @@ mod tests {
             signed_measured: None,
             measures: None,
             measure_crop,
+            ca_applied: false,
         };
         let mut r = Recipe {
             negative: Some(crate::model::negative::NegativeConversion::new(

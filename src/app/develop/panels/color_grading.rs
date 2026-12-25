@@ -14,7 +14,8 @@ use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{
-    SliderEvent, SliderStyle, set_edit_context, setting_slider, slider_styled,
+    SliderEvent, SliderStyle, check_escape_drag, clear_escape_drag, edit_context,
+    register_escape_drag, set_edit_context, setting_slider, slider_drag_active, slider_styled,
 };
 use crate::edit_session::color_grading::{
     self as rules, Constraint, HueSat, Pickup, Precision, Region, WheelDrag,
@@ -53,28 +54,93 @@ const PUCK_GRAB: f32 = 8.;
 const CAPTION: f32 = 16.;
 const ROW: f32 = size::CONTROL;
 
-/// The Color Grading panel's contents.
+/// Editable Color Grading target: either global [`Recipe`] or a mask's
+/// [`ColorGrading`](crate::model::color_grading::ColorGrading).
+pub(in crate::app) trait GradingTarget {
+    fn grade_mut(&mut self, region: Region) -> &mut [f32; 3];
+    fn blending_mut(&mut self) -> &mut f32;
+    fn balance_mut(&mut self) -> &mut f32;
+}
+
+impl GradingTarget for Recipe {
+    fn grade_mut(&mut self, region: Region) -> &mut [f32; 3] {
+        region.grade_mut(self)
+    }
+    fn blending_mut(&mut self) -> &mut f32 {
+        &mut self.effects.blending
+    }
+    fn balance_mut(&mut self) -> &mut f32 {
+        &mut self.effects.balance
+    }
+}
+
+impl GradingTarget for crate::model::color_grading::ColorGrading {
+    fn grade_mut(&mut self, region: Region) -> &mut [f32; 3] {
+        self.region_mut(region)
+    }
+    fn blending_mut(&mut self) -> &mut f32 {
+        &mut self.blending
+    }
+    fn balance_mut(&mut self) -> &mut f32 {
+        &mut self.balance
+    }
+}
+
+/// The global Color Grading panel's contents.
 pub(in crate::app) fn color_grading_ui(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut GradingView,
 ) {
+    color_grading_target_ui(ui, step, r, view, None);
+}
+
+/// Draws Color Grading wheels, Luminance, Blending and Balance for `target`
+/// (global [`Recipe`] or a mask's [`ColorGrading`](crate::model::color_grading::ColorGrading)).
+///
+/// When `step_prefix` is `Some` (e.g. `"Mask 1: "`), every History step is
+/// prefixed with it. Restores [`edit_context`] before returning, and returns
+/// whether any wheel, luminance rail, field or slider inside Color Grading is
+/// currently being dragged.
+pub(in crate::app) fn color_grading_target_ui(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    target: &mut impl GradingTarget,
+    view: &mut GradingView,
+    step_prefix: Option<&str>,
+) -> bool {
+    let saved_context = edit_context(ui);
+    let drag_before = slider_drag_active(ui.ctx());
     view_buttons(ui, view);
     ui.add_space(space::XS);
-    match *view {
-        GradingView::ThreeWay => three_way(ui, step, r),
-        GradingView::Single(region) => single(ui, step, r, region),
-    }
+    let dragging_wheels = match *view {
+        GradingView::ThreeWay => three_way(ui, step, target, step_prefix),
+        GradingView::Single(region) => single(ui, step, target, region, step_prefix),
+    };
     ui.add_space(space::XS);
-    set_edit_context(ui, "Color Grading");
+    let slider_context = match step_prefix {
+        Some(prefix) => format!("{prefix}Color Grading"),
+        None => "Color Grading".to_string(),
+    };
+    set_edit_context(ui, &slider_context);
     // The wheels' own sliders stay with them: their rails follow the wheel's color.
-    for (id, default) in [
-        (ParameterId::GradingBlending, 0.5),
-        (ParameterId::GradingBalance, 0.),
-    ] {
-        setting_slider(ui, step, id, id.value_mut(r), default);
-    }
+    setting_slider(
+        ui,
+        step,
+        ParameterId::GradingBlending,
+        target.blending_mut(),
+        0.5,
+    );
+    setting_slider(
+        ui,
+        step,
+        ParameterId::GradingBalance,
+        target.balance_mut(),
+        0.,
+    );
+    set_edit_context(ui, &saved_context);
+    dragging_wheels || (!drag_before && slider_drag_active(ui.ctx()))
 }
 
 fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView) {
@@ -95,6 +161,10 @@ fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView) {
             .interact(rect, ui.id().with(("grading-view", name)), Sense::click())
             .on_hover_text(name);
         let selected = *view == option;
+        let label = format!("Color Grading: {name}");
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, &label)
+        });
         if selected || response.hovered() {
             ui.painter().rect_filled(
                 rect,
@@ -137,18 +207,23 @@ fn view_icon(painter: &egui::Painter, view: GradingView, c: Pos2, color: Color32
 }
 
 /// Midtones above, Shadows and Highlights side by side below, each with its numbers.
-fn three_way(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe) {
+fn three_way(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    target: &mut impl GradingTarget,
+    prefix: Option<&str>,
+) -> bool {
     let width = ui.available_width();
     let gap = 12.;
     let column = (width - gap) / 2.;
     let diameter = column.min(SMALL_WHEEL);
-    let height = CAPTION + diameter + 2. * ROW;
+    let height = CAPTION + diameter + space::XS + ROW + space::XS + ROW;
     let (top, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let centre = Rect::from_center_size(
         Pos2::new(top.center().x, top.center().y),
         Vec2::new(column, height),
     );
-    region_column(ui, step, centre, r, Region::Midtones, diameter);
+    let mut dragging = region_column(ui, step, centre, target, Region::Midtones, diameter, prefix);
     ui.add_space(space::S);
     let (bottom, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
     let left = Rect::from_min_size(bottom.min, Vec2::new(column, height));
@@ -156,8 +231,17 @@ fn three_way(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe) {
         Pos2::new(bottom.right() - column, bottom.top()),
         Vec2::new(column, height),
     );
-    region_column(ui, step, left, r, Region::Shadows, diameter);
-    region_column(ui, step, right, r, Region::Highlights, diameter);
+    dragging |= region_column(ui, step, left, target, Region::Shadows, diameter, prefix);
+    dragging |= region_column(
+        ui,
+        step,
+        right,
+        target,
+        Region::Highlights,
+        diameter,
+        prefix,
+    );
+    dragging
 }
 
 /// A small wheel in `rect` under its caption, with its hue and saturation numbers and
@@ -166,11 +250,12 @@ fn region_column(
     ui: &mut egui::Ui,
     step: &mut StepName,
     rect: Rect,
-    r: &mut Recipe,
+    target: &mut impl GradingTarget,
     region: Region,
     diameter: f32,
-) {
-    let grade = region.grade_mut(r);
+    prefix: Option<&str>,
+) -> bool {
+    let grade = target.grade_mut(region);
     ui.painter().text(
         Pos2::new(rect.center().x, rect.top() + CAPTION / 2.),
         egui::Align2::CENTER_CENTER,
@@ -182,32 +267,40 @@ fn region_column(
         Pos2::new(rect.center().x - diameter / 2., rect.top() + CAPTION),
         Vec2::splat(diameter),
     );
-    wheel(ui, step, wheel_rect, grade, region);
+    let mut dragging = wheel(ui, step, wheel_rect, grade, region, prefix);
     let fields = Rect::from_min_size(
-        Pos2::new(rect.left(), wheel_rect.bottom()),
+        Pos2::new(rect.left(), wheel_rect.bottom() + space::XS),
         Vec2::new(rect.width(), ROW),
     );
-    hue_saturation_fields(ui, step, fields, grade, region);
+    dragging |= hue_saturation_fields(ui, step, fields, grade, region, prefix);
     let rail = Rect::from_min_size(
-        Pos2::new(rect.left(), fields.bottom()),
+        Pos2::new(rect.left(), fields.bottom() + space::XS),
         Vec2::new(rect.width(), ROW),
     );
-    luminance_rail(ui, step, rail, &mut grade[2], region);
+    dragging |= luminance_rail(ui, step, rail, &mut grade[2], region, prefix);
+    dragging
 }
 
 /// One large wheel with Hue, Saturation and Luminance sliders.
-fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region) {
+fn single(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    target: &mut impl GradingTarget,
+    region: Region,
+    prefix: Option<&str>,
+) -> bool {
     let palette = theme::palette(ui.ctx());
-    let grade = region.grade_mut(r);
+    let grade = target.grade_mut(region);
     let diameter = ui.available_width().min(LARGE_WHEEL);
     let (row, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), diameter), Sense::hover());
-    wheel(
+    let dragging = wheel(
         ui,
         step,
         Rect::from_center_size(row.center(), Vec2::splat(diameter)),
         grade,
         region,
+        prefix,
     );
     ui.add_space(space::XS);
     ui.push_id(("grade", region), |ui| {
@@ -221,7 +314,7 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
             && hue != grade[0]
         {
             grade[0] = hue;
-            name_step(step, rules::hue_step(region, hue));
+            name_step(step, prefix, rules::hue_step(region, hue));
         }
         let rail = |gradient| SliderStyle {
             gradient: Some(gradient),
@@ -239,7 +332,7 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
             && saturation != grade[1]
         {
             grade[1] = saturation;
-            name_step(step, rules::saturation_step(region, saturation));
+            name_step(step, prefix, rules::saturation_step(region, saturation));
         }
         if let Some(luminance) = whole_slider(
             ui,
@@ -252,9 +345,10 @@ fn single(ui: &mut egui::Ui, step: &mut StepName, r: &mut Recipe, region: Region
             && luminance != grade[2]
         {
             grade[2] = luminance;
-            name_step(step, rules::luminance_step(region, luminance));
+            name_step(step, prefix, rules::luminance_step(region, luminance));
         }
     });
+    dragging
 }
 
 /// A slider of the single-wheel view, over the whole degrees or percent the
@@ -300,9 +394,17 @@ struct WheelClick {
     frame: u64,
 }
 
-/// A hue/saturation wheel filling `rect`.
-fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3], region: Region) {
+/// A hue/saturation wheel filling `rect`. Returns whether the wheel is being dragged.
+fn wheel(
+    ui: &mut egui::Ui,
+    step: &mut StepName,
+    rect: Rect,
+    grade: &mut [f32; 3],
+    region: Region,
+    prefix: Option<&str>,
+) -> bool {
     let id = ui.id().with(("grade-wheel", region));
+    let (just_cancelled, suppress) = check_escape_drag(ui.ctx(), id);
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let center = rect.center();
     let radius = rect.width().min(rect.height()) / 2. - 3.;
@@ -341,6 +443,11 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
     let constraint = Constraint::with_shift(modifiers.shift);
     let memory = id.with("drag");
     let mut drag: Option<WheelDrag> = ui.data(|d| d.get_temp(memory));
+    // Discard any leftover drag if the wheel was hidden or unfocused before
+    // receiving `drag_stopped()`, so `dragging` can never stick true.
+    if !just_cancelled && !response.dragged() && !response.drag_stopped() && drag.take().is_some() {
+        clear_escape_drag(ui.ctx(), id);
+    }
     let click_memory = id.with("click");
     let mut click: Option<WheelClick> = ui.data_mut(|d| {
         let pending = d.get_temp(click_memory);
@@ -363,47 +470,63 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
     }) {
         click = None;
     }
-    if response.double_clicked() && accepted {
+    if just_cancelled {
+        if let Some(d) = drag.take() {
+            d.start().store(grade);
+        }
         click = None;
-        HueSat::NEUTRAL.store(grade);
-        drag = None;
-    } else if let Some(pointer) = response.interact_pointer_pos() {
-        // Any modifier keeps the puck: Shift and Cmd for the drags they change,
-        // and today Alt and Ctrl too.
-        let pickup = |p: Pos2| Pickup::of(before, to_offset(p), radius, PUCK_GRAB, modifiers.any());
-        let mut delta = response.drag_delta() / radius;
-        if response.clicked()
-            && accepted
-            && let Some(color) = rules::click(before, to_offset(pointer), pickup(pointer))
-        {
-            click = Some(WheelClick {
-                color,
-                before: *grade,
-                deadline: now + ui.ctx().options(|o| o.input_options.max_double_click_delay),
-                frame,
-            });
-        }
-        if response.drag_started()
-            && accepted
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        {
+    } else if !suppress {
+        if response.double_clicked() && accepted {
             click = None;
-            drag = Some(WheelDrag::pressed(
-                before,
-                to_offset(origin),
-                pickup(origin),
-            ));
-            delta = Vec2::from(to_offset(pointer)) - Vec2::from(to_offset(origin));
+            HueSat::NEUTRAL.store(grade);
+            drag = None;
+            clear_escape_drag(ui.ctx(), id);
+        } else if let Some(pointer) = response.interact_pointer_pos() {
+            // Any modifier keeps the puck: Shift and Cmd for the drags they change,
+            // and today Alt and Ctrl too.
+            let pickup =
+                |p: Pos2| Pickup::of(before, to_offset(p), radius, PUCK_GRAB, modifiers.any());
+            let mut delta = response.drag_delta() / radius;
+            if response.clicked()
+                && accepted
+                && let Some(color) = rules::click(before, to_offset(pointer), pickup(pointer))
+            {
+                click = Some(WheelClick {
+                    color,
+                    before: *grade,
+                    deadline: now + ui.ctx().options(|o| o.input_options.max_double_click_delay),
+                    frame,
+                });
+            }
+            if response.drag_started()
+                && accepted
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                click = None;
+                drag = Some(WheelDrag::pressed(
+                    before,
+                    to_offset(origin),
+                    pickup(origin),
+                ));
+                delta = Vec2::from(to_offset(pointer)) - Vec2::from(to_offset(origin));
+                register_escape_drag(ui.ctx(), id);
+            }
+            if response.dragged()
+                && let Some(drag) = drag.as_mut()
+            {
+                drag.update(to_offset(pointer), delta.into(), precision, constraint)
+                    .store(grade);
+                register_escape_drag(ui.ctx(), id);
+            } else if accepted && response.is_pointer_button_down_on() {
+                // Register on initial press so Escape arriving on the very
+                // first drag frame cancels here instead of closing Masking.
+                register_escape_drag(ui.ctx(), id);
+            }
         }
-        if response.dragged()
-            && let Some(drag) = drag.as_mut()
+        if response.drag_stopped() || (!response.dragged() && !response.is_pointer_button_down_on())
         {
-            drag.update(to_offset(pointer), delta.into(), precision, constraint)
-                .store(grade);
+            clear_escape_drag(ui.ctx(), id);
         }
-    }
-    if response.drag_stopped() {
-        drag = None;
     }
     if let Some(mut pending) = click {
         if now >= pending.deadline && !ui.input(|i| i.pointer.primary_down()) {
@@ -418,6 +541,10 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         }
     }
     let start = drag.map_or(before, |d| d.start());
+    if response.drag_stopped() || (!just_cancelled && !response.dragged()) {
+        drag = None;
+    }
+    let dragging = !suppress && response.dragged() && drag.is_some();
     ui.data_mut(|d| match drag {
         Some(drag) => {
             d.insert_temp(memory, drag);
@@ -425,8 +552,8 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
         None => d.remove::<WheelDrag>(memory),
     });
     let after = HueSat::of(grade);
-    if after != before {
-        name_step(step, rules::wheel_step(region, start, after));
+    if after != before && !just_cancelled {
+        name_step(step, prefix, rules::wheel_step(region, start, after));
     }
     paint_disc(ui.painter(), center, radius, 72, 10);
     let painter = ui.painter();
@@ -454,16 +581,19 @@ fn wheel(ui: &mut egui::Ui, step: &mut StepName, rect: Rect, grade: &mut [f32; 3
             "Ctrl"
         },
     ));
+    dragging
 }
 
 /// A wheel's hue and saturation as typed or dragged numbers, centred in `rect`.
+/// Returns whether either number field is being dragged.
 fn hue_saturation_fields(
     ui: &mut egui::Ui,
     step: &mut StepName,
     rect: Rect,
     grade: &mut [f32; 3],
     region: Region,
-) {
+    prefix: Option<&str>,
+) -> bool {
     let narrow = rect.width() < 102.;
     let gap = if narrow { 4. } else { 6. };
     let width = ((rect.width() - gap) / 2.).min(48.);
@@ -484,6 +614,10 @@ fn hue_saturation_fields(
         size,
     );
     let right = left.translate(Vec2::new(size.x + gap, 0.));
+    let hue_id = ui.id().with(("grade-hue-field", region));
+    let sat_id = ui.id().with(("grade-sat-field", region));
+    let (hue_cancelled, hue_suppress) = escape_drag_field_before(ui, hue_id, &mut grade[0]);
+    let (sat_cancelled, sat_suppress) = escape_drag_field_before(ui, sat_id, &mut grade[1]);
     let shown = [
         values::hue_degrees(grade[0]),
         values::whole_percent(grade[1]),
@@ -521,23 +655,87 @@ fn hue_saturation_fields(
     // past its end leaves the number past it. Only a number the field moved
     // within its limits, and that moves the value, sets it: neither names a
     // step, and neither snaps a fractional value the field shows rounded.
-    if hue.changed()
+    let hue_before = grade[0];
+    let hue_dragging =
+        escape_drag_field_after(ui, hue_id, &hue, hue_before, hue_cancelled, hue_suppress);
+    if !hue_cancelled
+        && !hue_suppress
+        && hue.changed()
         && degrees.clamp(*HUE_DEGREES.start(), *HUE_DEGREES.end()) != shown[0]
         && let Some(hue) = values::hue_from_degrees(degrees)
         && hue != grade[0]
     {
         grade[0] = hue;
-        name_step(step, rules::hue_step(region, hue));
+        name_step(step, prefix, rules::hue_step(region, hue));
     }
-    if saturation.changed()
+    let sat_before = grade[1];
+    let sat_dragging = escape_drag_field_after(
+        ui,
+        sat_id,
+        &saturation,
+        sat_before,
+        sat_cancelled,
+        sat_suppress,
+    );
+    if !sat_cancelled
+        && !sat_suppress
+        && saturation.changed()
         && percent.clamp(*SATURATION_PERCENT.start(), *SATURATION_PERCENT.end()) != shown[1]
         && let Some(saturation) = values::saturation_from_percent(percent)
         && saturation != grade[1]
     {
         grade[1] = saturation;
-        name_step(step, rules::saturation_step(region, saturation));
+        name_step(step, prefix, rules::saturation_step(region, saturation));
     }
     *ui.spacing_mut() = spacing;
+    hue_dragging || sat_dragging
+}
+
+/// Restores a 3-Way numeric `DragValue` field's pre-drag value when Escape
+/// cancels an active pointer drag, before the displayed number is computed.
+fn escape_drag_field_before(ui: &egui::Ui, id: egui::Id, value: &mut f32) -> (bool, bool) {
+    let origin_id = id.with("origin");
+    let (just_cancelled, suppress) = check_escape_drag(ui.ctx(), id);
+    if just_cancelled && let Some(origin) = ui.data_mut(|d| d.remove_temp::<f32>(origin_id)) {
+        *value = origin;
+    }
+    (just_cancelled, suppress)
+}
+
+/// Tracks pre-drag origin and Escape registration for a 3-Way `DragValue`
+/// field. Returns whether the field has an active, non-suppressed drag.
+fn escape_drag_field_after(
+    ui: &egui::Ui,
+    id: egui::Id,
+    response: &egui::Response,
+    before: f32,
+    just_cancelled: bool,
+    suppress: bool,
+) -> bool {
+    let origin_id = id.with("origin");
+    if just_cancelled {
+        return false;
+    }
+    if suppress {
+        if !response.dragged() {
+            ui.data_mut(|d| d.remove::<f32>(origin_id));
+        }
+        return false;
+    }
+    if response.dragged() {
+        ui.data_mut(|d| {
+            if d.get_temp::<f32>(origin_id).is_none() {
+                d.insert_temp(origin_id, before);
+            }
+        });
+        register_escape_drag(ui.ctx(), id);
+        true
+    } else {
+        if ui.data_mut(|d| d.remove_temp::<f32>(origin_id)).is_some() {
+            clear_escape_drag(ui.ctx(), id);
+        }
+        false
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -549,13 +747,15 @@ struct LuminanceClick {
 }
 
 /// A small wheel's Luminance: a dark-to-light rail with its number, −100 to 100.
+/// Returns whether the rail or its number field is being dragged.
 fn luminance_rail(
     ui: &mut egui::Ui,
     step: &mut StepName,
     rect: Rect,
     value: &mut f32,
     region: Region,
-) {
+    prefix: Option<&str>,
+) -> bool {
     let palette = theme::palette(ui.ctx());
     let field = Rect::from_min_size(
         Pos2::new(rect.right() - 40., rect.center().y - 9.),
@@ -568,6 +768,8 @@ fn luminance_rail(
     );
     let before = *value;
     let id = ui.id().with(("grade-luminance", region));
+    let origin_memory = id.with("origin");
+    let (just_cancelled, suppress) = check_escape_drag(ui.ctx(), id);
     let response = ui
         .interact(area, id, Sense::click_and_drag())
         .on_hover_text(format!(
@@ -596,24 +798,59 @@ fn luminance_rail(
     }) {
         click = None;
     }
-    if response.double_clicked() {
+    if just_cancelled {
+        if let Some(origin) = ui.data_mut(|d| d.remove_temp::<f32>(origin_memory)) {
+            *value = origin;
+        }
         click = None;
-        *value = 0.;
-    } else if (response.dragged() || response.clicked())
-        && let Some(p) = response.interact_pointer_pos()
-    {
-        let target =
-            rules::luminance_at(egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.));
-        if response.dragged() {
+    } else if !suppress {
+        if response.double_clicked() {
             click = None;
-            *value = target;
+            *value = 0.;
+            ui.data_mut(|d| d.remove::<f32>(origin_memory));
+            clear_escape_drag(ui.ctx(), id);
         } else {
-            click = Some(LuminanceClick {
-                value: target,
-                before,
-                deadline: now + ui.ctx().options(|o| o.input_options.max_double_click_delay),
-                frame,
-            });
+            if response.drag_started() {
+                ui.data_mut(|d| d.insert_temp(origin_memory, before));
+                register_escape_drag(ui.ctx(), id);
+            }
+            if (response.dragged() || response.clicked())
+                && let Some(p) = response.interact_pointer_pos()
+            {
+                let target = rules::luminance_at(egui::remap_clamp(
+                    p.x,
+                    rail.left()..=rail.right(),
+                    0. ..=1.,
+                ));
+                if response.dragged() {
+                    click = None;
+                    ui.data_mut(|d| {
+                        if d.get_temp::<f32>(origin_memory).is_none() {
+                            d.insert_temp(origin_memory, before);
+                        }
+                    });
+                    *value = target;
+                    register_escape_drag(ui.ctx(), id);
+                } else {
+                    click = Some(LuminanceClick {
+                        value: target,
+                        before,
+                        deadline: now
+                            + ui.ctx().options(|o| o.input_options.max_double_click_delay),
+                        frame,
+                    });
+                }
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|d| d.remove::<f32>(origin_memory));
+                clear_escape_drag(ui.ctx(), id);
+            } else if !response.dragged()
+                && ui
+                    .data_mut(|d| d.remove_temp::<f32>(origin_memory))
+                    .is_some()
+            {
+                clear_escape_drag(ui.ctx(), id);
+            }
         }
     }
     if let Some(mut pending) = click {
@@ -628,10 +865,12 @@ fn luminance_rail(
             ui.data_mut(|d| d.insert_temp(memory, pending));
         }
     }
+    let field_id = ui.id().with(("grade-lum-field", region));
+    let (field_cancelled, field_suppress) = escape_drag_field_before(ui, field_id, value);
     let shown = values::whole_percent(*value);
     let mut percent = shown;
     // As beside the wheel, only a number the field moved sets the value.
-    if crate::app::ui::widgets::named(
+    let field_response = crate::app::ui::widgets::named(
         ui.put(
             field,
             egui::DragValue::new(&mut percent)
@@ -641,8 +880,19 @@ fn luminance_rail(
                 .custom_parser(typed_number),
         ),
         &format!("{} Luminance", region.title()),
-    )
-    .changed()
+    );
+    let field_before = *value;
+    let field_dragging = escape_drag_field_after(
+        ui,
+        field_id,
+        &field_response,
+        field_before,
+        field_cancelled,
+        field_suppress,
+    );
+    if !field_cancelled
+        && !field_suppress
+        && field_response.changed()
         && percent.clamp(*LUMINANCE_PERCENT.start(), *LUMINANCE_PERCENT.end()) != shown
         && let Some(typed) = values::luminance_from_percent(percent)
     {
@@ -671,9 +921,10 @@ fn luminance_rail(
     let thumb = Pos2::new(x, area.center().y);
     painter.circle_filled(thumb, 3.5, palette.tone(Tone::SOFT));
     painter.circle_stroke(thumb, 3.5, Stroke::new(1., palette.tone(Tone::BAR)));
-    if *value != before {
-        name_step(step, rules::luminance_step(region, *value));
+    if *value != before && !just_cancelled && !field_cancelled {
+        name_step(step, prefix, rules::luminance_step(region, *value));
     }
+    (!suppress && response.dragged()) || field_dragging
 }
 
 /// A number typed in a field beside a wheel, read as egui reads it (spaces
@@ -689,8 +940,12 @@ fn typed_number(text: &str) -> Option<f64> {
 }
 
 /// Names the step being made with a rule's [`Step`].
-fn name_step(step: &mut StepName, named: Step) {
-    step.name(named.name, named.value);
+fn name_step(step: &mut StepName, prefix: Option<&str>, named: Step) {
+    let name = match prefix {
+        Some(prefix) => format!("{prefix}{}", named.name),
+        None => named.name,
+    };
+    step.name(name, named.value);
 }
 
 /// The color a wheel shows at `hue` and `saturation`: grey at the centre, the hue
@@ -795,16 +1050,30 @@ mod tests {
                         });
                     }
                     if self.luminance {
-                        luminance_rail(ui, &mut self.step, rect, &mut grade[2], Region::Shadows);
+                        luminance_rail(
+                            ui,
+                            &mut self.step,
+                            rect,
+                            &mut grade[2],
+                            Region::Shadows,
+                            None,
+                        );
                     } else if self.fields {
-                        hue_saturation_fields(ui, &mut self.step, rect, grade, Region::Shadows);
+                        hue_saturation_fields(
+                            ui,
+                            &mut self.step,
+                            rect,
+                            grade,
+                            Region::Shadows,
+                            None,
+                        );
                     } else if self.single {
                         let mut r = Recipe::default();
                         *Region::Shadows.grade_mut(&mut r) = *grade;
-                        single(ui, &mut self.step, &mut r, Region::Shadows);
+                        single(ui, &mut self.step, &mut r, Region::Shadows, None);
                         *grade = *Region::Shadows.grade(&r);
                     } else {
-                        wheel(ui, &mut self.step, rect, grade, Region::Shadows);
+                        wheel(ui, &mut self.step, rect, grade, Region::Shadows, None);
                     }
                 },
             );

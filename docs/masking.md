@@ -211,16 +211,23 @@ model's; removing the sky model removes it.
   circle.
 - **O** toggles the selected mask's red overlay, which is on by default. Painting,
   erasing, and resetting sliders keep the choice made with **O** or the Show
-  overlay switch. Holding or dragging one of the mask's adjustment sliders (or
-  holding Slider Keys to move one) hides the overlay for the duration of the
-  adjustment so the change shows, then restores your toggle choice when you let
-  go. Hovering a mask's row or pin still previews its overlay.
-- Adjustments sit under **Amount** in four collapsible subsections—**Tone**
+  overlay switch. Holding or dragging one of the mask's adjustment sliders,
+  dragging a point on its curve (or its Input/Output fields), or holding Slider
+  Keys to move a slider hides the overlay for the duration of the adjustment so
+  the change shows, then restores your toggle choice when you let go. Hovering a
+  mask's row or pin still previews its overlay.
+- Adjustments sit under **Amount** in six collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
-  Tint, Hue, Saturation, Color Hue, Color Sat), **Presence** (Texture, Clarity,
-  Dehaze), and **Detail** (Sharpness, Noise)—following Develop's Solo Mode,
-  with an active indicator and per-group Reset on modified headers. History
-  names them like "Mask 2: Exposure" or "Mask 2: Reset Tone".
+  Tint, Hue, Saturation, Color Hue, Color Sat), **Color Grading** (Shadows,
+  Midtones, Highlights and Global wheels with Luminance, Blending and Balance;
+  collapsed by default when unedited), **Curve** (RGB, Red, Green and Blue point
+  curves, the Point Curve preset menu, and Refine Saturation; collapsed by
+  default on uncurved masks and expanded automatically when edited),
+  **Presence** (Texture, Clarity, Dehaze), and **Detail** (Sharpness, Noise)—
+  following Develop's Solo Mode, with an active indicator and per-group Reset on
+  modified headers. History names them like "Mask 2: Exposure", "Mask 2: Shadow
+  Hue & Saturation", "Mask 2: Curve", "Mask 2: Refine Saturation", or "Mask 2:
+  Reset Curve".
 - Clicks that no mask shape needs still zoom and pan; hold **Space** to pan while
   painting.
 
@@ -266,23 +273,60 @@ model's; removing the sky model removes it.
     ±50 mired or ±50 tint shift at ±100.
   - Texture and Clarity scale the samples by the local-contrast detail the global
     sliders use.
-  - Hue rotates and Saturation scales Oklab chroma after the color mixer.
+  - Hue rotates and Saturation scales Oklab chroma before toning.
+  - **Point curves and Color Grading** run together in one sequential per-mask
+    pass in mask-list order (`0 → n − 1`) in linear ProPhoto RGB, immediately
+    after global Color Grading and a look's split toning (and after Black &
+    White conversion, so either a local channel curve or local Color Grading
+    tints a B&W photo; before SDR rendition and output encoding). Measured
+    against Camera Raw 19.0.1 on `synthetic-d65.dng`:
+    - Within each mask, **Point Curves** (`crs:MainCurve`, `crs:RedCurve`,
+      `crs:GreenCurve`, `crs:BlueCurve`, SDR/identity `crs:Extended*Curve`, and
+      `crs:LocalCurveRefineSaturation`) run first, and **Color Grading** runs
+      second on the curved result (`0.000000` MAE against a mask carrying both
+      in Camera Raw 19.0.1, in both color and B&W).
+    - Each mask evaluates `MainCurve` first via PV2012's C1-smooth hue-preserving
+      secant and Photoshop-luma Refine Saturation (`0.000000` MAE), then
+      `RedCurve`/`GreenCurve`/`BlueCurve`, in sRGB-encoded ProPhoto RGB clamped
+      to `[0, 1]^3`, decoded back to linear ProPhoto RGB. Mask `Amount` scales
+      each 1D curve LUT before evaluation: linearly toward the identity for
+      `Amount ∈ [0, 1]` (`0.000024` MAE), and by composing
+      `f(x) + (f(f(x)) - f(x)) * (a - 1)` for `Amount ∈ (1, 2]`
+      (`0.00023–0.00064` MAE).
+    - Mask Color Grading then applies the mask's per-channel ProPhoto RGB gain
+      curves, with `CorrectionAmount` blending or extrapolating gains linearly
+      (clamped at zero before the mask weight blend), independent of the global
+      Color Grading panel switch.
+    - Spatial mask weight `w ∈ [0, 1]` blends each mask's combined curve+grade
+      output once back into the pixel's unclipped linear ProPhoto color
+      (`pro + (out - pro) * w`), so uncovered (`w = 0`) pixels are returned
+      untouched without matrix round-trip drift.
+    - Recipes with mask Color Grading save as schema 20; recipes with
+      non-default mask curves or local Refine Saturation save as schema 21.
+      Active non-identity mask curves and mask Color Grading are not yet
+      supported in HDR masters.
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
-- **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) go to the
-  develop shader, which applies every slider except Texture, Clarity, Sharpness and
-  Noise; those run around it on the CPU. A hardware test checks the GPU against the
-  CPU (largest difference 2e-5). Masks with ranges, Texture, Clarity, Sharpness or
-  Noise sample the photo on the CPU instead of keeping it on the device.
+- **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) and
+  pre-scaled local curve LUTs go to the develop shader, which applies every
+  slider (including mask Color Grading and local point curves) except Texture,
+  Clarity, Sharpness and Noise; those run around it on the CPU. Local curves
+  leave the cached S1 camera color intact. A hardware test checks the GPU
+  against the CPU (largest difference 2e-5). Masks with ranges,
+  Texture, Clarity, Sharpness or Noise sample the photo on the CPU instead of
+  keeping it on the device.
 - Weights are cached per region by the masks' shapes, so dragging a slider reuses
   them; range masks also depend on the rest of the recipe.
 
 ## Not verified against Lightroom
 
-- None of the local sliders have been measured against Camera Raw. Contrast,
-  Highlights, Shadows, Whites, Blacks and Dehaze reuse the global measurements; Temp,
-  Tint, Hue, Saturation, Color, Texture, Clarity, Sharpness and Noise are our own
-  approximations of Lightroom's behaviour.
+- Local point curves, local Refine Saturation, and mask Color Grading (SDR) are
+  measured against Camera Raw 19.0.1 (`synthetic-d65.dng`, above). None of the
+  other local sliders have been measured against Camera Raw: Contrast,
+  Highlights, Shadows, Whites, Blacks and Dehaze reuse the global measurements;
+  Temp, Tint, Hue, Saturation, Color, Texture, Clarity, Sharpness and Noise are
+  our own approximations of Lightroom's behaviour. HDR mask Color Grading and
+  HDR mask Point Curves are not calibrated yet and are guarded in `model::hdr`.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

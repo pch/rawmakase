@@ -20,12 +20,15 @@ use crate::app::ui::widgets::{
 use crate::develop::{ViewMapping, masks};
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{
-    BrushStroke, ColorSample, LocalAdjust, MAX_COLOR_SAMPLES, MAX_POINTS, MAX_STROKES,
+    BrushStroke, ColorSample, LocalAdjust, LocalCurves, MAX_COLOR_SAMPLES, MAX_POINTS, MAX_STROKES,
     MaskComponent, MaskGroup, MaskId, MaskOp, MaskShape,
 };
 use crate::model::params::LocalParameterId;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::sync::Arc;
+
+/// Stable section key for a mask's local point curve subsection.
+pub(in crate::app) const MASK_CURVE_SECTION_KEY: &str = "Mask: Curve";
 
 /// Strokes drawn as they were painted kept at once while their render comes.
 const MAX_PAINTED: usize = 4;
@@ -204,6 +207,10 @@ pub(in crate::app) struct MaskTool {
     /// Whether the selected part's tool settings card (Brush, Luminance Range,
     /// etc.) below `New mask` is collapsed to its header bar.
     part_collapsed: bool,
+    /// Active Color Grading wheel view in the Masking drawer (3-Way or single wheel).
+    pub(in crate::app) grading_view: crate::app::develop::panels::color_grading::GradingView,
+    /// Active point curve channel in the mask's Curve subsection (0 = RGB, 1..=3 = R, G, B).
+    pub(in crate::app) selected_curve: usize,
     pub(in crate::app) palette_fits: bool,
     /// The palette's position after the user first moves it.
     palette_right_top: Option<Pos2>,
@@ -314,6 +321,8 @@ impl Default for MaskTool {
             exits: 0,
             auto_select: true,
             part_collapsed: false,
+            grading_view: Default::default(),
+            selected_curve: 0,
             palette_fits: false,
             palette_right_top: None,
         }
@@ -397,6 +406,7 @@ impl MaskTool {
         self.leave();
         self.last_row_click = None;
         self.auto_select = true;
+        self.grading_view = Default::default();
     }
     /// How many times Masking was left.
     pub(in crate::app) fn exits(&self) -> u64 {
@@ -423,6 +433,7 @@ impl MaskTool {
         self.leave();
         self.last_row_click = None;
         self.auto_select = true;
+        self.grading_view = Default::default();
     }
     /// Lets go of the strokes drawn as they were painted.
     pub(in crate::app) fn forget_strokes(&mut self) {
@@ -918,6 +929,7 @@ impl Editor {
             });
         }
         if !crate::app::ui::range_bar::has_focus(ctx)
+            && !widgets::tone_curve_has_focus(ctx)
             && keys.take(&b::MASK_DELETE).is_some()
             && let Some(m) = self.selected_mask()
         {
@@ -2755,6 +2767,7 @@ impl Editor {
                     if let Some(mask) = r.masks.get_mut(i) {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
+                        mask.curves = LocalCurves::default();
                         mask.filters.clear();
                     }
                 });
@@ -3921,10 +3934,12 @@ impl Editor {
             return;
         }
         self.egui_views.mask_adjustments = true;
+        let saved_curves = self.saved_curves();
         let mut draft = self.begin_draft();
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
+        let curve_drag_before = crate::app::ui::widgets::curve_drag_active(ui.ctx());
         let mask_name = crate::model::masks::display_name(&draft.masks, m);
         let mask = &mut draft.masks[m];
         set_edit_context(ui, &format!("{mask_name}:"));
@@ -3953,12 +3968,16 @@ impl Editor {
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
+        let any_local_group_open = LOCAL_GROUPS
+            .iter()
+            .any(|group| widgets::section_is_open(ui, group.key));
+        let grading_explicitly_open =
+            widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
+        let curve_explicitly_open = widgets::section_is_open_or(ui, MASK_CURVE_SECTION_KEY, false);
         if filters_shown
             && has_mask_filters_before
             && widgets::solo_mode_active(ui)
-            && LOCAL_GROUPS
-                .iter()
-                .any(|group| widgets::section_is_open(ui, group.key))
+            && (any_local_group_open || grading_explicitly_open || curve_explicitly_open)
         {
             widgets::set_section_open_explicit(
                 ui,
@@ -3967,6 +3986,8 @@ impl Editor {
             );
         }
         let mut enable_ext = None;
+        let mut curve_choice = None;
+        let mut curve_open_with_edits = false;
         let mut prev_open = false;
         if filters_shown {
             let outcome = crate::app::develop::panels::inspector::show_mask_filters(
@@ -3980,15 +4001,21 @@ impl Editor {
             );
             prev_open = outcome.open;
             if outcome.close_other_groups {
-                let has_mask_filters = draft
-                    .masks
-                    .get(m)
-                    .is_some_and(|mask| !mask.filters.is_empty());
+                let solo = LocalSoloContext {
+                    filters_shown: true,
+                    has_mask_filters: draft
+                        .masks
+                        .get(m)
+                        .is_some_and(|mask| !mask.filters.is_empty()),
+                    has_mask_curves: draft
+                        .masks
+                        .get(m)
+                        .is_some_and(|mask| !mask.curves.is_default()),
+                };
                 close_other_local_groups(
                     ui,
                     crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY,
-                    true,
-                    has_mask_filters,
+                    solo,
                 );
             }
             if let Some(crate::app::develop::panels::inspector::FilterUiAction::EnableExtension(
@@ -3998,12 +4025,15 @@ impl Editor {
                 enable_ext = Some(ext_id);
             }
         }
-
+        let filters_open = filters_shown && prev_open;
         let has_mask_filters = draft
             .masks
             .get(m)
             .is_some_and(|mask| !mask.filters.is_empty());
-        let a = &mut draft.masks[m].adjust;
+        let mut has_mask_curves = draft
+            .masks
+            .get(m)
+            .is_some_and(|mask| !mask.curves.is_default());
         // If Slider Keys moved a slider in a folded subsection, open that
         // subsection so the active slider is visible (respecting Solo Mode).
         if let Some(id) = reveal
@@ -4012,25 +4042,270 @@ impl Editor {
         {
             widgets::set_section_open(ui, group.key, true);
             if widgets::solo_mode_active(ui) {
-                close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+                close_other_local_groups(
+                    ui,
+                    group.key,
+                    LocalSoloContext {
+                        filters_shown,
+                        has_mask_filters,
+                        has_mask_curves,
+                    },
+                );
             }
         }
+        let mut dragging_grading = false;
+        let mut grading_open = false;
         for (g, group) in LOCAL_GROUPS.iter().enumerate() {
+            // Render "Curve" between "Color Grading" (after g == 1) and "Presence" (g == 2).
+            if g == 2 {
+                ui.add_space(if prev_open { space::M } else { space::XS });
+                let other_open_in_solo = widgets::solo_mode_active(ui)
+                    && (filters_open
+                        || grading_open
+                        || LOCAL_GROUPS
+                            .iter()
+                            .any(|group| widgets::section_is_open(ui, group.key)));
+                if other_open_in_solo {
+                    widgets::clear_section_expanded(ui, MASK_CURVE_SECTION_KEY);
+                }
+                let default_open = has_mask_curves && !other_open_in_solo;
+                let mut curve_open =
+                    widgets::section_is_open_or(ui, MASK_CURVE_SECTION_KEY, default_open);
+                let curve_reset = mask_curve_header(
+                    ui,
+                    &mut curve_open,
+                    LocalSoloContext {
+                        filters_shown,
+                        has_mask_filters,
+                        has_mask_curves,
+                    },
+                );
+                if curve_reset {
+                    draft.masks[m].curves = LocalCurves::default();
+                    has_mask_curves = false;
+                    if curve_open {
+                        widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, true);
+                    }
+                    step.name(format!("{mask_name}: Reset Curve"), String::new());
+                }
+                prev_open = curve_open;
+                if curve_open {
+                    let had_curves_before_ui = !draft.masks[m].curves.is_default();
+                    curve_open_with_edits = had_curves_before_ui;
+                    ui.add_space(space::S);
+                    let channel = self.view.masking.selected_curve.min(3);
+                    self.view.masking.selected_curve = channel;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Channel")
+                                .size(text::SMALL)
+                                .color(palette.tone(Tone::MUTED)),
+                        );
+                        ui.add_space(
+                            (ui.available_width() - widgets::CURVE_CHANNELS_WIDTH).max(0.),
+                        );
+                        ui.spacing_mut().item_spacing.x = 0.;
+                        widgets::curve_channels(ui, &mut self.view.masking.selected_curve);
+                    });
+                    let channel = self.view.masking.selected_curve.min(3);
+                    ui.add_space(space::S);
+                    let (histogram, hover_rgb) =
+                        if let Some(image) = self.core.document.full().cloned() {
+                            let recipe = self.effective_recipe();
+                            let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
+                            let key = crate::app::develop::curve_histogram::Key::for_mask(
+                                &image,
+                                &recipe,
+                                ai.as_ref(),
+                                m,
+                            );
+                            self.egui_views.curve_histogram = true;
+                            let shown = self.core.curve_histogram.shown(key, image);
+                            let hover_at = self.view.readout.at;
+                            let hist = shown
+                                .map_or(crate::rendered::Histogram::EMPTY.bins, |(h, _)| h.bins);
+                            let hover = shown.and_then(|(_, frame)| {
+                                crate::app::develop::sample_points::color_at(frame?, hover_at?)
+                            });
+                            (hist, hover)
+                        } else {
+                            (crate::rendered::Histogram::EMPTY.bins, None)
+                        };
+                    let hover = hover_rgb.map(|rgb| {
+                        crate::develop::targeted::local_curve_input_value(
+                            rgb,
+                            channel,
+                            &draft.masks[m],
+                        )
+                    });
+                    let marks = widgets::PhotoMarks {
+                        guide: hover,
+                        dot: hover,
+                    };
+                    let any_changed = {
+                        let c = &draft.masks[m].curves;
+                        c.master != crate::color::curve::ToneCurve::default()
+                            || c.channels
+                                .iter()
+                                .any(|ch| *ch != crate::color::curve::ToneCurve::default())
+                    };
+                    let menu = widgets::CurveMenu {
+                        any_changed,
+                        copied: self.view.copied_curve.as_ref().map(|(from, _)| *from),
+                    };
+                    let active_curve = match channel {
+                        0 => &mut draft.masks[m].curves.master,
+                        c => &mut draft.masks[m].curves.channels[(c - 1).min(2)],
+                    };
+                    let chosen = ui
+                        .push_id(("mask-curve", mask_id, channel), |ui| {
+                            widgets::tone_curve_ui(
+                                ui,
+                                active_curve,
+                                &histogram,
+                                channel,
+                                menu,
+                                marks,
+                                None,
+                            )
+                        })
+                        .inner;
+                    if let Some(choice) = chosen {
+                        mask_curve_menu_choice(
+                            &mut step,
+                            &mask_name,
+                            &mut draft.masks[m].curves,
+                            channel,
+                            &mut self.view.copied_curve,
+                            choice,
+                        );
+                    }
+                    // Point Curve preset dropdown.
+                    use crate::app::develop::panels::curve_menu::{CurveChoice, CurveTarget};
+                    use crate::presets::curves::{BuiltinCurve, ShownCurve};
+                    let shown_curve = ShownCurve::of_curves(
+                        &draft.masks[m].curves.master,
+                        &draft.masks[m].curves.channels,
+                        &saved_curves,
+                    );
+                    let shown_name = shown_curve.name(&saved_curves).to_string();
+                    ui.add_space(space::S);
+                    ui.label(
+                        egui::RichText::new("Point Curve")
+                            .size(text::SMALL)
+                            .color(palette.tone(Tone::MUTED)),
+                    );
+                    ui.add_space(space::XS);
+                    if let Some(target_id) = mask_id {
+                        let target = CurveTarget::Mask(target_id);
+                        widgets::named_menu(
+                            widgets::dropdown(ui, ("mask-point-curve", target_id))
+                                .width(ui.available_width())
+                                .selected_text(&shown_name)
+                                .show_ui(ui, |ui| {
+                                    for curve in BuiltinCurve::ALL {
+                                        if ui
+                                            .selectable_label(
+                                                shown_curve == ShownCurve::Builtin(curve),
+                                                curve.name(),
+                                            )
+                                            .clicked()
+                                        {
+                                            curve_choice = Some(CurveChoice::Builtin(target, curve));
+                                        }
+                                    }
+                                    if !saved_curves.is_empty() {
+                                        ui.separator();
+                                    }
+                                    for (i, saved) in saved_curves.iter().enumerate() {
+                                        if ui
+                                            .selectable_label(
+                                                shown_curve == ShownCurve::Saved(i),
+                                                &saved.name,
+                                            )
+                                            .clicked()
+                                        {
+                                            curve_choice =
+                                                Some(CurveChoice::Saved(target, saved.clone()));
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui
+                                        .selectable_label(false, "Save…")
+                                        .on_hover_text(
+                                            "Save the mask's RGB, Red, Green and Blue curves under a name",
+                                        )
+                                        .clicked()
+                                    {
+                                        curve_choice = Some(CurveChoice::Save(target));
+                                    }
+                                }),
+                            "Point Curve",
+                        );
+                    }
+                    // Refine Saturation slider (enabled on RGB channel only).
+                    ui.add_space(space::S);
+                    ui.label(
+                        egui::RichText::new("Refine")
+                            .size(text::SMALL)
+                            .color(palette.tone(Tone::MUTED)),
+                    );
+                    ui.add_space(space::XS);
+                    let mut shown_sat = draft.masks[m].curves.refine_saturation.min(1.);
+                    let before_sat = shown_sat;
+                    ui.add_enabled_ui(channel == 0, |ui| {
+                        slider_with(
+                            ui,
+                            &mut step,
+                            "Saturation",
+                            &mut shown_sat,
+                            0. ..=1.,
+                            1.,
+                            Some((100., 0)),
+                            None,
+                        );
+                    });
+                    if shown_sat != before_sat {
+                        draft.masks[m].curves.refine_saturation = shown_sat;
+                        step.name(
+                            format!("{mask_name}: Refine Saturation"),
+                            format!("{:.0}", shown_sat * 100.),
+                        );
+                    }
+                    if channel != 0 {
+                        note(ui, "Applies to the RGB curve.");
+                    }
+                    has_mask_curves = !draft.masks[m].curves.is_default();
+                    // If the user just cleared the last curve edit while viewing this
+                    // subsection (e.g. deleting the last middle point or resetting a
+                    // channel), pin it open so it doesn't collapse under their cursor.
+                    if had_curves_before_ui && !has_mask_curves {
+                        widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, true);
+                    }
+                }
+            }
             if g > 0 || filters_shown {
                 ui.add_space(if prev_open { space::M } else { space::XS });
             }
+            let a = &mut draft.masks[m].adjust;
             let mut open = widgets::section_is_open(ui, group.key);
             let edited = group
                 .sliders
                 .iter()
                 .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
-            let reset_clicked = adjustment_group_header(
-                ui,
-                group,
-                &mut open,
-                edited,
+            let solo = LocalSoloContext {
                 filters_shown,
                 has_mask_filters,
+                has_mask_curves,
+            };
+            let reset_clicked = adjustment_group_header(
+                ui,
+                group.title,
+                group.key,
+                GroupDefault::AlwaysOpen,
+                &mut open,
+                edited,
+                solo,
             );
             if reset_clicked {
                 for &id in group.sliders {
@@ -4053,9 +4328,67 @@ impl Editor {
                     );
                 }
             }
+            // Place Color Grading directly after Color (before Curve, Presence and Detail).
+            if g == 1 {
+                ui.add_space(if prev_open { space::M } else { space::XS });
+                let has_grading = !a.grading.is_default();
+                let other_open_in_solo = widgets::solo_mode_active(ui)
+                    && (filters_open
+                        || curve_explicitly_open
+                        || LOCAL_GROUPS
+                            .iter()
+                            .any(|group| widgets::section_is_open(ui, group.key)));
+                if other_open_in_solo {
+                    widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
+                }
+                let default_open = has_grading && !other_open_in_solo;
+                grading_open =
+                    widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, default_open);
+                let grading_reset = adjustment_group_header(
+                    ui,
+                    "Color Grading",
+                    MASK_COLOR_GRADING_SECTION_KEY,
+                    GroupDefault::OpenWhenEdited,
+                    &mut grading_open,
+                    has_grading,
+                    solo,
+                );
+                if grading_reset {
+                    a.grading.reset();
+                    if grading_open {
+                        widgets::set_section_open_explicit(
+                            ui,
+                            MASK_COLOR_GRADING_SECTION_KEY,
+                            true,
+                        );
+                    }
+                    step.name(format!("{mask_name}: Reset Color Grading"), String::new());
+                }
+                prev_open = grading_open;
+                if grading_open {
+                    ui.add_space(space::XS);
+                    let prefix = format!("{mask_name}: ");
+                    ui.push_id(("mask-grading", mask_id), |ui| {
+                        dragging_grading =
+                            crate::app::develop::panels::color_grading::color_grading_target_ui(
+                                ui,
+                                &mut step,
+                                &mut a.grading,
+                                &mut self.view.masking.grading_view,
+                                Some(&prefix),
+                            );
+                    });
+                }
+            }
         }
-        let dragging_slider = !drag_before && crate::app::ui::widgets::slider_drag_active(ui.ctx());
-        self.view.masking.set_dragging_slider(dragging_slider);
+        let dragging_slider = (!drag_before
+            && crate::app::ui::widgets::slider_drag_active(ui.ctx()))
+            || dragging_grading;
+        let dragging_curve =
+            !curve_drag_before && crate::app::ui::widgets::curve_drag_active(ui.ctx());
+        self.view
+            .masking
+            .set_dragging_slider(dragging_slider || dragging_curve);
         let peeked = crate::app::ui::widgets::take_peeked(ui);
         if peeked {
             self.report_peek(
@@ -4064,13 +4397,46 @@ impl Editor {
         } else {
             let primary_down = ui.input(|i| i.pointer.primary_down());
             let drag_cancelled = crate::app::ui::widgets::slider_drag_cancelled(ui.ctx());
-            self.commit_pointer_draft(
-                crate::app::develop::gestures::id::MASK_ADJUST_SLIDERS,
-                primary_down,
-                drag_cancelled,
-                step.take(),
-                draft,
-            );
+            let curves_changed = draft.masks.get(m).map(|g| &g.curves)
+                != self
+                    .core
+                    .document
+                    .edit
+                    .recipe()
+                    .masks
+                    .get(m)
+                    .map(|g| &g.curves);
+            let current = self.core.document.edit.current_gesture();
+            let mask_curve_open = current == Some(crate::app::develop::gestures::id::MASK_CURVE)
+                || (current.is_none()
+                    && self
+                        .core
+                        .gestures
+                        .contains(crate::app::develop::gestures::id::MASK_CURVE));
+            let gesture_id = if curves_changed
+                || (mask_curve_open
+                    && (drag_cancelled || *draft == *self.core.document.edit.recipe()))
+            {
+                crate::app::develop::gestures::id::MASK_CURVE
+            } else {
+                crate::app::develop::gestures::id::MASK_ADJUST_SLIDERS
+            };
+            self.commit_pointer_draft(gesture_id, primary_down, drag_cancelled, step.take(), draft);
+        }
+        if let Some(choice) = curve_choice {
+            self.choose_point_curve(choice);
+            if curve_open_with_edits
+                && self
+                    .core
+                    .document
+                    .edit
+                    .recipe()
+                    .masks
+                    .get(m)
+                    .is_some_and(|g| g.curves.is_default())
+            {
+                widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, true);
+            }
         }
         if let Some(ext_id) = enable_ext {
             self.set_extension_enabled(&ext_id, true);
@@ -4113,10 +4479,11 @@ fn mask_adjustment_rule(ui: &mut egui::Ui) -> Rect {
 fn part_has_settings(part: &MaskComponent) -> bool {
     !matches!(part.shape, MaskShape::Linear { .. })
 }
-/// Whether `mask` has any non-default adjustment sliders, amount, or extension filters to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, curves, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
     (mask.amount - 1.).abs() > f32::EPSILON
         || mask.adjust != LocalAdjust::default()
+        || !mask.curves.is_default()
         || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
@@ -4374,43 +4741,240 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
         },
     ]
 };
+/// Section key for the mask Color Grading subsection (collapsed by default when empty).
+pub(in crate::app) const MASK_COLOR_GRADING_SECTION_KEY: &str = "Mask: Color Grading";
+
+#[derive(Clone, Copy)]
+struct LocalSoloContext {
+    filters_shown: bool,
+    has_mask_filters: bool,
+    has_mask_curves: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupDefault {
+    AlwaysOpen,
+    OpenWhenEdited,
+}
+
 /// Closes every mask adjustment subsection except `keep`, for Solo Mode.
 /// Only touches `"Mask: Filters"` when that subsection is actually shown; on
 /// empty masks, only clears any explicit expansion so Solo Mode does not
-/// pollute `collapsed` and defeat the non-empty-open default on filtered masks.
-fn close_other_local_groups(
-    ui: &egui::Ui,
-    keep: &str,
-    filters_shown: bool,
-    has_mask_filters: bool,
-) {
+/// pollute `collapsed` and defeat the non-empty-open default on edited masks.
+/// `"Mask: Color Grading"` and `"Mask: Curve"` never write to `collapsed` on
+/// behalf of Solo Mode so turning Solo Mode off immediately restores their
+/// open-when-edited defaults.
+fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
     for group in LOCAL_GROUPS {
         if group.key != keep {
             widgets::set_section_open(ui, group.key, false);
         }
     }
     let filters_key = crate::app::develop::panels::inspector::MASK_FILTERS_SECTION_KEY;
-    if filters_shown && keep != filters_key {
-        if has_mask_filters {
+    if solo.filters_shown && keep != filters_key {
+        if solo.has_mask_filters {
             widgets::set_section_open_explicit(ui, filters_key, false);
         } else {
             widgets::clear_section_expanded(ui, filters_key);
         }
     }
+    if keep != MASK_COLOR_GRADING_SECTION_KEY {
+        widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);
+    }
+    if keep != MASK_CURVE_SECTION_KEY {
+        widgets::clear_section_expanded(ui, MASK_CURVE_SECTION_KEY);
+    }
 }
-/// Collapsible subsection header for a [`LocalGroup`] inside the mask
-/// adjustments pane. Follows the enclosing side's Solo Mode and exposes its
-/// `Solo Mode` context menu. Returns `true` when the user clicks its reset
-/// button.
+/// Carries out a choice from a mask's point curve right-click menu.
+fn mask_curve_menu_choice(
+    step: &mut crate::app::develop::step_name::StepName,
+    mask_name: &str,
+    curves: &mut LocalCurves,
+    channel: usize,
+    copied_curve: &mut Option<(usize, crate::color::curve::ToneCurve)>,
+    choice: widgets::CurveMenuChoice,
+) {
+    let name = widgets::CURVE_CHANNEL_NAMES[channel.min(3)];
+    fn target(c: &mut LocalCurves, ch: usize) -> &mut crate::color::curve::ToneCurve {
+        match ch {
+            0 => &mut c.master,
+            k => &mut c.channels[(k - 1).min(2)],
+        }
+    }
+    let value = match choice {
+        widgets::CurveMenuChoice::Copy => {
+            *copied_curve = Some((channel, target(curves, channel).clone()));
+            return;
+        }
+        widgets::CurveMenuChoice::Paste => {
+            let Some((from, curve)) = copied_curve.clone() else {
+                return;
+            };
+            let dst = target(curves, channel);
+            if *dst == curve {
+                return;
+            }
+            *dst = curve;
+            format!("Paste {} into {name}", widgets::CURVE_CHANNEL_NAMES[from])
+        }
+        widgets::CurveMenuChoice::ResetChannel => {
+            let dst = target(curves, channel);
+            if *dst == crate::color::curve::ToneCurve::default() {
+                return;
+            }
+            *dst = crate::color::curve::ToneCurve::default();
+            format!("Reset {name} Channel")
+        }
+        widgets::CurveMenuChoice::ResetAll => {
+            let mut changed = false;
+            if curves.master != crate::color::curve::ToneCurve::default() {
+                curves.master = crate::color::curve::ToneCurve::default();
+                changed = true;
+            }
+            for ch in &mut curves.channels {
+                if *ch != crate::color::curve::ToneCurve::default() {
+                    *ch = crate::color::curve::ToneCurve::default();
+                    changed = true;
+                }
+            }
+            if !changed {
+                return;
+            }
+            "Reset All Channels".into()
+        }
+    };
+    step.name(format!("{mask_name}: Point Curve"), value);
+}
+/// Collapsible subsection header for the mask's Curve section. Mirrors
+/// `adjustment_group_header` and `mask_filters_header`, using explicit open
+/// state because Curve starts collapsed by default on uncurved masks.
+fn mask_curve_header(ui: &mut egui::Ui, open: &mut bool, solo: LocalSoloContext) -> bool {
+    let edited = solo.has_mask_curves;
+    let title = "Curve";
+    let palette = theme::palette(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), size::CONTROL + 2.),
+        Sense::hover(),
+    );
+    let id = ui.make_persistent_id(("mask-adjust-group", title));
+    let reset_rect = edited.then(|| {
+        Rect::from_center_size(
+            Pos2::new(rect.right() - 13., rect.center().y),
+            Vec2::splat(22.),
+        )
+    });
+    let toggle_right = reset_rect.map_or(rect.right(), |r| r.left());
+    let toggle_rect = Rect::from_min_max(rect.min, Pos2::new(toggle_right, rect.bottom()));
+    let toggle = widgets::named(
+        ui.interact(toggle_rect, id.with("toggle"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+        title,
+    );
+    let reset = reset_rect.map(|r| {
+        let tip = "Reset Curve";
+        widgets::named(
+            ui.interact(r, id.with("reset"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+            tip,
+        )
+        .on_hover_text(tip)
+    });
+    if widgets::in_section_side(ui) {
+        widgets::context_menu(&toggle, |ui| {
+            widgets::menu_width(ui, 160.);
+            let solo_on = widgets::solo_mode_active(ui);
+            if widgets::menu_item(ui, "Solo Mode", "", true, solo_on) {
+                let next = !solo_on;
+                widgets::set_solo_mode(ui, next);
+                if next {
+                    if *open {
+                        widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, true);
+                    }
+                    close_other_local_groups(ui, MASK_CURVE_SECTION_KEY, solo);
+                }
+                ui.close();
+            }
+        });
+    }
+    if toggle.clicked() && !widgets::context_clicked(&toggle) {
+        *open = !*open;
+        if *open && widgets::solo_mode_active(ui) {
+            widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, true);
+            close_other_local_groups(ui, MASK_CURVE_SECTION_KEY, solo);
+        } else if *open == edited {
+            if *open {
+                widgets::clear_section_collapsed(ui, MASK_CURVE_SECTION_KEY);
+            } else {
+                widgets::clear_section_expanded(ui, MASK_CURVE_SECTION_KEY);
+            }
+        } else {
+            widgets::set_section_open_explicit(ui, MASK_CURVE_SECTION_KEY, *open);
+        }
+    }
+    let hovered = toggle.hovered();
+    ui.painter().rect_filled(
+        rect,
+        radius::CONTROL,
+        palette.tone(if hovered { Tone::RAISED } else { Tone::CARD }),
+    );
+    focus_ring(ui, rect, &toggle);
+    let chevron = if *open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    icons::paint_at(
+        ui.painter(),
+        chevron,
+        Pos2::new(rect.left() + 11., rect.center().y),
+        11.,
+        palette.tone(if hovered { Tone::TEXT } else { Tone::MUTED }),
+    );
+    ui.painter().text(
+        Pos2::new(rect.left() + 23., rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        egui::FontId::proportional(text::LABEL),
+        palette.tone(if hovered { Tone::BRIGHT } else { Tone::STRONG }),
+    );
+    if let (Some(r), Some(resp)) = (reset_rect, &reset) {
+        ui.painter().circle_filled(
+            Pos2::new(r.left() - 8., rect.center().y),
+            2.5,
+            palette.accent(),
+        );
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(r, radius::CONTROL, palette.tone(Tone::OUTLINE));
+        }
+        focus_ring(ui, r, resp);
+        icons::paint_at(
+            ui.painter(),
+            Icon::Reset,
+            r.center(),
+            12.,
+            palette.tone(if resp.hovered() {
+                Tone::STRONG
+            } else {
+                Tone::MUTED
+            }),
+        );
+    }
+    reset.is_some_and(|r| r.clicked())
+}
+
+/// Collapsible subsection header inside the mask adjustments pane. Follows the
+/// enclosing side's Solo Mode and exposes its `Solo Mode` context menu.
+/// Returns `true` when the user clicks its reset button.
 fn adjustment_group_header(
     ui: &mut egui::Ui,
-    group: &LocalGroup,
+    title: &str,
+    key: &str,
+    default_state: GroupDefault,
     open: &mut bool,
     edited: bool,
-    filters_shown: bool,
-    has_mask_filters: bool,
+    solo: LocalSoloContext,
 ) -> bool {
-    let title = group.title;
     let palette = theme::palette(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), size::CONTROL + 2.),
@@ -4447,7 +5011,10 @@ fn adjustment_group_header(
                 let next = !solo_on;
                 widgets::set_solo_mode(ui, next);
                 if next {
-                    close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+                    if *open && default_state == GroupDefault::OpenWhenEdited {
+                        widgets::set_section_open_explicit(ui, key, true);
+                    }
+                    close_other_local_groups(ui, key, solo);
                 }
                 ui.close();
             }
@@ -4455,9 +5022,13 @@ fn adjustment_group_header(
     }
     if toggle.clicked() && !widgets::context_clicked(&toggle) {
         *open = !*open;
-        widgets::set_section_open(ui, group.key, *open);
+        if default_state == GroupDefault::OpenWhenEdited {
+            widgets::set_section_open_explicit(ui, key, *open);
+        } else {
+            widgets::set_section_open(ui, key, *open);
+        }
         if *open && widgets::solo_mode_active(ui) {
-            close_other_local_groups(ui, group.key, filters_shown, has_mask_filters);
+            close_other_local_groups(ui, key, solo);
         }
     }
     let hovered = toggle.hovered();

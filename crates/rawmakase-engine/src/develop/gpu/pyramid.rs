@@ -11,7 +11,7 @@
 
 use super::uniforms::PyramidParams;
 use crate::develop::{
-    color_noise::{self, ChromaDenoise},
+    color_noise::{self, ChromaDenoise, PreDenoiseCa},
     laplacian,
     luminance_noise::{self, LuminanceDenoise},
     texture,
@@ -20,7 +20,7 @@ use rawmakase_cancel::Cancel;
 use std::{sync::mpsc, time::Duration};
 use wgpu::util::DeviceExt;
 
-const PIPELINE_NAMES: [&str; 25] = [
+const PIPELINE_NAMES: [&str; 29] = [
     "chroma_extract",
     "down_vec2_h",
     "down_vec2_v",
@@ -46,6 +46,10 @@ const PIPELINE_NAMES: [&str; 25] = [
     "texture_apply_channel",
     "box_reduce",
     "halve_rgb",
+    "chroma_extract_ca",
+    "mask_l0_ca",
+    "luma_extract_ca",
+    "chroma_writeback_luma",
 ];
 
 const P_CHROMA_EXTRACT: usize = 0;
@@ -73,6 +77,10 @@ const P_UP_F32_ADD_INPLACE: usize = 21;
 const P_TEXTURE_APPLY: usize = 22;
 const P_BOX_REDUCE: usize = 23;
 const P_HALVE_RGB: usize = 24;
+const P_CHROMA_EXTRACT_CA: usize = 25;
+const P_MASK_L0_CA: usize = 26;
+const P_LUMA_EXTRACT_CA: usize = 27;
+const P_CHROMA_WRITEBACK_LUMA: usize = 28;
 
 /// Host abstraction decoupling [`GpuPyramid`] from headless export vs. UI preview submission.
 pub(super) trait PyramidHost {
@@ -97,7 +105,7 @@ struct TextureLevels {
 /// Compiled compute pipelines for the shared GPU Laplacian pyramid passes.
 pub(super) struct GpuPyramid {
     layout: wgpu::BindGroupLayout,
-    pipelines: [wgpu::ComputePipeline; 25],
+    pipelines: [wgpu::ComputePipeline; 29],
     dummy: wgpu::Buffer,
 }
 
@@ -307,7 +315,8 @@ impl GpuPyramid {
         Ok(data)
     }
 
-    /// Runs [`ChromaDenoise`] in-place on the GPU camera RGB buffer `photo` (`width` × `height`).
+    /// Runs [`ChromaDenoise`] (with optional pre-denoise Bayer lateral CA) in-place on the
+    /// GPU camera RGB buffer `photo` (`width` × `height`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_chroma_denoise<H: PyramidHost>(
         &self,
@@ -318,6 +327,7 @@ impl GpuPyramid {
         wb: [f32; 3],
         photo_scale: f32,
         denoise: ChromaDenoise,
+        chromatic: Option<&PreDenoiseCa>,
         cancel: Cancel<'_>,
     ) -> std::result::Result<(), H::Error> {
         if cancel.is_cancelled() {
@@ -337,6 +347,10 @@ impl GpuPyramid {
             h = h.div_ceil(2);
         }
         if levels.is_empty() {
+            debug_assert!(
+                chromatic.is_none(),
+                "PreDenoiseCa must not be constructed when the chroma pyramid is empty"
+            );
             return Ok(());
         }
         let residual_size = (w, h);
@@ -346,6 +360,14 @@ impl GpuPyramid {
 
         let device = host.device();
         let wb_safe = wb.map(|v| v.max(0.001));
+        let ca_buf = chromatic.map(|ca| {
+            let data = ca.gpu_params(wb);
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Pre-denoise CA params"),
+                contents: bytemuck::cast_slice(&data),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+        });
 
         // Allocate chroma pyramid planes (`levels.len() + 1`, last is unfiltered residual).
         let mut planes: Vec<wgpu::Buffer> = Vec::with_capacity(levels.len() + 1);
@@ -415,21 +437,38 @@ impl GpuPyramid {
 
         // --- Pass 1: Extract + full top-down pyramid + mask down + block stats ---
         let mut encoder = device.create_command_encoder(&Default::default());
-        self.dispatch(
-            device,
-            &mut encoder,
-            P_CHROMA_EXTRACT,
-            photo,
-            &self.dummy,
-            &planes[0],
-            PyramidParams {
-                src_w: width,
-                src_h: height,
-                dst_w: width,
-                dst_h: height,
-                ..Default::default()
-            },
-        );
+        match &ca_buf {
+            Some(ca) => self.dispatch(
+                device,
+                &mut encoder,
+                P_CHROMA_EXTRACT_CA,
+                photo,
+                ca,
+                &planes[0],
+                PyramidParams {
+                    src_w: width,
+                    src_h: height,
+                    dst_w: width,
+                    dst_h: height,
+                    ..Default::default()
+                },
+            ),
+            None => self.dispatch(
+                device,
+                &mut encoder,
+                P_CHROMA_EXTRACT,
+                photo,
+                &self.dummy,
+                &planes[0],
+                PyramidParams {
+                    src_w: width,
+                    src_h: height,
+                    dst_w: width,
+                    dst_h: height,
+                    ..Default::default()
+                },
+            ),
+        }
 
         for (l, &(lw, lh, _, _)) in levels.iter().enumerate() {
             let (cw, ch) = (lw.div_ceil(2), lh.div_ceil(2));
@@ -498,6 +537,66 @@ impl GpuPyramid {
 
             // Compute 8x8 block stats for level `l`
             let (stat_off, bw, bh) = stats_offsets[l];
+            if l == 0
+                && let Some(ca) = &ca_buf
+            {
+                // Reuse `scratch` (>= W * H * 4 bytes) for the CA-remapped level-0 packed
+                // measurability mask so both stats and mask_down read the exact CA samples
+                // without allocating a full-res mask buffer.
+                if (bw > 0 && bh > 0) || levels.len() > 1 {
+                    self.dispatch(
+                        device,
+                        &mut encoder,
+                        P_MASK_L0_CA,
+                        photo,
+                        ca,
+                        &scratch,
+                        PyramidParams {
+                            src_w: lw,
+                            src_h: lh,
+                            dst_w: lw,
+                            dst_h: lh,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if bw > 0 && bh > 0 {
+                    self.dispatch(
+                        device,
+                        &mut encoder,
+                        P_CHROMA_STATS,
+                        &planes[0],
+                        &scratch,
+                        &stats_buf,
+                        PyramidParams {
+                            src_w: lw,
+                            src_h: lh,
+                            dst_w: bw,
+                            dst_h: bh,
+                            aux0: stat_off as u32,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if levels.len() > 1 {
+                    self.dispatch(
+                        device,
+                        &mut encoder,
+                        P_MASK_DOWN,
+                        &scratch,
+                        &self.dummy,
+                        mask_a.as_ref().expect("mask_a allocated"),
+                        PyramidParams {
+                            src_w: lw,
+                            src_h: lh,
+                            dst_w: cw,
+                            dst_h: ch,
+                            ..Default::default()
+                        },
+                    );
+                }
+                continue;
+            }
             if bw > 0 && bh > 0 {
                 if l == 0 {
                     self.dispatch(
@@ -675,21 +774,58 @@ impl GpuPyramid {
                 },
             );
         }
-        self.dispatch(
-            device,
-            &mut encoder,
-            P_CHROMA_WRITEBACK,
-            &planes[0],
-            &self.dummy,
-            photo,
-            PyramidParams {
-                src_w: width,
-                src_h: height,
-                dst_w: width,
-                dst_h: height,
-                ..Default::default()
-            },
-        );
+        match &ca_buf {
+            Some(ca) => {
+                // `scratch` is free after bottom-up reconstruction and holds >= W * H f32s;
+                // extract CA-remapped square-root luminance into `scratch` before writing
+                // the CA-aligned, chroma-denoised RGB back into `photo` in-place.
+                self.dispatch(
+                    device,
+                    &mut encoder,
+                    P_LUMA_EXTRACT_CA,
+                    photo,
+                    ca,
+                    &scratch,
+                    PyramidParams {
+                        src_w: width,
+                        src_h: height,
+                        dst_w: width,
+                        dst_h: height,
+                        ..Default::default()
+                    },
+                );
+                self.dispatch(
+                    device,
+                    &mut encoder,
+                    P_CHROMA_WRITEBACK_LUMA,
+                    &planes[0],
+                    &scratch,
+                    photo,
+                    PyramidParams {
+                        src_w: width,
+                        src_h: height,
+                        dst_w: width,
+                        dst_h: height,
+                        ..Default::default()
+                    },
+                );
+            }
+            None => self.dispatch(
+                device,
+                &mut encoder,
+                P_CHROMA_WRITEBACK,
+                &planes[0],
+                &self.dummy,
+                photo,
+                PyramidParams {
+                    src_w: width,
+                    src_h: height,
+                    dst_w: width,
+                    dst_h: height,
+                    ..Default::default()
+                },
+            ),
+        }
         let sub = host.submit(encoder);
         host.wait(sub, cancel)?;
         Ok(())

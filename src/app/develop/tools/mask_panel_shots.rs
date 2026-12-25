@@ -560,3 +560,225 @@ fn shots_dockable_mask_palette() {
         );
     }
 }
+
+#[test]
+fn shots_mask_color_grading() {
+    use crate::app::develop::panels::color_grading::GradingView;
+    use crate::model::color_grading::{ColorGrading, Region};
+
+    let edited_grading = ColorGrading {
+        shadows: [210. / 360., 0.55, -0.2],
+        midtones: [35. / 360., 0.3, 0.1],
+        highlights: [50. / 360., 0.45, 0.15],
+        global: [300. / 360., 0.2, -0.05],
+        blending: 0.7,
+        balance: -0.25,
+    };
+
+    let collapse_others = |ctx: &egui::Context| {
+        for i in 0..4 {
+            super::MaskTool::set_group_collapsed(ctx, i, true);
+        }
+    };
+
+    // 1. 3-Way default (explicitly expanded on a fresh mask).
+    drawer_after(
+        "mask-panel-grading-3way-default",
+        1060.,
+        |e| {
+            e.core.document.edit.setup_mut().masks = vec![group("Sky", vec![linear()])];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::ThreeWay;
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                    crate::app::ui::widgets::expanded_sections_id(),
+                )
+                .insert(super::MASK_COLOR_GRADING_SECTION_KEY.to_string());
+            });
+            h.run_steps(2);
+        },
+    );
+
+    // 2. 3-Way edited (opens automatically, shows active dot + Reset button).
+    drawer_after(
+        "mask-panel-grading-3way-edited",
+        1060.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::ThreeWay;
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+
+    // 3. Single-wheel view (Shadows).
+    drawer_after(
+        "mask-panel-grading-single-shadows",
+        980.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::Single(Region::Shadows);
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+
+    // 4. Global wheel view.
+    drawer_after(
+        "mask-panel-grading-global",
+        980.,
+        move |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.adjust.grading = edited_grading;
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+            e.view.masking.grading_view = GradingView::Single(Region::Global);
+        },
+        |h| {
+            collapse_others(&h.ctx);
+            h.run_steps(2);
+        },
+    );
+}
+
+#[test]
+fn shots_mask_curve() {
+    use crate::app::develop::tools::mask_tool::{MASK_CURVE_SECTION_KEY, MaskTool};
+    use crate::app::ui::widgets;
+    use crate::color::curve::ToneCurve;
+
+    let drawer_width =
+        |name: &str, width: f32, height: f32, setup: fn(&mut Editor, &egui::Context)| {
+            shots::shot(
+                name,
+                egui::Vec2::new(width + 20., height),
+                move |e, ctx| {
+                    e.core.module = crate::app::Module::Develop;
+                    e.view.set_tool(Tool::Mask);
+                    setup(e, ctx);
+                },
+                move |e, ctx| {
+                    let fill = crate::app::ui::theme::palette(ctx)
+                        .tone(crate::app::ui::design::Tone::WINDOW);
+                    egui::Area::new(egui::Id::new("shot-panel"))
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ctx, |ui| {
+                            egui::Frame::side_top_panel(&ctx.global_style())
+                                .fill(fill)
+                                .show(ui, |ui| {
+                                    let size = egui::Vec2::new(width, height);
+                                    ui.set_min_size(size);
+                                    ui.set_max_size(size);
+                                    let _side = widgets::SectionSide::enter(
+                                        ui,
+                                        widgets::SectionGroup::DevelopRight,
+                                    );
+                                    let _labels = widgets::LabelColumn::enter(
+                                        ui,
+                                        crate::app::develop::panels::inspector::DRAWER_LABEL_COLUMN,
+                                    );
+                                    e.tool_drawer(ui);
+                                    e.reconcile_view();
+                                });
+                        });
+                },
+            );
+        };
+
+    // 1. Collapsed by default between Color and Presence.
+    drawer_width("mask-curve-collapsed", WIDTH, 920., |e, ctx| {
+        e.core.document.edit.setup_mut().masks = vec![group("Sky", vec![linear()])];
+        e.select_mask(Some(0), Some(0));
+        MaskTool::set_group_collapsed(ctx, 0, true);
+        MaskTool::set_group_collapsed(ctx, 1, true);
+    });
+
+    // 2. Expanded RGB linear.
+    drawer_width("mask-curve-expanded-linear", WIDTH, 920., |e, ctx| {
+        e.core.document.edit.setup_mut().masks = vec![group("Sky", vec![linear()])];
+        e.select_mask(Some(0), Some(0));
+        MaskTool::set_group_collapsed(ctx, 0, true);
+        MaskTool::set_group_collapsed(ctx, 1, true);
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                widgets::expanded_sections_id(),
+            )
+            .insert(MASK_CURVE_SECTION_KEY.into());
+        });
+    });
+
+    // 3. Expanded edited S-curve with accent dot, Reset button, and Refine Saturation at 60%.
+    drawer_width("mask-curve-edited-s-curve", WIDTH, 920., |e, ctx| {
+        let mut sky = group("Sky", vec![linear()]);
+        sky.curves.master = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.16], [0.75, 0.84], [1., 1.]],
+            ..Default::default()
+        };
+        sky.curves.refine_saturation = 0.6;
+        e.core.document.edit.setup_mut().masks = vec![sky];
+        e.select_mask(Some(0), Some(0));
+        MaskTool::set_group_collapsed(ctx, 0, true);
+        MaskTool::set_group_collapsed(ctx, 1, true);
+    });
+
+    // 4. Red channel selected with disabled Refine Saturation + inline note.
+    drawer_width("mask-curve-red-channel", WIDTH, 920., |e, ctx| {
+        let mut sky = group("Sky", vec![linear()]);
+        sky.curves.channels[0] = ToneCurve {
+            points: vec![[0., 0.], [0.5, 0.68], [1., 1.]],
+            ..Default::default()
+        };
+        e.core.document.edit.setup_mut().masks = vec![sky];
+        e.select_mask(Some(0), Some(0));
+        e.view.masking.selected_curve = 1;
+        MaskTool::set_group_collapsed(ctx, 0, true);
+        MaskTool::set_group_collapsed(ctx, 1, true);
+    });
+
+    // 5. Point Curve dropdown open.
+    drawer_after(
+        "mask-curve-dropdown-open",
+        920.,
+        |e| {
+            let mut sky = group("Sky", vec![linear()]);
+            sky.curves.master = crate::presets::curves::BuiltinCurve::MediumContrast.curve();
+            e.core.document.edit.setup_mut().masks = vec![sky];
+            e.select_mask(Some(0), Some(0));
+        },
+        |h| {
+            MaskTool::set_group_collapsed(&h.ctx, 0, true);
+            MaskTool::set_group_collapsed(&h.ctx, 1, true);
+            h.run_steps(4);
+            use egui_kittest::kittest::Queryable;
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Point Curve")
+                .click();
+            h.run_steps(4);
+        },
+    );
+
+    // 6. Narrow drawer width.
+    drawer_width("mask-curve-narrow", 260., 920., |e, ctx| {
+        let mut sky = group("Sky", vec![linear()]);
+        sky.curves.master = ToneCurve {
+            points: vec![[0., 0.], [0.25, 0.16], [0.75, 0.84], [1., 1.]],
+            ..Default::default()
+        };
+        e.core.document.edit.setup_mut().masks = vec![sky];
+        e.select_mask(Some(0), Some(0));
+        MaskTool::set_group_collapsed(ctx, 0, true);
+        MaskTool::set_group_collapsed(ctx, 1, true);
+    });
+}

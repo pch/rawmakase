@@ -1197,3 +1197,52 @@ fn generated_rasters_populate_ready_report_empty_and_unavailable() {
         }]
     );
 }
+
+/// Mask Color Grading transfers through Sync Now / Paste (whole mask) and Auto
+/// Sync (settings-only change keeps the target's own mask geometry).
+#[test]
+fn mask_color_grading_transfers_through_sync_paste_and_auto_sync() {
+    use crate::model::color_grading::ColorGrading;
+    let grading = ColorGrading {
+        shadows: [210. / 360., 0.4, -0.15],
+        midtones: [35. / 360., 0.2, 0.05],
+        highlights: [50. / 360., 0.3, 0.1],
+        global: [0., 0., -0.05],
+        blending: 0.75,
+        balance: -0.2,
+    };
+    let mut source_before = mask("Sky", vec![radial(0.2)], 0.2);
+    source_before.id = Some(MaskId::new(1, std::num::NonZeroU64::new(1).unwrap()));
+    let mut source_after = source_before.clone();
+    source_after.adjust.grading = grading;
+
+    let target = mask("Sky", vec![radial(0.8)], 0.);
+
+    // Sync Now / Paste transfers the full mask including its Color Grading.
+    let pasted = sync(
+        std::slice::from_ref(&source_after),
+        std::slice::from_ref(&target),
+        &masking(),
+    );
+    assert_eq!(pasted.recipe.masks[0].adjust.grading, grading);
+    assert_eq!(pasted.recipe.masks[0].components, source_after.components);
+
+    // Auto Sync detects the grading change as a settings-only edit and updates
+    // the target's grading while keeping the target's own shape.
+    let mut auto_sel = masking();
+    let changed = auto_sel
+        .masks()
+        .changed(
+            std::slice::from_ref(&source_before),
+            std::slice::from_ref(&source_after),
+        )
+        .expect("grading change detected by Auto Sync");
+    *auto_sel.masks_mut() = changed;
+    let synced = sync(
+        std::slice::from_ref(&source_after),
+        std::slice::from_ref(&target),
+        &auto_sel,
+    );
+    assert_eq!(synced.recipe.masks[0].adjust.grading, grading);
+    assert_eq!(synced.recipe.masks[0].components, target.components);
+}

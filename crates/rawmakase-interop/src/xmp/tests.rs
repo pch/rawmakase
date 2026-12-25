@@ -5380,3 +5380,288 @@ fn lenient_sidecar_handles_auto_wb_depending_on_accepted_crop() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn mask_color_grading_imports_from_xmp_and_lightroom_lua() -> Result<()> {
+    use crate::model::color_grading::ColorGrading;
+    let m = Metadata {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+
+    // 1. Full 14-key XMP MaskGroupBasedCorrections + omitted Blending default + edge cases.
+    let body = r#"<c:MaskGroupBasedCorrections><r:Seq>
+        <r:li><r:Description c:What="Correction" c:CorrectionName="Grade" c:CorrectionAmount="1.5"
+            c:LocalColorGradeShadowHue="210" c:LocalColorGradeShadowSat="40" c:LocalColorGradeShadowLum="-20"
+            c:LocalColorGradeMidtoneHue="35" c:LocalColorGradeMidtoneSat="25" c:LocalColorGradeMidtoneLum="10"
+            c:LocalColorGradeHighlightHue="50" c:LocalColorGradeHighlightSat="60" c:LocalColorGradeHighlightLum="15"
+            c:LocalColorGradeGlobalHue="300" c:LocalColorGradeGlobalSat="10" c:LocalColorGradeGlobalLum="-5"
+            c:LocalColorGradeBlending="75" c:LocalColorGradeBalance="-30">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.5" c:ZeroY="0.8" c:FullX="0.5" c:FullY="0.2"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+        <r:li><r:Description c:What="Correction" c:CorrectionName="Edges"
+            c:LocalColorGradeShadowHue="-1e-9" c:LocalColorGradeShadowSat="150" c:LocalColorGradeShadowLum="-150"
+            c:LocalColorGradeMidtoneHue="-0" c:LocalColorGradeMidtoneSat="-10" c:LocalColorGradeMidtoneLum="120"
+            c:LocalColorGradeHighlightHue="360" c:LocalColorGradeHighlightSat="0" c:LocalColorGradeHighlightLum="-0"
+            c:LocalColorGradeGlobalHue="-30" c:LocalColorGradeGlobalSat="50" c:LocalColorGradeGlobalLum="0"
+            c:LocalColorGradeBalance="180">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.2" c:ZeroY="0.5" c:FullX="0.8" c:FullY="0.5"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+    </r:Seq></c:MaskGroupBasedCorrections>
+    <c:GradientBasedCorrections><r:Seq>
+        <r:li><r:Description c:What="Correction" c:LocalColorGradeShadowHue="180" c:LocalColorGradeShadowSat="30">
+          <c:CorrectionMasks><r:Seq>
+            <r:li c:What="Mask/Gradient" c:ZeroX="0.5" c:ZeroY="0.9" c:FullX="0.5" c:FullY="0.1"/>
+          </r:Seq></c:CorrectionMasks>
+        </r:Description></r:li>
+    </r:Seq></c:GradientBasedCorrections>"#;
+    let preset = parse(
+        Path::new("mask-grade.xmp"),
+        &xml(r#"c:Exposure2012="0""#, body),
+    )?;
+    let r = preset.apply(&Recipe::default(), &m, &[], None, &none)?;
+    r.validate()?;
+    assert_eq!(r.masks.len(), 3);
+
+    let g0 = &r.masks[0];
+    assert_eq!(g0.amount, 1.5);
+    assert_eq!(
+        g0.adjust.grading,
+        ColorGrading {
+            shadows: [210. / 360., 0.4, -0.2],
+            midtones: [35. / 360., 0.25, 0.1],
+            highlights: [50. / 360., 0.6, 0.15],
+            global: [300. / 360., 0.1, -0.05],
+            blending: 0.75,
+            balance: -0.3,
+        }
+    );
+
+    // Omitted LocalColorGradeBlending defaults to 0.5; edge hues, clamping and -0 normalize cleanly.
+    let g1 = &r.masks[1].adjust.grading;
+    assert!(g1.shadows[0].is_finite() && (0. ..=1.).contains(&g1.shadows[0]));
+    assert_eq!(g1.shadows[1], 1.0);
+    assert_eq!(g1.shadows[2], -1.0);
+    assert!(g1.midtones[0] == 0. && g1.midtones[0].is_sign_positive());
+    assert!(g1.midtones[1] == 0. && g1.midtones[1].is_sign_positive());
+    assert_eq!(g1.midtones[2], 1.0);
+    assert!(g1.highlights[0] == 0. && g1.highlights[0].is_sign_positive());
+    assert!(g1.highlights[2] == 0. && g1.highlights[2].is_sign_positive());
+    assert!((g1.global[0] - 330. / 360.).abs() < 1e-6);
+    assert_eq!(g1.global[1], 0.5);
+    assert_eq!(g1.blending, 0.5);
+    assert_eq!(g1.balance, 1.0);
+
+    // Legacy GradientBasedCorrections also parses LocalColorGrade* keys.
+    assert_eq!(r.masks[2].adjust.grading.shadows, [0.5, 0.3, 0.]);
+    assert_eq!(r.masks[2].adjust.grading.blending, 0.5);
+
+    // 2. Lightroom catalog Lua table (`lr_develop::convert_develop`).
+    let lua = r#"s = {
+        ProcessVersion = "15.4",
+        MaskGroupBasedCorrections = {
+            {
+                What = "Correction",
+                CorrectionActive = true,
+                CorrectionName = "Lua Grade",
+                CorrectionAmount = 0.75,
+                LocalColorGradeShadowHue = 220,
+                LocalColorGradeShadowSat = 50,
+                LocalColorGradeShadowLum = -10,
+                LocalColorGradeHighlightHue = 45,
+                LocalColorGradeHighlightSat = 30,
+                LocalColorGradeBalance = -25,
+                CorrectionMasks = {
+                    {
+                        What = "Mask/Gradient",
+                        MaskActive = true,
+                        MaskBlendMode = 0,
+                        ZeroX = 0.5,
+                        ZeroY = 0.8,
+                        FullX = 0.5,
+                        FullY = 0.2,
+                    },
+                },
+            },
+        },
+    }"#;
+    let (lua_recipe, warnings) = crate::lr_develop::convert_develop(lua, &m, &[], None)?;
+    assert!(warnings.is_empty(), "{warnings:?}");
+    lua_recipe.validate()?;
+    assert_eq!(lua_recipe.masks.len(), 1);
+    assert_eq!(lua_recipe.masks[0].name, "Lua Grade");
+    assert_eq!(lua_recipe.masks[0].amount, 0.75);
+    assert_eq!(
+        lua_recipe.masks[0].adjust.grading,
+        ColorGrading {
+            shadows: [220. / 360., 0.5, -0.1],
+            midtones: [0.; 3],
+            highlights: [45. / 360., 0.3, 0.],
+            global: [0.; 3],
+            blending: 0.5,
+            balance: -0.25,
+        }
+    );
+    Ok(())
+}
+
+#[test]
+fn local_mask_curves_parse_xml_lua_extended_and_reject_malformed() -> Result<()> {
+    let m = Metadata {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    };
+    let none = crate::lens::lensfun::installed::Handle::none();
+
+    // 1. XML with MainCurve, RedCurve, GreenCurve, BlueCurve, LocalCurveRefineSaturation,
+    // and ExtendedRedCurve overriding RedCurve within 0..=255.
+    let body = r#"<c:MaskGroupBasedCorrections><r:Seq>
+      <r:li><r:Description c:What="Correction" c:CorrectionName="Curved" c:CorrectionAmount="1.5" c:LocalCurveRefineSaturation="50">
+        <c:MainCurve><r:Seq><r:li>0, 0</r:li><r:li>64, 48</r:li><r:li>192, 210</r:li><r:li>255, 255</r:li></r:Seq></c:MainCurve>
+        <c:RedCurve><r:Seq><r:li>0, 0</r:li><r:li>128, 100</r:li><r:li>255, 255</r:li></r:Seq></c:RedCurve>
+        <c:ExtendedRedCurve><r:Seq><r:li>0, 0</r:li><r:li>128, 170</r:li><r:li>255, 255</r:li></r:Seq></c:ExtendedRedCurve>
+        <c:GreenCurve><r:Seq><r:li>0, 0</r:li><r:li>128, 140</r:li><r:li>255, 255</r:li></r:Seq></c:GreenCurve>
+        <c:BlueCurve><r:Seq><r:li>0, 0</r:li><r:li>255, 240</r:li></r:Seq></c:BlueCurve>
+        <c:ExtendedBlueCurve><r:Seq><r:li>0, 0</r:li><r:li>255, 255</r:li><r:li>300, 300</r:li></r:Seq></c:ExtendedBlueCurve>
+        <c:CorrectionMasks><r:Seq>
+          <r:li c:What="Mask/Gradient" c:MaskBlendMode="0" c:ZeroX="0.5" c:ZeroY="1.0" c:FullX="0.5" c:FullY="0.0"/>
+        </r:Seq></c:CorrectionMasks>
+      </r:Description></r:li>
+    </r:Seq></c:MaskGroupBasedCorrections>"#;
+    let preset = parse(
+        Path::new("mask-curves.xmp"),
+        &xml(r#"c:Exposure2012="0""#, body),
+    )?;
+    let r = preset.apply(&Recipe::default(), &m, &[], None, &none)?;
+    assert_eq!(r.masks.len(), 1);
+    let c = &r.masks[0].curves;
+    assert_eq!(c.refine_saturation, 0.5);
+    assert_eq!(c.master.points.len(), 4);
+    assert!((c.master.points[1][0] - 64. / 255.).abs() < 1e-6);
+    assert!((c.master.points[1][1] - 48. / 255.).abs() < 1e-6);
+    // ExtendedRedCurve overrode RedCurve (170 instead of 100).
+    assert!((c.channels[0].points[1][1] - 170. / 255.).abs() < 1e-6);
+    assert!((c.channels[1].points[1][1] - 140. / 255.).abs() < 1e-6);
+    // Identity ExtendedBlueCurve with knot > 255 reduces to identity and overrides BlueCurve.
+    assert!(c.channels[2].is_identity());
+
+    // 2. RedCurve alone without MainCurve activates the mask; LocalCurveRefineSaturation > 100 (<= 200) is preserved.
+    let red_only = r#"<c:MaskGroupBasedCorrections><r:Seq>
+      <r:li><r:Description c:What="Correction" c:CorrectionName="RedOnly" c:LocalCurveRefineSaturation="150">
+        <c:RedCurve><r:Seq><r:li>0, 0</r:li><r:li>128, 160</r:li><r:li>255, 255</r:li></r:Seq></c:RedCurve>
+        <c:CorrectionMasks><r:Seq>
+          <r:li c:What="Mask/Gradient" c:MaskBlendMode="0" c:ZeroX="0.5" c:ZeroY="1.0" c:FullX="0.5" c:FullY="0.0"/>
+        </r:Seq></c:CorrectionMasks>
+      </r:Description></r:li>
+    </r:Seq></c:MaskGroupBasedCorrections>"#;
+    let r2 = parse(
+        Path::new("red-only.xmp"),
+        &xml(r#"c:Exposure2012="0""#, red_only),
+    )?
+    .apply(&Recipe::default(), &m, &[], None, &none)?;
+    assert!(r2.masks[0].curves.master.is_identity());
+    assert!(!r2.masks[0].curves.channels[0].is_identity());
+    assert_eq!(r2.masks[0].curves.refine_saturation, 1.5);
+    assert!(r2.masks[0].is_active());
+
+    // 3. Lightroom catalog Lua flat numeric arrays + LocalCurveRefineSaturation.
+    let lua = r#"{
+        MaskGroupBasedCorrections = {
+            {
+                CorrectionActive = true,
+                CorrectionAmount = 1,
+                CorrectionName = "LuaCurve",
+                LocalCurveRefineSaturation = 25,
+                MainCurve = { 0, 0, 128, 150, 255, 255 },
+                RedCurve = { 0, 10, 255, 255 },
+                CorrectionMasks = {
+                    {
+                        What = "Mask/Gradient",
+                        MaskActive = true,
+                        MaskBlendMode = 0,
+                        FullX = 0.5, FullY = 0, ZeroX = 0.5, ZeroY = 1,
+                    },
+                },
+            },
+        },
+    }"#;
+    let node = super::local::Node::from_lua(lua)?;
+    let mut local = std::collections::BTreeMap::new();
+    local.insert(
+        "MaskGroupBasedCorrections".into(),
+        match node {
+            super::local::Node::Record(mut map) => map.remove("MaskGroupBasedCorrections").unwrap(),
+            _ => unreachable!(),
+        },
+    );
+    let converted = super::local::convert(
+        &local,
+        crate::model::image_frame::ImageFrame::for_metadata(&m),
+    );
+    assert!(converted.skipped.is_empty(), "{:?}", converted.skipped);
+    let masks = converted.masks.unwrap();
+    assert_eq!(masks.len(), 1);
+    assert_eq!(masks[0].curves.refine_saturation, 0.25);
+    assert_eq!(masks[0].curves.master.points.len(), 3);
+    assert!((masks[0].curves.master.points[1][1] - 150. / 255.).abs() < 1e-6);
+    assert!((masks[0].curves.channels[0].points[0][1] - 10. / 255.).abs() < 1e-6);
+
+    // 4. Non-identity ExtendedMainCurve beyond 255 and malformed/out-of-range inputs fail strictly.
+    let bad_cases = [
+        // Extended beyond 255 non-identity
+        r#"<r:Description c:What="Correction" c:CorrectionName="ExtHdr">
+            <c:ExtendedMainCurve><r:Seq><r:li>0, 0</r:li><r:li>128, 160</r:li><r:li>300, 320</r:li></r:Seq></c:ExtendedMainCurve>
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        // LocalCurveRefineSaturation NaN / non-numeric / out-of-range
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadSat1" c:LocalCurveRefineSaturation="NaN">
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadSat2" c:LocalCurveRefineSaturation="abc">
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadSat3" c:LocalCurveRefineSaturation="201">
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadSat4" c:LocalCurveRefineSaturation="-1">
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        // Malformed curve entries (non-numeric, out of range, odd count, too few points)
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadCurve1">
+            <c:MainCurve><r:Seq><r:li>0, 0</r:li><r:li>bad, 128</r:li><r:li>255, 255</r:li></r:Seq></c:MainCurve>
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadCurve2">
+            <c:MainCurve><r:Seq><r:li>0, 0</r:li><r:li>260, 255</r:li></r:Seq></c:MainCurve>
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadCurve3">
+            <c:MainCurve><r:Seq><r:li>0, 0</r:li><r:li>128</r:li></r:Seq></c:MainCurve>
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+        r#"<r:Description c:What="Correction" c:CorrectionName="BadCurve4">
+            <c:MainCurve><r:Seq><r:li>0, 0</r:li></r:Seq></c:MainCurve>
+            <c:CorrectionMasks><r:Seq><r:li c:What="Mask/Gradient" c:ZeroX="0" c:ZeroY="1" c:FullX="0" c:FullY="0"/></r:Seq></c:CorrectionMasks>
+        </r:Description>"#,
+    ];
+    for case in bad_cases {
+        let body = format!(
+            "<c:MaskGroupBasedCorrections><r:Seq><r:li>{case}</r:li></r:Seq></c:MaskGroupBasedCorrections>"
+        );
+        let preset = parse(Path::new("bad.xmp"), &xml(r#"c:Exposure2012="0""#, &body))?;
+        assert!(
+            preset
+                .apply(&Recipe::default(), &m, &[], None, &none)
+                .is_err(),
+            "expected error for {case}"
+        );
+    }
+    Ok(())
+}

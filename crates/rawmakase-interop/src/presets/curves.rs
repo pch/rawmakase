@@ -41,14 +41,9 @@ impl PointCurve {
     fn channels_linear(&self) -> bool {
         self.channels.iter().all(|c| same(c, &ToneCurve::default()))
     }
-    /// Whether `r` has this point curve, at the 8-bit steps curves are saved in.
-    fn matches(&self, r: &Recipe) -> bool {
-        same(&self.rgb, &r.curve)
-            && self
-                .channels
-                .iter()
-                .zip(&r.effects.channels)
-                .all(|(a, b)| same(a, b))
+    /// Whether `(master, channels)` matches this point curve, at the 8-bit steps curves are saved in.
+    fn matches_curves(&self, master: &ToneCurve, channels: &[ToneCurve; 3]) -> bool {
+        same(&self.rgb, master) && self.channels.iter().zip(channels).all(|(a, b)| same(a, b))
     }
 }
 
@@ -170,25 +165,34 @@ pub enum ShownCurve {
 }
 
 impl ShownCurve {
-    /// Which curve `r` has: a saved curve it has (when that curve's colors are what
-    /// sets it apart), a built-in curve its RGB curve matches, any saved curve it
-    /// has, or Custom.
-    pub fn of(r: &Recipe, saved: &[SavedCurve]) -> Self {
+    /// Which curve `(master, channels)` has: a saved curve it matches (when that
+    /// curve's colors are what sets it apart), a built-in curve its RGB curve
+    /// matches, any saved curve it matches, or Custom.
+    pub fn of_curves(master: &ToneCurve, channels: &[ToneCurve; 3], saved: &[SavedCurve]) -> Self {
         let saved_match = |colored: bool| {
             saved
                 .iter()
-                .position(|s| s.curve.matches(r) && (!colored || !s.curve.channels_linear()))
+                .position(|s| {
+                    s.curve.matches_curves(master, channels)
+                        && (!colored || !s.curve.channels_linear())
+                })
                 .map(Self::Saved)
         };
         saved_match(true)
             .or_else(|| {
                 BuiltinCurve::ALL
                     .into_iter()
-                    .find(|b| same(&b.curve(), &r.curve))
+                    .find(|b| same(&b.curve(), master))
                     .map(Self::Builtin)
             })
             .or_else(|| saved_match(false))
             .unwrap_or(Self::Custom)
+    }
+    /// Which curve `r` has: a saved curve it has (when that curve's colors are what
+    /// sets it apart), a built-in curve its RGB curve matches, any saved curve it
+    /// has, or Custom.
+    pub fn of(r: &Recipe, saved: &[SavedCurve]) -> Self {
+        Self::of_curves(&r.curve, &r.effects.channels, saved)
     }
     /// Its name in the menu.
     pub fn name(self, saved: &[SavedCurve]) -> &str {

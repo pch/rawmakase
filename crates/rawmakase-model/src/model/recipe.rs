@@ -767,6 +767,16 @@ impl Recipe {
             });
         global || masked
     }
+    /// Whether a mask holds non-default Color Grading settings: it is saved in
+    /// a format releases before it refuse (`saved_format::schema_for`).
+    pub fn uses_mask_color_grading(&self) -> bool {
+        self.masks.iter().any(|m| !m.adjust.grading.is_default())
+    }
+    /// Whether any mask holds non-default local point curves or Refine Saturation,
+    /// requiring [`crate::model::saved_format::LOCAL_CURVES_SCHEMA`].
+    pub fn uses_local_curves(&self) -> bool {
+        self.masks.iter().any(|m| !m.curves.is_default())
+    }
     /// Whether this recipe requires [`crate::model::saved_format::EXTENSION_FILTERS_SCHEMA`]
     /// (global filters, masked filters, or the Filters panel switched off).
     pub fn uses_extension_filters(&self) -> bool {

@@ -679,4 +679,284 @@ pub(super) mod tests {
             }
         }
     }
+    #[test]
+    fn bayer_lateral_ca_with_color_nr_suppresses_fine_detail_fringes_and_outer_noise() -> Result<()>
+    {
+        let (w, h) = (256u32, 256u32);
+        let cx = w as f32 * 0.5;
+        let cy = h as f32 * 0.5;
+        // Built-in Bayer lateral CA (red shifted outward ~2 px at x=220).
+        let ca_scale = 1.022f32;
+        let red = crate::optics::Radial::new(vec![0., 1.], vec![ca_scale, ca_scale]).unwrap();
+        let blue = crate::optics::Radial::new(vec![0., 1.], vec![1., 1.]).unwrap();
+        let lens = crate::optics::LensCorrection {
+            source: "Sony built-in".into(),
+            default_on: true,
+            chromatic: Some([red, blue]),
+            ..Default::default()
+        };
+        let mut metadata = crate::camera_data::Metadata {
+            width: w,
+            height: h,
+            xtrans: false,
+            lens: Some(lens),
+            wb: [1., 1., 1.],
+            ..Default::default()
+        };
+        metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        // Deterministic pseudo-random neutral luminance + mild chroma sensor noise,
+        // plus two outer probes:
+        // 1) Right outer patch (200..240, 108..148): neutral 3 px fine detail
+        //    (modeling Bayer colour-difference demosaicing locking R to G).
+        // 2) Left outer patch (16..56, 108..148): broad neutral step edge with
+        //    real optical CA (R shifted outward by `ca_scale` relative to G).
+        let hash = |x: u32, y: u32, s: u32| -> f32 {
+            let mut v = x
+                .wrapping_mul(374_761_393)
+                .wrapping_add(y.wrapping_mul(668_265_263))
+                .wrapping_add(s.wrapping_mul(2_246_822_519));
+            v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+            ((v ^ (v >> 16)) as f32 / u32::MAX as f32) - 0.5
+        };
+        let broad_edge = |x: f32| {
+            // Smooth 10 px sigmoid step centered at x = 36
+            let t = ((x - 36.) / 3.0).clamp(-6., 6.);
+            0.12 + 0.24 / (1. + (-t).exp())
+        };
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let xf = x as f32 + 0.5;
+                let yf = y as f32 + 0.5;
+                let nl = hash(x, y, 1) * 0.03;
+                let ncr = hash(x, y, 2) * 0.015;
+                let ncb = hash(x, y, 3) * 0.015;
+                let base = if (200..240).contains(&x) && (108..148).contains(&y) {
+                    // Neutral fine detail (period 3 px): R == G == B before CA.
+                    let g = 0.22 + 0.025 * (std::f32::consts::TAU * xf / 3.0).sin() + nl;
+                    [g + ncr, g, g + ncb]
+                } else if (16..56).contains(&x) && (108..148).contains(&y) {
+                    // Broad optical-CA edge: R is imaged at sensor radius `r_g * ca_scale`,
+                    // so at sensor x, R samples the scene at `cx + (xf - cx) / ca_scale`.
+                    let x_scene_r = cx + (xf - cx) / ca_scale;
+                    let g = broad_edge(xf) + nl * 0.2;
+                    let r = broad_edge(x_scene_r) + nl * 0.2;
+                    let _ = yf - cy;
+                    [r, g, g]
+                } else {
+                    let g = 0.22 + nl;
+                    [g + ncr, g, g + ncb]
+                };
+                pixels.push(base);
+            }
+        }
+        let im = CameraImage {
+            width: w,
+            height: h,
+            pixels: pixels.into(),
+            metadata,
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let rg_rms = |out: &Rendered, xs: std::ops::Range<u32>, ys: std::ops::Range<u32>| -> f32 {
+            let mut sum = 0f32;
+            let mut n = 0usize;
+            for y in ys {
+                for x in xs.clone() {
+                    let p = out.pixels[(y * out.width + x) as usize];
+                    sum += (p[0] - p[1]).powi(2);
+                    n += 1;
+                }
+            }
+            (sum / n as f32).sqrt()
+        };
+        let r_cnr25 = Recipe {
+            lens_builtin: true,
+            lens_file_correction: true,
+            noise_chroma: 0.25,
+            ..Default::default()
+        };
+        let r_cnr0 = Recipe {
+            noise_chroma: 0.0,
+            ..r_cnr25.clone()
+        };
+        let r_noca = Recipe {
+            lens_file_correction: false,
+            ..r_cnr25.clone()
+        };
+        let out_25 = render(&im, &r_cnr25.checked()?, 0, None, Cancel::NEVER)?;
+        let out_0 = render(&im, &r_cnr0.checked()?, 0, None, Cancel::NEVER)?;
+        let out_noca = render(&im, &r_noca.checked()?, 0, None, Cancel::NEVER)?;
+
+        // 1. Fine-detail outer patch: Color NR = 25 must strongly suppress CA-induced R-G fringes.
+        let fine_25 = rg_rms(&out_25, 206..234, 114..142);
+        let fine_0 = rg_rms(&out_0, 206..234, 114..142);
+        assert!(
+            fine_25 < fine_0 * 0.4,
+            "Expected Color NR 25 after CA to suppress fine-detail fringes: cnr25={fine_25:.5}, cnr0={fine_0:.5}"
+        );
+
+        // 2. Outer noisy flat patch: CA must not regenerate chroma noise after Color NR 25.
+        let outer_noise_25 = rg_rms(&out_25, 204..236, 20..52);
+        let outer_noise_0 = rg_rms(&out_0, 204..236, 20..52);
+        assert!(
+            outer_noise_25 < outer_noise_0 * 0.25,
+            "Expected Color NR 25 to suppress outer-frame chroma noise after CA: cnr25={outer_noise_25:.5}, cnr0={outer_noise_0:.5}"
+        );
+
+        // 3. Broad optical-CA edge: lateral CA correction must still remove the real wide halo.
+        let broad_ca = rg_rms(&out_25, 22..50, 114..142);
+        let broad_noca = rg_rms(&out_noca, 22..50, 114..142);
+        assert!(
+            broad_ca < broad_noca * 0.35,
+            "Expected broad optical-CA edge to remain corrected: with_ca={broad_ca:.5}, noca={broad_noca:.5}"
+        );
+        Ok(())
+    }
+    #[test]
+    fn pre_denoise_ca_invalidates_denoise_key_and_inverts_distortion() {
+        use crate::develop::color_noise::PreDenoiseCa;
+        use crate::develop::recipe::RenderedRecipe;
+        let (w, h) = (128u32, 96u32);
+        let distortion =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.01, 1.05, 1.12])
+                .unwrap();
+        let red =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.001, 1.004, 1.009])
+                .unwrap();
+        let blue =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.999, 0.997, 0.994])
+                .unwrap();
+        let lens = crate::optics::LensCorrection {
+            source: "Test built-in".into(),
+            default_on: true,
+            distortion: Some(distortion.clone()),
+            chromatic: Some([red.clone(), blue.clone()]),
+            centre: [0.48, 0.52],
+            ..Default::default()
+        };
+        let im = CameraImage {
+            width: w,
+            height: h,
+            pixels: vec![[0.2; 3]; (w * h) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width: w,
+                height: h,
+                xtrans: false,
+                lens: Some(lens),
+                ..Default::default()
+            },
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let r_on = Recipe {
+            lens_builtin: true,
+            lens_file_correction: true,
+            noise_chroma: 0.25,
+            ..Default::default()
+        };
+        let r_off = Recipe {
+            lens_file_correction: false,
+            ..r_on.clone()
+        };
+        let d_on = r_on.denoise_for(&im, None).unwrap();
+        let d_off = r_off.denoise_for(&im, None).unwrap();
+        assert!(d_on.applies_ca());
+        assert!(!d_off.applies_ca());
+        assert_ne!(
+            d_on, d_off,
+            "Toggling lens_file_correction must invalidate RetouchCache/GpuDenoised"
+        );
+        // Verify source-radius re-tabulation matches output-radius CA composed with distortion.
+        let ca = PreDenoiseCa::for_image(&im, &r_on).unwrap();
+        for r_out in [0.1f32, 0.4, 0.75, 0.95] {
+            let rg = r_out * distortion.eval(r_out);
+            let err_r = (ca.chromatic[0].eval(rg) - red.eval(r_out)).abs();
+            let err_b = (ca.chromatic[1].eval(rg) - blue.eval(r_out)).abs();
+            assert!(
+                err_r < 2e-5 && err_b < 2e-5,
+                "r_out={r_out}, rg={rg}: err_r={err_r}, err_b={err_b}"
+            );
+        }
+        // X-Trans keeps CA in LensWarp (for stripe_ca_sample).
+        let mut xtrans_im = im;
+        xtrans_im.metadata.xtrans = true;
+        assert!(PreDenoiseCa::for_image(&xtrans_im, &r_on).is_none());
+    }
+    #[test]
+    fn pre_denoise_ca_handles_barrel_folding_and_deeply_reduced_decodes() {
+        use crate::develop::color_noise::PreDenoiseCa;
+        let (w, h) = (128u32, 96u32);
+        let red =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.002, 1.006, 1.012])
+                .unwrap();
+        let blue =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.998, 0.994, 0.988])
+                .unwrap();
+        let make_im = |distortion: crate::optics::Radial, scale_factor: f32| CameraImage {
+            width: w,
+            height: h,
+            pixels: vec![[0.2; 3]; (w * h) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width: w,
+                height: h,
+                xtrans: false,
+                lens: Some(crate::optics::LensCorrection {
+                    source: "Test built-in".into(),
+                    default_on: true,
+                    distortion: Some(distortion),
+                    chromatic: Some([red.clone(), blue.clone()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            recovered: Default::default(),
+            fast: false,
+            scale_factor,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let r = Recipe {
+            lens_builtin: true,
+            lens_file_correction: true,
+            noise_chroma: 0.25,
+            ..Default::default()
+        };
+
+        // 1. Monotone barrel distortion (`d < 1`): bisection recovers `out_r` accurately.
+        let barrel =
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.97, 0.90, 0.84])
+                .unwrap();
+        let im_barrel = make_im(barrel.clone(), 1.0);
+        let ca = PreDenoiseCa::for_image(&im_barrel, &r).unwrap();
+        for r_out in [0.1f32, 0.4, 0.75, 0.95] {
+            let rg = r_out * barrel.eval(r_out);
+            assert!(
+                (ca.chromatic[0].eval(rg) - red.eval(r_out)).abs() < 2e-5
+                    && (ca.chromatic[1].eval(rg) - blue.eval(r_out)).abs() < 2e-5,
+                "barrel r_out={r_out}, rg={rg}"
+            );
+        }
+
+        // 2. Folding distortion inside the active frame: falls back to `LensWarp` (`None`).
+        let folding = crate::optics::Radial::new(vec![0., 0.5, 1.0], vec![1.0, 0.92, 0.6]).unwrap();
+        let im_fold = make_im(folding, 1.0);
+        assert!(PreDenoiseCa::for_image(&im_fold, &r).is_none());
+
+        // 3. Deeply reduced decode (`photo_scale <= 1/32`, `filtered_share == 0`): falls back to `LensWarp`.
+        let mut im_tiny = make_im(barrel, 1.0);
+        im_tiny.fast = true;
+        im_tiny.metadata.width = w * 64;
+        im_tiny.metadata.height = h * 64;
+        assert!(PreDenoiseCa::for_image(&im_tiny, &r).is_none());
+    }
 }

@@ -10,15 +10,32 @@ pub(crate) trait RenderedRecipe {
     /// profile's to the camera image; `None` at Amount 0.
     fn manual_vignette(&self) -> Option<crate::develop::effects::ManualVignette>;
     /// Color and luminance noise reduction on the camera image; `None` when both
-    /// amounts are zero. Without AI Denoise.
+    /// amounts are zero. Without AI Denoise or pre-denoise lateral CA.
     #[cfg(test)]
     fn denoise(&self) -> Option<Denoise> {
         self.denoise_with(None)
     }
     /// AI Denoise's blend with `ai` (the photo's source, when the caller has one and AI
-    /// Denoise renders), then Color and luminance noise reduction; `None` when there is
-    /// nothing to do.
-    fn denoise_with(&self, ai: Option<&crate::develop::AiSource>) -> Option<Denoise>;
+    /// Denoise renders), then Color and luminance noise reduction without pre-denoise
+    /// lateral CA; `None` when there is nothing to do.
+    #[cfg(test)]
+    fn denoise_with(&self, ai: Option<&crate::develop::AiSource>) -> Option<Denoise> {
+        self.denoise_inner(None, ai)
+    }
+    /// AI Denoise's blend with `ai`, then Color noise reduction (with Bayer lateral CA
+    /// remapped onto green's grid first when both are active, matching Camera Raw) and
+    /// luminance noise reduction; `None` when there is nothing to do.
+    fn denoise_for(
+        &self,
+        im: &crate::camera_data::CameraImage,
+        ai: Option<&crate::develop::AiSource>,
+    ) -> Option<Denoise>;
+    #[doc(hidden)]
+    fn denoise_inner(
+        &self,
+        im: Option<&crate::camera_data::CameraImage>,
+        ai: Option<&crate::develop::AiSource>,
+    ) -> Option<Denoise>;
 }
 impl RenderedRecipe for Recipe {
     fn manual_vignette(&self) -> Option<crate::develop::effects::ManualVignette> {
@@ -27,7 +44,18 @@ impl RenderedRecipe for Recipe {
             self.effects.lens_vignette_midpoint,
         )
     }
-    fn denoise_with(&self, ai: Option<&crate::develop::AiSource>) -> Option<Denoise> {
+    fn denoise_for(
+        &self,
+        im: &crate::camera_data::CameraImage,
+        ai: Option<&crate::develop::AiSource>,
+    ) -> Option<Denoise> {
+        self.denoise_inner(Some(im), ai)
+    }
+    fn denoise_inner(
+        &self,
+        im: Option<&crate::camera_data::CameraImage>,
+        ai: Option<&crate::develop::AiSource>,
+    ) -> Option<Denoise> {
         let ai = ai.filter(|_| self.ai_denoise.renders()).map(|source| {
             crate::develop::ai_denoise::AiBlend {
                 source: source.clone(),
@@ -39,6 +67,9 @@ impl RenderedRecipe for Recipe {
             self.effects.chroma_detail,
             self.effects.chroma_smoothness,
         );
+        let chromatic = chroma.and_then(|_| {
+            im.and_then(|im| crate::develop::color_noise::PreDenoiseCa::for_image(im, self))
+        });
         let luminance = crate::develop::luminance_noise::LuminanceDenoise::new(
             self.noise_luma,
             self.effects.luma_detail,
@@ -47,21 +78,28 @@ impl RenderedRecipe for Recipe {
         (ai.is_some() || chroma.is_some() || luminance.is_some()).then_some(Denoise {
             ai,
             chroma,
+            chromatic,
             luminance,
         })
     }
 }
 
 /// All noise settings and their execution, shared by cached previews and exports: AI
-/// Denoise's blend (with the source captured when the render started), then Color and
-/// luminance noise reduction.
+/// Denoise's blend (with the source captured when the render started), optional Bayer
+/// lateral CA folded into Color noise reduction, and luminance noise reduction.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Denoise {
     pub(crate) ai: Option<crate::develop::ai_denoise::AiBlend>,
     pub(crate) chroma: Option<crate::develop::color_noise::ChromaDenoise>,
+    pub(crate) chromatic: Option<crate::develop::color_noise::PreDenoiseCa>,
     pub(crate) luminance: Option<crate::develop::luminance_noise::LuminanceDenoise>,
 }
 impl Denoise {
+    /// Whether this denoise stage already applies lateral CA before Color noise reduction
+    /// so downstream lens sampling must skip CA remapping.
+    pub(crate) fn applies_ca(&self) -> bool {
+        self.chroma.is_some() && self.chromatic.is_some()
+    }
     /// `source` (the plain image, highlights recovered) with all of it applied on the CPU.
     #[cfg(test)]
     pub(crate) fn apply(
@@ -69,11 +107,11 @@ impl Denoise {
         source: &std::sync::Arc<crate::camera_data::CameraImage>,
         cancel: Cancel<'_>,
     ) -> anyhow::Result<std::sync::Arc<crate::camera_data::CameraImage>> {
-        self.apply_with(source, cancel, |_, _, _| None)
+        self.apply_with(source, cancel, |_, _, _, _| None)
     }
-    /// Applies AI Denoise's blend, then Color and luminance noise reduction: tries `try_gpu`
-    /// for the Laplacian pyramid stages first when either is active, falling back to the CPU
-    /// reference unless cancelled.
+    /// Applies AI Denoise's blend, then Color (with optional pre-denoise lateral CA) and
+    /// luminance noise reduction: tries `try_gpu` for the Laplacian pyramid stages first
+    /// when either is active, falling back to the CPU reference unless cancelled.
     pub(crate) fn apply_with(
         &self,
         source: &std::sync::Arc<crate::camera_data::CameraImage>,
@@ -81,6 +119,7 @@ impl Denoise {
         try_gpu: impl FnOnce(
             &crate::camera_data::CameraImage,
             Option<crate::develop::color_noise::ChromaDenoise>,
+            Option<&crate::develop::color_noise::PreDenoiseCa>,
             Option<crate::develop::luminance_noise::LuminanceDenoise>,
         ) -> Option<crate::camera_data::CameraImage>,
     ) -> anyhow::Result<std::sync::Arc<crate::camera_data::CameraImage>> {
@@ -91,12 +130,15 @@ impl Denoise {
         };
         cancel.check("Render superseded")?;
         if (self.chroma.is_some() || self.luminance.is_some())
-            && let Some(out) = try_gpu(&base, self.chroma, self.luminance)
+            && let Some(out) = try_gpu(&base, self.chroma, self.chromatic.as_ref(), self.luminance)
         {
             return Ok(Arc::new(out));
         }
         cancel.check("Render superseded")?;
-        let chroma = self.chroma.map(|d| d.apply(&base, cancel)).transpose()?;
+        let chroma = self
+            .chroma
+            .map(|d| d.apply_with_ca(&base, self.chromatic.as_ref(), cancel))
+            .transpose()?;
         if let Some(luminance) = self.luminance {
             Ok(Arc::new(
                 luminance.apply(chroma.as_ref().unwrap_or(&base), cancel)?,

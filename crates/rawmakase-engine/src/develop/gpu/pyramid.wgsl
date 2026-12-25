@@ -127,6 +127,111 @@ fn chroma_extract(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[out + 1u] = b - g;
 }
 
+// Radial table evaluation on `src_b` for pre-denoise lateral CA (`color_noise::PreDenoiseCa`).
+// 9 halvings cover `optics::Radial::MAX_KNOTS` (256).
+fn ca_table_eval(at: u32, len: u32, r: f32) -> f32 {
+    var i = 0u;
+    var n = len;
+    for (var k = 0u; k < 9u && n > 0u; k++) {
+        let half = n / 2u;
+        if (src_b[at + i + half] <= r) {
+            i += half + 1u;
+            n -= half + 1u;
+        } else {
+            n = half;
+        }
+    }
+    if (i == 0u) {
+        return src_b[at + len];
+    }
+    if (i == len) {
+        return src_b[at + 2u * len - 1u];
+    }
+    let t = (r - src_b[at + i - 1u]) / (src_b[at + i] - src_b[at + i - 1u]);
+    let a = src_b[at + len + i - 1u];
+    return a + (src_b[at + len + i] - a) * t;
+}
+
+fn ca_sample_channel(x_in: f32, y_in: f32, c: u32) -> f32 {
+    let w = u.src_w;
+    let h = u.src_h;
+    let x = clamp(x_in, 0.0, f32(w - 1u));
+    let y = clamp(y_in, 0.0, f32(h - 1u));
+    let ix = u32(x);
+    let iy = u32(y);
+    let fx = x - f32(ix);
+    let fy = y - f32(iy);
+    let x1 = min(ix + 1u, w - 1u);
+    let y1 = min(iy + 1u, h - 1u);
+    let a = src_a[(iy * w + ix) * 3u + c];
+    let b = src_a[(iy * w + x1) * 3u + c];
+    let cc = src_a[(y1 * w + ix) * 3u + c];
+    let d = src_a[(y1 * w + x1) * 3u + c];
+    return (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (cc * (1.0 - fx) + d * fx) * fy;
+}
+
+// `color_noise::PreDenoiseCa::sample_pixel`: bilinear R/B at lateral-CA coordinates, G in place.
+fn ca_sample_rgb(x: u32, y: u32) -> vec3<f32> {
+    let cx = src_b[0u];
+    let cy = src_b[1u];
+    let half = src_b[2u];
+    let rlen = u32(src_b[3u]);
+    let blen = u32(src_b[4u]);
+    let dx = f32(x) + 0.5 - cx;
+    let dy = f32(y) + 0.5 - cy;
+    let r = sqrt(dx * dx + dy * dy) / half;
+    let rs = ca_table_eval(9u, rlen, r);
+    let bs = ca_table_eval(9u + 2u * rlen, blen, r);
+    let rv = ca_sample_channel(cx + dx * rs - 0.5, cy + dy * rs - 0.5, 0u);
+    let gv = src_a[(y * u.src_w + x) * 3u + 1u];
+    let bv = ca_sample_channel(cx + dx * bs - 0.5, cy + dy * bs - 0.5, 2u);
+    return vec3<f32>(rv, gv, bv);
+}
+
+@compute @workgroup_size(16, 16)
+fn chroma_extract_ca(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let c = clip_at_black(ca_sample_rgb(x, y));
+    let r = sqrt(max(c.x, 0.0));
+    let g = sqrt(max(c.y, 0.0));
+    let b = sqrt(max(c.z, 0.0));
+    let out = (y * u.dst_w + x) * 2u;
+    dst[out] = r - g;
+    dst[out + 1u] = b - g;
+}
+
+// Level-0 packed measurability mask for CA-remapped camera RGB (`src_a`) using CA/WB params
+// in `src_b`, written into `scratch` (`dst`) in the same format `chroma_block_stats` and
+// `mask_down` consume (`-1.0` clipped, `1.0` black, `0.0` measurable).
+@compute @workgroup_size(16, 16)
+fn mask_l0_ca(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let p = ca_sample_rgb(x, y);
+    let peak = src_b[8u];
+    let unclipped = p.x / src_b[5u] < peak && p.y / src_b[6u] < peak && p.z / src_b[7u] < peak;
+    var val = -1.0;
+    if (unclipped) {
+        let c = clip_at_black(p);
+        val = select(0.0, 1.0, c.x <= 0.0 || c.y <= 0.0 || c.z <= 0.0);
+    }
+    dst[y * u.dst_w + x] = val;
+}
+
+// Extracts square-root luminance of CA-remapped camera RGB (`src_a`) into `scratch` (`dst`)
+// before `chroma_writeback_luma` overwrites `photo` in-place.
+@compute @workgroup_size(16, 16)
+fn luma_extract_ca(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let p = ca_sample_rgb(x, y);
+    dst[y * u.dst_w + x] = sqrt_luma(p.x, p.y, p.z);
+}
+
 @compute @workgroup_size(16, 16)
 fn down_vec2_h(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
@@ -351,6 +456,25 @@ fn chroma_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = y * u.dst_w + x;
     let p = i * 3u;
     let luma = sqrt_luma(dst[p], dst[p + 1u], dst[p + 2u]);
+    let ch = read_vec2(i);
+    let g = luma - (ch.x + ch.y) * 0.25;
+    let sr = max(g + ch.x, 0.0);
+    let sg = max(g, 0.0);
+    let sb = max(g + ch.y, 0.0);
+    dst[p] = sr * sr;
+    dst[p + 1u] = sg * sg;
+    dst[p + 2u] = sb * sb;
+}
+
+// Write denoised chroma (`src_a`) and pre-extracted CA square-root luminance (`src_b`) into `dst`.
+@compute @workgroup_size(16, 16)
+fn chroma_writeback_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let i = y * u.dst_w + x;
+    let p = i * 3u;
+    let luma = src_b[i];
     let ch = read_vec2(i);
     let g = luma - (ch.x + ch.y) * 0.25;
     let sr = max(g + ch.x, 0.0);

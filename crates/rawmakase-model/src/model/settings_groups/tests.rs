@@ -1800,6 +1800,66 @@ fn exposure_only_edit_with_masked_filter_does_not_mark_masking_changed() {
     );
 }
 
+#[test]
+fn mask_curves_transfer_via_copy_paste_sync_and_auto_sync() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    let linear = |from, to| MaskComponent::new(MaskShape::Linear { from, to });
+    let mut source = Recipe::default();
+    let mut mask = MaskGroup {
+        name: "Sky".into(),
+        components: vec![linear([0., 0.], [0., 0.5])],
+        ..Default::default()
+    };
+    mask.curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+    mask.curves.channels[0].points = vec![[0., 0.], [0.5, 0.4], [1., 1.]];
+    mask.curves.refine_saturation = 0.6;
+    source.masks.push(mask);
+
+    // Copy/Paste & Sync Now (whole mask transfer): copies curves to a target without the mask.
+    let target = Recipe::default();
+    let selection = GroupSelection::of([SettingGroup::Masking]);
+    let m = Metadata::default();
+    let lensfun = crate::lens::lensfun::installed::Handle::none();
+    let mut target = transfer(
+        from(&source, &m),
+        &target,
+        &selection,
+        Target {
+            metadata: &m,
+            profiles: &[],
+        },
+        &lensfun,
+    )
+    .recipe;
+    assert_eq!(target.masks.len(), 1);
+    assert_eq!(target.masks[0].curves, source.masks[0].curves);
+
+    // Auto Sync (settings-only change on a matched mask): copies updated curves while keeping target's parts.
+    let before = source.clone();
+    let mut after = source.clone();
+    after.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.3], [1., 1.]];
+    after.masks[0].curves.refine_saturation = 0.25;
+
+    target.masks[0].components = vec![linear([0., 0.2], [0., 0.8])];
+    let target_parts = target.masks[0].components.clone();
+    let changed = GroupSelection::all().changed(&before, &after);
+    assert!(changed.contains(SettingGroup::Masking));
+    let target = transfer(
+        from(&after, &m),
+        &target,
+        &changed,
+        Target {
+            metadata: &m,
+            profiles: &[],
+        },
+        &lensfun,
+    )
+    .recipe;
+    assert_eq!(target.masks[0].components, target_parts);
+    assert_eq!(target.masks[0].curves, after.masks[0].curves);
+}
+
 /// Sync starts without anything that belongs to one photo's frame, and with
 /// everything else Paste takes by default.
 #[test]

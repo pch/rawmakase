@@ -443,6 +443,8 @@ impl Editor {
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
             self.view.viewport_rect = Some(whole);
+            // The edit isn't drawn, so nothing else would end its zoom's ease.
+            self.view.zoom_anim = None;
             self.camera_thumbnail_ui(ui, whole);
             // No lens over the camera's thumbnail, and no cue in its place.
             if self.view.magnifier.on && (response.hovered() || response.dragged()) {
@@ -567,8 +569,8 @@ impl Editor {
             }
         }
         let rect = match self.view.zoom_anim {
-            Some((start, from)) => {
-                let t = ((now - start) / 0.22).clamp(0., 1.) as f32;
+            Some((_, from)) => {
+                let t = self.view.zoom_eased(now);
                 let ease = 1. - (1. - t).powi(3);
                 if t >= 1. {
                     self.view.zoom_anim = None;
@@ -882,20 +884,10 @@ impl Editor {
             && (self.view.retouching()
                 || self.view.is(Tool::RedEye)
                 || (self.view.is(Tool::Mask) && self.mask_brush_shown()));
-        let scrolled = ui.input(|i| i.smooth_scroll_delta);
-        // Under the lens the wheel's vertical scroll steps its level, as does
-        // its horizontal scroll with Shift (`Magnifier::read_wheel`); a
-        // plain horizontal swipe still pans.
-        let scrolled = match (over_lens, ui.input(|i| i.modifiers.shift)) {
-            (false, _) => scrolled,
-            (true, false) => Vec2::new(scrolled.x, 0.),
-            (true, true) => Vec2::ZERO,
-        };
+        let scrolled = navigator::scroll_pan(ui, &response, over_lens);
         if zoomed_in
             && scrolled != Vec2::ZERO
-            && response.hovered()
             && !on_minimap
-            && !pointer_down
             && !sizes_tool
             && !self.view.is(Tool::Crop)
         {

@@ -233,7 +233,7 @@ static COMPARE: &[Row] = &[
         &[Keys(&b::COMPARE_ZOOM), Text("click")],
         "Toggle zoom / fit (both while focus is linked)",
     ),
-    row(&[Text("drag")], "Pan"),
+    row(&[Text("drag"), Text("scroll")], "Pan"),
     row(
         &[Keys(&b::MAGNIFIER)],
         "Magnifier over both photos while focus is linked; wheel: magnification",

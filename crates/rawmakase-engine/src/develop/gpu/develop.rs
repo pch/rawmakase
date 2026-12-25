@@ -28,6 +28,8 @@ const OUTSIDE: f32 = -3e38;
 pub(crate) struct Variant {
     /// Mask adjustments.
     pub(crate) masks: bool,
+    /// Per-mask point curves (`P_MASK_CURVES >= 0`).
+    pub(crate) local_curves: bool,
     /// The color mixer, Point Color, a look's RGB table, color grading and the color
     /// controls (`ADJUST`).
     pub(crate) color: bool,
@@ -61,6 +63,8 @@ pub(crate) struct Variant {
     pub(crate) enh_curve: bool,
     /// RAW SDR pre-tone-curve Vibrance table (`P_RAW_VIBRANCE`).
     pub(crate) raw_vibrance: bool,
+    /// RAW SDR pre-tone-curve Color Mixer / HSL (`P_RAW_HSL`).
+    pub(crate) raw_hsl: bool,
     /// PV2012 profile tone curve operator for SDR rendered files (`P_RENDERED_TONE`).
     pub(crate) rendered_tone: bool,
     /// Sample `P_LOOK` and `P_ENH` via exact `f32` `textureLoad` on 3D `Rgba32Float`
@@ -81,6 +85,7 @@ impl Variant {
     #[cfg(test)]
     pub(crate) const FULL: Self = Self {
         masks: true,
+        local_curves: true,
         color: true,
         local: true,
         dehaze: true,
@@ -93,6 +98,7 @@ impl Variant {
         enh: true,
         enh_curve: true,
         raw_vibrance: true,
+        raw_hsl: true,
         rendered_tone: true,
         tex_lut: false,
         tone_uniform: false,
@@ -104,6 +110,7 @@ impl Variant {
     #[cfg(test)]
     pub(crate) const HDR: Self = Self {
         masks: false,
+        local_curves: false,
         color: false,
         local: false,
         dehaze: false,
@@ -116,6 +123,7 @@ impl Variant {
         enh: true,
         enh_curve: true,
         raw_vibrance: false,
+        raw_hsl: false,
         rendered_tone: false,
         tex_lut: false,
         tone_uniform: false,
@@ -185,8 +193,9 @@ impl Variant {
              }\n"
         };
         format!(
-            "const V_MASKS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\nconst V_VIGNETTE: bool = {};\n{lut_helpers}",
+            "const V_MASKS: bool = {};\nconst V_LOCAL_CURVES: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RAW_HSL: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\nconst V_VIGNETTE: bool = {};\n{lut_helpers}",
             self.masks,
+            self.local_curves,
             self.color,
             self.local,
             self.dehaze,
@@ -199,6 +208,7 @@ impl Variant {
             self.enh,
             self.enh_curve,
             self.raw_vibrance,
+            self.raw_hsl,
             self.rendered_tone,
             self.tone_uniform,
             self.curves,
@@ -237,6 +247,7 @@ impl Variant {
         let channels = params.get(slot::CHANNELS);
         Self {
             masks,
+            local_curves: masks && at(slot::MASK_CURVES),
             color: at(slot::MIXER)
                 || at(slot::POINT)
                 || (at(slot::RGB) && params.get(slot::RGB)[5] != 0.)
@@ -254,6 +265,7 @@ impl Variant {
             enh: at(slot::ENH),
             enh_curve: at(slot::ENH_CURVE),
             raw_vibrance: at(slot::RAW_VIBRANCE),
+            raw_hsl: at(slot::RAW_HSL),
             rendered_tone: set(slot::RENDERED_TONE),
             tex_lut: false,
             tone_uniform: Self::has_uniform_tone(params),
@@ -1401,6 +1413,7 @@ mod tests {
             (slot::LOOK, &[-1., 0., 0., 0., 0.]),
             (slot::ENH, &[-1., 0., 0., 0., 0.]),
             (slot::RAW_VIBRANCE, &[-1.]),
+            (slot::RAW_HSL, &[-1., -1., -1.]),
             (slot::ENH_CURVE, &[-1.]),
             (slot::RENDERED_TONE, &[0.]),
             (slot::LEVELS, &[0., 1., 1.]),
@@ -1417,7 +1430,9 @@ mod tests {
         ]);
         p.tables = [0., 0., 0.25, 0.2, 0.5, 0.5, 0.75, 0.8, 1., 1.].to_vec();
         let v = Variant::of_in(&p, p.space);
-        assert!(!v.look && !v.enh && !v.enh_curve && !v.raw_vibrance && !v.rendered_tone);
+        assert!(
+            !v.look && !v.enh && !v.enh_curve && !v.raw_vibrance && !v.raw_hsl && !v.rendered_tone
+        );
         assert!(!v.tex_lut);
         assert!(!v.curves);
         assert!(!v.clarity);

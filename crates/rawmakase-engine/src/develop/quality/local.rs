@@ -135,9 +135,16 @@ pub(crate) enum FullPhoto<'a> {
     GpuDenoised {
         recovered: &'a Arc<CameraImage>,
         tag: &'a Arc<develop::stage_cache::GpuImageTag>,
+        ca_applied: bool,
     },
 }
 impl FullPhoto<'_> {
+    pub(crate) fn ca_applied(&self) -> bool {
+        match self {
+            Self::Cpu(full) => full.ca_applied,
+            Self::GpuDenoised { ca_applied, .. } => *ca_applied,
+        }
+    }
     pub(crate) fn dims(&self) -> (u32, u32) {
         match self {
             Self::Cpu(full) => (full.image.width, full.image.height),
@@ -246,7 +253,7 @@ pub(crate) fn measurement_copies_for(
 ) -> Result<Option<MeasurementCopies>> {
     match full {
         FullPhoto::Cpu(retouched) => Ok(Some(measurement_copies(retouched, r, cache, cancel)?)),
-        FullPhoto::GpuDenoised { recovered, tag } => {
+        FullPhoto::GpuDenoised { recovered, tag, .. } => {
             let file = !r.file_lens_correction_left_out(&recovered.metadata);
             let key = crate::develop::stage_cache::MeasuredKey {
                 image: crate::develop::stage_cache::ImageKey::gpu(tag),
@@ -346,6 +353,7 @@ pub(super) fn local_stage_for(
         signed_measured: copies.signed_measured,
         measures,
         measure_crop: None,
+        ca_applied: full.ca_applied(),
     };
     Ok(Some((toned, tonal)))
 }

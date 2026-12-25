@@ -61,7 +61,7 @@ pub(super) const COMPARE: &[Shortcut] = &[
         "Z / click",
         "Toggle zoom / fit (both while focus is linked)",
     ),
-    ("drag", "Pan"),
+    ("drag / scroll", "Pan"),
     (
         "Shift+Z",
         "Magnifier over both photos while focus is linked; wheel: magnification",

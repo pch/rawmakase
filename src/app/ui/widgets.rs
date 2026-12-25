@@ -1203,14 +1203,38 @@ pub(in crate::app) fn tone_curve_ui(
 ) -> Option<CurveMenuChoice> {
     let palette = theme::palette(ui.ctx());
     let id = ui.make_persistent_id("tone-curve-editor");
+    let origin_id = id.with("escape-origin");
     let mut state = ui
         .ctx()
         .data(|d| d.get_temp::<CurveInteraction>(id))
         .unwrap_or_default();
+    let (just_cancelled, suppress) = check_escape_drag(ui.ctx(), id);
+    if just_cancelled {
+        if let Some(origin) = ui
+            .ctx()
+            .data_mut(|d| d.remove_temp::<crate::color::curve::ToneCurve>(origin_id))
+        {
+            *curve = origin;
+        }
+        state.dragging = None;
+    }
     state.selected = state.selected.filter(|i| *i < curve.points.len());
     state.dragging = state.dragging.filter(|d| d.point < curve.points.len());
     let (outer, response) =
         ui.allocate_exact_size(Vec2::splat(ui.available_width()), Sense::click_and_drag());
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let entry = d.get_temp_mut_or_default::<(Vec<egui::Id>, u64)>(egui::Id::new(
+                FOCUSED_CURVE_ID_KEY,
+            ));
+            if entry.1 != pass {
+                entry.0.clear();
+                entry.1 = pass;
+            }
+            entry.0.push(response.id);
+        });
+    }
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), "Point curve")
     });
@@ -1253,20 +1277,34 @@ pub(in crate::app) fn tone_curve_ui(
     let menu_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
     let primary_drag_started =
         response.drag_started_by(egui::PointerButton::Primary) && !ctrl_context;
+    // Discard any leftover canvas drag if the curve was hidden while the button
+    // was held and released elsewhere (so `response.drag_stopped()` never fired).
+    if !just_cancelled
+        && !primary_drag_started
+        && !response.dragged_by(egui::PointerButton::Primary)
+        && !response.drag_stopped()
+        && state.dragging.take().is_some()
+    {
+        clear_escape_drag(ui.ctx(), id);
+        ui.ctx()
+            .data_mut(|d| d.remove::<crate::color::curve::ToneCurve>(origin_id));
+    }
     // A double-click on a point removes it, as a right-click does. Its first
     // click selected the point, or added one that the second removes again.
     // While the curve's menu is open, clicking the well only closes it.
     let removing = context || (response.double_clicked() && hit.is_some());
-    if !menu_open {
+    if !menu_open && !suppress {
         if removing {
             if let Some(i) = hit
                 && curve.remove(i)
             {
                 state.selected = None;
                 state.dragging = None;
+                clear_escape_drag(ui.ctx(), id);
             }
         } else if primary_drag_started || response.clicked() {
             response.request_focus();
+            let pre_drag_curve = primary_drag_started.then(|| curve.clone());
             // The press, not where the pointer is now, picks the point: a fast first
             // movement still drags the point that was pressed.
             let origin = if primary_drag_started {
@@ -1298,6 +1336,10 @@ pub(in crate::app) fn tone_curve_ui(
                 });
                 state.selected = Some(i);
                 if primary_drag_started {
+                    if let Some(snapshot) = pre_drag_curve {
+                        ui.ctx().data_mut(|d| d.insert_temp(origin_id, snapshot));
+                    }
+                    register_escape_drag(ui.ctx(), id);
                     state.dragging = Some(CurveDrag {
                         point: i,
                         at: screen(curve.points[i]),
@@ -1308,9 +1350,11 @@ pub(in crate::app) fn tone_curve_ui(
             }
         }
     }
-    if response.dragged_by(egui::PointerButton::Primary)
+    if !suppress
+        && response.dragged_by(egui::PointerButton::Primary)
         && let (Some(drag), Some(p)) = (state.dragging.as_mut(), pointer)
     {
+        register_escape_drag(ui.ctx(), id);
         if fine && !drag.fine {
             let [vx, vy] = value(drag.at);
             let [px, py] = curve.points[drag.point];
@@ -1343,6 +1387,9 @@ pub(in crate::app) fn tone_curve_ui(
     }
     if response.drag_stopped() {
         state.dragging = None;
+        clear_escape_drag(ui.ctx(), id);
+        ui.ctx()
+            .data_mut(|d| d.remove::<crate::color::curve::ToneCurve>(origin_id));
     }
     if !menu_open
         && response.has_focus()
@@ -1432,7 +1479,7 @@ pub(in crate::app) fn tone_curve_ui(
     // so selecting one never moves what lies below.
     ui.add_space(space::S);
     let mut point = state.selected.map(|i| curve.points[i].map(|v| v * 255.));
-    let changed = ui
+    let field = ui
         .allocate_ui_with_layout(
             Vec2::new(ui.available_width(), size::CONTROL),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -1441,12 +1488,38 @@ pub(in crate::app) fn tone_curve_ui(
                 let x = point_field(ui, "Input", point.as_mut().map(|p| &mut p[0]));
                 ui.add_space(space::M);
                 let y = point_field(ui, "Output", point.as_mut().map(|p| &mut p[1]));
-                x || y
+                PointFieldResponse {
+                    changed: x.changed || y.changed,
+                    drag_started: x.drag_started || y.drag_started,
+                    dragged: x.dragged || y.dragged,
+                    drag_stopped: x.drag_stopped || y.drag_stopped,
+                }
             },
         )
         .inner;
-    if changed && let (Some(i), Some(point)) = (state.selected, point) {
-        curve.move_point(i, point.map(|v| v / 255.));
+    if !suppress {
+        if field.drag_started {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(origin_id, curve.clone()));
+            register_escape_drag(ui.ctx(), id);
+        } else if field.dragged {
+            register_escape_drag(ui.ctx(), id);
+        }
+        if field.changed
+            && let (Some(i), Some(point)) = (state.selected, point)
+        {
+            curve.move_point(i, point.map(|v| v / 255.));
+        }
+    }
+    if field.drag_stopped && !field.drag_started && !field.dragged && state.dragging.is_none() {
+        clear_escape_drag(ui.ctx(), id);
+        ui.ctx()
+            .data_mut(|d| d.remove::<crate::color::curve::ToneCurve>(origin_id));
+    }
+    if state.dragging.is_some() || (field.dragged && !suppress) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(curve_drag_held_id(), pass));
     }
     ui.ctx().data_mut(|d| d.insert_temp(id, state));
     chosen
@@ -1535,9 +1608,16 @@ pub(in crate::app) fn curve_menu_items(
     item(ui, &paste, menu.copied.is_some(), CurveMenuChoice::Paste);
     chosen
 }
+#[derive(Clone, Copy, Default)]
+struct PointFieldResponse {
+    changed: bool,
+    drag_started: bool,
+    dragged: bool,
+    drag_stopped: bool,
+}
 /// A curve point's Input or Output, 0–255: a quiet caption and a number field,
-/// blank and disabled while no point is selected. Returns whether it changed.
-fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> bool {
+/// blank and disabled while no point is selected.
+fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> PointFieldResponse {
     let palette = theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new(label)
@@ -1561,23 +1641,30 @@ fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> bool 
         }
         let size = Vec2::new(40., size::CONTROL);
         match value {
-            Some(value) => named(
-                ui.add_sized(
-                    size,
-                    egui::DragValue::new(value)
-                        .range(0. ..=255.)
-                        .update_while_editing(false)
-                        .speed(1.)
-                        .fixed_decimals(0),
-                ),
-                label,
-            )
-            .changed(),
+            Some(value) => {
+                let response = named(
+                    ui.add_sized(
+                        size,
+                        egui::DragValue::new(value)
+                            .range(0. ..=255.)
+                            .update_while_editing(false)
+                            .speed(1.)
+                            .fixed_decimals(0),
+                    ),
+                    label,
+                );
+                PointFieldResponse {
+                    changed: response.changed(),
+                    drag_started: response.drag_started(),
+                    dragged: response.dragged(),
+                    drag_stopped: response.drag_stopped(),
+                }
+            }
             None => {
                 ui.add_enabled_ui(false, |ui| {
                     ui.add_sized(size, egui::Button::new("–"));
                 });
-                false
+                PointFieldResponse::default()
             }
         }
     })
@@ -1716,6 +1803,28 @@ pub(in crate::app) fn slider_drag_cancelled(ctx: &egui::Context) -> bool {
 pub(in crate::app) fn slider_drag_active(ctx: &egui::Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<u64>(slider_held_id())) == Some(pass)
+}
+const FOCUSED_CURVE_ID_KEY: &str = "rawmakase_focused_tone_curve";
+
+fn curve_drag_held_id() -> egui::Id {
+    egui::Id::new("rawmakase-curve-drag-held")
+}
+/// Whether a point curve canvas point or Input/Output DragValue is being dragged in this pass.
+pub(in crate::app) fn curve_drag_active(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(curve_drag_held_id())) == Some(pass)
+}
+/// Whether a [`tone_curve_ui`] canvas currently holds keyboard focus, so mask
+/// deletion (`Delete`/`Backspace`) defers to removing the selected curve point.
+pub(in crate::app) fn tone_curve_has_focus(ctx: &egui::Context) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return false;
+    };
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| {
+        d.get_temp::<(Vec<egui::Id>, u64)>(egui::Id::new(FOCUSED_CURVE_ID_KEY))
+            .is_some_and(|(ids, shown)| shown + 1 >= pass && ids.contains(&focused))
+    })
 }
 /// Registers a custom control drag with [`take_slider_escape`] so pressing
 /// Escape cancels the drag instead of leaking to tool/panel Escape handlers.

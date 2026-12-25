@@ -225,12 +225,9 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
     if let Some(name) = unmeasured(&r) {
         anyhow::bail!("{name} is not supported in HDR yet");
     }
-    if let Some(name) = r
-        .masks
-        .iter()
-        .filter(|g| g.is_active())
-        .find_map(|g| unrendered_mask_slider(&g.adjust))
-    {
+    if let Some(name) = r.masks.iter().filter(|g| g.is_active()).find_map(|g| {
+        unrendered_mask_slider(&g.adjust).or_else(|| (!g.curves.is_identity()).then_some("Curve"))
+    }) {
         anyhow::bail!("A mask's {name} is not supported in HDR yet");
     }
     if !masked_saturation_measured(&r) {
@@ -333,16 +330,22 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
 /// Exposure, Contrast, Shadows, Texture, Color, Sharpness and Noise. Camera Raw 18.7's
 /// HDR Whites and Blacks in a mask follow neither the SDR mask's curves nor the global
 /// sliders' (docs/records/hdr-stage1-results.md#masks); SDR's Hue rotation is further
-/// from Camera Raw's above white than the SDR rendition is below it. A mask's Highlights
+/// from Camera Raw's above white than the SDR rendition is below it; and Camera Raw
+/// 19.0.1's HDR mask Color Grading uses a different crossover and non-linear Amount
+/// blend than global HDR Color Grading (uncalibrated so far). A mask's Highlights
 /// renders as the global slider through Camera Raw's mask curve, as its Shadows and SDR's do
 /// (docs/records/hdr-stage1-results.md#mask-highlights). A mask's Saturation, Clarity
 /// and Dehaze are bounded
 /// ([`masked_saturation_measured`], [`masked_clarity_measured`],
 /// [`masked_dehaze_measured`]).
 fn unrendered_mask_slider(a: &crate::model::masks::LocalAdjust) -> Option<&'static str> {
-    [("Blacks", a.blacks), ("Hue", a.hue)]
-        .into_iter()
-        .find_map(|(name, v)| (v != 0.).then_some(name))
+    [
+        ("Blacks", a.blacks != 0.),
+        ("Hue", a.hue != 0.),
+        ("Color Grading", !a.grading.is_neutral()),
+    ]
+    .into_iter()
+    .find_map(|(name, used)| used.then_some(name))
 }
 
 /// The most Saturation (0 to 1) the masks add to a pixel in the HDR master, which
@@ -764,12 +767,13 @@ mod tests {
         }];
         assert!(check_recipe(&masked).is_ok());
         type Slider = fn(&mut crate::model::masks::LocalAdjust);
-        let refused: [(&str, Slider); 5] = [
+        let refused: [(&str, Slider); 6] = [
             ("Blacks", |a| a.blacks = -0.2),
             ("Clarity", |a| a.clarity = -0.2),
             ("Dehaze", |a| a.dehaze = -0.2),
             ("Hue", |a| a.hue = 10.),
             ("Saturation", |a| a.saturation = 0.6),
+            ("Color Grading", |a| a.grading.shadows = [0.6, 0.3, 0.]),
         ];
         for (name, set) in refused {
             let mut edit = masked.clone();
@@ -777,6 +781,21 @@ mod tests {
             let error = check_recipe(&edit).unwrap_err().to_string();
             assert!(error.contains(&format!("A mask's {name}")), "{error}");
         }
+        // Luminance-only mask Color Grading is also refused, while dormant hue,
+        // blending or balance alone is neutral and stays allowed.
+        let mut lum_grade = masked.clone();
+        lum_grade.masks[0].adjust.grading.global[2] = -0.2;
+        assert!(
+            check_recipe(&lum_grade)
+                .unwrap_err()
+                .to_string()
+                .contains("A mask's Color Grading")
+        );
+        let mut dormant_grade = masked.clone();
+        dormant_grade.masks[0].adjust.grading.shadows[0] = 0.5;
+        dormant_grade.masks[0].adjust.grading.blending = 0.8;
+        dormant_grade.masks[0].adjust.grading.balance = -0.4;
+        assert!(check_recipe(&dormant_grade).is_ok());
         // Saturation renders from −100 to +50, positive masks added.
         let mut saturation = masked.clone();
         saturation.masks[0].adjust.saturation = 0.5;
@@ -853,6 +872,32 @@ mod tests {
             check_recipe(&masked).is_ok(),
             "a hidden mask renders nothing"
         );
+        // A mask's Curve refuses the HDR master when active and non-identity,
+        // while non-default refine_saturation with identity curves is not blocked.
+        let mut mask_curve = r.clone();
+        mask_curve.masks = vec![crate::model::masks::MaskGroup {
+            components: vec![crate::model::masks::MaskComponent::new(
+                crate::model::masks::MaskShape::Linear {
+                    from: [0., 0.],
+                    to: [0., 1.],
+                },
+            )],
+            ..Default::default()
+        }];
+        mask_curve.masks[0].curves.refine_saturation = 0.5;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].adjust.exposure = 0.5;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        let error = check_recipe(&mask_curve).unwrap_err().to_string();
+        assert_eq!(error, "A mask's Curve is not supported in HDR yet");
+        mask_curve.masks[0].hidden = true;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].hidden = false;
+        mask_curve.masks[0].curves.master = Default::default();
+        mask_curve.masks[0].curves.channels[0].points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
+        let error = check_recipe(&mask_curve).unwrap_err().to_string();
+        assert_eq!(error, "A mask's Curve is not supported in HDR yet");
         // Defringe renders, with Black & White too: the master skips it there, as
         // Camera Raw 18.7's HDR render changes nothing.
         let mut defringe = r.clone();

@@ -30,6 +30,12 @@ impl<'a> LensMap<'a> {
         let chromatic = crate::lens::auto_ca::measured(im).filter(|_| r.lens_ca);
         Self::with(&im.metadata, [im.width, im.height], r, chromatic)
     }
+    /// As [`Self::new`], ignoring any measured Auto CA on `im` so callers that run on
+    /// the UI thread before Auto CA is primed can inspect profile-driven CA without
+    /// pixel work or priming races.
+    pub(crate) fn without_auto_ca(im: &'a CameraImage, r: &Recipe) -> Option<Self> {
+        Self::with(&im.metadata, [im.width, im.height], r, None)
+    }
     /// The map of positions for a photo of metadata `m` that isn't decoded, at its
     /// full size. Without the lateral chromatic aberration measured on its pixels,
     /// which moves only red and blue, so green's positions are the decoded photo's.

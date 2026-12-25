@@ -3,6 +3,8 @@
 //! degrees and percent: their limits, and how a number shown or typed beside a
 //! wheel stands for them.
 use crate::model::recipe::Recipe;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 
 /// A wheel's hue in degrees, as Lightroom shows it. The recipe keeps it as a
@@ -96,6 +98,95 @@ impl Region {
             Region::Highlights => &mut r.grading[2],
             Region::Global => &mut r.effects.global_grade,
         }
+    }
+}
+
+/// Color Grading settings for a mask: Shadows, Midtones, Highlights and Global
+/// wheels, plus Blending and Balance, in the same internal units as global
+/// Color Grading (hue `0..=1`, saturation `0..=1`, luminance `-1..=1`, blending
+/// `0..=1` defaulting to `0.5`, balance `-1..=1`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ColorGrading {
+    pub shadows: [f32; 3],
+    pub midtones: [f32; 3],
+    pub highlights: [f32; 3],
+    pub global: [f32; 3],
+    pub blending: f32,
+    pub balance: f32,
+}
+
+impl Default for ColorGrading {
+    fn default() -> Self {
+        Self {
+            shadows: [0.; 3],
+            midtones: [0.; 3],
+            highlights: [0.; 3],
+            global: [0.; 3],
+            blending: 0.5,
+            balance: 0.,
+        }
+    }
+}
+
+impl ColorGrading {
+    /// Whether every field matches [`Self::default`].
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// Whether this grading produces no visible change (all four wheels have
+    /// zero saturation and zero luminance, regardless of dormant hue, blending
+    /// or balance).
+    pub fn is_neutral(&self) -> bool {
+        self.regions().iter().all(|r| r[1] == 0. && r[2] == 0.)
+    }
+    /// All four wheel tuples in [`Region::ALL`] order.
+    pub fn regions(&self) -> [[f32; 3]; 4] {
+        [self.shadows, self.midtones, self.highlights, self.global]
+    }
+    /// The `[hue, saturation, luminance]` tuple for `region`.
+    pub fn region(&self, region: Region) -> &[f32; 3] {
+        match region {
+            Region::Shadows => &self.shadows,
+            Region::Midtones => &self.midtones,
+            Region::Highlights => &self.highlights,
+            Region::Global => &self.global,
+        }
+    }
+    /// The mutable `[hue, saturation, luminance]` tuple for `region`.
+    pub fn region_mut(&mut self, region: Region) -> &mut [f32; 3] {
+        match region {
+            Region::Shadows => &mut self.shadows,
+            Region::Midtones => &mut self.midtones,
+            Region::Highlights => &mut self.highlights,
+            Region::Global => &mut self.global,
+        }
+    }
+    /// Resets every wheel, Blending and Balance back to [`Self::default`].
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+    /// Checks every field is finite and within Lightroom's bounds.
+    pub fn validate(&self) -> Result<()> {
+        for r in self.regions() {
+            ensure!(
+                r[0].is_finite()
+                    && (0. ..=1.).contains(&r[0])
+                    && r[1].is_finite()
+                    && (0. ..=1.).contains(&r[1])
+                    && r[2].is_finite()
+                    && (-1. ..=1.).contains(&r[2]),
+                "Invalid mask color grading"
+            );
+        }
+        ensure!(
+            self.blending.is_finite()
+                && (0. ..=1.).contains(&self.blending)
+                && self.balance.is_finite()
+                && (-1. ..=1.).contains(&self.balance),
+            "Invalid mask color grading"
+        );
+        Ok(())
     }
 }
 
@@ -197,5 +288,109 @@ mod tests {
             ];
         }
         r.validate().unwrap();
+    }
+
+    #[test]
+    fn mask_color_grading_defaults_neutrality_validation_and_regions() {
+        let mut g = ColorGrading::default();
+        assert!(g.is_default());
+        assert!(g.is_neutral());
+        assert_eq!(g.blending, 0.5);
+        assert_eq!(g.balance, 0.);
+        g.validate().unwrap();
+
+        // Dormant hue, blending and balance are non-default but still neutral.
+        g.shadows[0] = 0.5;
+        g.blending = 0.8;
+        g.balance = -0.3;
+        assert!(!g.is_default());
+        assert!(g.is_neutral());
+        g.validate().unwrap();
+
+        // Any saturation or luminance makes it non-neutral.
+        for (i, region) in Region::ALL.into_iter().enumerate() {
+            let mut active = ColorGrading::default();
+            *active.region_mut(region) = [0.1 * i as f32 + 0.05, 0.25, 0.];
+            assert!(!active.is_neutral(), "{region:?} sat");
+            assert_eq!(active.region(region)[1], 0.25);
+
+            let mut lum = ColorGrading::default();
+            *lum.region_mut(region) = [0., 0., -0.1];
+            assert!(!lum.is_neutral(), "{region:?} lum");
+        }
+
+        // Reset restores defaults.
+        g.highlights = [0.2, 0.4, 0.1];
+        g.reset();
+        assert!(g.is_default());
+
+        // Validation rejects out-of-range and NaN values.
+        for bad in [
+            ColorGrading {
+                shadows: [-0.01, 0., 0.],
+                ..Default::default()
+            },
+            ColorGrading {
+                midtones: [1.01, 0., 0.],
+                ..Default::default()
+            },
+            ColorGrading {
+                highlights: [0., -0.01, 0.],
+                ..Default::default()
+            },
+            ColorGrading {
+                global: [0., 1.01, 0.],
+                ..Default::default()
+            },
+            ColorGrading {
+                shadows: [0., 0., -1.01],
+                ..Default::default()
+            },
+            ColorGrading {
+                shadows: [0., 0., 1.01],
+                ..Default::default()
+            },
+            ColorGrading {
+                blending: -0.01,
+                ..Default::default()
+            },
+            ColorGrading {
+                blending: 1.01,
+                ..Default::default()
+            },
+            ColorGrading {
+                balance: -1.01,
+                ..Default::default()
+            },
+            ColorGrading {
+                balance: 1.01,
+                ..Default::default()
+            },
+            ColorGrading {
+                blending: f32::NAN,
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+
+        // Serde round-trip and deny_unknown_fields.
+        let edited = ColorGrading {
+            shadows: [210. / 360., 0.4, -0.2],
+            midtones: [30. / 360., 0.15, 0.05],
+            highlights: [50. / 360., 0.3, 0.1],
+            global: [0., 0., -0.05],
+            blending: 0.7,
+            balance: -0.25,
+        };
+        let json = serde_json::to_value(edited).unwrap();
+        assert_eq!(
+            serde_json::from_value::<ColorGrading>(json).unwrap(),
+            edited
+        );
+        assert!(serde_json::from_str::<ColorGrading>(r#"{"unknown": 1}"#).is_err());
+        let partial: ColorGrading = serde_json::from_str(r#"{"balance": 0.2}"#).unwrap();
+        assert_eq!(partial.blending, 0.5);
+        assert_eq!(partial.balance, 0.2);
     }
 }

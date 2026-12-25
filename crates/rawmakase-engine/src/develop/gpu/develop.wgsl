@@ -862,6 +862,205 @@ fn raw_vibrance(pro: vec3<f32>, base: i32) -> vec3<f32> {
     }
     return rgb + vec3(v_out - c);
 }
+// color_mixer::RawHsl::apply: Camera Raw's RAW SDR Color Mixer (HSL) in C¹-smooth
+// linear ProPhoto HSL, after `raw_vibrance` and before `ProfileToneCurve`.
+fn raw_hsl_bilerp_pos(base: i32, knot: i32, s0: i32, s1: i32, ws: f32, v0: i32, v1: i32, wv: f32) -> f32 {
+    let kb = base + knot * 256;
+    let r0 = mix(table(kb + v0 * 16 + s0), table(kb + v0 * 16 + s1), ws);
+    let r1 = mix(table(kb + v1 * 16 + s0), table(kb + v1 * 16 + s1), ws);
+    return mix(r0, r1, wv);
+}
+fn raw_hsl_bilerp_lum(base: i32, knot: i32, s0: i32, s1: i32, ws: f32, v0: i32, v1: i32, wv: f32) -> vec2<f32> {
+    let kb = base + knot * 512;
+    let i00 = kb + (v0 * 16 + s0) * 2;
+    let i01 = kb + (v0 * 16 + s1) * 2;
+    let i10 = kb + (v1 * 16 + s0) * 2;
+    let i11 = kb + (v1 * 16 + s1) * 2;
+    let r0 = mix(vec2(table(i00), table(i00 + 1)), vec2(table(i01), table(i01 + 1)), ws);
+    let r1 = mix(vec2(table(i10), table(i10 + 1)), vec2(table(i11), table(i11 + 1)), ws);
+    return mix(r0, r1, wv);
+}
+fn raw_hsl(pro: vec3<f32>, sliders_base: i32, pos_base: i32, lum_base: i32) -> vec3<f32> {
+    let q = max(pro, vec3(0.0));
+    let mx = max(q.x, max(q.y, q.z));
+    if mx <= 1e-6 {
+        return pro;
+    }
+    let mn = min(q.x, min(q.y, q.z));
+    let d = mx - mn;
+    if d < 1e-7 {
+        return pro;
+    }
+    var h6 = 0.0;
+    if mx == q.x {
+        h6 = rem_euclid((q.y - q.z) / d, 6.0);
+    } else if mx == q.y {
+        h6 = (q.z - q.x) / d + 2.0;
+    } else {
+        h6 = (q.x - q.y) / d + 4.0;
+    }
+    let h_deg = rem_euclid(h6 * 60.0, 360.0);
+
+    var b0: i32;
+    var b1: i32;
+    var start: f32;
+    var span: f32;
+    if h_deg < 30.0 {
+        b0 = 0; b1 = 1; start = 0.0; span = 30.0;
+    } else if h_deg < 55.0 {
+        b0 = 1; b1 = 2; start = 30.0; span = 25.0;
+    } else if h_deg < 95.0 {
+        b0 = 2; b1 = 3; start = 55.0; span = 40.0;
+    } else if h_deg < 160.0 {
+        b0 = 3; b1 = 4; start = 95.0; span = 65.0;
+    } else if h_deg < 230.0 {
+        b0 = 4; b1 = 5; start = 160.0; span = 70.0;
+    } else if h_deg < 275.0 {
+        b0 = 5; b1 = 6; start = 230.0; span = 45.0;
+    } else if h_deg < 330.0 {
+        b0 = 6; b1 = 7; start = 275.0; span = 55.0;
+    } else {
+        b0 = 7; b1 = 0; start = 330.0; span = 30.0;
+    }
+    let u_band = clamp((h_deg - start) / span, 0.0, 1.0);
+    let w1 = u_band * u_band * (3.0 - 2.0 * u_band);
+    let w0 = 1.0 - w1;
+
+    var max_pos = array<f32, 8>(30.0, 30.0, 36.0, 58.5, 63.0, 40.5, 49.5, 30.0);
+    var max_neg = array<f32, 8>(30.0, 30.0, 30.0, 36.0, 58.5, 63.0, 40.5, 49.5);
+    let h_s0 = table(sliders_base + b0 * 3);
+    let s_s0 = table(sliders_base + b0 * 3 + 1);
+    let l_s0 = table(sliders_base + b0 * 3 + 2);
+    let h_s1 = table(sliders_base + b1 * 3);
+    let s_s1 = table(sliders_base + b1 * 3 + 1);
+    let l_s1 = table(sliders_base + b1 * 3 + 2);
+    let sh0 = h_s0 * select(max_neg[b0], max_pos[b0], h_s0 >= 0.0);
+    let sh1 = h_s1 * select(max_neg[b1], max_pos[b1], h_s1 >= 0.0);
+    let dh = w0 * sh0 + w1 * sh1;
+    let s_eff = clamp(w0 * s_s0 + w1 * s_s1, -1.0, 1.0);
+    let l_eff = clamp(w0 * l_s0 + w1 * l_s1, -1.0, 1.0);
+    if dh == 0.0 && s_eff == 0.0 && l_eff == 0.0 {
+        return pro;
+    }
+
+    let md = q.x + q.y + q.z - mn - mx;
+    let t = clamp((md - mn) / d, 0.0, 1.0);
+    let t1 = t * (1.0 - t);
+    var l_sm = 0.5 * (mx + mn) + 0.25 * d * t1 * (1.0 - 2.0 * t);
+    var c_sm = d * (1.0 - 0.5 * t1);
+    var v_sm = l_sm + 0.5 * c_sm;
+    var s_sm = select(0.0, clamp(c_sm / v_sm, 0.0, 1.0), v_sm > 1e-9);
+
+    var sat_axis = array<f32, 16>(0.0, 0.02, 0.06, 0.12, 0.20, 0.28, 0.36, 0.45, 0.54, 0.63, 0.72, 0.80, 0.87, 0.93, 0.97, 1.0);
+    var val_axis = array<f32, 16>(0.0, 0.004, 0.012, 0.03, 0.06, 0.11, 0.18, 0.27, 0.38, 0.50, 0.62, 0.74, 0.84, 0.92, 0.97, 1.0);
+
+    // 1. Band Luminance.
+    if l_eff != 0.0 && lum_base >= 0 {
+        let sc = clamp(s_sm, 0.0, 1.0);
+        var s1 = 15;
+        for (var i = 1; i < 16; i++) {
+            if sat_axis[i] >= sc {
+                s1 = i;
+                break;
+            }
+        }
+        let s0 = s1 - 1;
+        let ws = clamp((sc - sat_axis[s0]) / max(sat_axis[s1] - sat_axis[s0], 1e-12), 0.0, 1.0);
+        let vc = clamp(v_sm, 0.0, 1.0);
+        var v1 = 15;
+        for (var i = 1; i < 16; i++) {
+            if val_axis[i] >= vc {
+                v1 = i;
+                break;
+            }
+        }
+        let v0 = v1 - 1;
+        let wv = clamp((vc - val_axis[v0]) / max(val_axis[v1] - val_axis[v0], 1e-12), 0.0, 1.0);
+
+        let u = (l_eff + 1.0) * 4.0;
+        let k0 = min(i32(floor(u)), 7);
+        let k1 = min(k0 + 1, 8);
+        let kt = clamp(u - f32(k0), 0.0, 1.0);
+        var f0 = vec2(1.0);
+        if k0 != 4 {
+            let idx0 = select(k0 - 1, k0, k0 < 4);
+            f0 = raw_hsl_bilerp_lum(lum_base, idx0, s0, s1, ws, v0, v1, wv);
+        }
+        var f1 = vec2(1.0);
+        if k1 != 4 {
+            let idx1 = select(k1 - 1, k1, k1 < 4);
+            f1 = raw_hsl_bilerp_lum(lum_base, idx1, s0, s1, ws, v0, v1, wv);
+        }
+        let sf = powf(max(f0.x, 1e-4), 1.0 - kt) * powf(max(f1.x, 1e-4), kt);
+        let vf = powf(max(f0.y, 1e-4), 1.0 - kt) * powf(max(f1.y, 1e-4), kt);
+        v_sm *= vf;
+        s_sm = clamp(s_sm * sf, 0.0, 1.0);
+        c_sm = s_sm * v_sm;
+        l_sm = v_sm - 0.5 * c_sm;
+    }
+
+    // 2. Band Saturation.
+    if s_eff < 0.0 {
+        c_sm *= 1.0 + s_eff;
+    } else if s_eff > 0.0 && pos_base >= 0 {
+        let sc = clamp(s_sm, 0.0, 1.0);
+        var s1 = 15;
+        for (var i = 1; i < 16; i++) {
+            if sat_axis[i] >= sc {
+                s1 = i;
+                break;
+            }
+        }
+        let s0 = s1 - 1;
+        let ws = clamp((sc - sat_axis[s0]) / max(sat_axis[s1] - sat_axis[s0], 1e-12), 0.0, 1.0);
+        let vc = clamp(v_sm, 0.0, 1.0);
+        var v1 = 15;
+        for (var i = 1; i < 16; i++) {
+            if val_axis[i] >= vc {
+                v1 = i;
+                break;
+            }
+        }
+        let v0 = v1 - 1;
+        let wv = clamp((vc - val_axis[v0]) / max(val_axis[v1] - val_axis[v0], 1e-12), 0.0, 1.0);
+
+        let u = s_eff * 4.0;
+        let k0 = min(i32(floor(u)), 3);
+        let k1 = min(k0 + 1, 4);
+        let kt = clamp(u - f32(k0), 0.0, 1.0);
+        var f0 = 1.0;
+        if k0 > 0 {
+            f0 = raw_hsl_bilerp_pos(pos_base, k0 - 1, s0, s1, ws, v0, v1, wv);
+        }
+        let f1 = raw_hsl_bilerp_pos(pos_base, k1 - 1, s0, s1, ws, v0, v1, wv);
+        let sf = powf(max(f0, 1e-4), 1.0 - kt) * powf(max(f1, 1e-4), kt);
+        s_sm = clamp(s_sm * sf, 0.0, 1.0);
+        c_sm = s_sm * v_sm;
+        l_sm = v_sm - 0.5 * c_sm;
+    }
+
+    // 3. Hue rotation and closed-form inverse to linear ProPhoto RGB.
+    let h_out = rem_euclid(h_deg + dh, 360.0);
+    let h6_out = h_out / 60.0;
+    let sec = u32(floor(h6_out)) % 6u;
+    let f = h6_out - floor(h6_out);
+    let t_out = select(1.0 - f, f, (sec % 2u) == 0u);
+    let t1_out = t_out * (1.0 - t_out);
+    let c_out = c_sm / (1.0 - 0.5 * t1_out);
+    let l_out = l_sm - 0.25 * c_out * t1_out * (1.0 - 2.0 * t_out);
+    let v_ceil = max(mx, 1.0);
+    let mn_out = max(l_out - 0.5 * c_out, 0.0);
+    let mx_out = max(min(l_out + 0.5 * c_out, v_ceil), mn_out);
+    let md_out = mn_out + t_out * (mx_out - mn_out);
+    switch sec {
+        case 0u: { return vec3(mx_out, md_out, mn_out); }
+        case 1u: { return vec3(md_out, mx_out, mn_out); }
+        case 2u: { return vec3(mn_out, mx_out, md_out); }
+        case 3u: { return vec3(mn_out, md_out, mx_out); }
+        case 4u: { return vec3(md_out, mn_out, mx_out); }
+        default: { return vec3(mx_out, mn_out, md_out); }
+    }
+}
 fn table_apply_sdr(t: Table, rgb_in: vec3<f32>, is_enh: bool) -> vec3<f32> {
     let rgb = max(rgb_in, vec3(0.0));
     let max_v = max(max(rgb.x, rgb.y), rgb.z);
@@ -943,6 +1142,12 @@ fn profile_finish(pro: vec3<f32>, i: u32) -> vec3<f32> {
         let vib = offset(P_RAW_VIBRANCE);
         if vib >= 0 {
             q = raw_vibrance(q, vib);
+        }
+    }
+    if V_RAW_HSL {
+        let hsl = offset(P_RAW_HSL);
+        if hsl >= 0 {
+            q = raw_hsl(q, hsl, offset(P_RAW_HSL + 1u), offset(P_RAW_HSL + 2u));
         }
     }
     if V_VIGNETTE && p(P_VIGNETTE + 1u) == 2.0 {
@@ -1685,8 +1890,8 @@ fn level(v: f32) -> f32 {
 // curve::apply_master's Refine Saturation below 100 keeps the color's channel
 // differences from before the point curve, with Photoshop luma (`0.30 R + 0.59 G + 0.11 B`)
 // from the per-channel curved color.
-fn refine_saturation(input: vec3<f32>, curved: vec3<f32>, per_channel: vec3<f32>) -> vec3<f32> {
-    let amount = clamp(p(P_REFINE_SATURATION), 0.0, 1.0);
+fn refine_saturation(input: vec3<f32>, curved: vec3<f32>, per_channel: vec3<f32>, amount_in: f32) -> vec3<f32> {
+    let amount = clamp(amount_in, 0.0, 1.0);
     if amount >= 1.0 {
         return curved;
     }
@@ -1802,7 +2007,7 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
                     clamp(lut(master, 4096u, q.y), 0.0, 1.0),
                     clamp(lut(master, 4096u, q.z), 0.0, 1.0),
                 );
-                m = refine_saturation(q, m, per);
+                m = refine_saturation(q, m, per, p(P_REFINE_SATURATION));
             }
         }
         var c0 = m.x;
@@ -2084,15 +2289,16 @@ fn rgb_table_in_space(linear: vec3<f32>) -> vec3<f32> {
     return out;
 }
 // color_grade_curves::ChannelCurves::channel: channel `c` of linear ProPhoto RGB
-// through its gain curve.
-fn grade_channel(c: i32, v: f32) -> f32 {
-    let bins = u32(p(P_GRADE + 1u));
-    let base = offset(P_GRADE);
-    let f = powf(clamp(v, 0.0, 1.0), 1.0 / 2.2) * f32(bins - 1u);
-    let i = min(u32(f), bins - 2u);
+// through the gain curve stored at `base` (`GRADE_SAMPLES` RGB triples).
+fn grade_channel_at(base: i32, c: i32, v: f32) -> f32 {
+    let f = powf(clamp(v, 0.0, 1.0), 1.0 / 2.2) * f32(GRADE_SAMPLES - 1u);
+    let i = min(u32(f), GRADE_SAMPLES - 2u);
     let t = f - f32(i);
     let g = table(base + i32(i) * 3 + c) * (1.0 - t) + table(base + i32(i + 1u) * 3 + c) * t;
     return v * g;
+}
+fn grade_channel(c: i32, v: f32) -> f32 {
+    return grade_channel_at(offset(P_GRADE), c, v);
 }
 // ChannelCurves::apply_hdr: each channel graded in `to_hdr_domain`, whose 1 is
 // HDR_GRADE_TOP; above it the gain at it. Linear ProPhoto, not negative, in and out.
@@ -2120,18 +2326,102 @@ fn grade_hdr(pro: vec3<f32>) -> vec3<f32> {
 }
 // color_grade_curves::ChannelCurves: a gain curve per channel of linear ProPhoto RGB.
 fn grade(rgb: vec3<f32>) -> vec3<f32> {
-    let bins = u32(p(P_GRADE + 1u));
     let base = offset(P_GRADE);
     let q = RGB_TO_PRO * rgb;
-    var out: vec3<f32>;
-    for (var c = 0; c < 3; c++) {
-        let f = powf(clamp(q[c], 0.0, 1.0), 1.0 / 2.2) * f32(bins - 1u);
-        let i = min(u32(f), bins - 2u);
-        let t = f - f32(i);
-        let g = table(base + i32(i) * 3 + c) * (1.0 - t) + table(base + i32(i + 1u) * 3 + c) * t;
-        out[c] = q[c] * g;
-    }
+    let out = vec3(
+        grade_channel_at(base, 0, q.x),
+        grade_channel_at(base, 1, q.y),
+        grade_channel_at(base, 2, q.z),
+    );
     return PRO_TO_RGB * out;
+}
+// MaskWeights::apply_curves_and_grades: sequential per-mask Point Curves then
+// Color Grading in linear ProPhoto RGB, blended once per mask by spatial weight.
+fn local_curves_and_grades(rgb: vec3<f32>, i: u32) -> vec3<f32> {
+    let n = u32(p(P_MASKS));
+    let words = u32(p(P_MASK_WORDS));
+    let curves_hdr = select(-1, offset(P_MASK_CURVES), V_LOCAL_CURVES);
+    let grades_hdr = offset(P_MASK_GRADES);
+    var pro = vec3(0.0);
+    var changed = false;
+    for (var g = 0u; g < n; g++) {
+        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
+        if byte == 0u {
+            continue;
+        }
+        var m_off = -1;
+        var r_off = -1;
+        var g_off = -1;
+        var b_off = -1;
+        var refine = 1.0;
+        var has_c = false;
+        if V_LOCAL_CURVES && curves_hdr >= 0 {
+            let entry = curves_hdr + i32(g * 5u);
+            m_off = i32(table(entry));
+            r_off = i32(table(entry + 1));
+            g_off = i32(table(entry + 2));
+            b_off = i32(table(entry + 3));
+            refine = table(entry + 4);
+            has_c = m_off >= 0 || r_off >= 0 || g_off >= 0 || b_off >= 0;
+        }
+        var grade_base = -1;
+        if grades_hdr >= 0 {
+            grade_base = i32(table(grades_hdr + i32(g)));
+        }
+        if !has_c && grade_base < 0 {
+            continue;
+        }
+        if !changed {
+            pro = RGB_TO_PRO * rgb;
+            changed = true;
+        }
+        var out = pro;
+        if V_LOCAL_CURVES && has_c {
+            let q = vec3(
+                srgb_encode(clamp(out.x, 0.0, 1.0)),
+                srgb_encode(clamp(out.y, 0.0, 1.0)),
+                srgb_encode(clamp(out.z, 0.0, 1.0)),
+            );
+            var m = q;
+            if m_off >= 0 {
+                m = smooth_curve_sdr(q, m_off, 4096u);
+                if refine < 1.0 {
+                    let per = vec3(
+                        clamp(lut(m_off, 4096u, q.x), 0.0, 1.0),
+                        clamp(lut(m_off, 4096u, q.y), 0.0, 1.0),
+                        clamp(lut(m_off, 4096u, q.z), 0.0, 1.0),
+                    );
+                    m = refine_saturation(q, m, per, refine);
+                }
+            }
+            var c0 = m.x;
+            if r_off >= 0 {
+                c0 = lut(r_off, 4096u, m.x);
+            }
+            var c1 = m.y;
+            if g_off >= 0 {
+                c1 = lut(g_off, 4096u, m.y);
+            }
+            var c2 = m.z;
+            if b_off >= 0 {
+                c2 = lut(b_off, 4096u, m.z);
+            }
+            out = vec3(srgb_decode(c0), srgb_decode(c1), srgb_decode(c2));
+        }
+        if grade_base >= 0 {
+            out = vec3(
+                grade_channel_at(grade_base, 0, out.x),
+                grade_channel_at(grade_base, 1, out.y),
+                grade_channel_at(grade_base, 2, out.z),
+            );
+        }
+        let w = f32(byte) / 255.0;
+        pro = pro + (out - pro) * w;
+    }
+    if !changed {
+        return rgb;
+    }
+    return PRO_TO_RGB * pro;
 }
 fn srgb_to_lab(q: vec3<f32>) -> vec3<f32> {
     let a = vec3(
@@ -2438,21 +2728,37 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     if V_COLOR && offset(P_POINT) >= 0 {
         rgb = point_colors(rgb);
     }
-    // Black & white: the gray first, then a look's table and grading tone it, as
-    // `black_white_stage` (#1187).
+    // Black & white: the gray first, then a look's table, global grading and
+    // mask Color Grading tone it, as `black_white_stage` (#1187).
     let black_white = V_COLOR && offset(P_GRAY_GRID) >= 0;
     if !black_white {
-        rgb = toning(rgb);
+        if V_COLOR && offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0 {
+            rgb = rgb_table(rgb);
+        }
+        if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
+            var lab = srgb_to_lab(rgb);
+            let angle = radians(delta[L_HUE]);
+            let k = max(1.0 + delta[L_SATURATION], 0.0);
+            let a = lab.y;
+            let b = lab.z;
+            lab.y = (a * cos(angle) - b * sin(angle)) * k;
+            lab.z = (a * sin(angle) + b * cos(angle)) * k;
+            rgb = lab_to_srgb(lab);
+        }
+        if V_COLOR && offset(P_GRADE) >= 0 {
+            rgb = grade(rgb);
+        }
+        if V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0) {
+            rgb = local_curves_and_grades(rgb, i);
+        }
     }
-    let needs_lab = ((V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0))
-        || (V_COLOR && p(P_ADJUST) != 0.0)
-        || black_white;
+    let needs_lab = (V_COLOR && p(P_ADJUST) != 0.0) || black_white;
     // When no Oklab adjustment runs and `rgb` lies strictly inside `[0.0001, 0.985]^3`,
     // Oklab `L` is mathematically guaranteed inside `(0.04, 0.999) ⊂ [0, 1]`, so
     // `lab_to_srgb(clamp_L(srgb_to_lab(rgb))) == rgb`.
     if needs_lab || any(rgb < vec3(0.0001)) || any(rgb > vec3(0.985)) {
         var lab = srgb_to_lab(rgb);
-        if (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
+        if black_white && (V_MASKS && masked) && (delta[L_HUE] != 0.0 || delta[L_SATURATION] != 0.0) {
             let angle = radians(delta[L_HUE]);
             let k = max(1.0 + delta[L_SATURATION], 0.0);
             let a = lab.y;
@@ -2466,8 +2772,16 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             lab.x = clamp(lab.x, 0.0, 1.0);
         }
         rgb = lab_to_srgb(lab);
-        if black_white && (offset(P_GRADE) >= 0 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)) {
-            lab = srgb_to_lab(toning(rgb));
+        if black_white
+            && (offset(P_GRADE) >= 0
+                || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)
+                || (V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0)))
+        {
+            rgb = toning(rgb);
+            if V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0) {
+                rgb = local_curves_and_grades(rgb, i);
+            }
+            lab = srgb_to_lab(rgb);
             lab.x = clamp(lab.x, 0.0, 1.0);
             rgb = lab_to_srgb(lab);
         }

@@ -86,6 +86,10 @@ pub(super) struct LensWarp<'a> {
     pub(super) map: crate::develop::image_space::LensMap<'a>,
     pub(super) vignetting: Option<VignetteField<'a>>,
     pub(super) gain_map: Option<GainField<'a>>,
+    /// Lateral CA was already applied before Color noise reduction, so sampling reads
+    /// all three channels at green's position (while any pre-warp GainMap still reads
+    /// each channel at its own CA coordinate).
+    pub(super) ca_applied: bool,
 }
 /// A DNG's OpcodeList3 GainMap over the camera image, at the lens profile's Vignetting
 /// amount like the radial vignetting table.
@@ -113,10 +117,14 @@ impl<'a> GainField<'a> {
 }
 impl<'a> LensWarp<'a> {
     pub(super) fn new(im: &'a CameraImage, r: &Recipe) -> Option<Self> {
+        Self::new_for(im, r, false)
+    }
+    pub(super) fn new_for(im: &'a CameraImage, r: &Recipe, ca_applied: bool) -> Option<Self> {
         Some(Self {
             map: crate::develop::image_space::LensMap::new(im, r)?,
             vignetting: VignetteField::new(im, r),
             gain_map: GainField::new(im, r),
+            ca_applied,
         })
     }
     pub(super) fn sample(&self, im: Source, x: f32, y: f32, spread: f32) -> [f32; 3] {
@@ -129,7 +137,7 @@ impl<'a> LensWarp<'a> {
             ]
         };
         let [gx, gy] = at(1);
-        let p = if scale[0] == scale[1] && scale[2] == scale[1] {
+        let p = if self.ca_applied || (scale[0] == scale[1] && scale[2] == scale[1]) {
             footprint_sample(im, gx, gy, spread)
         } else {
             let samples = std::array::from_fn(|c| {

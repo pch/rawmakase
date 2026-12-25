@@ -34,7 +34,7 @@ use super::zoom::{Regions, Source, Turn};
 use crate::app::ui::design::{Tone, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::view::navigator::Zoom;
+use crate::app::view::navigator::{Zoom, scroll_pan};
 use crate::catalog::PhotoId;
 use eframe::egui::{self, Rect, Vec2};
 use std::collections::{HashMap, HashSet};
@@ -75,8 +75,11 @@ pub(super) struct Pane {
     pub regions: Regions,
     /// Where the photo was drawn last frame at Fit, to place a click on it.
     shown: Option<Rect>,
-    /// Dragged this frame, in points, to pan by as it is drawn.
+    /// Dragged or scrolled this frame, in points, to pan by before it is drawn.
     drag: Vec2,
+    /// The photo last drawn here zoomed in, and its size at 1:1, in pixels:
+    /// none while it is at Fit or its pixels are still to come.
+    zoomed: Option<(PhotoId, [u32; 2])>,
     /// What the magnifier reads this frame, and where.
     pub lens: Option<LensSource>,
     /// The view's zoom, in screen pixels per image pixel, as the magnifier
@@ -93,6 +96,7 @@ impl Pane {
             regions: Regions::new(wake),
             shown: None,
             drag: Vec2::ZERO,
+            zoomed: None,
             lens: None,
             scale: None,
             seen: None,
@@ -262,7 +266,7 @@ pub(super) struct Compare {
     /// Both sides' zoom before the last click on `Side` toggled it, and
     /// when, for a double-click there to undo.
     before_click: Option<([Zoom; 2], f64, Side)>,
-    /// The side dragged this frame, whose pan a linked side takes.
+    /// The side dragged or scrolled this frame, whose pan a linked side takes.
     dragged: Option<Side>,
     /// The magnifier was on as Compare was last drawn: both photos' 1:1
     /// pixels are read, as when zoomed in. Off once Compare is left, so that
@@ -361,6 +365,54 @@ impl Compare {
             zoom.on = true;
         }
         self.follow(side);
+    }
+    /// The size, in points, that `side`'s photo is drawn at zoomed in; none
+    /// while its pixels are still to come.
+    fn zoomed_size(&self, side: Side, ppp: f32) -> Option<Vec2> {
+        let pane = &self.panes[side.index()];
+        let (_, size) = pane
+            .zoomed
+            .filter(|(id, _)| pane.zoom.on && self.id(side) == Some(*id))?;
+        Some(Vec2::new(size[0] as f32, size[1] as f32) * pane.zoom.level / ppp)
+    }
+    /// How far `side`'s place reaches, as the size in points of the photo
+    /// whose edges stop it: its own, `size`, or with focus linked the larger
+    /// of the two on each axis. A smaller photo stays within its own edges as
+    /// it is drawn, and the place they share is kept.
+    fn reach(&self, side: Side, size: Vec2, ppp: f32) -> Vec2 {
+        self.zoomed_size(side.other(), ppp)
+            .filter(|_| !self.unlinked)
+            .map_or(size, |other| size.max(other))
+    }
+    /// Pans by this frame's drag or scroll, before either photo is drawn in
+    /// its `view` points in size, so both move together. The photo under the
+    /// pointer follows it; along a side that photo fits its view, the other
+    /// one does. A photo whose pixels are still to come isn't panned.
+    fn pan_dragged(&mut self, view: Vec2, ppp: f32) {
+        let Some(side) = self.dragged.take() else {
+            return;
+        };
+        let drag = std::mem::take(&mut self.panes[side.index()].drag);
+        let Some(size) = self.zoomed_size(side, ppp) else {
+            return;
+        };
+        let reach = self.reach(side, size, ppp);
+        let moved = [0, 1].map(|i| {
+            if size[i] > view[i] {
+                drag[i] * reach[i] / size[i]
+            } else {
+                drag[i]
+            }
+        });
+        let zoom = &mut self.panes[side.index()].zoom;
+        // A click can have left the place past the edge it is drawn at.
+        zoom.pan_by([0.; 2], reach.into(), view.into());
+        zoom.pan_by(moved, reach.into(), view.into());
+        let pan = zoom.pan;
+        let other = &mut self.panes[side.other().index()].zoom;
+        if !self.unlinked && other.on {
+            other.pan = pan;
+        }
     }
     /// The padlock: linking focus brings the other side to the active one's.
     fn set_linked(&mut self, linked: bool) {
@@ -770,13 +822,17 @@ impl<
                 .gpu
                 .prune_compare_zoom(Side::Candidate.index(), regions);
         }
-        // Both sides take their clicks and drags first, so a linked side
-        // follows in the same frame.
+        // Both sides take their clicks, drags and scrolls before either is
+        // drawn, so a linked side follows in the same frame.
+        let lens_follows = magnifier.as_ref().is_some_and(|m| m.follows());
         for (side, rect) in panes {
-            if self.compare_input(ui, side, rect) {
+            if self.compare_input(ui, side, rect, lens_follows) {
                 return Action::None;
             }
         }
+        let view = super::stage::image_area(panes[0].1).size();
+        let ppp = ui.ctx().pixels_per_point();
+        self.ui.compare.pan_dragged(view, ppp);
         self.begin_preview_slot(super::PreviewSlot::Compare);
         self.begin_screen_slot(super::ScreenSlot::Compare);
         for (side, rect) in panes {
@@ -784,20 +840,6 @@ impl<
         }
         if let Some(magnifier) = magnifier {
             self.compare_lenses(ui, magnifier, panes.map(|(_, rect)| rect), minimap);
-        }
-        // A linked side takes the dragged side's pan, as kept within its
-        // photo: the same point of both stays in the middle, whatever their
-        // sizes.
-        let compare = &mut self.ui.compare;
-        if let Some(side) = compare.dragged.take()
-            && !compare.unlinked
-        {
-            let pan = compare.panes[side.index()].zoom.pan;
-            let other = &mut compare.panes[side.other().index()].zoom;
-            if other.on && other.pan != pan {
-                other.pan = pan;
-                ui.ctx().request_repaint();
-            }
         }
         self.commit_preview_slot(super::PreviewSlot::Compare, 0);
         self.commit_screen_slot(super::ScreenSlot::Compare);
@@ -946,10 +988,18 @@ impl<
         self.ui.compare.retry_zoomed();
     }
     /// A click on `side`'s photo makes it active and zooms in at the point
-    /// clicked, or back to Fit, as Lightroom's Compare does; a drag pans the
-    /// zoomed photo; a double-click opens it in the Loupe, its first click's
-    /// zoom undone. Returns whether the Loupe opened.
-    fn compare_input(&mut self, ui: &mut egui::Ui, side: Side, rect: Rect) -> bool {
+    /// clicked, or back to Fit, as Lightroom's Compare does; a drag or a
+    /// two-finger scroll pans the zoomed photo; a double-click opens it in the
+    /// Loupe, its first click's zoom undone. `lens_follows` says that the
+    /// magnifier is on and its lens follows the pointer. Returns whether the
+    /// Loupe opened.
+    fn compare_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        side: Side,
+        rect: Rect,
+        lens_follows: bool,
+    ) -> bool {
         let id = egui::Id::new(("library-compare", side.name()));
         let response = ui.interact(rect, id, egui::Sense::click_and_drag());
         if self.ui.compare.id(side).is_none() {
@@ -978,6 +1028,18 @@ impl<
         let pressed_on_area = on_area(ui.ctx().input(|i| i.pointer.press_origin()));
         if response.dragged() && pane.zoom.on && pressed_on_area {
             pane.drag += response.drag_delta();
+            compare.dragged = Some(side);
+        }
+        // The lens shows over the photo alone, once its 1:1 size is known.
+        let under_lens = lens_follows
+            && pane.scale.is_some()
+            && pane.lens.as_ref().is_some_and(|lens| {
+                let seen = lens.at.intersect(lens.area);
+                response.hover_pos().is_some_and(|pos| seen.contains(pos))
+            });
+        let scrolled = scroll_pan(ui, &response, under_lens);
+        if scrolled != Vec2::ZERO && pane.zoom.on && on_area(response.hover_pos()) {
+            pane.drag += scrolled;
             compare.dragged = Some(side);
         }
         if response.clicked() {
@@ -1106,10 +1168,13 @@ impl<
             Ok(source) if pane.regions.reads(photo.id, &photo.path, source) => pane.regions.full,
             _ => None,
         };
-        let drag = std::mem::take(&mut pane.drag);
+        // Drawn within its own edges. The place it shares with a larger photo
+        // can lie past them, and stays there.
+        let mut within = pane.zoom;
         let at = full
             .filter(|_| zoomed)
-            .map(|full| zoomed_rect(area, full, ppp, &mut pane.zoom, drag));
+            .map(|full| zoomed_rect(area, full, ppp, &mut within, Vec2::ZERO));
+        pane.zoomed = full.filter(|_| zoomed).map(|full| (photo.id, full));
         let note = match &source {
             // At Fit, the magnifier reads them, and its lens stands in from
             // the photo shown until they come.
@@ -1120,17 +1185,20 @@ impl<
                 let size =
                     [area.width(), area.height()].map(|side| (side * ppp / level).ceil() as u32);
                 pane.regions
-                    .request(photo.id, &photo.path, source, pane.zoom.pan, size, level);
+                    .request(photo.id, &photo.path, source, within.pan, size, level);
                 match &pane.regions.error {
                     Some(e) => Some(format!("Zoom unavailable: {e}")),
-                    None if pane.regions.pending() || at.is_none() => Some("Loading…".to_owned()),
+                    None if super::loupe::loading(&pane.regions) || at.is_none() => {
+                        Some("Loading…".to_owned())
+                    }
                     None => None,
                 }
             }
             Err(note) => note.clone(),
         };
         let active = self.ui.compare.active == side;
-        // Compare's own note stands in for the stage's, not beside it.
+        // Compare's own note stands in for the stage's, not beside it, and
+        // zoomed in it alone says whether pixels are still to come.
         let shown = self.stage_photo(
             ui,
             rect,
@@ -1140,7 +1208,7 @@ impl<
             super::PreviewSlot::Compare,
             super::ScreenSlot::Compare,
             at,
-            note.is_none(),
+            note.is_none() && at.is_none(),
         );
         let lib_ui = &mut *self.ui;
         let pane = &mut lib_ui.compare.panes[i];
@@ -1205,8 +1273,10 @@ impl<
             );
         }
         // Panning starts on the photo, not on its caption below.
-        let pannable = at
-            .is_some_and(|at| at.width() > area.width() + 0.5 || at.height() > area.height() + 0.5);
+        let pannable = at.is_some_and(|at| {
+            let reach = lib_ui.compare.reach(side, at.size(), ppp);
+            reach.x > area.width() + 0.5 || reach.y > area.height() + 0.5
+        });
         let dragged = ui
             .ctx()
             .is_being_dragged(egui::Id::new(("library-compare", side.name())))

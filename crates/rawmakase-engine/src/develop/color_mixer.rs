@@ -314,6 +314,277 @@ impl RawVibrance {
     }
 }
 
+/// Grid dimensions and axes of `raw_hsl.bin`: 4 positive-saturation knots (`+25, +50,
+/// +75, +100`, 1 channel `s'/s` conserving `V_smooth`) followed by 8 luminance knots
+/// (`−100..+100` every 25, 2 channels `[s'/s, v'/v]`), measured on a 16 × 16 linear
+/// ProPhoto `H = 0°` DNG chart with `DefaultBlackRender = None` in Camera Raw.
+/// Negative saturation and hue shifts are exact analytic transforms in C¹-smooth
+/// linear ProPhoto HSL (`L_smooth`, `C_smooth`, smoothstep band weights) with zero
+/// table lookup.
+pub(crate) const RAW_HSL_SATS: usize = 16;
+pub(crate) const RAW_HSL_VALS: usize = 16;
+const RAW_HSL_CELLS: usize = RAW_HSL_SATS * RAW_HSL_VALS;
+const RAW_HSL_POS_KNOTS: usize = 4;
+const RAW_HSL_LUM_KNOTS: usize = 8;
+const RAW_HSL_SCALE: f32 = 1. / 8000.;
+const RAW_HSL_SAT_AXIS: [f32; RAW_HSL_SATS] = [
+    0.0, 0.02, 0.06, 0.12, 0.20, 0.28, 0.36, 0.45, 0.54, 0.63, 0.72, 0.80, 0.87, 0.93, 0.97, 1.0,
+];
+const RAW_HSL_VAL_AXIS: [f32; RAW_HSL_VALS] = [
+    0.0, 0.004, 0.012, 0.03, 0.06, 0.11, 0.18, 0.27, 0.38, 0.50, 0.62, 0.74, 0.84, 0.92, 0.97, 1.0,
+];
+/// Exact linear ProPhoto HSV hue centers (degrees) of Camera Raw's eight Color Mixer
+/// bands: Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta.
+#[cfg(test)]
+const HSL_CENTERS: [f32; 8] = [0., 30., 55., 95., 160., 230., 275., 330.];
+/// Maximum positive (+100) and negative (−100) hue shifts in degrees per band.
+const HSL_MAX_HUE_POS: [f32; 8] = [30., 30., 36., 58.5, 63., 40.5, 49.5, 30.];
+const HSL_MAX_HUE_NEG: [f32; 8] = [30., 30., 30., 36., 58.5, 63., 40.5, 49.5];
+static RAW_HSL: &[u8] = include_bytes!("raw_hsl.bin");
+
+/// Active adjacent band pair `(b0, b1, w1)` at linear ProPhoto HSV hue `h_deg`
+/// (`0..360°`), where `w0 = 1 - w1` and `w1 = smoothstep(u) = u²(3 - 2u)`.
+fn hsl_band_pair(h_deg: f32) -> (usize, usize, f32) {
+    let h = h_deg.rem_euclid(360.);
+    let (b0, b1, start, span) = if h < 30. {
+        (0, 1, 0., 30.)
+    } else if h < 55. {
+        (1, 2, 30., 25.)
+    } else if h < 95. {
+        (2, 3, 55., 40.)
+    } else if h < 160. {
+        (3, 4, 95., 65.)
+    } else if h < 230. {
+        (4, 5, 160., 70.)
+    } else if h < 275. {
+        (5, 6, 230., 45.)
+    } else if h < 330. {
+        (6, 7, 275., 55.)
+    } else {
+        (7, 0, 330., 30.)
+    };
+    let u = ((h - start) / span).clamp(0., 1.);
+    let w1 = u * u * (3. - 2. * u);
+    (b0, b1, w1)
+}
+
+/// Smoothstep partition-of-unity weights across Camera Raw's 8 Color Mixer bands at
+/// linear ProPhoto HSV hue `h_deg` (`0..360°`).
+pub(crate) fn hsl_band_weights(h_deg: f32) -> [f32; 8] {
+    let (b0, b1, w1) = hsl_band_pair(h_deg);
+    let mut w = [0.; 8];
+    w[b0] = 1. - w1;
+    w[b1] = w1;
+    w
+}
+
+fn raw_hsl_tables() -> &'static (Vec<f32>, Vec<f32>) {
+    static TABLES: std::sync::OnceLock<(Vec<f32>, Vec<f32>)> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| {
+        let pos_len = RAW_HSL_POS_KNOTS * RAW_HSL_CELLS;
+        let lum_len = RAW_HSL_LUM_KNOTS * RAW_HSL_CELLS * 2;
+        debug_assert_eq!(RAW_HSL.len(), (pos_len + lum_len) * 2);
+        let read = |start_u16: usize, count: usize| -> Vec<f32> {
+            (0..count)
+                .map(|i| {
+                    let b = (start_u16 + i) * 2;
+                    u16::from_le_bytes([RAW_HSL[b], RAW_HSL[b + 1]]) as f32 * RAW_HSL_SCALE
+                })
+                .collect()
+        };
+        (read(0, pos_len), read(pos_len, lum_len))
+    })
+}
+
+fn bilerp_pos_sat(
+    table: &[f32],
+    knot: usize,
+    (s0, s1, ws): (usize, usize, f32),
+    (v0, v1, wv): (usize, usize, f32),
+) -> f32 {
+    let base = knot * RAW_HSL_CELLS;
+    let at = |vi: usize, si: usize| table[base + vi * RAW_HSL_SATS + si];
+    let r0 = at(v0, s0) * (1. - ws) + at(v0, s1) * ws;
+    let r1 = at(v1, s0) * (1. - ws) + at(v1, s1) * ws;
+    r0 * (1. - wv) + r1 * wv
+}
+
+fn bilerp_lum(
+    table: &[f32],
+    knot: usize,
+    (s0, s1, ws): (usize, usize, f32),
+    (v0, v1, wv): (usize, usize, f32),
+) -> [f32; 2] {
+    let base = knot * RAW_HSL_CELLS * 2;
+    let at = |vi: usize, si: usize, ch: usize| table[base + (vi * RAW_HSL_SATS + si) * 2 + ch];
+    std::array::from_fn(|ch| {
+        let r0 = at(v0, s0, ch) * (1. - ws) + at(v0, s1, ch) * ws;
+        let r1 = at(v1, s0, ch) * (1. - ws) + at(v1, s1, ch) * ws;
+        r0 * (1. - wv) + r1 * wv
+    })
+}
+
+/// A RAW SDR render's pre-tone-curve Color Mixer (HSL) in C¹-smooth linear ProPhoto
+/// HSL, applied immediately after [`RawVibrance`] and before `ProfileToneCurve`.
+#[derive(Clone, Debug)]
+pub(crate) struct RawHsl {
+    pub(crate) hsl: [[f32; 3]; 8],
+    pub(crate) has_pos_sat: bool,
+    pub(crate) has_lum: bool,
+}
+
+impl RawHsl {
+    /// Builds the pre-tone-curve HSL operator for `hsl`, or `None` when every band's
+    /// Hue, Saturation and Luminance are zero.
+    pub(crate) fn new(hsl: [[f32; 3]; 8]) -> Option<Self> {
+        let active = hsl.iter().any(|b| b[0] != 0. || b[1] != 0. || b[2] != 0.);
+        if !active {
+            return None;
+        }
+        let has_pos_sat = hsl.iter().any(|b| b[1] > 0.);
+        let has_lum = hsl.iter().any(|b| b[2] != 0.);
+        Some(Self {
+            hsl,
+            has_pos_sat,
+            has_lum,
+        })
+    }
+
+    /// The unpacked 4 × 16 × 16 positive-saturation `s_factor` table for GPU upload.
+    pub(crate) fn pos_sat_table() -> &'static [f32] {
+        &raw_hsl_tables().0
+    }
+
+    /// The unpacked 8 × 16 × 16 × 2 luminance `[s_factor, v_factor]` table for GPU upload.
+    pub(crate) fn lum_table() -> &'static [f32] {
+        &raw_hsl_tables().1
+    }
+
+    /// Applies pre-tone-curve Color Mixer (HSL) to linear ProPhoto RGB `pro`.
+    pub(crate) fn apply(&self, pro: [f32; 3]) -> [f32; 3] {
+        let p = pro.map(|v| v.max(0.));
+        let mx = p[0].max(p[1]).max(p[2]);
+        if mx <= 1e-6 {
+            return pro;
+        }
+        let mn = p[0].min(p[1]).min(p[2]);
+        let d = mx - mn;
+        if d < 1e-7 {
+            return pro;
+        }
+        let h6 = if mx == p[0] {
+            ((p[1] - p[2]) / d).rem_euclid(6.)
+        } else if mx == p[1] {
+            (p[2] - p[0]) / d + 2.
+        } else {
+            (p[0] - p[1]) / d + 4.
+        };
+        let h_deg = h6 * 60.;
+        let (b0, b1, w1) = hsl_band_pair(h_deg);
+        let w0 = 1. - w1;
+        let shift = |b: usize, v: f32| {
+            if v >= 0. {
+                v * HSL_MAX_HUE_POS[b]
+            } else {
+                v * HSL_MAX_HUE_NEG[b]
+            }
+        };
+        let dh = w0 * shift(b0, self.hsl[b0][0]) + w1 * shift(b1, self.hsl[b1][0]);
+        let s_eff = (w0 * self.hsl[b0][1] + w1 * self.hsl[b1][1]).clamp(-1., 1.);
+        let l_eff = (w0 * self.hsl[b0][2] + w1 * self.hsl[b1][2]).clamp(-1., 1.);
+        if dh == 0. && s_eff == 0. && l_eff == 0. {
+            return pro;
+        }
+
+        // Convert to C¹-smooth linear ProPhoto HSL `(H, C_smooth, L_smooth)`.
+        let md = p[0] + p[1] + p[2] - mn - mx;
+        let t = ((md - mn) / d).clamp(0., 1.);
+        let t1 = t * (1. - t);
+        let mut l_sm = 0.5 * (mx + mn) + 0.25 * d * t1 * (1. - 2. * t);
+        let mut c_sm = d * (1. - 0.5 * t1);
+        let mut v_sm = l_sm + 0.5 * c_sm;
+        let mut s_sm = if v_sm > 1e-9 {
+            (c_sm / v_sm).clamp(0., 1.)
+        } else {
+            0.
+        };
+
+        // 1. Band Luminance (applied first using original band weights).
+        if l_eff != 0. && self.has_lum {
+            let lum_tbl = Self::lum_table();
+            let sb = axis_bracket(s_sm, &RAW_HSL_SAT_AXIS);
+            let vb = axis_bracket(v_sm, &RAW_HSL_VAL_AXIS);
+            let u = (l_eff + 1.) * 4.; // 0..8 across knots -1, -0.75, ..., 0, ..., +1
+            let k0 = (u.floor() as usize).min(7);
+            let k1 = (k0 + 1).min(8);
+            let kt = (u - k0 as f32).clamp(0., 1.);
+            let eval_k = |k: usize| -> [f32; 2] {
+                if k == 4 {
+                    [1., 1.]
+                } else {
+                    let idx = if k < 4 { k } else { k - 1 };
+                    bilerp_lum(lum_tbl, idx, sb, vb)
+                }
+            };
+            let f0 = eval_k(k0);
+            let f1 = eval_k(k1);
+            let sf = f0[0].max(1e-4).powf(1. - kt) * f1[0].max(1e-4).powf(kt);
+            let vf = f0[1].max(1e-4).powf(1. - kt) * f1[1].max(1e-4).powf(kt);
+            v_sm *= vf;
+            s_sm = (s_sm * sf).clamp(0., 1.);
+            c_sm = s_sm * v_sm;
+            l_sm = v_sm - 0.5 * c_sm;
+        }
+
+        // 2. Band Saturation (negative is exact linear chroma pull around `L_smooth`;
+        // positive conserves `V_smooth` via the 4-knot `s_factor` table).
+        if s_eff < 0. {
+            c_sm *= 1. + s_eff;
+        } else if s_eff > 0. && self.has_pos_sat {
+            let pos_tbl = Self::pos_sat_table();
+            let sb = axis_bracket(s_sm, &RAW_HSL_SAT_AXIS);
+            let vb = axis_bracket(v_sm, &RAW_HSL_VAL_AXIS);
+            let u = s_eff * 4.; // 0..4 across knots 0, +0.25, +0.50, +0.75, +1.0
+            let k0 = (u.floor() as usize).min(3);
+            let k1 = (k0 + 1).min(4);
+            let kt = (u - k0 as f32).clamp(0., 1.);
+            let f0 = if k0 == 0 {
+                1.
+            } else {
+                bilerp_pos_sat(pos_tbl, k0 - 1, sb, vb)
+            };
+            let f1 = bilerp_pos_sat(pos_tbl, k1 - 1, sb, vb);
+            let sf = f0.max(1e-4).powf(1. - kt) * f1.max(1e-4).powf(kt);
+            s_sm = (s_sm * sf).clamp(0., 1.);
+            c_sm = s_sm * v_sm;
+            l_sm = v_sm - 0.5 * c_sm;
+        }
+
+        // 3. Hue rotation and closed-form inverse back to linear ProPhoto RGB,
+        // preserving hue when clamping channels to `[0, max(mx, 1)]`.
+        let h_out = (h_deg + dh).rem_euclid(360.);
+        let h6_out = h_out / 60.;
+        let sec = (h6_out.floor() as i32).rem_euclid(6);
+        let f = h6_out - h6_out.floor();
+        let t_out = if sec % 2 == 0 { f } else { 1. - f };
+        let t1_out = t_out * (1. - t_out);
+        let c_out = c_sm / (1. - 0.5 * t1_out);
+        let l_out = l_sm - 0.25 * c_out * t1_out * (1. - 2. * t_out);
+        let v_ceil = mx.max(1.);
+        let mn_out = (l_out - 0.5 * c_out).max(0.);
+        let mx_out = (l_out + 0.5 * c_out).min(v_ceil).max(mn_out);
+        let md_out = mn_out + t_out * (mx_out - mn_out);
+        match sec {
+            0 => [mx_out, md_out, mn_out],
+            1 => [md_out, mx_out, mn_out],
+            2 => [mn_out, mx_out, md_out],
+            3 => [mn_out, md_out, mx_out],
+            4 => [md_out, mn_out, mx_out],
+            _ => [mx_out, mn_out, md_out],
+        }
+    }
+}
+
 fn vibrance_value(knot: usize, channel: usize, cell: usize) -> f32 {
     let i = 2 * (knot * TABLE + channel * CELLS + cell);
     i16::from_le_bytes([VIBRANCE_CHART[i], VIBRANCE_CHART[i + 1]]) as f32 * SCALE
@@ -481,16 +752,20 @@ pub(crate) fn hdr_luminance_lift(scene: [f32; 3], rendered: [f32; 3]) -> f32 {
 impl ColorMixer {
     #[cfg(test)]
     pub(crate) fn new(r: &Recipe) -> Option<Self> {
-        Self::for_source(r, false)
+        Self::for_source(r, true)
     }
 
-    /// Builds the combined mixer grid for a RAW (`is_rendered == false`) or rendered
-    /// file (`is_rendered == true`). On RAW SDR renders, Saturation and Vibrance apply
-    /// before the profile tone curve ([`apply_raw_saturation`] and [`RawVibrance`]), so
-    /// the mixer holds HSL bands only. SDR rendered files use [`RENDERED_SAT_VIB`] for
-    /// Saturation and Vibrance; HDR masters keep the legacy HDR tables bit-identical.
+    /// Builds the combined post-curve mixer grid for a RAW (`is_rendered == false`) or
+    /// rendered file (`is_rendered == true`). On RAW SDR renders, Saturation, Vibrance
+    /// and HSL all apply before the profile tone curve ([`apply_raw_saturation`],
+    /// [`RawVibrance`] and [`RawHsl`]), so this returns `None`. SDR rendered files use
+    /// [`RENDERED_SAT_VIB`] for Saturation and Vibrance plus `color_mixer_chart.bin`
+    /// for HSL; HDR masters keep the legacy HDR tables bit-identical.
     pub(crate) fn for_source(r: &Recipe, is_rendered: bool) -> Option<Self> {
         debug_assert_eq!(CHART.len(), TABLES * TABLE * 2);
+        if !is_rendered && !r.hdr.is_active() {
+            return None;
+        }
         let mut active: Vec<(usize, f32)> = Vec::new();
         for (band, controls) in r.hsl.iter().enumerate() {
             for (kind, s) in controls.iter().enumerate() {
@@ -499,17 +774,6 @@ impl ColorMixer {
                     active.push(((band * 3 + kind) * 2 + sign, strength(kind, *s)));
                 }
             }
-        }
-        if !is_rendered && !r.hdr.is_active() {
-            if active.is_empty() {
-                return None;
-            }
-            return Some(Self {
-                delta: grid(&active),
-                saturation_gray: 0.,
-                gray_source: None,
-                hdr: None,
-            });
         }
         if is_rendered && !r.hdr.is_active() {
             debug_assert_eq!(RENDERED_SAT_VIB.len(), RENDERED_TABLES * TABLE * 2);
@@ -756,20 +1020,17 @@ fn grid(active: &[(usize, f32)]) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// How strongly each band's `channel` slider (0 hue, 1 saturation, 2 luminance)
-/// changes the color `prophoto` (linear ProPhoto RGB, as the mixer sees it): the
-/// sizes of its measured changes at ±100 there, which are what the slider scales.
-pub(crate) fn band_responses(prophoto: [f32; 3], channel: usize) -> [f32; 8] {
-    let Some([h, s, v]) = hsv(prophoto.map(|c| c.max(0.))) else {
+/// How strongly each band's slider changes the color `prophoto` (linear ProPhoto RGB):
+/// Camera Raw's smoothstep hue partition-of-unity weights across the eight bands
+/// (zero for achromatic colors).
+pub(crate) fn band_responses(prophoto: [f32; 3], _channel: usize) -> [f32; 8] {
+    let Some([h, s, _]) = hsv(prophoto.map(|c| c.max(0.))) else {
         return [0.; 8];
     };
-    std::array::from_fn(|band| {
-        let [minus, plus] = [0, 1].map(|sign| (band * 3 + channel) * 2 + sign);
-        lookup_with(h, s, v, |cell| {
-            let size = value(minus, channel, cell).abs() + value(plus, channel, cell).abs();
-            [size; 3]
-        })[0]
-    })
+    if s <= 1e-6 {
+        return [0.; 8];
+    }
+    hsl_band_weights(h * 360.)
 }
 
 /// Hue (turns), saturation and value of linear ProPhoto RGB, or `None` for black.
@@ -1137,7 +1398,7 @@ mod tests {
             RAW_VIBRANCE.len(),
             VIBRANCE_KNOTS.len() * RAW_VIBRANCE_TABLE * 2
         );
-        // RAW SDR moves Saturation and Vibrance out of ColorMixer (leaving HSL only).
+        // RAW SDR moves Saturation, Vibrance and HSL out of ColorMixer.
         let r_sv = Recipe {
             saturation: 0.75,
             vibrance: -0.5,
@@ -1147,12 +1408,9 @@ mod tests {
         assert!(ColorMixer::for_source(&r_sv, true).is_some());
         let mut r_hsl_sv = r_sv;
         r_hsl_sv.hsl[1][0] = 0.4;
-        let mut r_hsl_only = Recipe::default();
-        r_hsl_only.hsl[1][0] = 0.4;
-        assert_eq!(
-            ColorMixer::for_source(&r_hsl_sv, false).unwrap().delta,
-            ColorMixer::for_source(&r_hsl_only, false).unwrap().delta
-        );
+        assert!(ColorMixer::for_source(&r_hsl_sv, false).is_none());
+        assert!(RawHsl::new(r_hsl_sv.hsl).is_some());
+        assert!(RawHsl::new([[0.; 3]; 8]).is_none());
 
         // Analytic RAW SDR Saturation: exact ProPhoto luminance blend, chroma clamp,
         // neutral invariance and strict monotonicity in HSV saturation.
@@ -1375,5 +1633,120 @@ mod tests {
         );
         let raw_s = hsv(raw_vib.apply(blue_pro)).unwrap()[1];
         assert!(raw_s > legacy_s + 0.02, "raw={raw_s} legacy={legacy_s}");
+    }
+
+    #[test]
+    fn raw_hsl_analytic_smooth_space_band_weights_and_tables() {
+        assert_eq!(
+            RAW_HSL.len(),
+            (RAW_HSL_POS_KNOTS * RAW_HSL_CELLS + RAW_HSL_LUM_KNOTS * RAW_HSL_CELLS * 2) * 2
+        );
+        // Smoothstep band weights form an exact partition of unity peaking at each center.
+        for (i, &c) in HSL_CENTERS.iter().enumerate() {
+            let w = hsl_band_weights(c);
+            assert!((w[i] - 1.).abs() < 1e-6, "center {i} ({c}°): {w:?}");
+            assert!((w.iter().sum::<f32>() - 1.).abs() < 1e-6);
+        }
+        for deg in 0..360 {
+            let w = hsl_band_weights(deg as f32 + 0.37);
+            assert!((w.iter().sum::<f32>() - 1.).abs() < 1e-6, "{deg}: {w:?}");
+            assert!(w.iter().all(|&x| (0. ..=1.).contains(&x)));
+        }
+
+        // Neutrals and black stay exact across all Hue, Saturation and Luminance extremes.
+        let all_extreme = [[1., -0.74, -0.8]; 8];
+        let hsl = RawHsl::new(all_extreme).unwrap();
+        assert_eq!(hsl.apply([0.; 3]), [0.; 3]);
+        for level in [0.02, 0.18, 0.7] {
+            assert_eq!(hsl.apply([level; 3]), [level; 3]);
+        }
+
+        // Negative saturation: exact linear pull toward `L_smooth` across -25/-50/-74/-100.
+        let green = [0.0593, 0.1762, 0.0594]; // H = 120° (w_Green = 0.669)
+        let mut g_full = [[0.; 3]; 8];
+        g_full[3][1] = -1.;
+        let mut g_half = [[0.; 3]; 8];
+        g_half[3][1] = -0.5;
+        let out_100 = RawHsl::new(g_full).unwrap().apply(green);
+        let out_50 = RawHsl::new(g_half).unwrap().apply(green);
+        for c in 0..3 {
+            let expected = 0.5 * (green[c] + out_100[c]);
+            assert!(
+                (out_50[c] - expected).abs() < 1e-5,
+                "{out_50:?} vs {expected}"
+            );
+        }
+
+        // All bands at -100 converge to exact `L_smooth` gray.
+        let all_neg = [[0., -1., 0.]; 8];
+        let p = [0.2466, 0.1049, 0.0580]; // H = 15° (t = 0.25 -> L_smooth = L + 3/128 * C)
+        let gray = RawHsl::new(all_neg).unwrap().apply(p);
+        let expected_l = 0.5 * (0.2466 + 0.0580) + 0.25 * (0.2466 - 0.0580) * 0.25 * 0.75 * 0.5;
+        assert!(
+            gray.iter().all(|v| (v - expected_l).abs() < 1e-5),
+            "{gray:?} vs {expected_l}"
+        );
+
+        // Multi-band cancellation: Yellow +100 + Green -100 at midpoint H = 75° (w_Y = w_G = 0.5)
+        // yields `s_eff = 0` and leaves the pixel unchanged.
+        let mid_yg = [0.20, 0.25, 0.05]; // H = 75°
+        let mut cancel = [[0.; 3]; 8];
+        cancel[2][1] = 1.;
+        cancel[3][1] = -1.;
+        let cancelled = RawHsl::new(cancel).unwrap().apply(mid_yg);
+        for c in 0..3 {
+            assert!(
+                (cancelled[c] - mid_yg[c]).abs() < 1e-5,
+                "{cancelled:?} vs {mid_yg:?}"
+            );
+        }
+
+        // Hue shift conserves both `L_smooth` and `C_smooth`.
+        let smooth_lc = |rgb: [f32; 3]| {
+            let mut s = rgb;
+            s.sort_by(f32::total_cmp);
+            let d = s[2] - s[0];
+            let t = if d > 1e-9 { (s[1] - s[0]) / d } else { 0.5 };
+            let t1 = t * (1. - t);
+            (
+                0.5 * (s[2] + s[0]) + 0.25 * d * t1 * (1. - 2. * t),
+                d * (1. - 0.5 * t1),
+            )
+        };
+        let mut hue_g = [[0.; 3]; 8];
+        hue_g[3][0] = 1.;
+        let rotated = RawHsl::new(hue_g).unwrap().apply(green);
+        let (l0, c0) = smooth_lc(green);
+        let (l1, c1) = smooth_lc(rotated);
+        assert!((l1 - l0).abs() < 1e-5 && (c1 - c0).abs() < 1e-5);
+
+        // Positive saturation conserves `V_smooth = L_smooth + 0.5 * C_smooth` and boosts chroma.
+        let mut pos_g = [[0.; 3]; 8];
+        pos_g[3][1] = 1.;
+        let boosted = RawHsl::new(pos_g).unwrap().apply(green);
+        let (lb, cb) = smooth_lc(boosted);
+        assert!(((lb + 0.5 * cb) - (l0 + 0.5 * c0)).abs() < 1e-5);
+        assert!(cb > c0 * 1.15);
+
+        // Luminance darkens at -100 and brightens at +100.
+        let mut lum_g = [[0.; 3]; 8];
+        lum_g[3][2] = -1.;
+        let darker = RawHsl::new(lum_g).unwrap().apply(green);
+        lum_g[3][2] = 1.;
+        let brighter = RawHsl::new(lum_g).unwrap().apply(green);
+        assert!(smooth_lc(darker).0 < l0 * 0.6 && smooth_lc(brighter).0 > l0 * 1.4);
+
+        // Neutral grays produce zero band response.
+        assert_eq!(band_responses([0.5; 3], 0), [0.; 8]);
+
+        // Over-range continuity through 0.
+        let over = [0.2, 1.3, 0.4];
+        let mut tiny = [[0.; 3]; 8];
+        tiny[3] = [0.01, -0.01, 0.01];
+        let near = RawHsl::new(tiny).unwrap().apply(over);
+        let max_step = (0..3)
+            .map(|c| (near[c] - over[c]).abs())
+            .fold(0f32, f32::max);
+        assert!(max_step < 0.03, "{over:?} -> {near:?}");
     }
 }

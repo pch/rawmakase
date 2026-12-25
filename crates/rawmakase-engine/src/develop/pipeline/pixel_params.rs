@@ -56,10 +56,13 @@ pub(crate) mod slot {
         LOOK: 5,
         ENH: 5,
         ENH_CURVE: 1,
-        // RAW SDR Saturation (applied before `LOOK`/`ENH`) and pre-tone-curve Vibrance
-        // grid offset (applied after `LOOK`/`ENH`, before `TONE`), or 0 / -1.
+        // RAW SDR Saturation (applied before `LOOK`/`ENH`), pre-tone-curve Vibrance
+        // grid offset (applied after `LOOK`/`ENH`, before `TONE`), and pre-tone-curve
+        // HSL `[sliders_offset, pos_sat_table_offset, lum_table_offset]` (applied
+        // after `RAW_VIBRANCE`, before `TONE`), or 0 / -1.
         RAW_SATURATION: 1,
         RAW_VIBRANCE: 1,
+        RAW_HSL: 3,
         // An HDR master's look channel curves (`tone::LookChannels`): their samples,
         // or -1 each.
         ENH_CHANNELS: 3,
@@ -125,10 +128,14 @@ pub(crate) mod slot {
         ADJUST: 1,
         DEFRINGE: 2,
         DEFRINGE_RANGES: 4,
-        // Masks (see `masks::local`): how many, weight words per pixel, their deltas.
+        // Masks (see `masks::local`): how many, weight words per pixel, their deltas,
+        // per-mask Color Grading gain curve offsets (-1 when unused), and the local
+        // curve header offset (-1 when no active mask carries curves).
         MASKS: 1,
         MASK_WORDS: 1,
         MASK_DELTAS: 1,
+        MASK_GRADES: 1,
+        MASK_CURVES: 1,
         EXPOSURE_EV: 1,
         LOCAL_WB: 6,
         LOCAL_TONE: 1,
@@ -195,7 +202,8 @@ pub(crate) fn wgsl_prelude() -> String {
     };
     fields
         + &format!(
-            "const POINT_CONSTANTS: i32 = {CONSTANT_PARAMS};\nconst POINT_SWATCH: i32 = {SWATCH_PARAMS};\n"
+            "const POINT_CONSTANTS: i32 = {CONSTANT_PARAMS};\nconst POINT_SWATCH: i32 = {SWATCH_PARAMS};\nconst GRADE_SAMPLES: u32 = {}u;\n",
+            crate::develop::color_grade_curves::SAMPLES
         )
         + &format!(
             "const SCENE_T: vec3<f32> = vec3({T_FIRST:?}, {T_STEP:?}, {T_SAMPLES}.0);\n\
@@ -416,6 +424,8 @@ impl PixelParams {
             vignette_sensor_white: 0.,
             vignette_print: false,
         };
+        p.set(slot::MASK_GRADES, &[-1.]);
+        p.set(slot::MASK_CURVES, &[-1.]);
         for (at, v) in values {
             p.set(at.clone(), v);
         }
@@ -855,6 +865,32 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         None => -1.,
     };
     p.set(slot::RAW_VIBRANCE, &[raw_vibrance]);
+    let raw_hsl = match &lut.raw_hsl {
+        Some(h) => {
+            let sliders = p.push(h.hsl.iter().flatten().copied());
+            let pos_sat = if h.has_pos_sat {
+                p.push(
+                    crate::develop::color_mixer::RawHsl::pos_sat_table()
+                        .iter()
+                        .copied(),
+                )
+            } else {
+                -1.
+            };
+            let lum = if h.has_lum {
+                p.push(
+                    crate::develop::color_mixer::RawHsl::lum_table()
+                        .iter()
+                        .copied(),
+                )
+            } else {
+                -1.
+            };
+            [sliders, pos_sat, lum]
+        }
+        None => [-1.; 3],
+    };
+    p.set(slot::RAW_HSL, &raw_hsl);
     p.set(slot::ENH_CHANNELS, &[-1.; 3]);
     p.set(slot::TONE, &[static_tables.tone]);
     p.set(slot::TONE_COUNT, &[static_tables.tone_count]);
@@ -923,9 +959,11 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         None => [-1., 0.],
     };
     p.set(slot::GRADE, &grade);
+    p.set(slot::MASK_GRADES, &[-1.]);
     p.set(slot::ADJUST, &[lut.color_adjustments as u8 as f32]);
     p.set(slot::DEFRINGE, &e.defringe);
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
+    p.set(slot::MASK_CURVES, &[-1.]);
     p.set(slot::HDR, &[-1., -1.]);
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
     p.set(
@@ -1042,6 +1080,53 @@ impl PixelParams {
         self.set(slot::MASK_WORDS, &[words as f32]);
         let deltas = self.push(w.deltas.iter().flatten().copied());
         self.set(slot::MASK_DELTAS, &[deltas]);
+        if w.has_grades() {
+            let mut offsets = Vec::with_capacity(n);
+            for curve in &w.grades {
+                let at = match curve {
+                    Some(c) => self.push(c.gain.iter().flatten().copied()),
+                    None => -1.,
+                };
+                offsets.push(at);
+            }
+            let table = self.push(offsets);
+            self.set(slot::MASK_GRADES, &[table]);
+        } else {
+            self.set(slot::MASK_GRADES, &[-1.]);
+        }
+        if w.has_curves() {
+            let mut header = Vec::with_capacity(n * 5);
+            for curve in &w.curves {
+                match curve {
+                    Some(c) => {
+                        let m_off = match &c.master {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let r_off = match &c.channels[0] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let g_off = match &c.channels[1] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let b_off = match &c.channels[2] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        header.extend_from_slice(&[m_off, r_off, g_off, b_off, c.refine]);
+                    }
+                    None => {
+                        header.extend_from_slice(&[-1., -1., -1., -1., 1.]);
+                    }
+                }
+            }
+            let curves_off = self.push(header);
+            self.set(slot::MASK_CURVES, &[curves_off]);
+        } else {
+            self.set(slot::MASK_CURVES, &[-1.]);
+        }
         let math = local::LocalMath::new(&im.metadata, r);
         self.set(slot::LOCAL_WB, math.white_balance.as_flattened());
         if w.deltas.iter().any(|d| local::uses(d, &local::SCENE_SLOTS)) {

@@ -713,7 +713,9 @@ fn save_success_means_the_catalog_contains_the_current_edit() -> anyhow::Result<
 fn curve_save_is_modal_for_commands_and_state() {
     let (mut e, ctx) = editor();
     crate::app::testing::in_edit_frame(&ctx, &mut e, |e| {
-        e.choose_point_curve(crate::app::develop::panels::curve_menu::CurveChoice::Save)
+        e.choose_point_curve(crate::app::develop::panels::curve_menu::CurveChoice::Save(
+            crate::app::develop::panels::curve_menu::CurveTarget::Global,
+        ))
     });
     assert_eq!(json(e.command_state())["modal"], true);
     assert_eq!(set(&mut e, &ctx, 1.).unwrap_err().code, "busy");

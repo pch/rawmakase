@@ -145,6 +145,8 @@ struct RegionJob {
     scale: f32,
     /// The monitor profile the region is converted to.
     display: DisplayProfile,
+    /// The release it was asked for after ([`Regions::release`]).
+    release: u64,
     cancel: Arc<AtomicBool>,
 }
 /// A rendered part of the photo at 1:1.
@@ -164,15 +166,22 @@ struct Done {
 struct Held {
     path: PathBuf,
     source: Source,
+    /// The release it was decoded after: the file may have been saved again
+    /// since an earlier one.
+    release: u64,
     image: image::RgbImage,
 }
 
-/// What one lane has asked for: the identity of its latest request, the
-/// ticket and cancel flag that tell its result from a stale one, and whether
-/// that result is still to come.
+/// What one lane has asked for: the identity and ticket of its latest request,
+/// and whether that one's result is still to come. The results of earlier ones
+/// are shown as they come, so a pan sharpens on its way, until they are
+/// forgotten: the jobs asked for since share the flag that cancels them.
 #[derive(Default)]
 struct Asked {
     ticket: u64,
+    /// The latest ticket whose result is shown, or that was forgotten: no
+    /// result up to it is taken.
+    settled: u64,
     requested: Option<(PhotoId, [i32; 2], [u32; 2], u32)>,
     cancel: Arc<AtomicBool>,
     pending: bool,
@@ -181,7 +190,8 @@ impl Asked {
     /// Forgets what was asked; a result already on its way is dropped.
     fn forget(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.ticket += 1;
+        self.cancel = Default::default();
+        self.settled = self.ticket;
         self.requested = None;
         self.pending = false;
     }
@@ -215,6 +225,8 @@ pub struct Regions {
     /// released, or for another photo or source.
     lens_error: Option<String>,
     display: DisplayProfile,
+    /// How many times the full decode was let go.
+    releases: u64,
 }
 impl Regions {
     pub fn new(wake: Wake) -> Self {
@@ -265,6 +277,7 @@ impl Regions {
             error: None,
             lens_error: None,
             display: DisplayProfile::default(),
+            releases: 0,
         }
     }
     /// Whether the view's region is asked for and not in yet.
@@ -302,8 +315,11 @@ impl Regions {
     /// Drops the region and lets the worker free the full decode; the size
     /// and any error are read again with the next region.
     pub fn release(&mut self) {
-        // A region already sent belongs to the old ticket and is dropped.
+        // A region already sent belongs to a forgotten ticket and is dropped.
         self.asked.iter_mut().for_each(Asked::forget);
+        // A request in the same frame can take the place of the release below
+        // before the worker sees it: its job says to decode again.
+        self.releases += 1;
         self.full = None;
         self.error = None;
         self.lens_error = None;
@@ -396,8 +412,6 @@ impl Regions {
             return;
         }
         asked.requested = Some(wanted);
-        asked.cancel.store(true, Ordering::Relaxed);
-        asked.cancel = Default::default();
         asked.ticket += 1;
         asked.pending = true;
         self.worker.submit_to(
@@ -411,6 +425,7 @@ impl Regions {
                 size,
                 scale: scale.min(1.),
                 display: self.display.clone(),
+                release: self.releases,
                 cancel: asked.cancel.clone(),
             }),
         );
@@ -422,10 +437,16 @@ impl Regions {
     }
     fn receive(&mut self, done: Done) {
         let asked = &mut self.asked[done.lane as usize];
-        if done.ticket != asked.ticket {
+        let latest = done.ticket == asked.ticket;
+        // An error counts for the latest request alone: until its result is
+        // in, the region shown stays.
+        if done.ticket <= asked.settled || (done.result.is_err() && !latest) {
             return;
         }
-        asked.pending = false;
+        asked.settled = done.ticket;
+        if latest {
+            asked.pending = false;
+        }
         match (done.lane, done.result) {
             (lane, Ok(region)) => {
                 let buffer = Some((RgbBuffer::from_owned_rgb_image(region.image), region.rect));
@@ -467,7 +488,7 @@ fn region(
 ) -> anyhow::Result<Region> {
     if !held
         .as_ref()
-        .is_some_and(|h| h.path == job.path && h.source == job.source)
+        .is_some_and(|h| h.path == job.path && h.source == job.source && h.release == job.release)
     {
         // The previous photo's decode goes before the next is made.
         *held = None;
@@ -497,6 +518,7 @@ fn region(
         *held = Some(Held {
             path: job.path.clone(),
             source: job.source.clone(),
+            release: job.release,
             image,
         });
     }
@@ -598,6 +620,7 @@ mod tests {
             size: [100, 50],
             scale: 1.,
             display: DisplayProfile::default(),
+            release: 0,
             cancel: Default::default(),
         };
         let mut held = None;
@@ -669,6 +692,118 @@ mod tests {
         );
         regions.release();
         assert!(!regions.holds());
+    }
+
+    /// Once a photo's first region is in, a pan keeps it to draw while it waits
+    /// for the next one; another photo starts with none.
+    #[test]
+    fn a_pan_keeps_the_last_region_while_it_waits_for_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        image::RgbImage::new(400, 200).save(&path).unwrap();
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let request = |regions: &mut Regions, photo, x| {
+            regions.request(PhotoId(photo), &path, &Source::File, [x, 0.5], [60, 60], 1.);
+        };
+        request(&mut regions, 1, 0.25);
+        assert!(regions.pending() && regions.region.is_none());
+        regions.wait();
+        assert!(!regions.pending() && regions.region.is_some());
+        request(&mut regions, 1, 0.75);
+        assert!(regions.pending() && regions.region.is_some());
+        request(&mut regions, 2, 0.75);
+        assert!(regions.pending() && regions.region.is_none());
+    }
+
+    /// A file saved again is decoded again once its regions are released,
+    /// though the release itself never reached the worker: a request in the
+    /// same frame can take its place.
+    #[test]
+    fn a_file_saved_again_is_decoded_again_after_a_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        let cache = crate::catalog::preview_cache::Previews::new(dir.path().join("p.sqlite3"));
+        let save = |red| {
+            image::RgbImage::from_pixel(16, 16, image::Rgb([red, 0, 0]))
+                .save(&path)
+                .unwrap();
+        };
+        let mut held = None;
+        let mut red = |release| {
+            let job = RegionJob {
+                ticket: 1,
+                lane: Lane::View,
+                path: path.clone(),
+                source: Source::File,
+                center: [0.5, 0.5],
+                size: [4, 4],
+                scale: 1.,
+                display: DisplayProfile::default(),
+                release,
+                cancel: Default::default(),
+            };
+            region(&job, &mut held, &cache)
+                .unwrap()
+                .image
+                .get_pixel(0, 0)[0]
+        };
+        save(200);
+        assert_eq!(red(0), 200);
+        save(50);
+        assert_eq!(red(0), 200, "kept decoded while it is panned");
+        assert_eq!(red(1), 50);
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let before = regions.releases;
+        regions.release();
+        assert_ne!(regions.releases, before);
+    }
+
+    /// While a pan asks for one region after another, each that is cut is
+    /// shown, so the view sharpens as it goes. It waits for the latest, and
+    /// neither one older than what is shown nor one asked for before a
+    /// release or a change of display is taken.
+    #[test]
+    fn a_pan_shows_the_regions_cut_on_its_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("never-read.png");
+        let mut regions = Regions::new(crate::app::shell::host::noop_wake());
+        let ask = |regions: &mut Regions, x| {
+            let photo = PhotoId(1);
+            regions.request(photo, &path, &Source::File, [x, 0.5], [8, 8], 1.);
+            regions.asked[Lane::View as usize].ticket
+        };
+        let done = |ticket, x| Done {
+            ticket,
+            lane: Lane::View,
+            result: Ok(Region {
+                image: image::RgbImage::new(8, 8),
+                rect: [x, 0., 0.5, 0.5],
+                full: [160, 160],
+            }),
+        };
+        let at = |regions: &Regions| regions.region.as_ref().map(|(_, rect)| rect[0]);
+        let [first, second, third] = [0.2, 0.4, 0.6].map(|x| ask(&mut regions, x));
+        regions.receive(done(first, 0.2));
+        assert_eq!((at(&regions), regions.pending()), (Some(0.2), true));
+        // One that fails on the way is not the view's error.
+        regions.receive(Done {
+            result: Err("too late".to_owned()),
+            ..done(second, 0.4)
+        });
+        assert_eq!((at(&regions), regions.error.is_none()), (Some(0.2), true));
+        regions.receive(done(third, 0.6));
+        assert_eq!((at(&regions), regions.pending()), (Some(0.6), false));
+        regions.receive(done(second, 0.4));
+        assert_eq!(at(&regions), Some(0.6));
+        let late = ask(&mut regions, 0.8);
+        regions.release();
+        regions.receive(done(late, 0.8));
+        assert_eq!(at(&regions), None);
+        let late = ask(&mut regions, 0.2);
+        ask(&mut regions, 0.4);
+        regions.asked.iter_mut().for_each(Asked::forget);
+        regions.receive(done(late, 0.2));
+        assert_eq!(at(&regions), None);
     }
 
     /// The same photo read from elsewhere at the same place (its file, then its

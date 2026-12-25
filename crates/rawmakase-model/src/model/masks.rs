@@ -38,6 +38,61 @@ impl MaskId {
     }
 }
 
+/// A mask's point curves (`crs:MainCurve`, `crs:RedCurve`, `crs:GreenCurve`,
+/// `crs:BlueCurve`) and Refine Saturation (`crs:LocalCurveRefineSaturation` / 100).
+///
+/// [`LocalCurves::is_identity`] checks whether the curves themselves change
+/// pixels (ignoring `refine_saturation`), while [`LocalCurves::is_default`]
+/// checks whether every field is at its default (for serialization, schema
+/// selection, and UI modified state).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LocalCurves {
+    pub master: crate::color::curve::ToneCurve,
+    pub channels: [crate::color::curve::ToneCurve; 3],
+    /// Lightroom's local Refine Saturation (`crs:LocalCurveRefineSaturation` / 100):
+    /// 1 is the default; valid range `0..=2` (values above 1 render as 1).
+    #[serde(default = "default_refine_saturation")]
+    pub refine_saturation: f32,
+}
+fn default_refine_saturation() -> f32 {
+    1.
+}
+impl Default for LocalCurves {
+    fn default() -> Self {
+        Self {
+            master: crate::color::curve::ToneCurve::default(),
+            channels: std::array::from_fn(|_| crate::color::curve::ToneCurve::default()),
+            refine_saturation: 1.,
+        }
+    }
+}
+impl LocalCurves {
+    /// Whether all four curves are identity, regardless of `refine_saturation`.
+    pub fn is_identity(&self) -> bool {
+        self.master.is_identity()
+            && self
+                .channels
+                .iter()
+                .all(crate::color::curve::ToneCurve::is_identity)
+    }
+    /// Whether every field, including `refine_saturation`, is at its default.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    pub fn validate(&self) -> Result<()> {
+        self.master.validate()?;
+        for c in &self.channels {
+            c.validate()?;
+        }
+        ensure!(
+            self.refine_saturation.is_finite() && (0. ..=2.).contains(&self.refine_saturation),
+            "Invalid mask Refine Saturation"
+        );
+        Ok(())
+    }
+}
+
 /// A named mask with its adjustment.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -53,6 +108,10 @@ pub struct MaskGroup {
     /// Lightroom's mask Amount: scales every slider, 0–2 (1 = 100).
     pub amount: f32,
     pub adjust: LocalAdjust,
+    /// Mask point curves and Refine Saturation. Omitted at default so earlier
+    /// schemas serialize identically.
+    #[serde(default, skip_serializing_if = "LocalCurves::is_default")]
+    pub curves: LocalCurves,
     /// Hidden masks are kept but not rendered (the eye icon in Lightroom's mask list).
     pub hidden: bool,
     /// Ordered extension filter instances attached to this mask group.
@@ -69,6 +128,7 @@ impl PartialEq for MaskGroup {
             invert,
             amount,
             adjust,
+            curves,
             hidden,
             filters,
         } = self;
@@ -77,6 +137,7 @@ impl PartialEq for MaskGroup {
             && *invert == other.invert
             && *amount == other.amount
             && *adjust == other.adjust
+            && *curves == other.curves
             && *hidden == other.hidden
             && *filters == other.filters
     }
@@ -90,6 +151,7 @@ impl Default for MaskGroup {
             invert: false,
             amount: 1.,
             adjust: LocalAdjust::default(),
+            curves: LocalCurves::default(),
             hidden: false,
             filters: Vec::new(),
         }
@@ -340,12 +402,23 @@ pub struct LocalAdjust {
     pub noise: f32,
     /// Lightroom's Color swatch: hue (0–1) and saturation (0–1).
     pub color: [f32; 2],
+    /// Lightroom's mask Color Grading (Shadows, Midtones, Highlights, Global,
+    /// Blending and Balance). Omitted at its default so masks without grading
+    /// keep their earlier stored form.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::color_grading::ColorGrading::is_default"
+    )]
+    pub grading: crate::model::color_grading::ColorGrading,
 }
 impl LocalAdjust {
     pub fn is_neutral(&self) -> bool {
         let mut a = *self;
         if a.color[1] == 0. {
             a.color = [0.; 2];
+        }
+        if a.grading.is_neutral() {
+            a.grading = crate::model::color_grading::ColorGrading::default();
         }
         a == Self::default()
     }
@@ -379,6 +452,7 @@ impl LocalAdjust {
                     .all(|v| v.is_finite() && (0. ..=1.).contains(v)),
             "Invalid mask adjustment"
         );
+        self.grading.validate()?;
         Ok(())
     }
 }
@@ -476,16 +550,21 @@ impl MaskGroup {
             &self.filters,
             crate::model::filters::MAX_MASK_FILTERS,
         )?;
+        self.curves.validate()?;
         self.adjust.validate()
     }
-    /// Whether the mask renders built-in adjustments at all: visible, with
-    /// components and a non-neutral built-in adjustment.
+    /// Whether the mask renders built-in adjustments or curves at all: visible,
+    /// with components, positive amount, and a non-neutral built-in adjustment
+    /// or non-identity curve.
     ///
     /// Extension filters attached to this mask are resolved separately by the
     /// engine's single active-mask selector so missing or skipped filters never
     /// allocate mask slots or shift built-in mask indices.
     pub fn is_active(&self) -> bool {
-        !self.hidden && !self.components.is_empty() && self.amount > 0. && !self.adjust.is_neutral()
+        !self.hidden
+            && !self.components.is_empty()
+            && self.amount > 0.
+            && (!self.adjust.is_neutral() || !self.curves.is_identity())
     }
     /// Whether this mask group stores any extension filter instances (enabled or disabled).
     pub fn has_saved_filters(&self) -> bool {
@@ -1156,6 +1235,35 @@ mod tests {
     }
 
     #[test]
+    fn local_adjust_grading_omits_default_and_ignores_dormant_values_for_neutrality() {
+        use crate::model::color_grading::ColorGrading;
+        let mut a = LocalAdjust::default();
+        assert!(a.is_neutral());
+        assert!(serde_json::to_value(a).unwrap().get("grading").is_none());
+
+        // Dormant hue, blending and balance stay neutral so a mask isn't falsely
+        // activated, yet they still serialize so the user's wheel position persists.
+        a.grading.shadows[0] = 0.5;
+        a.grading.blending = 0.75;
+        a.grading.balance = -0.25;
+        assert!(a.is_neutral());
+        let json = serde_json::to_value(a).unwrap();
+        assert!(json.get("grading").is_some());
+        assert_eq!(serde_json::from_value::<LocalAdjust>(json).unwrap(), a);
+
+        // Non-zero saturation or luminance makes it active.
+        a.grading.shadows[1] = 0.2;
+        assert!(!a.is_neutral());
+        a.validate().unwrap();
+
+        a.grading = ColorGrading {
+            blending: 1.5,
+            ..Default::default()
+        };
+        assert!(a.validate().is_err());
+    }
+
+    #[test]
     fn validation_keeps_its_limits() {
         let line = || {
             MaskComponent::new(MaskShape::Linear {
@@ -1322,5 +1430,51 @@ mod tests {
         g.remove_component(0);
         assert_eq!(g.components[0].op, MaskOp::Add);
         assert!(g.components[0].invert);
+    }
+
+    #[test]
+    fn local_curves_identity_vs_default_and_validation() {
+        let mut curves = LocalCurves::default();
+        assert!(curves.is_identity());
+        assert!(curves.is_default());
+        assert!(curves.validate().is_ok());
+
+        // Non-default refine_saturation alone is not default, but still identity.
+        curves.refine_saturation = 0.5;
+        assert!(curves.is_identity());
+        assert!(!curves.is_default());
+        assert!(curves.validate().is_ok());
+
+        // A mask with only refine_saturation changed is NOT active.
+        let mut g = of("Sky", radial());
+        g.curves = curves;
+        assert!(!g.is_active());
+
+        // A non-identity channel curve activates the mask even without a master curve.
+        g.curves.channels[0].points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        assert!(!g.curves.is_identity());
+        assert!(g.is_active());
+
+        // Invalid refine_saturation fails validation.
+        for bad in [-0.01, 2.01, f32::NAN, f32::INFINITY] {
+            let c = LocalCurves {
+                refine_saturation: bad,
+                ..Default::default()
+            };
+            assert!(c.validate().is_err(), "{bad}");
+        }
+        let valid_high = LocalCurves {
+            refine_saturation: 2.0,
+            ..Default::default()
+        };
+        assert!(valid_high.validate().is_ok());
+
+        // Serde omits default curves and round-trips non-default curves.
+        let default_json = serde_json::to_value(of("Plain", radial())).unwrap();
+        assert!(default_json.get("curves").is_none());
+        let saved = serde_json::to_value(&g).unwrap();
+        assert!(saved.get("curves").is_some());
+        assert_eq!(serde_json::from_value::<MaskGroup>(saved).unwrap(), g);
+        assert!(serde_json::from_str::<LocalCurves>(r#"{"unknown": 1}"#).is_err());
     }
 }

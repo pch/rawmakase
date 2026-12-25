@@ -760,6 +760,21 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
             .map_or("Mask", |(c, _)| c.shape.kind());
         return Step::new(format!("{name}: {kind}"), "");
     }
+    if m.hidden == old.hidden
+        && m.invert == old.invert
+        && m.amount == old.amount
+        && m.filters == old.filters
+        && m.adjust == old.adjust
+        && m.curves != old.curves
+    {
+        let what =
+            if m.curves.master == old.curves.master && m.curves.channels == old.curves.channels {
+                "Refine Saturation"
+            } else {
+                "Curve"
+            };
+        return Step::new(format!("{name}: {what}"), "");
+    }
     Step::new(name, "")
 }
 
@@ -796,6 +811,34 @@ mod tests {
         assert!(history.undo(&mut current));
         assert_eq!(current, read);
         assert_eq!(history.steps().1, 1);
+    }
+
+    #[test]
+    fn mask_curve_and_refine_saturation_steps_are_named() {
+        use model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let mut before = Recipe::default();
+        before.masks.push(MaskGroup {
+            name: "Sky".into(),
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })],
+            ..Default::default()
+        });
+
+        let mut curved = before.clone();
+        curved.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        assert_eq!(describe(&before, &curved).name, "Sky: Curve");
+
+        let mut refined = curved.clone();
+        refined.masks[0].curves.refine_saturation = 0.5;
+        assert_eq!(describe(&curved, &refined).name, "Sky: Refine Saturation");
+
+        // Changing adjust alongside curves falls back to the mask's own name.
+        let mut both = before.clone();
+        both.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        both.masks[0].adjust.exposure = 0.5;
+        assert_eq!(describe(&before, &both).name, "Sky");
     }
 
     #[test]

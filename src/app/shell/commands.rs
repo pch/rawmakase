@@ -671,7 +671,10 @@ impl Editor {
                             _ => BuiltinCurve::StrongContrast,
                         };
                         self.choose_point_curve(
-                            crate::app::develop::panels::curve_menu::CurveChoice::Builtin(curve),
+                            crate::app::develop::panels::curve_menu::CurveChoice::Builtin(
+                                crate::app::develop::panels::curve_menu::CurveTarget::Global,
+                                curve,
+                            ),
                         );
                     }
                     ExportDialog => self.open_export_dialog(),

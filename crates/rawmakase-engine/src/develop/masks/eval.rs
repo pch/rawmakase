@@ -1,9 +1,10 @@
 //! Mask weights for a rendered region: each output pixel is traced back to image space
 //! (geometry, then lens distortion) and every mask evaluated there.
-use super::LocalDelta;
 use super::brush::{self, Raster};
 use super::range::{self, RangeInput};
+use super::{LocalCurveLut, LocalDelta};
 use crate::develop::Geometry;
+use crate::develop::color_grade_curves::ChannelCurves;
 use crate::develop::masks::local::LocalDeltas;
 use crate::model::image_frame::ImageFrame;
 use crate::model::image_frame::LongEdge;
@@ -24,6 +25,8 @@ use std::sync::{Arc, Weak};
 /// masks' deltas.
 pub(crate) struct MaskWeights {
     pub(crate) deltas: Vec<LocalDelta>,
+    pub(crate) grades: Vec<Option<ChannelCurves>>,
+    pub(crate) curves: Vec<Option<LocalCurveLut>>,
     pub(crate) group_indices: Vec<usize>,
     pub(crate) data: Arc<Vec<u8>>,
     packed: Arc<std::sync::OnceLock<Arc<Vec<u32>>>>,
@@ -31,23 +34,97 @@ pub(crate) struct MaskWeights {
 impl MaskWeights {
     #[cfg(test)]
     pub(crate) fn new(deltas: Vec<LocalDelta>, data: Arc<Vec<u8>>) -> Self {
-        let group_indices = (0..deltas.len()).collect();
-        Self::with_groups(deltas, group_indices, data)
+        let n = deltas.len();
+        let group_indices = (0..n).collect();
+        Self::with_groups(deltas, vec![None; n], vec![None; n], group_indices, data)
     }
     pub(crate) fn with_groups(
         deltas: Vec<LocalDelta>,
+        grades: Vec<Option<ChannelCurves>>,
+        curves: Vec<Option<LocalCurveLut>>,
         group_indices: Vec<usize>,
         data: Arc<Vec<u8>>,
     ) -> Self {
         Self {
             deltas,
+            grades,
+            curves,
             group_indices,
             data,
             packed: Default::default(),
         }
     }
+    /// Whether any active mask carries Color Grading curves.
+    pub(crate) fn has_grades(&self) -> bool {
+        self.grades.iter().any(Option::is_some)
+    }
     pub(crate) fn groups(&self) -> usize {
         self.deltas.len()
+    }
+    /// Whether any active mask carries a non-identity local point curve.
+    pub(crate) fn has_curves(&self) -> bool {
+        self.curves.iter().any(Option::is_some)
+    }
+    /// Whether any active mask carries a local point curve or Color Grading.
+    pub(crate) fn has_curves_or_grades(&self) -> bool {
+        self.has_curves() || self.has_grades()
+    }
+    /// Applies each active mask's point curves and Color Grading sequentially in
+    /// mask-list order in linear ProPhoto RGB.
+    ///
+    /// Measured against Camera Raw 19.0.1: within each mask, Point Curves run
+    /// first (in sRGB-encoded ProPhoto `[0, 1]`, decoded back to linear ProPhoto)
+    /// and Color Grading runs second on that result; the mask's spatial weight
+    /// `w` blends once per mask in linear ProPhoto RGB (`pro + (out - pro) * w`).
+    /// Converts `rgb -> pro` lazily on the first covering mask with a curve or
+    /// grade so uncovered pixels avoid matrix round-trip drift.
+    pub(crate) fn apply_curves_and_grades(&self, pixel: usize, rgb: [f32; 3]) -> [f32; 3] {
+        let n = self.deltas.len();
+        let w_slice = &self.data[pixel * n..(pixel + 1) * n];
+        let mut pro = [0.; 3];
+        let mut changed = false;
+        for (g, &byte) in w_slice.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let curve = self.curves[g].as_ref();
+            let grade = self.grades[g].as_ref();
+            if curve.is_none() && grade.is_none() {
+                continue;
+            }
+            if !changed {
+                pro = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+                changed = true;
+            }
+            let mut out = pro;
+            if let Some(curve) = curve {
+                let q = out.map(|v| crate::color::srgb_encode(v.clamp(0., 1.)));
+                let m = match &curve.master {
+                    Some(lut) => {
+                        crate::color::curve::apply_master(q, |x| lut.evaluate(x), curve.refine)
+                    }
+                    None => q,
+                };
+                let enc: [f32; 3] = std::array::from_fn(|c| match &curve.channels[c] {
+                    Some(lut) => lut.evaluate(m[c]),
+                    None => m[c],
+                });
+                out = enc.map(crate::color::srgb_decode);
+            }
+            if let Some(grade) = grade {
+                for (c, v) in out.iter_mut().enumerate() {
+                    *v = grade.channel(c, *v);
+                }
+            }
+            let weight = byte as f32 / 255.;
+            for c in 0..3 {
+                pro[c] += (out[c] - pro[c]) * weight;
+            }
+        }
+        if !changed {
+            return rgb;
+        }
+        crate::color::mul(crate::camera_profiles::PRO_TO_RGB, pro)
     }
     /// Slot index in `data` for `Recipe::masks[group_index]`, if active.
     pub(crate) fn slot_for_group(&self, group_index: usize) -> Option<usize> {
@@ -126,28 +203,40 @@ impl MaskWeights {
             .len()
             .checked_div(n)
             .map_or(0, |pixels| pixels * n.div_ceil(4) * 4);
-        self.data.len() + packed + n * super::local::LEN * 4
+        let curve_bytes: usize = self.curves.iter().flatten().map(LocalCurveLut::bytes).sum();
+        self.data.len()
+            + packed
+            + n * super::local::LEN * 4
+            + self.grades.len() * std::mem::size_of::<Option<ChannelCurves>>()
+            + curve_bytes
     }
-    /// The same weights with the active masks' current slider values and current
-    /// `Recipe::masks` indices, which may have changed since the weights were made
-    /// (for example after hiding and deleting an earlier mask). Returns `None` on
-    /// active-count mismatch so the caller recomputes safely rather than panicking.
+    /// The same weights with the active masks' current slider values, Color
+    /// Grading curves, local point curves, and current `Recipe::masks` indices,
+    /// which may have changed since the weights were made (for example after
+    /// hiding and deleting an earlier mask). Returns `None` on active-count
+    /// mismatch so the caller recomputes safely rather than panicking.
     pub(crate) fn with_deltas(
         &self,
         masks: &[MaskGroup],
         filters: &crate::develop::filters::ResolvedFilters,
     ) -> Option<Self> {
         let mut deltas = Vec::with_capacity(self.groups());
+        let mut grades = Vec::with_capacity(self.groups());
+        let mut curves = Vec::with_capacity(self.groups());
         let mut group_indices = Vec::with_capacity(self.groups());
         for (idx, m) in super::active_masks(masks, filters) {
             group_indices.push(idx);
             deltas.push(m.adjust.delta(m.amount));
+            grades.push(ChannelCurves::for_local(&m.adjust.grading, m.amount));
+            curves.push(LocalCurveLut::from_curves(&m.curves, m.amount));
         }
         if deltas.len() != self.groups() {
             return None;
         }
         Some(Self {
             deltas,
+            grades,
+            curves,
             group_indices,
             data: self.data.clone(),
             packed: self.packed.clone(),
@@ -266,6 +355,8 @@ pub(crate) struct Weigher {
     groups: Vec<Group>,
     group_indices: Vec<usize>,
     deltas: Vec<LocalDelta>,
+    grades: Vec<Option<ChannelCurves>>,
+    curves: Vec<Option<LocalCurveLut>>,
     ranges: bool,
 }
 impl Weigher {
@@ -300,19 +391,18 @@ impl Weigher {
         let mut groups = Vec::new();
         let mut group_indices = Vec::new();
         let mut deltas = Vec::new();
-        for (i, m) in masks.iter().enumerate() {
-            let chosen = match selection {
-                Selection::Active(filters) => {
-                    !m.hidden
-                        && !m.components.is_empty()
-                        && m.amount > 0.
-                        && (!m.adjust.is_neutral() || filters.has_runnable_for_mask(i))
-                }
-                Selection::One(k) => k == i && !m.components.is_empty(),
-            };
-            if !chosen {
-                continue;
-            }
+        let mut grades = Vec::new();
+        let mut curves = Vec::new();
+        let selected: Vec<(usize, &MaskGroup)> = match selection {
+            Selection::Active(filters) => super::active_masks(masks, filters).collect(),
+            Selection::One(k) => masks
+                .get(k)
+                .filter(|m| !m.components.is_empty())
+                .map(|m| (k, m))
+                .into_iter()
+                .collect(),
+        };
+        for (i, m) in selected {
             let components = m
                 .components
                 .iter()
@@ -374,6 +464,14 @@ impl Weigher {
             });
             group_indices.push(i);
             deltas.push(m.adjust.delta(m.amount));
+            grades.push(match selection {
+                Selection::Active(_) => ChannelCurves::for_local(&m.adjust.grading, m.amount),
+                Selection::One(_) => None,
+            });
+            curves.push(match selection {
+                Selection::Active(_) => LocalCurveLut::from_curves(&m.curves, m.amount),
+                Selection::One(_) => None,
+            });
         }
         let ranges = masks
             .iter()
@@ -383,6 +481,8 @@ impl Weigher {
             groups,
             group_indices,
             deltas,
+            grades,
+            curves,
             ranges,
         }
     }
@@ -464,6 +564,13 @@ impl Weigher {
         range: Option<RangeInput>,
     ) -> MaskWeights {
         let [x0, y0, w, h] = region;
+        if let Some(im) = range {
+            debug_assert_eq!(
+                (im.width, im.height),
+                (w, h),
+                "range frame dimensions must match weigher region"
+            );
+        }
         let frame = ImageFrame::new(image);
         let lens = LensMap::new(image, r);
         let n = self.groups.len();
@@ -494,6 +601,8 @@ impl Weigher {
         }
         MaskWeights::with_groups(
             self.deltas.clone(),
+            self.grades.clone(),
+            self.curves.clone(),
             self.group_indices.clone(),
             Arc::new(data),
         )

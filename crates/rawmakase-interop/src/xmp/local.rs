@@ -10,8 +10,8 @@
 //! are assumed to use the same frame and units; their shape details are not verified.
 use crate::model::image_frame::ImageFrame;
 use crate::model::masks::{
-    BrushStroke, LocalAdjust, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape, add_mask,
-    fit_name,
+    BrushStroke, LocalAdjust, LocalCurves, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    add_mask, fit_name,
 };
 use crate::model::red_eye::{EyeKind, RedEyeOp};
 use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
@@ -481,6 +481,7 @@ fn correction(c: &Node, frame: &Frame) -> Result<Option<MaskGroup>> {
         amount: c.num("CorrectionAmount").unwrap_or(1.).clamp(0., 2.),
         hidden: c.flag("CorrectionActive") == Some(false),
         adjust: adjustments(c)?,
+        curves: local_curves(c)?,
         ..Default::default()
     };
     for mask in c.get("CorrectionMasks").map_or(&[][..], Node::items) {
@@ -682,13 +683,10 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
             bail!("{key} is not supported");
         }
     }
-    for key in ["MainCurve", "RedCurve", "GreenCurve", "BlueCurve"] {
-        if let Some(curve) = c.get(key)
-            && !is_identity_curve(curve)
-        {
-            bail!("local tone curves are not supported");
-        }
-    }
+    let grade_hue = |key: &str| (v(key) / 360.).rem_euclid(1.) + 0.;
+    let grade_sat = |key: &str| (v(key) / 100.).clamp(0., 1.) + 0.;
+    let grade_lum = |key: &str| (v(key) / 100.).clamp(-1., 1.) + 0.;
+    let grade = |h: &str, s: &str, l: &str| [grade_hue(h), grade_sat(s), grade_lum(l)];
     Ok(LocalAdjust {
         temperature: unit("LocalTemperature"),
         tint: unit("LocalTint"),
@@ -710,18 +708,120 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
             (v("LocalToningHue") / 360.).rem_euclid(1.),
             v("LocalToningSaturation").clamp(0., 1.),
         ],
+        grading: crate::model::color_grading::ColorGrading {
+            shadows: grade(
+                "LocalColorGradeShadowHue",
+                "LocalColorGradeShadowSat",
+                "LocalColorGradeShadowLum",
+            ),
+            midtones: grade(
+                "LocalColorGradeMidtoneHue",
+                "LocalColorGradeMidtoneSat",
+                "LocalColorGradeMidtoneLum",
+            ),
+            highlights: grade(
+                "LocalColorGradeHighlightHue",
+                "LocalColorGradeHighlightSat",
+                "LocalColorGradeHighlightLum",
+            ),
+            global: grade(
+                "LocalColorGradeGlobalHue",
+                "LocalColorGradeGlobalSat",
+                "LocalColorGradeGlobalLum",
+            ),
+            // Camera Raw 19.0.1 defaults omitted LocalColorGradeBlending to 50.
+            blending: (c.num("LocalColorGradeBlending").unwrap_or(50.) / 100.).clamp(0., 1.) + 0.,
+            balance: (v("LocalColorGradeBalance") / 100.).clamp(-1., 1.) + 0.,
+        },
     })
 }
-fn is_identity_curve(curve: &Node) -> bool {
-    let values: Vec<f32> = curve
-        .items()
-        .iter()
-        .filter_map(|n| match n {
-            Node::Text(t) => Some(t),
-            _ => None,
-        })
-        .flat_map(|t| t.split(','))
-        .filter_map(|s| s.trim().parse().ok())
+fn normalize_zero(v: f32) -> f32 {
+    if v == 0. { 0. } else { v }
+}
+fn parse_local_curve_raw(node: &Node, key: &str, max_coord: Option<f32>) -> Result<Vec<[f32; 2]>> {
+    let Node::List(items) = node else {
+        bail!("Invalid {key}");
+    };
+    let mut values = Vec::new();
+    for item in items {
+        let Node::Text(text) = item else {
+            bail!("Invalid {key}");
+        };
+        let mut count = 0usize;
+        for token in text.split(',') {
+            let v: f32 = token
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid {key} coordinate {token:?}"))?;
+            ensure!(
+                v.is_finite() && v >= 0. && max_coord.is_none_or(|hi| v <= hi),
+                "Invalid {key} coordinate {v}"
+            );
+            values.push(normalize_zero(v));
+            count += 1;
+        }
+        ensure!((1..=2).contains(&count), "Invalid {key} entry {text:?}");
+    }
+    ensure!(values.len() % 2 == 0, "Invalid {key}");
+    let pair_count = values.len() / 2;
+    ensure!(
+        (2..=crate::color::curve::MAX_POINTS).contains(&pair_count),
+        "Invalid {key}: curve needs 2–{} points",
+        crate::color::curve::MAX_POINTS
+    );
+    Ok(values.as_chunks::<2>().0.to_vec())
+}
+fn parse_local_curve(node: &Node, key: &str) -> Result<crate::color::curve::ToneCurve> {
+    let raw = parse_local_curve_raw(node, key, Some(255.))?;
+    let points = raw
+        .into_iter()
+        .map(|[x, y]| [normalize_zero(x / 255.), normalize_zero(y / 255.)])
         .collect();
-    values.is_empty() || values == [0., 0., 255., 255.]
+    let curve = crate::color::curve::ToneCurve {
+        points,
+        smooth: true,
+        natural: true,
+    };
+    curve.validate()?;
+    Ok(curve)
+}
+fn parse_local_extended_curve(node: &Node, key: &str) -> Result<crate::color::curve::ToneCurve> {
+    let raw = parse_local_curve_raw(node, key, None)?;
+    match crate::xmp::parse_extended_curve(&raw)? {
+        Some(curve) => Ok(curve),
+        None => bail!("{key} with points beyond 0–255 is not supported yet"),
+    }
+}
+fn local_curves(c: &Node) -> Result<LocalCurves> {
+    let mut curves = LocalCurves::default();
+    let read =
+        |std_key: &str, ext_key: &str, dst: &mut crate::color::curve::ToneCurve| -> Result<()> {
+            if let Some(node) = c.get(std_key) {
+                *dst = parse_local_curve(node, std_key)?;
+            }
+            if let Some(node) = c.get(ext_key) {
+                *dst = parse_local_extended_curve(node, ext_key)?;
+            }
+            Ok(())
+        };
+    read("MainCurve", "ExtendedMainCurve", &mut curves.master)?;
+    read("RedCurve", "ExtendedRedCurve", &mut curves.channels[0])?;
+    read("GreenCurve", "ExtendedGreenCurve", &mut curves.channels[1])?;
+    read("BlueCurve", "ExtendedBlueCurve", &mut curves.channels[2])?;
+    if let Some(node) = c.get("LocalCurveRefineSaturation") {
+        let Node::Text(s) = node else {
+            bail!("Invalid LocalCurveRefineSaturation");
+        };
+        let v: f32 = s
+            .trim()
+            .parse()
+            .with_context(|| format!("Invalid LocalCurveRefineSaturation {s:?}"))?;
+        ensure!(
+            v.is_finite() && (0. ..=200.).contains(&v),
+            "LocalCurveRefineSaturation {v} out of range 0..=200"
+        );
+        curves.refine_saturation = normalize_zero(v / 100.);
+    }
+    curves.validate()?;
+    Ok(curves)
 }
