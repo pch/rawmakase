@@ -2118,6 +2118,10 @@ impl Editor {
                         }
                     }
                     self.show_imported(&outcome.added, open_id.is_none());
+                    // Their faces are offered for naming once found, when that is on.
+                    if let Some(library) = &mut self.core.library {
+                        library.people_imported(&outcome.added);
+                    }
                 }
                 let mut text = if outcome.stopped {
                     "Import stopped; nothing was added".to_string()

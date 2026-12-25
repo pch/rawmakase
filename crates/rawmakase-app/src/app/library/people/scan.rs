@@ -56,9 +56,11 @@ pub(crate) struct Scan {
 }
 
 impl Scan {
-    /// Scans `photos` with `models`, calling `wake` after each batch.
+    /// Scans `photos` with `models`, calling `wake` after each batch and once the
+    /// leading `flush_after` photos (an import's, placed first) are read.
     pub(crate) fn start(
         photos: Vec<(PhotoId, PathBuf)>,
+        flush_after: usize,
         models: PathBuf,
         runtime: Vec<PathBuf>,
         generation: u64,
@@ -92,7 +94,7 @@ impl Scan {
                     |path: &Path| crate::app::library::thumbnails::upright_thumbnail(path, EDGE);
                 let mut find =
                     |image: &RgbImage<'_>, cancel: Cancel<'_>| finder.find(image, cancel);
-                run(&mut find, decode, photos, stop, tx, wake);
+                run(&mut find, decode, photos, flush_after, stop, tx, wake);
             });
         });
         Self {
@@ -294,6 +296,7 @@ fn run(
     find: &mut Find<'_>,
     decode: impl Fn(&Path) -> anyhow::Result<Decoded> + Send + 'static,
     photos: Vec<(PhotoId, PathBuf)>,
+    flush_after: usize,
     stop: Arc<AtomicBool>,
     tx: &std::sync::mpsc::Sender<Read>,
     wake: &dyn Fn(),
@@ -313,6 +316,7 @@ fn run(
         }
     });
     let mut failing = 0;
+    let mut seen = 0;
     let mut scanned = Vec::new();
     let mut skipped = Vec::new();
     for (photo, path, p) in prepared {
@@ -344,7 +348,12 @@ fn run(
             wake();
             return;
         }
-        if scanned.len() + skipped.len() >= BATCH {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        seen += 1;
+        let at_boundary = flush_after > 0 && seen == flush_after;
+        if scanned.len() + skipped.len() >= BATCH || at_boundary {
             if tx
                 .send(Read::Scanned(std::mem::take(&mut scanned)))
                 .is_err()
@@ -656,6 +665,7 @@ mod tests {
             &mut picky,
             decode,
             photos,
+            0,
             Arc::new(AtomicBool::new(false)),
             &tx,
             &|| {},
@@ -697,5 +707,99 @@ mod tests {
                 .iter()
                 .any(|r| matches!(r, Read::Failed(why) if why.contains("in a row")))
         );
+    }
+
+    /// A small import placed before an older backlog flushes its results as soon as
+    /// its own photos are read, without waiting for older photos to fill a 32-photo
+    /// batch.
+    #[test]
+    fn a_small_import_flushes_before_older_backlog_photos_are_scanned() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = ["ok", "broken", "ok", "ok", "ok", "ok", "ok", "ok"];
+        let photos: Vec<(PhotoId, PathBuf)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                let path = dir.path().join(format!("{i}-{n}.jpg"));
+                std::fs::write(&path, n).unwrap();
+                (PhotoId(i as i64 + 1), path)
+            })
+            .collect();
+        let decode = |path: &Path| -> anyhow::Result<Decoded> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            anyhow::ensure!(!name.contains("broken"), "a read error");
+            Ok((image::RgbImage::new(8, 4), Some(1)))
+        };
+        let (tx, rx) = channel();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakes_seen = wakes.clone();
+        let mut called = 0usize;
+        let mut flushed_before_backlog = Vec::new();
+        let mut wakes_before_backlog = 0usize;
+        let mut find = |_image: &RgbImage<'_>, _: Cancel<'_>| {
+            called += 1;
+            // Photos 1 and 3 are scanned (photo 2 is skipped), so the third call
+            // to `find` is photo 4, the first backlog photo.
+            if called == 3 {
+                wakes_before_backlog = wakes_seen.load(Ordering::SeqCst);
+                while let Ok(read) = rx.try_recv() {
+                    flushed_before_backlog.push(read);
+                }
+            }
+            Ok(Vec::new())
+        };
+        let wake = || {
+            wakes.fetch_add(1, Ordering::SeqCst);
+        };
+        run(
+            &mut find,
+            decode,
+            photos,
+            3,
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &wake,
+        );
+        assert!(
+            wakes_before_backlog >= 1,
+            "the import boundary must wake before scanning older photos"
+        );
+        assert_eq!(of(&flushed_before_backlog, true), [PhotoId(1), PhotoId(3)]);
+        assert_eq!(of(&flushed_before_backlog, false), [PhotoId(2)]);
+
+        // An import larger than BATCH (32) flushes the first 32 and then the
+        // remaining imported photos at the boundary before older photos run.
+        let total = BATCH + 6;
+        let boundary = BATCH + 2;
+        let big_photos: Vec<(PhotoId, PathBuf)> = (0..total)
+            .map(|i| {
+                let path = dir.path().join(format!("big-{i}.jpg"));
+                std::fs::write(&path, "ok").unwrap();
+                (PhotoId(i as i64 + 1), path)
+            })
+            .collect();
+        let (tx, rx) = channel();
+        let mut called = 0usize;
+        let mut flushed_at_boundary = Vec::new();
+        let mut find_big = |_image: &RgbImage<'_>, _: Cancel<'_>| {
+            called += 1;
+            if called == boundary + 1 {
+                while let Ok(read) = rx.try_recv() {
+                    flushed_at_boundary.push(read);
+                }
+            }
+            Ok(Vec::new())
+        };
+        run(
+            &mut find_big,
+            decode,
+            big_photos,
+            boundary,
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &|| {},
+        );
+        let expected: Vec<PhotoId> = (1..=boundary as i64).map(PhotoId).collect();
+        assert_eq!(of(&flushed_at_boundary, true), expected);
     }
 }

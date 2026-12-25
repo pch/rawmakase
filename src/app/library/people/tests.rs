@@ -1418,6 +1418,153 @@ fn an_offer_waits_while_the_faces_cant_be_read() -> Result<()> {
     Ok(())
 }
 
+/// A ready offer recounts or disappears when a person with import faces is hidden,
+/// an imported photo is removed, or a face edit leaves no shown faces in the import.
+#[test]
+fn a_ready_offer_recounts_when_shown_faces_change() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Photos 0..3 of one person, 3..6 of another.
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+
+    // Name the first person "Ann" so hiding/unhiding and face rejection apply.
+    let ann_faces: Vec<FaceId> = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .faces
+        .iter()
+        .filter(|f| ids[..3].contains(&f.photo))
+        .map(|f| f.id)
+        .collect();
+    e.core.library.as_mut().unwrap().change_people(
+        crate::catalog_session::PeopleEdit::Name(ann_faces, "Ann".into()),
+        "Name Ann",
+    );
+    grouping_idle(&mut e);
+    let ann = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .people
+        .iter()
+        .find(|p| p.name == "Ann")
+        .expect("Ann")
+        .id;
+
+    // Import includes Ann's 3 photos plus 1 photo from the second unnamed group.
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..4]);
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+
+    // A transient face-read failure during a ready-offer recount keeps the offer
+    // standing and retries once the backoff passes.
+    e.core.library.as_mut().unwrap().people.fail_face_reads = true;
+    e.core.library.as_mut().unwrap().hide_person(ann, true)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+    e.core.library.as_mut().unwrap().people.fail_face_reads = false;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .people
+        .offer_read_again_now_for_tests();
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(1));
+
+    // Unhiding Ann restores the count to 4, even if another photo of the import
+    // re-entered the scan todo (for example after retry_people or checksums).
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    e.core.library.as_mut().unwrap().retry_people();
+    e.core.library.as_mut().unwrap().hide_person(ann, false)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+
+    // Removing the unnamed-group photo drops the count to Ann's 3 photos.
+    e.request_photo_delete(vec![ids[3]], false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        e.events(&ctx);
+        if e.file_ops.confirming() {
+            e.confirm_file_op();
+        }
+        if e.core.library.as_ref().unwrap().photo(ids[3]).is_none() && !e.core.activity.is_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(3));
+
+    // Hiding Ann now leaves zero shown faces in the import, so the offer goes away.
+    e.core.library.as_mut().unwrap().hide_person(ann, true)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), None);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer_photos(), None);
+
+    // Rejecting the sole face of an import via Loupe/People edit also drops the offer.
+    e.core.library.as_mut().unwrap().hide_person(ann, false)?;
+    let one_face = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.photo == ids[0])
+        .expect("face on ids[0]")
+        .id;
+    e.core.library.as_mut().unwrap().people_imported(&ids[..1]);
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(1));
+    e.core.library.as_mut().unwrap().change_people(
+        crate::catalog_session::PeopleEdit::Reject(vec![one_face], ann),
+        "Not Ann",
+    );
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), None);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer_photos(), None);
+    Ok(())
+}
+
 /// The newest import's photos are scanned first, so their faces are offered soon.
 #[test]
 fn the_newest_import_is_scanned_first() -> Result<()> {
