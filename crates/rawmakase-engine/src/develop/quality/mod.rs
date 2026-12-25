@@ -39,6 +39,16 @@ pub fn fit_size(width: u32, height: u32, viewport: [u32; 2]) -> (u32, u32) {
 /// for the photo as the render resolves it (a panel switched off included),
 /// then scaled and rounded as its Fit is.
 pub fn rendered_size(image: &CameraImage, recipe: &Recipe, max_edge: u32) -> Result<(u32, u32)> {
+    rendered_size_with_ai(image, recipe, None, max_edge)
+}
+/// [`rendered_size`] accounting for an active 2× AI Upscale source when provided.
+pub fn rendered_size_with_ai(
+    image: &CameraImage,
+    recipe: &Recipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+) -> Result<(u32, u32)> {
+    let (image, _) = crate::develop::effective_base(image, recipe, ai);
     let checked = recipe.checked()?;
     let full = resolve(image, &checked).geometry;
     Ok(output_size(full.width, full.height, max_edge))

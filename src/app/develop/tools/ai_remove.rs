@@ -589,11 +589,13 @@ impl Editor {
         if let Some(why) = crate::develop::retouch::rendition::refusal(image, recipe) {
             return Some(why.into());
         }
-        // As rendered: Detail switched off bypasses AI Denoise.
-        if recipe.resolved(&image.metadata).ai_denoise.renders()
-            && !self.core.document.ai.is_complete()
-        {
+        // As rendered: Detail switched off bypasses AI Denoise and AI Upscale.
+        let resolved = recipe.resolved(&image.metadata);
+        if resolved.ai_denoise.renders() && !self.core.document.ai.is_complete() {
             return Some("Available once AI Denoise has finished".into());
+        }
+        if resolved.ai_upscale.renders() && !self.core.document.ai_upscale.is_complete() {
+            return Some("Available once AI Upscale has finished".into());
         }
         None
     }
@@ -603,10 +605,7 @@ impl Editor {
             content: crate::app::develop::tools::subject_mask::content(recipe),
             // As rendered: Detail switched off bypasses its noise reduction.
             denoise: denoise(&recipe.resolved(&image.metadata), image),
-            ai: self
-                .core
-                .document
-                .ai_source(image, &recipe.resolved(&image.metadata).ai_denoise),
+            ai: self.core.document.ai_source_for(image, recipe),
             image: Arc::as_ptr(image) as usize,
             load: self.core.document.load_id(),
             file: self.core.document.file.clone(),
@@ -733,7 +732,7 @@ impl Editor {
         let recipe = self.core.document.edit.recipe().clone();
         let guard = self.ai_remove_guard(&image, &recipe);
         let ai = guard.ai.clone();
-        let ai_denoise = ai.is_some();
+        let ai_denoise = ai.as_ref().is_some_and(|a| a.is_denoise());
         let (generation, cancel) = self.ai_remove.task.start();
         self.core.messages.note(format!("{}…", offer.name));
         let job = retouch_generator::Prepare {

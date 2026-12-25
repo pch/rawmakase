@@ -22,7 +22,7 @@ native="rawmakase-decode|rawmakase-raw|$c_imaging"
 # The ONNX Runtime binding opens a library at run time. Only the app composes it: no
 # value, file-format, catalog or rendering crate may reach it or the selection and
 # face models built on it, so saved masks render without any inference installed.
-inference='rawmakase-inference|rawmakase-selection|rawmakase-faces|rawmakase-dust|ort.*'
+inference='rawmakase-inference|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-upscale|ort.*'
 wasm_runtime='wasmtime.*|cranelift.*'
 leaf="rawmakase|wgpu.*|naga|$gui|$native|$inference"
 status=0
@@ -126,10 +126,10 @@ NO_DEFAULT_FEATURES=1 check rawmakase "rfd|emath|ecolor|wayland-.*|objc2-app-kit
 check rawmakase-s3 "rawmakase|rawmakase-catalog|rawmakase-model|rawmakase-engine|rawmakase-decode|rawmakase-export|rusqlite|libsqlite3-sys|sqlite.*|rfd|emath|ecolor|wgpu.*|naga|$gui|$native|$inference"
 # Merge to HDR reads RAWs through decoding and writes DNGs: no app, catalog,
 # export, window, GUI, C imaging library or inference.
-check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
+check rawmakase-hdr-merge "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|rawmakase-upscale|$gui|$c_imaging|$inference"
 # Photo Merge > Panorama reads RAWs through decoding: no app, catalog, export,
 # window, GUI, C imaging library or inference.
-check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|$gui|$c_imaging|$inference"
+check rawmakase-pano "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|rawmakase-upscale|$gui|$c_imaging|$inference"
 # Inference itself is a leaf: it runs the ONNX Runtime and AI Denoise's model,
 # and knows no workspace crate but the cancellation token and the pack record
 # (not the selection models, the face models or the remote worker built on it),
@@ -139,7 +139,9 @@ check rawmakase-inference "rawmakase|rawmakase-model|rawmakase-catalog|rawmakase
 # export, selection model, installer or HTTP client (whether its pack is
 # installed is rawmakase-pack's to answer), window, GUI or C imaging library. It
 # reaches wgpu only through the renderer, whose decoded-image types it passes on.
-check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
+check rawmakase-denoise "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-upscale|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
+# AI Upscale's service sits on inference and decoding: same isolation as rawmakase-denoise.
+check rawmakase-upscale "rawmakase|rawmakase-catalog|rawmakase-export|rawmakase-denoise|rawmakase-selection|rawmakase-faces|rawmakase-dust|rawmakase-remote|rawmakase-install|ureq|rustls.*|$gui|$c_imaging"
 # What RAWmakase downloads on request is checked and put in a folder its
 # caller names: no workspace crate but the model and the pack record, and no
 # inference, GPU, GUI or native imaging library (an HTTPS client brings ring,

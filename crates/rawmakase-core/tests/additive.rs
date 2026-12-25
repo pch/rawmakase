@@ -192,3 +192,19 @@ fn ai_denoise_joins_a_request_through_a_method() {
     assert_eq!(request, ExportRequest::new("out.jpg"));
     shared::<AiDenoise>();
 }
+
+/// What `ai-upscale` gives: a request is given its service by a method, not a
+/// field, so the request above is written the same with it or without it.
+#[cfg(feature = "ai-upscale")]
+#[test]
+fn ai_upscale_joins_a_request_through_a_method() {
+    use rawmakase_core::{AiUpscale, ExportRequest};
+
+    let ctx = Context::builder().build().unwrap();
+    let mut request = ExportRequest::new("out.jpg");
+    request.set_ai_upscale(Some(ctx.ai_upscale()));
+    assert_ne!(request, ExportRequest::new("out.jpg"));
+    request.set_ai_upscale(None);
+    assert_eq!(request, ExportRequest::new("out.jpg"));
+    shared::<AiUpscale>();
+}

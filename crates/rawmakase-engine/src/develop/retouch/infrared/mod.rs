@@ -184,14 +184,35 @@ pub fn applies(image: &CameraImage, dust: &InfraredDust) -> Option<u32> {
     (dust.enabled && plane_of(image).is_some()).then(|| dust.threshold().to_bits())
 }
 
-/// The plane of `image`, when it lies on the image sample for sample. A reduced copy
-/// has none, and a plane of another size is never resampled onto it.
+/// The plane of `image`, when it lies on the image 1:1 or exact 2:1 (for a non-draft
+/// 2× AI Upscale base image). A reduced copy has none, and any other size is refused.
 fn plane_of(image: &CameraImage) -> Option<&InfraredPlane> {
-    image
-        .infrared
-        .plane()
-        .map(|p| p.as_ref())
-        .filter(|p| (p.width(), p.height()) == (image.width, image.height))
+    image.infrared.plane().map(|p| p.as_ref()).filter(|p| {
+        (p.width(), p.height()) == (image.width, image.height)
+            || (!image.fast
+                && (p.width().saturating_mul(2), p.height().saturating_mul(2))
+                    == (image.width, image.height))
+    })
+}
+
+/// Nearest-neighbor 2×2 upsampling of a native 1× boolean mask onto a 2× image grid.
+pub(super) fn upsample_mask_2x(mask: &[bool], width: usize, height: usize) -> Vec<bool> {
+    let w2 = width * 2;
+    let mut out = vec![false; w2 * height * 2];
+    for y in 0..height {
+        let src_row = &mask[y * width..(y + 1) * width];
+        let dst0 = (2 * y) * w2;
+        let dst1 = (2 * y + 1) * w2;
+        for (x, &v) in src_row.iter().enumerate() {
+            if v {
+                out[dst0 + 2 * x] = true;
+                out[dst0 + 2 * x + 1] = true;
+                out[dst1 + 2 * x] = true;
+                out[dst1 + 2 * x + 1] = true;
+            }
+        }
+    }
+    out
 }
 
 fn heal(
@@ -223,7 +244,21 @@ fn heal(
         let percent = 100. * covered as f32 / film.area.max(1) as f32;
         return Ok(refused(Refusal::TooMuch(percent), started));
     }
-    let regions = mask::components(&mask, width, height);
+    let scale = if (recovered.width, recovered.height) == (plane.width(), plane.height()) {
+        1
+    } else {
+        2
+    };
+    let (heal_w, heal_h) = (width * scale, height * scale);
+    let (mask_owned, inside_owned);
+    let (heal_mask, heal_inside): (&[bool], &[bool]) = if scale == 2 {
+        mask_owned = upsample_mask_2x(&mask, width, height);
+        inside_owned = upsample_mask_2x(&film.inside, width, height);
+        (&mask_owned, &inside_owned)
+    } else {
+        (&mask, &film.inside)
+    };
+    let regions = mask::components(heal_mask, heal_w, heal_h);
     let space = match recovered.metadata.is_rendered() {
         true => repair::Space::Rendered,
         false => repair::Space::Own,
@@ -231,11 +266,12 @@ fn heal(
     let mut pixels = recovered.pixels.to_vec();
     let counts = repair::heal(
         &mut pixels,
-        width,
-        &mask,
-        &film.inside,
+        heal_w,
+        heal_mask,
+        heal_inside,
         &regions,
         space,
+        scale,
         cancel,
     )?;
     // Built from its parts, not cloned from `recovered`, whose pixels would be copied

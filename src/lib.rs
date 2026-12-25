@@ -34,6 +34,7 @@ pub use rawmakase_export::{export, watermark};
 // (crates/rawmakase-decode), and its development tools. Its `ai::denoise` is
 // reached by its crate path: this crate's own `ai_denoise` is the service.
 pub use rawmakase_decode::ai::cache as ai_cache;
+pub use rawmakase_decode::ai::upscale_cache as ai_upscale_cache;
 #[cfg(all(test, feature = "egui"))]
 pub(crate) use rawmakase_decode::decode;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
@@ -43,6 +44,9 @@ pub use rawmakase_decode::{camera_look, color_management, decode_cache, librarie
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;
+// AI Upscale's service, shared by the app and the command line, and the model pack
+// it runs (crates/rawmakase-upscale).
+pub use rawmakase_upscale as ai_upscale;
 // What is downloaded on request (crates/rawmakase-install): model packs, and
 // Lensfun's lens database, which the command line's `lensfun` installs too.
 pub use rawmakase_install::lensfun as lensfun_install;

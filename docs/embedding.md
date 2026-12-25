@@ -816,3 +816,10 @@ change to the listing comes with a line here.
   exports and gain-map bases of HDR edits), and `Notice::SdrRenditionFallback`
   (reported when Camera Raw SDR rendition falls back to HDR-off because the
   edit's HDR master cannot render; `Notice` is `Clone` rather than `Copy`).
+- **AI Upscale** (#1725): the `ai-upscale` feature, with `Context::ai_upscale`,
+  `AiUpscale` (`is_installed`, `stop`), `ExportRequest::set_ai_upscale`, and
+  `Recipe::{ai_upscale, set_ai_upscale, uses_ai_upscale}` (strictly mutually
+  exclusive with AI Denoise). An export of an edit with AI Upscale on runs
+  the 2× upscaler with the request's service (never falling back silently to
+  1×), and `Image::can_export` refuses reduced previews for edits with AI
+  Upscale on. Interactive `Renderer` frames do not run AI Upscale.

@@ -1795,6 +1795,16 @@ struct MagnifierJob {
     filters_gen: u64,
     sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
+impl MagnifierJob {
+    /// Effective pixel dimensions of the coordinate frame rendered by this job
+    /// (2× when a matching AI Upscale source is active, 1× otherwise).
+    fn effective_dims(&self) -> (u32, u32) {
+        match &self.ai {
+            Some(ai) if ai.fits_upscale(&self.image) => (ai.image().width, ai.image().height),
+            _ => (self.image.width, self.image.height),
+        }
+    }
+}
 impl PartialEq for MagnifierJob {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.image, &other.image)
@@ -3267,7 +3277,10 @@ impl Editor {
         // Transform off, a stored Constrain Crop would otherwise frame the
         // lens smaller than the photo rendered.
         let recipe = self.settings_on_screen().as_rendered().into_owned();
-        let g = Geometry::new(&image, &recipe, 0);
+        let geom_image = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| image.clone());
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let size = [g.width, g.height];
         let max_edge = self.render_edges(&g).fit;
         let rect = Rect::NOTHING;
@@ -3883,7 +3896,8 @@ impl Editor {
         } else {
             side.recipe.as_rendered().into_owned()
         };
-        let g = Geometry::new(&side.image, &recipe, 0);
+        let geom_image = self.reference_effective_image(&side.image, &recipe);
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let size = [g.width, g.height];
         let scale = view_scale(drawn.shown.photo, size, ppp);
         let max_edge = crate::app::develop::workflow::render_edges(
@@ -3920,7 +3934,10 @@ impl Editor {
             return (None, None);
         };
         let recipe = self.effective_recipe();
-        let g = Geometry::new(&image, &recipe, 0);
+        let effective = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| image.clone());
+        let g = Geometry::new(&effective, &recipe, 0);
         let size = [g.width, g.height];
         let scale = view_scale(vp.rect, size, ppp);
         let max_edge = self.render_edges(&g).fit;
@@ -3954,7 +3971,10 @@ impl Editor {
             .zip(vp.before_rect)
             .map(|(before_pane, before_rect)| {
                 let recipe = self.before_settings_rendered();
-                let g = Geometry::new(&image, &recipe, 0);
+                let before_eff = self
+                    .effective_image_for(&recipe)
+                    .unwrap_or_else(|| image.clone());
+                let g = Geometry::new(&before_eff, &recipe, 0);
                 let size = [g.width, g.height];
                 let scale = view_scale(before_rect, size, ppp);
                 let max_edge = self.render_edges(&g).fit;
@@ -4125,7 +4145,7 @@ impl Editor {
         } else {
             recipe.as_rendered().into_owned()
         };
-        let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
+        let ai = self.shown_ai_source_for(&image, &recipe);
         let measure_crop = if source == DevelopPane::Reference {
             None
         } else {
@@ -4156,14 +4176,15 @@ impl Editor {
         }
         let filters = self.core.extensions.filters.resolve(&job.recipe);
         let magnifier = self.magnifier_preview_mut(pane);
-        // Switching a lane to another pane or another photo drops the previous
-        // sharp texture so the lens falls back to the new photo's fitted preview
-        // rather than flashing the old photo's pixels.
+        // Switching a lane to another pane, another photo, or a different
+        // effective coordinate frame (1× <-> 2× AI Upscale) drops the previous
+        // sharp texture so the lens falls back to the fitted preview instead of
+        // sampling the old region in the new coordinate frame.
         if magnifier.source != Some(source)
-            || magnifier
-                .submitted
-                .as_ref()
-                .is_some_and(|prev| !Arc::ptr_eq(&prev.image, &job.image))
+            || magnifier.submitted.as_ref().is_some_and(|prev| {
+                !Arc::ptr_eq(&prev.image, &job.image)
+                    || prev.effective_dims() != job.effective_dims()
+            })
         {
             magnifier.texture = None;
             magnifier.shown = None;

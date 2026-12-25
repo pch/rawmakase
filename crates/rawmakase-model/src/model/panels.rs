@@ -120,6 +120,7 @@ impl Panel {
                 // Off. The recipe this works on is a copy (`as_rendered`,
                 // `holds_change`): the edit keeps its Amount for when the panel is on.
                 r.ai_denoise = defaults.ai_denoise;
+                r.ai_upscale = defaults.ai_upscale;
                 e.luma_detail = d.luma_detail;
                 e.luma_contrast = d.luma_contrast;
                 e.chroma_detail = d.chroma_detail;
@@ -221,6 +222,14 @@ mod tests {
         assert!(Panel::Detail.holds_change(&before, &after));
         assert!(!after.as_rendered().ai_denoise.renders());
         assert_eq!(after.ai_denoise.amount, 0.8);
+
+        let mut upscale_before = Recipe::default();
+        upscale_before.panels.set(Panel::Detail, PanelState::Off);
+        let mut upscale_after = upscale_before.clone();
+        upscale_after.ai_upscale.enabled = true;
+        assert!(Panel::Detail.holds_change(&upscale_before, &upscale_after));
+        assert!(!upscale_after.as_rendered().ai_upscale.renders());
+        assert!(upscale_after.ai_upscale.enabled);
     }
     #[test]
     fn a_change_inside_one_panel_is_held_by_that_panel_alone() {

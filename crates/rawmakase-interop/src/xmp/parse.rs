@@ -303,6 +303,7 @@ fn parse_descriptions(
     let mut blockers = Vec::new();
     let mut look = String::new();
     let mut local = BTreeMap::new();
+    let mut enhance_state = super::filter_list::EnhanceState::default();
     for node in descriptions
         .iter()
         .flat_map(|d| d.children())
@@ -435,10 +436,17 @@ fn parse_descriptions(
             };
             settings.insert(name.to_string(), value);
         } else if name == "FilterList" {
-            blockers.extend(super::filter_list::read(node, &mut settings));
-            // AI Denoise belongs to a photo's settings: presets do not carry it.
+            blockers.extend(super::filter_list::read(
+                node,
+                &mut settings,
+                &mut enhance_state,
+            ));
+            // AI Denoise and AI Upscale belong to a photo's settings: presets do not carry them.
             if !sidecar && settings.remove(super::filter_list::AI_DENOISE).is_some() {
                 blockers.push("Enhance (Denoise) is not carried by presets".into());
+            }
+            if !sidecar && settings.remove(super::filter_list::AI_UPSCALE).is_some() {
+                blockers.push("Enhance (Super Resolution) is not carried by presets".into());
             }
         } else if !LABELS.contains(&name) {
             blockers.push(format!("Unsupported structured setting: {name}"));

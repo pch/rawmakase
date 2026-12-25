@@ -48,7 +48,7 @@ required-features = ["egui"]
 # The control protocol and its command-line client build on their own, without
 # the app's GUI, GPU or native libraries.
 [workspace]
-members = ["crates/rawmakase-app", "crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-cli", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-dust", "crates/rawmakase-editing", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-faces", "crates/rawmakase-filter-kernel", "crates/rawmakase-filter-runtime", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-install", "crates/rawmakase-pack", "crates/rawmakase-pano", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-s3", "crates/rawmakase-selection", "crates/rawmakase-tiff", "crates/rawmakase-wasm", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "extensions/s3", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
+members = ["crates/rawmakase-app", "crates/rawmakase-cancel", "crates/rawmakase-catalog", "crates/rawmakase-cli", "crates/rawmakase-core", "crates/rawmakase-decode", "crates/rawmakase-denoise", "crates/rawmakase-dust", "crates/rawmakase-editing", "crates/rawmakase-engine", "crates/rawmakase-export", "crates/rawmakase-faces", "crates/rawmakase-filter-kernel", "crates/rawmakase-filter-runtime", "crates/rawmakase-extension", "crates/rawmakase-extension-protocol", "crates/rawmakase-extensions", "crates/rawmakase-fs", "crates/rawmakase-hdr-merge", "crates/rawmakase-inference", "crates/rawmakase-interop", "crates/rawmakase-model", "crates/rawmakase-install", "crates/rawmakase-pack", "crates/rawmakase-pano", "crates/rawmakase-protocol", "crates/rawmakase-raw", "crates/rawmakase-remote", "crates/rawmakase-s3", "crates/rawmakase-selection", "crates/rawmakase-tiff", "crates/rawmakase-upscale", "crates/rawmakase-wasm", "extensions/ai-masks", "extensions/example", "extensions/mcp", "extensions/midi", "extensions/s3", "tools/cargo-rawmakase", "tools/rawmakase-ctl"]
 
 # What every crate of the workspace shares. CI and `make check` read the minimum
 # Rust version from the `rust-version` line here.
@@ -109,11 +109,13 @@ rawmakase-cli = { path = "crates/rawmakase-cli", version = "0.1.0" }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0" }
 # AI Denoise's service and model pack, shared by the app and the command line.
 rawmakase-denoise = { path = "crates/rawmakase-denoise", version = "0.1.0" }
+# AI Upscale's service and model pack, shared by the app and the command line.
+rawmakase-upscale = { path = "crates/rawmakase-upscale", version = "0.1.0" }
 # AI Film Dust Removal's pinned model pack, inference session and contrast filter.
 rawmakase-dust = { path = "crates/rawmakase-dust", version = "0.1.0" }
 # The library, which `render` and `render-batch` are written over (each GPU
 # backend compiled on its own systems, as the engine's are).
-rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features = ["ai-denoise", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
+rawmakase-core = { path = "crates/rawmakase-core", version = "0.1.0", features = ["ai-denoise", "ai-upscale", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
 # The GPU backends the app ships, each compiled only on its own systems.
 rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0" }
@@ -259,6 +261,7 @@ rawmakase-catalog = { path = "crates/rawmakase-catalog", version = "0.1.0", feat
 rawmakase-cli = { path = "crates/rawmakase-cli", version = "0.1.0", features = ["test-support"] }
 rawmakase-decode = { path = "crates/rawmakase-decode", version = "0.1.0", features = ["test-support"] }
 rawmakase-denoise = { path = "crates/rawmakase-denoise", version = "0.1.0", features = ["test-support"] }
+rawmakase-upscale = { path = "crates/rawmakase-upscale", version = "0.1.0", features = ["test-support"] }
 rawmakase-editing = { path = "crates/rawmakase-editing", version = "0.1.0", features = ["test-support"] }
 rawmakase-engine = { path = "crates/rawmakase-engine", version = "0.1.0", features = ["test-support"] }
 rawmakase-export = { path = "crates/rawmakase-export", version = "0.1.0", features = ["test-support"] }

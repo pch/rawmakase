@@ -47,6 +47,7 @@ pub enum SettingGroup {
     LuminanceNoiseReduction,
     ColorNoiseReduction,
     AiDenoise,
+    AiUpscale,
     LensProfileCorrections,
     ChromaticAberration,
     LensVignetting,
@@ -118,7 +119,7 @@ impl InspectorSection {
 }
 
 impl SettingGroup {
-    pub const ALL: [SettingGroup; 38] = [
+    pub const ALL: [SettingGroup; 39] = [
         SettingGroup::WhiteBalance,
         SettingGroup::Exposure,
         SettingGroup::Contrast,
@@ -141,6 +142,7 @@ impl SettingGroup {
         SettingGroup::LuminanceNoiseReduction,
         SettingGroup::ColorNoiseReduction,
         SettingGroup::AiDenoise,
+        SettingGroup::AiUpscale,
         SettingGroup::LensProfileCorrections,
         SettingGroup::ChromaticAberration,
         SettingGroup::LensVignetting,
@@ -179,6 +181,7 @@ impl SettingGroup {
                 | NegativeConversion
                 | InfraredDustRemoval
                 | ExtensionFilters
+                | AiUpscale
         )
     }
     /// The inspector's panels, in the order it draws them, with each group under
@@ -224,6 +227,7 @@ impl SettingGroup {
                     LuminanceNoiseReduction,
                     ColorNoiseReduction,
                     AiDenoise,
+                    AiUpscale,
                 ])],
             },
             InspectorSection {
@@ -300,6 +304,7 @@ impl SettingGroup {
             LuminanceNoiseReduction => "Luminance Noise Reduction",
             ColorNoiseReduction => "Color Noise Reduction",
             AiDenoise => "AI Denoise",
+            AiUpscale => "AI Upscale",
             LensProfileCorrections => "Lens Profile Corrections",
             ChromaticAberration => "Chromatic Aberration",
             LensVignetting => "Lens Vignetting",
@@ -327,7 +332,9 @@ impl SettingGroup {
             ColorAdjustments => Panel::ColorMixer,
             BlackWhiteMix => Panel::BlackWhiteMix,
             ColorGrading => Panel::ColorGrading,
-            Sharpening | LuminanceNoiseReduction | ColorNoiseReduction | AiDenoise => Panel::Detail,
+            Sharpening | LuminanceNoiseReduction | ColorNoiseReduction | AiDenoise | AiUpscale => {
+                Panel::Detail
+            }
             LensProfileCorrections | ChromaticAberration | LensVignetting => Panel::LensCorrections,
             UprightMode | UprightTransforms | TransformAdjustments => Panel::Transform,
             PostCropVignetting | Grain => Panel::Effects,
@@ -407,6 +414,7 @@ impl SettingGroup {
                 e.luma_contrast = f.luma_contrast;
             }
             AiDenoise => to.ai_denoise = from.ai_denoise,
+            AiUpscale => to.ai_upscale = from.ai_upscale,
             ColorNoiseReduction => {
                 to.noise_chroma = from.noise_chroma;
                 e.chroma_detail = f.chroma_detail;
@@ -624,8 +632,26 @@ impl GroupSelection {
     /// with their panels' switches. Unlike [`transfer`], it works nothing out for
     /// another photo: both recipes are of the same one.
     pub fn copy_as_set(&self, from: &Recipe, to: &mut Recipe) {
+        let copying_ai_denoise = self.contains(SettingGroup::AiDenoise);
+        let copying_ai_upscale = self.contains(SettingGroup::AiUpscale);
+        if to.ai_denoise.enabled
+            && ((copying_ai_denoise && !from.ai_denoise.enabled)
+                || (copying_ai_upscale && from.ai_upscale.enabled && !copying_ai_denoise))
+        {
+            to.switch_ai_denoise(false);
+        }
+        if copying_ai_denoise
+            && from.ai_denoise.enabled
+            && !copying_ai_upscale
+            && to.ai_upscale.enabled
+        {
+            to.ai_upscale.enabled = false;
+        }
         for group in self.groups() {
             group.copy(from, to);
+        }
+        if to.ai_denoise.enabled && to.ai_upscale.enabled {
+            to.ai_upscale.enabled = false;
         }
     }
     /// Adds `other`'s groups to this selection: the selection of a step,
@@ -766,11 +792,33 @@ pub fn transfer_with(
     if skip_ai && from.ai_denoise != to.ai_denoise {
         notes.push("AI Denoise applies to RAW files only".into());
     }
+    // Enforce mutual exclusion between AI Denoise and AI Upscale on Paste/Sync:
+    // enabling AI Upscale clears an existing AI Denoise (restoring default color NR
+    // before any selected ColorNoiseReduction group is copied), and symmetrically
+    // enabling AI Denoise clears an existing AI Upscale so `Recipe::validate()` holds.
+    let copying_ai_denoise = selection.contains(SettingGroup::AiDenoise) && !skip_ai;
+    let copying_ai_upscale = selection.contains(SettingGroup::AiUpscale);
+    if recipe.ai_denoise.enabled
+        && ((copying_ai_denoise && !from.ai_denoise.enabled)
+            || (copying_ai_upscale && from.ai_upscale.enabled && !copying_ai_denoise))
+    {
+        recipe.switch_ai_denoise(false);
+    }
+    if copying_ai_denoise
+        && from.ai_denoise.enabled
+        && !copying_ai_upscale
+        && recipe.ai_upscale.enabled
+    {
+        recipe.ai_upscale.enabled = false;
+    }
     for group in selection.groups() {
         if skip_ai && group == SettingGroup::AiDenoise {
             continue;
         }
         group.copy(from, &mut recipe);
+    }
+    if recipe.ai_denoise.enabled && recipe.ai_upscale.enabled {
+        recipe.ai_upscale.enabled = false;
     }
     // A Lensfun lens takes the target's camera, which its correction is scaled for.
     if selection.contains(SettingGroup::LensProfileCorrections) {
@@ -1001,6 +1049,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         noise_luma: _,
         noise_chroma: _,
         ai_denoise: _,
+        ai_upscale: _,
         hdr: _,
         sharpening: _,
         crop: _,
@@ -1097,6 +1146,7 @@ pub(crate) fn every_setting(r: &Recipe) -> Vec<(&'static str, Kind)> {
         ("noise_luma", Group(LuminanceNoiseReduction)),
         ("noise_chroma", Group(ColorNoiseReduction)),
         ("ai_denoise", Group(AiDenoise)),
+        ("ai_upscale", Group(AiUpscale)),
         ("hdr", Group(HighDynamicRange)),
         ("sharpening", Group(Sharpening)),
         ("crop", Group(Crop)),

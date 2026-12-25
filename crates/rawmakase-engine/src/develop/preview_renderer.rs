@@ -372,7 +372,7 @@ impl PreviewRenderer {
         }
         // The source as it was handed over, as the other renders pass it:
         // `release_replaced` heals it itself, to the one `d` holds.
-        let handed = self.ai.clone();
+        let handed = self.ai.clone().filter(|a| a.is_denoise());
         self.release_replaced(image, &resolved.recipe, handed.as_ref(), cancel)?;
         let Some(tag) = self.backend.run_pyramid(cancel, |gpu| {
             gpu.ensure_denoised_resident(&recovered, &d, cancel)
@@ -1180,6 +1180,8 @@ impl PreviewRenderer {
         let master = self.master_view(display);
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
+        let ai_clone = self.ai.clone();
+        let (image, _) = super::effective_base(image, &recipe, ai_clone.as_ref());
         let denoised = self.retouch.denoised_count();
         self.backend.master = master;
         let out = self.render_view(image, &recipe, max_edge, region, cancel, display, hdr);
@@ -1205,7 +1207,7 @@ impl PreviewRenderer {
             Err(e) if e.is::<quality::HdrNotOnGpu>() && self.hdr_threshold().is_some() => {
                 cancel.check("Render superseded")?;
                 let recipe = recipe.checked()?;
-                let ai = self.ai.as_ref();
+                let ai = self.ai.as_ref().filter(|a| a.is_denoise());
                 let (master, notices) = quality::threshold_master_with_filters(
                     image,
                     &recipe,
@@ -1327,7 +1329,7 @@ impl PreviewRenderer {
             }
             cancel.check("Render superseded")?;
         }
-        let ai = self.ai.clone();
+        let ai = self.ai.clone().filter(|a| a.is_denoise());
         self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
         let filters = self.filters.clone();
         let mut notices = Vec::new();
@@ -1527,6 +1529,8 @@ impl PreviewRenderer {
         let master = self.master_view(display);
         let (display, hdr) = self.unpresented(display, hdr)?;
         let recipe = self.shown(recipe);
+        let ai_clone = self.ai.clone();
+        let (image, _) = super::effective_base(image, &recipe, ai_clone.as_ref());
         let denoised = self.retouch.denoised_count();
         self.backend.master = master;
         let out = self.region_preview_view(image, &recipe, region, cancel, display, hdr);
@@ -1725,7 +1729,7 @@ impl PreviewRenderer {
         keep_resident: bool,
         cancel: Cancel<'_>,
     ) -> Result<(Arc<CameraImage>, quality::Retouched)> {
-        let ai = self.ai.clone();
+        let ai = self.ai.clone().filter(|a| a.is_denoise());
         self.release_replaced(image, &resolved.recipe, ai.as_ref(), cancel)?;
         let source = resolved.source_with_backend(
             image,

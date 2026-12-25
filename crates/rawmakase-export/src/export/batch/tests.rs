@@ -260,6 +260,9 @@ impl Fixture {
             profiles: crate::camera_profiles::ProfileLibrary::none(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing(
+                "no AI Upscale in tests",
+            ),
             in_flight: Default::default(),
             filter_resolver: None,
         }
@@ -1007,6 +1010,9 @@ fn exporting_a_jpeg_never_replaces_it() -> Result<()> {
             profiles: crate::camera_profiles::ProfileLibrary::none(),
             fits: Default::default(),
             ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+            ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing(
+                "no AI Upscale in tests",
+            ),
             in_flight: Default::default(),
             filter_resolver: None,
         };
@@ -1070,6 +1076,9 @@ fn exporting_never_replaces_another_photos_original() -> Result<()> {
         profiles: crate::camera_profiles::ProfileLibrary::none(),
         fits: Default::default(),
         ai: crate::ai_denoise::AiService::refusing("no AI Denoise in tests"),
+        ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing(
+            "no AI Upscale in tests",
+        ),
         in_flight: Default::default(),
         filter_resolver: None,
     };
@@ -1413,6 +1422,9 @@ impl Fixture {
             .collect();
         Ok(Batch {
             ai: crate::ai_denoise::AiService(ai.clone()),
+            ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing(
+                "no AI Upscale in tests",
+            ),
             ..self.batch(photos, settings(out))
         })
     }
@@ -1972,4 +1984,27 @@ fn each_resize_mode_exports_at_the_size_it_names() -> Result<()> {
     };
     assert_eq!(*size, full);
     Ok(())
+}
+
+#[test]
+fn batch_memory_scales_4x_plus_fixed_overhead_for_ai_upscale() {
+    let img = crate::camera_data::CameraImage {
+        width: 1000,
+        height: 500,
+        recovered: Default::default(),
+        pixels: Vec::new().into(),
+        metadata: Default::default(),
+        fast: false,
+        scale_factor: 1.0,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let opened = super::Opened::Rendered(img);
+    let base_recipe = crate::model::recipe::Recipe::default();
+    let mut upscale_recipe = base_recipe.clone();
+    upscale_recipe.switch_ai_upscale(true);
+    let base_mem = super::memory(&opened, &base_recipe);
+    let upscale_mem = super::memory(&opened, &upscale_recipe);
+    assert_eq!(upscale_mem, base_mem * 4 + super::AI_UPSCALE_FIXED_BYTES);
 }

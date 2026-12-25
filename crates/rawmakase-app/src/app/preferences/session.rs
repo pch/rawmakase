@@ -505,6 +505,10 @@ impl SessionState {
                 self.copy_groups
                     .contains(crate::model::settings_groups::SettingGroup::AiDenoise),
             ),
+            copy_ai_upscale: Some(
+                self.copy_groups
+                    .contains(crate::model::settings_groups::SettingGroup::AiUpscale),
+            ),
             copy_hdr: Some(
                 self.copy_groups
                     .contains(crate::model::settings_groups::SettingGroup::HighDynamicRange),

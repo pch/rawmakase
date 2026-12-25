@@ -38,6 +38,7 @@ pub fn render_hdr(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let empty = crate::develop::filters::ResolvedFilters::none();
     let mut notices = Vec::new();
     master(
@@ -66,6 +67,7 @@ pub fn render_hdr_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let out = master(
         im,
@@ -91,6 +93,7 @@ pub fn render_hdr_region(
     region: [u32; 4],
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::HdrImage> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let empty = crate::develop::filters::ResolvedFilters::none();
     let mut notices = Vec::new();
     master(
@@ -118,6 +121,7 @@ pub fn render_hdr_region_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let out = master(
         im,
@@ -204,6 +208,7 @@ fn preview_master_unlimited(
     runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
 ) -> Result<UnlimitedMaster> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     // Account for crop when reducing the source so tight crops keep available
     // detail up to the full decoded resolution (`im.width.max(im.height)`).
     let resolved = r.resolved_hdr(&im.metadata);
@@ -282,6 +287,7 @@ pub fn threshold_master_with_filters(
     crate::rendered::HdrImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let img = match part {
         Ok(region) => master(
@@ -408,6 +414,7 @@ pub fn render_camera_raw_sdr_with_sharpening(
     if let Some(params) = &output_sharpening {
         params.validate()?;
     }
+    let (im, ai) = develop::effective_base(im, r, ai);
     let stripped = stripped_visualize_range(r);
     let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
     let r = checked.as_ref().unwrap_or(r);
@@ -489,6 +496,7 @@ pub fn render_camera_raw_sdr_preview_with_filters(
     crate::rendered::Rendered,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let stripped = stripped_visualize_range(r);
     let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
     let r = checked.as_ref().unwrap_or(r);
@@ -566,6 +574,7 @@ pub(crate) fn render_camera_raw_sdr_whole_pair(
     Option<crate::rendered::Rendered>,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let unlimited = if max_edge > 0 {
         preview_master_unlimited(im, r, ai, max_edge, filters, &mut notices, cancel)?
@@ -610,6 +619,7 @@ pub(crate) fn render_camera_raw_sdr_region_pair(
     Option<crate::rendered::Rendered>,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let mut notices = Vec::new();
     let unlimited = master_unlimited(
         im,
@@ -653,6 +663,7 @@ pub(crate) fn render_camera_raw_sdr_region_preview_pair(
     Option<crate::rendered::Rendered>,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let [rx, ry, rw, rh] = region;
     let resolved = r.resolved_hdr(&im.metadata);
     let full = Geometry::new(im, &resolved, 0);
@@ -754,6 +765,7 @@ pub fn render_hdr_and_camera_raw_sdr_with_filters(
     crate::develop::ExportImage,
     Vec<crate::develop::filters::FilterNotice>,
 )> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let stripped = stripped_visualize_range(r);
     let checked = stripped.as_ref().map(Recipe::checked).transpose()?;
     let r = checked.as_ref().unwrap_or(r);
@@ -2884,6 +2896,121 @@ mod tests {
         };
         let ratio = luma(&reduced, 2) / luma(&reduced_plain, 2);
         assert!(ratio > 1.2, "the reduced preview shows the source: {ratio}");
+        Ok(())
+    }
+
+    #[test]
+    fn the_master_and_preview_render_ai_upscale_at_2x() -> Result<()> {
+        let im = grays(&[0.05, 0.2, 1.2, 4.064, 0.4, 2.]);
+        let (w2, h2) = (im.width * 2, im.height * 2);
+        let mut pixels_2x = vec![[0.0; 3]; (w2 * h2) as usize];
+        for y in 0..h2 {
+            for x in 0..w2 {
+                pixels_2x[(y * w2 + x) as usize] =
+                    im.pixels[((y / 2) * im.width + (x / 2)) as usize].map(|v| v * 1.5);
+            }
+        }
+        let mut up = CameraImage {
+            width: w2,
+            height: h2,
+            pixels: pixels_2x.into(),
+            metadata: im.metadata.scaled_2x(),
+            recovered: Default::default(),
+            ..im.clone()
+        };
+        up.pixels.share();
+        let _ = up.recovered.set(Arc::new(up.clone()));
+        let ai = crate::develop::AiSource::upscale(Arc::new(up));
+        let mut r = hdr_recipe(&im);
+        r.switch_ai_upscale(true);
+        assert_eq!(
+            crate::develop::quality::rendered_size_with_ai(&im, &r, Some(&ai), 0)?,
+            (w2, h2)
+        );
+        let r = r.checked()?;
+        let plain = render_hdr(&im, &r, None, 0, Cancel::NEVER)?;
+        let whole = render_hdr(&im, &r, Some(&ai), 0, Cancel::NEVER)?;
+        assert_eq!((whole.width, whole.height), (w2, h2));
+        let whole_col1 =
+            crate::develop::scene_tone::luminance(whole.pixels[8 * whole.width as usize + 16 + 8]);
+        let ratio = whole_col1 / centre(&plain, 1);
+        assert!(
+            ratio > 1.2,
+            "AI Upscale master should use 2× source: {ratio}"
+        );
+        let reduced = render_hdr_preview(&im, &r, Some(&ai), 12, Cancel::NEVER)?;
+        let reduced_plain = render_hdr_preview(&im, &r, None, 12, Cancel::NEVER)?;
+        let luma = |o: &crate::rendered::HdrImage, x: usize| {
+            crate::develop::scene_tone::luminance(o.pixels[o.width as usize + x])
+        };
+        assert!(
+            luma(&reduced, 2) / luma(&reduced_plain, 2) > 1.2,
+            "HDR preview must preserve AI Upscale source"
+        );
+        // Camera Raw SDR rendition paths (whole, preview, 100% region, drag preview,
+        // and gain-map paired render) must also swap to the 2× upscaled base.
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        let (cr_preview, _) = render_camera_raw_sdr_preview_with_filters(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!((cr_preview.width, cr_preview.height), (w2, h2));
+        let (cr_whole, _, _) = render_camera_raw_sdr_whole_pair(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        let cr_whole = cr_whole.expect("sRGB requested");
+        assert_eq!((cr_whole.width, cr_whole.height), (w2, h2));
+        let plan = build_camera_raw_sdr_plan(&im, &r, Some(&ai), &empty, Cancel::NEVER)?;
+        // A 2× region extending past the 1× bounds (`im.width`, `im.height`) proves
+        // `effective_base` runs before `Geometry::new` region validation.
+        let region_2x = [im.width, im.height, im.width, im.height];
+        let (cr_reg, _, _) = render_camera_raw_sdr_region_pair(
+            &im,
+            &r,
+            Some(&ai),
+            region_2x,
+            &plan,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        let cr_reg = cr_reg.expect("sRGB region requested");
+        assert_eq!((cr_reg.width, cr_reg.height), (im.width, im.height));
+        let (cr_drag, _, _) = render_camera_raw_sdr_region_preview_pair(
+            &im,
+            &r,
+            Some(&ai),
+            region_2x,
+            16,
+            &plan,
+            true,
+            false,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert!(cr_drag.is_some());
+        let (paired_hdr, paired_sdr, _) = render_hdr_and_camera_raw_sdr_with_filters(
+            &im,
+            &r,
+            Some(&ai),
+            0,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!((paired_hdr.width, paired_hdr.height), (w2, h2));
+        assert_eq!((paired_sdr.width(), paired_sdr.height()), (w2, h2));
         Ok(())
     }
 

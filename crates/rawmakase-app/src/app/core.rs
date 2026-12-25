@@ -10,8 +10,10 @@
 //! future native macOS frontend) wrap `AppCore` and add view state, presentation
 //! adapters, and modal/dialog workflows.
 use crate::ai_denoise::Service as AiDenoiseService;
+use crate::ai_upscale::Service as AiUpscaleService;
 use crate::app::activity::Activity;
 use crate::app::develop::ai_denoise_state::CachedLoad;
+use crate::app::develop::ai_upscale_state::CachedLoad as UpscaleCachedLoad;
 use crate::app::develop::autosave::Autosave;
 use crate::app::develop::curve_histogram::CurveHistograms;
 use crate::app::develop::document::Document;
@@ -93,6 +95,8 @@ pub struct AppCore {
     keyword_sets: KeywordSets,
     /// AI Denoise's queue, worker and cache, shared with exports.
     ai_denoise: AiDenoiseService,
+    /// AI Upscale's queue, worker and cache, shared with exports.
+    ai_upscale: AiUpscaleService,
     /// Develop's vectorscope, and its worker.
     pub vectorscope: Vectorscopes,
     /// The Reference View photo's scope, and its worker.
@@ -172,6 +176,8 @@ pub struct AppCore {
     pub neighbour_prefetch: NeighbourPrefetch,
     /// AI Denoise's model pack installer.
     pub ai_denoise_model: ModelInstaller,
+    /// AI Upscale's model pack installer.
+    pub ai_upscale_model: ModelInstaller,
     /// AI Film Dust Removal's model pack installer.
     pub film_dust_model: ModelInstaller,
     /// The face models finding people runs: installed, or being installed.
@@ -181,6 +187,8 @@ pub struct AppCore {
     pub onnx_runtime: Vec<PathBuf>,
     /// Loads finished AI Denoise results for the Library's Loupe.
     pub ai_loupe: Latest<CachedLoad>,
+    /// Loads finished AI Upscale results for the Library's Loupe.
+    pub ai_upscale_loupe: Latest<UpscaleCachedLoad>,
     /// Lensfun lens database manager.
     pub lensfun: Lensfun,
     /// Extensions runtime host: inert in a test editor.
@@ -239,9 +247,12 @@ pub struct AppCoreInit {
     pub keyword_sets: KeywordSets,
     pub ai_denoise: AiDenoiseService,
     pub ai_denoise_model: ModelInstaller,
+    pub ai_upscale: AiUpscaleService,
+    pub ai_upscale_model: ModelInstaller,
     pub faces_model: ModelInstaller,
     pub onnx_runtime: Vec<PathBuf>,
     pub ai_loupe: Latest<CachedLoad>,
+    pub ai_upscale_loupe: Latest<UpscaleCachedLoad>,
     pub lensfun: Lensfun,
     pub loader: Loader,
     pub renderer: Renderer,
@@ -310,6 +321,7 @@ impl AppCore {
             watermarks: init.watermarks,
             keyword_sets: init.keyword_sets,
             ai_denoise: init.ai_denoise,
+            ai_upscale: init.ai_upscale,
             stand_ins: init.stand_ins,
             autosave: Autosave::default(),
             settled_autosaves: Vec::new(),
@@ -331,10 +343,12 @@ impl AppCore {
             reference_loader: init.reference_loader,
             neighbour_prefetch: NeighbourPrefetch::default(),
             ai_denoise_model: init.ai_denoise_model,
+            ai_upscale_model: init.ai_upscale_model,
             film_dust_model: ModelInstaller::film_dust(crate::app::develop::film_dust::model_dir()),
             faces_model: init.faces_model,
             onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,
+            ai_upscale_loupe: init.ai_upscale_loupe,
             lensfun: init.lensfun,
             extensions: ExtensionsHost::inert(),
             extensions_told: ExtensionsTold::default(),
@@ -489,6 +503,16 @@ impl AppCore {
         self.ai_denoise = service;
     }
 
+    /// Shared AI Upscale queue, worker and cache.
+    pub fn ai_upscale(&self) -> &AiUpscaleService {
+        &self.ai_upscale
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_ai_upscale_for_test(&mut self, service: AiUpscaleService) {
+        self.ai_upscale = service;
+    }
+
     /// Per-camera cache of installed Adobe camera profile paths.
     pub fn adobe_profiles_mut(&mut self) -> &mut HashMap<(String, String), Vec<PathBuf>> {
         &mut self.adobe_profiles
@@ -619,6 +643,10 @@ mod tests {
             libraries.ai_denoise.clone(),
             crate::environment::onnx_runtime(),
         );
+        let ai_upscale = AiUpscaleService::new(
+            libraries.ai_upscale.clone(),
+            crate::environment::onnx_runtime(),
+        );
         let export_backend = Arc::new(crate::environment::export_backend());
         let wake = noop_wake();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -651,6 +679,8 @@ mod tests {
         );
         let ai_loupe =
             crate::app::develop::ai_denoise_state::cached_loader(tx.clone(), wake.clone());
+        let ai_upscale_loupe =
+            crate::app::develop::ai_upscale_state::cached_loader(tx.clone(), wake.clone());
         let lensfun = Lensfun::suggesting(true, libraries.lensfun.clone());
         let preview_builds = PreviewBuilds::new(
             crate::session::StandardPreviewSize::Auto,
@@ -676,9 +706,12 @@ mod tests {
             keyword_sets: crate::environment::keyword_sets(),
             ai_denoise,
             ai_denoise_model: ModelInstaller::new(crate::environment::ai_denoise_model()),
+            ai_upscale,
+            ai_upscale_model: ModelInstaller::upscale(crate::environment::ai_upscale_model()),
             faces_model: ModelInstaller::faces(crate::app::library::people::models_dir()),
             onnx_runtime: crate::environment::onnx_runtime(),
             ai_loupe,
+            ai_upscale_loupe,
             lensfun,
             loader,
             renderer,

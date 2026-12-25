@@ -10,6 +10,7 @@
 //! are decoding's, the presets interop's, and the lens profiles, camera
 //! profiles and Lensfun's database the model's.
 use crate::ai::cache::{self as ai_cache, AiCache};
+use crate::ai::upscale_cache::{self, UpscaleCache};
 use crate::camera_look::cache::FitCache;
 use crate::decode_cache::{self, DecodeCache};
 use crate::photo::LensProfiles;
@@ -65,6 +66,8 @@ pub struct Libraries {
     pub decoded: DecodeCache,
     /// AI Denoise's results, beside the decoded photos.
     pub ai_denoise: AiCache,
+    /// AI Upscale's 2× results, beside decoded photos and AI Denoise.
+    pub ai_upscale: UpscaleCache,
     /// The cache folder the caches were made in, if any.
     pub cache_dir: Option<PathBuf>,
 }
@@ -76,12 +79,19 @@ impl Libraries {
     /// With `cache`, the caches are kept in that folder, within its limits,
     /// keyed by its build id; without one, nothing is kept.
     pub fn new(data_dirs: &[PathBuf], cache: Option<(&Path, CacheLimits, &str)>) -> Self {
-        let (fits, decoded, ai_denoise, cache_dir) = match cache {
-            None => (FitCache::none(), DecodeCache::none(), AiCache::none(), None),
+        let (fits, decoded, ai_denoise, ai_upscale, cache_dir) = match cache {
+            None => (
+                FitCache::none(),
+                DecodeCache::none(),
+                AiCache::none(),
+                UpscaleCache::none(),
+                None,
+            ),
             Some((dir, limits, build)) => (
                 FitCache::under(dir, build),
                 DecodeCache::under(dir, limits.decoded, build),
                 AiCache::under(dir, limits.ai_denoise, build),
+                UpscaleCache::under(dir, upscale_cache::DEFAULT_LIMIT, build),
                 Some(dir.to_path_buf()),
             ),
         };
@@ -104,20 +114,37 @@ impl Libraries {
             fits,
             decoded,
             ai_denoise,
+            ai_upscale,
             cache_dir,
         }
     }
 
     /// Runs one startup garbage collection pass across the decoded image, AI
-    /// Denoise and Camera Look caches, stopping promptly when `cancel` is set.
+    /// Denoise, AI Upscale and Camera Look caches, stopping promptly when `cancel` is set.
     pub fn collect_cache_garbage(
         &self,
         ai_key_is_current: Option<fn(&str, &str) -> bool>,
         cancel: rawmakase_cancel::Cancel<'_>,
     ) -> decode_cache::GcStats {
+        self.collect_cache_garbage_with(ai_key_is_current, None, cancel)
+    }
+
+    /// Like [`Self::collect_cache_garbage`], also pruning AI Upscale entries whose keys
+    /// are no longer current.
+    pub fn collect_cache_garbage_with(
+        &self,
+        ai_key_is_current: Option<fn(&str, &str) -> bool>,
+        upscale_key_is_current: Option<fn(&str, &str) -> bool>,
+        cancel: rawmakase_cancel::Cancel<'_>,
+    ) -> decode_cache::GcStats {
         let mut stats = self.decoded.collect_garbage(cancel);
         if !cancel.is_cancelled() {
             stats += self.ai_denoise.collect_garbage(ai_key_is_current, cancel);
+        }
+        if !cancel.is_cancelled() {
+            stats += self
+                .ai_upscale
+                .collect_garbage(upscale_key_is_current, cancel);
         }
         if !cancel.is_cancelled() {
             stats += self.fits.collect_garbage(cancel);

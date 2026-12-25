@@ -51,6 +51,9 @@
 //! - **AI Denoise** (the `ai-denoise` feature): an `AiDenoise` service the
 //!   context makes and the app owns, which an export of an edit with AI
 //!   Denoise on runs.
+//! - **AI Upscale** (the `ai-upscale` feature): an `AiUpscale` service the
+//!   context makes and the app owns, which an export of an edit with AI
+//!   Upscale on runs.
 //! - **An edit session** (the `edit` feature, on by default): an
 //!   `EditSession` holds a recipe while it is edited, with its History for
 //!   Undo and Redo and whether it has changes not yet saved, over the same
@@ -84,8 +87,10 @@
 //! [`Error`] are `Send` and `Sync`; a [`Renderer`] is `Send` and belongs to
 //! the one thread that renders. Long operations take a [`Cancel`], and one
 //! that was cancelled returns [`ErrorKind::Cancelled`]. Pixel work runs on
-//! rayon's pool. The one thread the library starts is AI Denoise's worker
-//! (the `ai-denoise` feature), which the app's `AiDenoise` owns and stops.
+//! rayon's pool. The worker threads the library starts are AI Denoise's worker
+//! (the `ai-denoise` feature, owned and stopped by `AiDenoise`) and AI
+//! Upscale's worker (the `ai-upscale` feature, owned and stopped by
+//! `AiUpscale`).
 //!
 //! An editor that renders while its controls move runs a [`RenderLoop`] on
 //! its render thread and submits each edit to it: the one waiting is
@@ -97,6 +102,8 @@
 
 #[cfg(feature = "ai-denoise")]
 mod ai_denoise;
+#[cfg(feature = "ai-upscale")]
+mod ai_upscale;
 mod context;
 mod defaults;
 mod edit;
@@ -119,6 +126,8 @@ mod session;
 
 #[cfg(feature = "ai-denoise")]
 pub use ai_denoise::AiDenoise;
+#[cfg(feature = "ai-upscale")]
+pub use ai_upscale::AiUpscale;
 pub use context::{CacheLimits, Context, ContextBuilder};
 pub use defaults::{CameraDefault, DefaultChoice, Defaults, RawDefaults, StyleDefault};
 pub use edit::{Applied, Control, Film, GuidedUpright, Parameter, Preset, Scale, UprightIssue};

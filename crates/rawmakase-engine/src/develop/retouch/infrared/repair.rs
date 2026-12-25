@@ -110,7 +110,11 @@ fn pieces<'a>(
     mask: &[bool],
     width: usize,
     height: usize,
+    scale: usize,
 ) -> (Vec<Piece<'a>>, usize) {
+    let pad = PAD * scale;
+    let piece_step = PIECE * scale;
+    let max_window = MAX_WINDOW * scale * scale;
     let mut out = Vec::new();
     let mut unhealed = 0;
     for (index, region) in regions.iter().enumerate() {
@@ -118,17 +122,20 @@ fn pieces<'a>(
             region: index,
             pixels: region.pixels.as_slice().into(),
             bounds: region.bounds,
-            pad: PAD,
+            pad,
         };
         let [_, _, w, h] = whole.window(width, height);
-        if w * h <= MAX_WINDOW {
+        if w * h <= max_window {
             out.push(whole);
             continue;
         }
         let [bx0, by0, _, _] = region.bounds;
         let mut cells: std::collections::BTreeMap<(usize, usize), Vec<usize>> = Default::default();
         for i in &region.pixels {
-            let cell = ((i / width - by0) / PIECE, (i % width - bx0) / PIECE);
+            let cell = (
+                (i / width - by0) / piece_step,
+                (i % width - bx0) / piece_step,
+            );
             cells.entry(cell).or_default().push(*i);
         }
         for pixels in cells.into_values() {
@@ -142,7 +149,7 @@ fn pieces<'a>(
                     bounds[3].max(y + 1),
                 ];
             }
-            match margin(bounds, mask, width, height) {
+            match margin(bounds, mask, width, height, scale) {
                 Some(pad) => out.push(Piece {
                     region: index,
                     pixels: pixels.into(),
@@ -156,14 +163,22 @@ fn pieces<'a>(
     (out, unhealed)
 }
 
-/// The film a piece with `bounds` is healed with on each side: [`MARGIN`], grown by
-/// as much again until each side of its window holds clean film (or the image ends
-/// there), up to [`MAX_MARGIN`], where clean film on some side will do. `None` when
-/// the window then holds no clean film at all: the membrane would fill it from
-/// nothing.
-fn margin(bounds: [usize; 4], mask: &[bool], width: usize, height: usize) -> Option<usize> {
+/// The film a piece with `bounds` is healed with on each side: [`MARGIN`] × `scale`,
+/// grown by as much again until each side of its window holds clean film (or the image
+/// ends there), up to [`MAX_MARGIN`] × `scale`, where clean film on some side will do.
+/// `None` when the window then holds no clean film at all: the membrane would fill it
+/// from nothing.
+fn margin(
+    bounds: [usize; 4],
+    mask: &[bool],
+    width: usize,
+    height: usize,
+    scale: usize,
+) -> Option<usize> {
     let [bx0, by0, bx1, by1] = bounds;
-    let mut pad = MARGIN;
+    let step = MARGIN * scale;
+    let max_margin = MAX_MARGIN * scale;
+    let mut pad = step;
     loop {
         let (x0, y0) = (bx0.saturating_sub(pad), by0.saturating_sub(pad));
         let (x1, y1) = ((bx1 + pad).min(width), (by1 + pad).min(height));
@@ -182,17 +197,19 @@ fn margin(bounds: [usize; 4], mask: &[bool], width: usize, height: usize) -> Opt
         if sides.iter().all(|s| *s != Some(false)) {
             return Some(pad);
         }
-        if pad >= MAX_MARGIN {
+        if pad >= max_margin {
             return sides.contains(&Some(true)).then_some(pad);
         }
-        pad += MARGIN;
+        pad += step;
     }
 }
 
 /// `pixels` (`width` wide) with every one of `regions` healed: only pixels of the
 /// regions change. `film` marks where a donor may come from, `mask` every defect,
-/// which no donor may cover. Each piece ([`pieces`]) checks `cancel` before it is
-/// healed.
+/// which no donor may cover. `scale` is `1` for native resolution or `2` for 2× AI
+/// Upscale, scaling `PAD`, `MARGIN`, `MAX_MARGIN` by `scale` and `TINY` by `scale²`.
+/// Each piece ([`pieces`]) checks `cancel` before it is healed.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::develop::retouch) fn heal(
     pixels: &mut [[f32; 3]],
     width: usize,
@@ -200,20 +217,25 @@ pub(in crate::develop::retouch) fn heal(
     film: &[bool],
     regions: &[Component],
     space: Space,
+    scale: usize,
     cancel: Cancel<'_>,
 ) -> Result<Counts> {
+    let scale = scale.max(1);
+    let max_window = MAX_WINDOW * scale * scale;
     let height = pixels.len() / width.max(1);
     let source: &[[f32; 3]] = pixels;
-    let (pieces, unhealed) = pieces(regions, mask, width, height);
+    let (pieces, unhealed) = pieces(regions, mask, width, height, scale);
     let heal_one = |piece: &Piece| -> Result<Patch> {
         cancel.check("Render superseded")?;
-        Ok(heal_piece(source, width, height, mask, film, piece, space))
+        Ok(heal_piece(
+            source, width, height, mask, film, piece, space, scale,
+        ))
     };
     // Pieces whose margin grew are healed one at a time, so only one window that
     // large is held at once; the others, as many as there are threads.
     let large = |piece: &&Piece| {
         let [_, _, w, h] = piece.window(width, height);
-        w * h > MAX_WINDOW
+        w * h > max_window
     };
     let small: Vec<Result<Patch>> = pieces
         .par_iter()
@@ -260,6 +282,7 @@ pub(in crate::develop::retouch) fn heal(
 }
 
 /// The healed values of `piece`'s pixels, and whether a donor gave their texture.
+#[allow(clippy::too_many_arguments)]
 fn heal_piece(
     pixels: &[[f32; 3]],
     width: usize,
@@ -268,6 +291,7 @@ fn heal_piece(
     film: &[bool],
     piece: &Piece,
     space: Space,
+    scale: usize,
 ) -> Patch {
     let [x0, y0, w, h] = piece.window(width, height);
     let at = |x: usize, y: usize| (y0 + y) * width + x0 + x;
@@ -277,7 +301,7 @@ fn heal_piece(
     let dest: Vec<[f32; 3]> = (0..w * h)
         .map(|k| space.to_healing(pixels[at(k % w, k / w)]))
         .collect();
-    let donor = if piece.pixels.len() < TINY {
+    let donor = if piece.pixels.len() < TINY * scale * scale {
         None
     } else {
         find_donor(

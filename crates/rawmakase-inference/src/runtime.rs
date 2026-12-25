@@ -25,7 +25,8 @@ use ort::value::TensorRef;
 
 use crate::denoise::TileModel;
 use crate::error::InferenceError;
-use crate::manifest::{RAWNIND, denoise_files};
+use crate::manifest::{RAWNIND, SPAN_X2, denoise_files, upscale_files};
+use crate::upscale::TileModel as UpscaleTileModel;
 use rawmakase_pack::PinnedFile;
 
 /// The environment variable naming the ONNX Runtime library file RAWmakase's
@@ -235,6 +236,87 @@ impl TileModel for Denoiser {
             if **shape != expected {
                 return Err(InferenceError::OutputInvalid(format!(
                     "the denoiser answered with shape {shape:?}, expected {expected:?}"
+                )));
+            }
+            Ok(data.to_vec())
+        })
+    }
+}
+
+/// The loaded AI Upscale model ([`SPAN_X2`]). One static `512×512 → 1024×1024` tile at
+/// a time; dropping it releases the model's memory.
+pub struct Upscaler {
+    network: OrtSession,
+    provider: Provider,
+}
+
+impl Upscaler {
+    /// Opens the runtime and the upscaler pack in folder `dir` (with its `LICENSE`,
+    /// `NOTICE`, and `MODEL_CARD.md`). On CoreML the graph runs as a single-precision
+    /// ML Program on CPU and GPU, matching [`Denoiser::load_with`].
+    pub fn load_with(dir: &Path, options: &LoadOptions) -> Result<Self, InferenceError> {
+        let provider = options.provider.unwrap_or_default();
+        if !SPAN_X2.providers.contains(&provider) {
+            return Err(InferenceError::Failed(format!(
+                "AI Upscale does not run on {}",
+                provider.name()
+            )));
+        }
+        let environment = load_runtime_with(options)?;
+        check_files(dir, &upscale_files())?;
+        let threads = options.threads.unwrap_or_else(default_threads).max(1);
+        let network = catch_unwind(AssertUnwindSafe(|| {
+            build_session_with(
+                &environment,
+                Model::File(&dir.join(SPAN_X2.model.name)),
+                threads,
+                GraphOptimizationLevel::All,
+                provider,
+                denoise_providers(provider),
+            )
+        }))
+        .map_err(|_| {
+            InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
+        })??;
+        Ok(Self { network, provider })
+    }
+
+    /// The provider the runtime accepted.
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+}
+
+impl UpscaleTileModel for Upscaler {
+    fn run(&mut self, input: &[f32], cancel: Cancel<'_>) -> Result<Vec<f32>, InferenceError> {
+        cancelled(cancel)?;
+        let side = SPAN_X2.tile;
+        if input.len() != 3 * side * side {
+            return Err(InferenceError::OutputInvalid(format!(
+                "an upscaler tile holds {} values, expected {}",
+                input.len(),
+                3 * side * side
+            )));
+        }
+        let network = &mut self.network;
+        guarded(cancel, |options| {
+            let tensor =
+                TensorRef::from_array_view(([1usize, 3, side, side], input)).map_err(failed)?;
+            let outputs = network
+                .run_with_options(ort::inputs![SPAN_X2.input => tensor], options)
+                .map_err(failed)?;
+            let output = outputs.get(SPAN_X2.output).ok_or_else(|| {
+                InferenceError::ModelInvalid(format!(
+                    "the upscaler has no output `{}`",
+                    SPAN_X2.output
+                ))
+            })?;
+            let (shape, data) = output.try_extract_tensor::<f32>().map_err(failed)?;
+            let out_side = (SPAN_X2.scale * side) as i64;
+            let expected = [1, 3, out_side, out_side];
+            if **shape != expected {
+                return Err(InferenceError::OutputInvalid(format!(
+                    "the upscaler answered with shape {shape:?}, expected {expected:?}"
                 )));
             }
             Ok(data.to_vec())

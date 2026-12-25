@@ -9,6 +9,7 @@ use crate::memory::MemoryLimiter;
 use crate::safe_path::AllowedRoots;
 use anyhow::{Context, Result, ensure};
 use rawmakase_decode::ai::cache::AiCache;
+use rawmakase_decode::ai::upscale_cache::UpscaleCache;
 use rawmakase_decode::camera_look::cache::FitCache;
 use rawmakase_engine::develop::ExportBackend;
 use std::path::PathBuf;
@@ -130,6 +131,16 @@ pub fn build(options: &ServerOptions, env: &dyn Fn(&str) -> Option<String>) -> R
         service.set_model(Some(model.clone()));
         service
     });
+    let ai_upscale_provider = rawmakase_inference::Provider::Cpu;
+    let ai_upscale = file.ai_upscale_model.as_ref().map(|model| {
+        let service = rawmakase_upscale::Service::on(
+            UpscaleCache::none(),
+            ai_upscale_provider,
+            crate::environment::onnx_runtime(),
+        );
+        service.set_model(Some(model.clone()));
+        service
+    });
     let backend = Arc::new(if file.gpu {
         ExportBackend::auto()
     } else {
@@ -145,6 +156,7 @@ pub fn build(options: &ServerOptions, env: &dyn Fn(&str) -> Option<String>) -> R
         decode_cache: None,
         fit_cache: FitCache::none(),
         ai_denoise,
+        ai_upscale,
         max_s3_source_bytes: file
             .max_s3_source_mib
             .map_or(DEFAULT_MAX_S3_SOURCE_BYTES, |m| m << 20),
@@ -163,6 +175,8 @@ pub fn build(options: &ServerOptions, env: &dyn Fn(&str) -> Option<String>) -> R
         staging_dir,
         ai_denoise_model: file.ai_denoise_model.clone(),
         ai_denoise_provider: rawmakase_inference::Provider::default(),
+        ai_upscale_model: file.ai_upscale_model.clone(),
+        ai_upscale_provider,
         memory,
         max_queue,
         workers,
@@ -240,6 +254,7 @@ pub fn worker(options: &ServerOptions, stop: &AtomicBool) -> Result<()> {
 fn finish(server: &JobServer, drain: Duration) -> Result<()> {
     let outcome = server.shutdown(drain);
     server.stop_ai_denoise(AI_DENOISE_DEADLINE);
+    server.stop_ai_upscale(AI_DENOISE_DEADLINE);
     match outcome {
         DrainOutcome::Drained => Ok(()),
         DrainOutcome::Cancelled => {

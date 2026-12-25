@@ -123,10 +123,14 @@ fn kind_of(cause: &(dyn std::error::Error + 'static)) -> Option<ErrorKind> {
         // AI Denoise's failure is one message over the run's error, whose
         // causes have the kinds.
         e.run().chain().find_map(kind_of)
+    } else if let Some(e) = cause.downcast_ref::<rawmakase_decode::ai::upscale::UpscaleFailed>() {
+        // AI Upscale's failure wraps the run's error, whose causes carry the kinds.
+        e.run().chain().find_map(kind_of)
     } else if cause.is::<rawmakase_decode::raster::Unsupported>()
         || cause.is::<rawmakase_decode::raster::Refused>()
         || cause.is::<rawmakase_decode::raw::Unsupported>()
         || cause.is::<rawmakase_decode::ai::denoise::Unsupported>()
+        || cause.is::<rawmakase_decode::ai::upscale::UpscaleUnsupported>()
     {
         Some(ErrorKind::Unsupported)
     } else if cause.is::<MissingProfile>() {
@@ -249,6 +253,21 @@ mod tests {
         assert_eq!(kind(changed), ErrorKind::Changed);
         let failed = rawmakase_decode::ai::failed(anyhow::anyhow!("the run failed"));
         assert_eq!(kind(failed), ErrorKind::Other);
+        // AI Upscale's typed wrappers preserve inner ErrorKinds as AI Denoise does.
+        let upscale_changed =
+            rawmakase_decode::ai::upscale::failed(Changed::new("the file changed").into());
+        assert_eq!(kind(upscale_changed), ErrorKind::Changed);
+        let upscale_missing =
+            rawmakase_decode::ai::upscale::failed(MissingModel::new("model not installed").into());
+        assert_eq!(kind(upscale_missing), ErrorKind::Missing(Missing::Model));
+        let upscale_unsup = rawmakase_decode::ai::upscale::failed(
+            rawmakase_decode::ai::upscale::UpscaleUnsupported("oversized").into(),
+        );
+        assert_eq!(kind(upscale_unsup), ErrorKind::Unsupported);
+        assert_eq!(
+            kind(rawmakase_decode::ai::upscale::UpscaleUnsupported("disabled").into()),
+            ErrorKind::Unsupported
+        );
         let dir = tempfile::tempdir().unwrap();
         let not_raw = dir.path().join("notes.CR2");
         std::fs::write(&not_raw, b"text").unwrap();

@@ -46,7 +46,7 @@ pub(crate) fn ai_source(
     ai: Option<&develop::AiSource>,
     cancel: Cancel<'_>,
 ) -> Result<Option<develop::AiSource>> {
-    ai.filter(|a| a.fits(im))
+    ai.filter(|a| a.fits_denoise(im))
         .map(|a| a.healed(im, r, cancel))
         .transpose()
 }
@@ -166,6 +166,7 @@ pub(crate) fn retouched_with_backend(
     backend: Option<&mut develop::preview_renderer::Backend>,
     keep_resident: bool,
 ) -> Result<Retouched> {
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
     if r.lens_ca {
         crate::lens::auto_ca::prime(im);
     }
@@ -436,6 +437,7 @@ pub fn local_curve_input_with_weights(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<(crate::rendered::Rendered, Option<Vec<u8>>)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));
@@ -516,6 +518,7 @@ fn curve_input_frame_at(
     output: develop::pipeline::PixelOutput,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::Rendered> {
+    let (im, ai) = develop::effective_base(im, r, ai);
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));

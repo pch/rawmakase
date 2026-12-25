@@ -714,4 +714,76 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn mask_curve_histogram_uses_2x_ai_upscale_source() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let image = photo();
+        let (w2, h2) = (image.width * 2, image.height * 2);
+        let mut up_meta = image.metadata.clone();
+        up_meta.width = w2;
+        up_meta.height = h2;
+        let make_upscaled = |rgb: [f32; 3]| {
+            let mut up = CameraImage {
+                recovered: Default::default(),
+                width: w2,
+                height: h2,
+                pixels: vec![rgb; (w2 * h2) as usize].into(),
+                metadata: up_meta.clone(),
+                fast: false,
+                scale_factor: 1.,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            };
+            up.pixels.share();
+            let _ = up.recovered.set(Arc::new(up.clone()));
+            crate::develop::AiSource::upscale(Arc::new(up))
+        };
+        let ai_bright = make_upscaled([0.6, 0.6, 0.6]);
+        let ai_dark = make_upscaled([0.05, 0.05, 0.05]);
+        let mask = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })],
+            ..Default::default()
+        };
+        let mut r = Recipe {
+            masks: vec![mask],
+            ..Default::default()
+        };
+        r.ai_upscale.enabled = true;
+
+        let bright_job = Job {
+            key: Key::for_mask(&image, &r, Some(&ai_bright), 0),
+            attempt: 1,
+            image: image.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let dark_job = Job {
+            key: Key::for_mask(&image, &r, Some(&ai_dark), 0),
+            attempt: 2,
+            image,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let bright_m = render(&bright_job).unwrap();
+        let dark_m = render(&dark_job).unwrap();
+        assert_eq!(
+            (bright_m.input.frame.width, bright_m.input.frame.height),
+            (dark_m.input.frame.width, dark_m.input.frame.height)
+        );
+        let peak_bin = |hist: &Histogram| {
+            hist.bins[0]
+                .iter()
+                .enumerate()
+                .max_by_key(|&(_, count)| count)
+                .unwrap()
+                .0
+        };
+        assert!(
+            peak_bin(&bright_m.input.histogram) > peak_bin(&dark_m.input.histogram) + 40,
+            "local_curve_input_with_weights must sample the 2× AI Upscale pixel colors at equal frame size"
+        );
+    }
 }

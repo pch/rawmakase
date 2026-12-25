@@ -335,3 +335,435 @@ fn a_threshold_view_render_keeps_the_histogram_live() {
     );
     assert_eq!(e.preview.samples.as_ref(), Some(&sample_pixels));
 }
+
+#[test]
+fn ai_upscale_mutual_exclusion_and_alignment_in_accesskit() {
+    use crate::app::develop::panels::inspector::ai_denoise::DISABLED_BY_AI_UPSCALE;
+    use crate::app::develop::panels::inspector::ai_upscale::DISABLED_BY_AI_DENOISE;
+    use egui::accesskit::Role;
+
+    let ctx = egui::Context::default();
+    let mut e = community_editor(&ctx, "X-T20", false);
+    // 1. Default: both switches enabled and aligned on their left edge.
+    let tree = frame(&ctx, &mut e, egui::Modifiers::NONE, vec![]);
+    let find_checkbox = |t: &egui::accesskit::TreeUpdate, name: &str| {
+        t.nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::CheckBox && n.label() == Some(name))
+            .map(|(_, n)| n.clone())
+            .unwrap_or_else(|| panic!("checkbox {name:?} not found"))
+    };
+    let denoise_box = find_checkbox(&tree, "AI Denoise");
+    let upscale_box = find_checkbox(&tree, "AI Upscale");
+    assert!(!denoise_box.is_disabled());
+    assert!(!upscale_box.is_disabled());
+    let db = denoise_box.bounds().expect("AI Denoise bounds");
+    let ub = upscale_box.bounds().expect("AI Upscale bounds");
+    assert!(
+        (db.x0 - ub.x0).abs() <= 1.0,
+        "AI Denoise ({:.1}) and AI Upscale ({:.1}) checkboxes must align on left edge",
+        db.x0,
+        ub.x0
+    );
+    assert!(
+        ub.x1 <= 320.0,
+        "AI Upscale checkbox must stay inside 320pt panel: {ub:?}"
+    );
+
+    // 2. Enabling AI Upscale leaves Sharpening & Color NR untouched, disables AI Denoise,
+    //    and displays the inline mutual-exclusion note.
+    let color_before = e.core.document.edit.recipe().noise_chroma;
+    let sharp_before = e.core.document.edit.recipe().sharpening;
+    e.change_edit(None, |r| r.switch_ai_upscale(true));
+    assert_eq!(e.core.document.edit.recipe().noise_chroma, color_before);
+    assert_eq!(e.core.document.edit.recipe().sharpening, sharp_before);
+    let (steps, _) = e.core.document.edit.history().steps();
+    let last_step = steps.last().expect("history step").step();
+    assert_eq!(last_step.name, "AI Upscale");
+    assert_eq!(last_step.value, "On");
+    let find_note = |t: &egui::accesskit::TreeUpdate, text: &str| {
+        t.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+            .map(|(_, n)| n.clone())
+    };
+    let tree = frame(&ctx, &mut e, egui::Modifiers::NONE, vec![]);
+    let denoise_disabled = find_checkbox(&tree, "AI Denoise");
+    assert!(denoise_disabled.is_disabled());
+    assert!(!find_checkbox(&tree, "AI Upscale").is_disabled());
+    let denoise_note = find_note(&tree, DISABLED_BY_AI_UPSCALE).unwrap_or_else(|| {
+        panic!("expected inline mutual exclusion note {DISABLED_BY_AI_UPSCALE:?}")
+    });
+    let dnb = denoise_note.bounds().expect("AI Denoise note bounds");
+    assert!(
+        dnb.y0 >= denoise_disabled.bounds().unwrap().y1 && dnb.x1 <= 320.0,
+        "AI Denoise note must sit under its checkbox within panel width: {dnb:?}"
+    );
+
+    // 3. Switching to AI Denoise clears AI Upscale, disables AI Upscale, and shows its note.
+    e.change_edit(None, |r| r.switch_ai_denoise(true));
+    assert!(!e.core.document.edit.recipe().ai_upscale.enabled);
+    let tree = frame(&ctx, &mut e, egui::Modifiers::NONE, vec![]);
+    assert!(!find_checkbox(&tree, "AI Denoise").is_disabled());
+    let upscale_disabled = find_checkbox(&tree, "AI Upscale");
+    assert!(upscale_disabled.is_disabled());
+    let upscale_note = find_note(&tree, DISABLED_BY_AI_DENOISE).unwrap_or_else(|| {
+        panic!("expected inline mutual exclusion note {DISABLED_BY_AI_DENOISE:?}")
+    });
+    let unb = upscale_note.bounds().expect("AI Upscale note bounds");
+    assert!(
+        unb.y0 >= upscale_disabled.bounds().unwrap().y1 && unb.x1 <= 320.0,
+        "AI Upscale note must sit under its checkbox within panel width: {unb:?}"
+    );
+}
+
+#[test]
+fn shots_detail_ai_upscale_states() {
+    use crate::ai_upscale::State as UpscaleState;
+    use crate::app::develop::panels::inspector::{ai_denoise, ai_upscale};
+    use crate::app::ui::shots;
+
+    let draw_ai_sections = |editor: &mut Editor,
+                            ctx: &egui::Context,
+                            ai_view: &ai_denoise::View,
+                            upscale_view: &ai_upscale::View| {
+        shots::panel(ctx, 304., |ui| {
+            let mut r = editor.core.document.edit.recipe().clone();
+            let mut step = crate::app::develop::step_name::StepName::default();
+            ui.push_id("ai-denoise", |ui| {
+                let _ = ai_denoise::controls(ui, &mut step, &mut r, ai_view);
+            });
+            ui.push_id("ai-upscale", |ui| {
+                let _ = ai_upscale::controls(ui, &mut r, upscale_view);
+            });
+        });
+    };
+
+    let default_ai = || ai_denoise::View {
+        installed: true,
+        progress: None,
+        install_failure: None,
+        megabytes: crate::ai_denoise::pack::megabytes(),
+        status: None,
+        unavailable: None,
+    };
+
+    // 0. Full Detail panel context showing Sharpening, NR, AI Denoise, and AI Upscale together
+    shots::shot(
+        "detail-ai-upscale-full-panel",
+        egui::vec2(320., 1160.),
+        |_, _| {},
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: None,
+                allow_disable: false,
+            };
+            shots::panel(ctx, 304., |ui| {
+                crate::app::ui::widgets::set_section_open(ui, "Detail", true);
+                let mut r = e.core.document.edit.recipe().clone();
+                let mut step = crate::app::develop::step_name::StepName::default();
+                let _ = super::show(ui, &mut step, &mut r, &mut e.view, &default_ai(), &uv);
+            });
+        },
+    );
+
+    // 1. Default off
+    shots::shot(
+        "detail-ai-upscale-default",
+        egui::vec2(320., 320.),
+        |_, _| {},
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 2. AI Upscale on, model not installed (disables AI Denoise + shows download band)
+    shots::shot(
+        "detail-ai-upscale-not-installed",
+        egui::vec2(320., 680.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_upscale(true));
+        },
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: false,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 3. AI Upscale on, installing model progress
+    shots::shot(
+        "detail-ai-upscale-installing",
+        egui::vec2(320., 680.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_upscale(true));
+        },
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: false,
+                progress: Some((900_000, 1_700_000)),
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 4. AI Upscale on, running 42%
+    shots::shot(
+        "detail-ai-upscale-running",
+        egui::vec2(320., 380.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_upscale(true));
+        },
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: Some(UpscaleState::Running(0.42)),
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 5. AI Upscale on, ready
+    shots::shot(
+        "detail-ai-upscale-ready",
+        egui::vec2(320., 380.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_upscale(true));
+        },
+        |e, ctx| {
+            let dummy = std::sync::Arc::new(crate::camera_data::CameraImage {
+                width: 2,
+                height: 2,
+                recovered: std::sync::OnceLock::new(),
+                pixels: vec![[0.2; 3]; 4].into(),
+                metadata: Default::default(),
+                fast: false,
+                scale_factor: 1.0,
+                scale_clipped: 0,
+                hdr: Default::default(),
+                infrared: Default::default(),
+            });
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: Some(UpscaleState::Ready(crate::develop::AiSource::upscale(
+                    dummy,
+                ))),
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 6. AI Upscale on, failed
+    shots::shot(
+        "detail-ai-upscale-failed",
+        egui::vec2(320., 400.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_upscale(true));
+        },
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: Some(UpscaleState::Failed(
+                    "ONNX Runtime failed to initialize.".into(),
+                )),
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 7. AI Denoise on (disables AI Upscale with mutual exclusion note)
+    shots::shot(
+        "detail-ai-upscale-disabled-by-denoise",
+        egui::vec2(320., 380.),
+        |e, _| {
+            e.change_edit(None, |r| r.switch_ai_denoise(true));
+        },
+        |e, ctx| {
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: None,
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+
+    // 8. Offline editable preview (both unavailable)
+    shots::shot(
+        "detail-ai-upscale-offline",
+        egui::vec2(320., 360.),
+        |_, _| {},
+        |e, ctx| {
+            let av = ai_denoise::View {
+                unavailable: Some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
+                ..default_ai()
+            };
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: Some(crate::app::develop::ai_upscale::OFFLINE_FOR_AI_UPSCALE.into()),
+                allow_disable: false,
+            };
+            draw_ai_sections(e, ctx, &av, &uv);
+        },
+    );
+
+    // 9. Oversized photo refused (> 65 MP)
+    shots::shot(
+        "detail-ai-upscale-oversized",
+        egui::vec2(320., 360.),
+        |_, _| {},
+        |e, ctx| {
+            let err = rawmakase_decode::ai::upscale::check_limits(10_000, 7_000)
+                .unwrap_err()
+                .to_string();
+            let uv = ai_upscale::View {
+                installed: true,
+                progress: None,
+                install_failure: None,
+                megabytes: crate::ai_upscale::pack::megabytes(),
+                status: None,
+                unavailable: Some(err),
+                allow_disable: true,
+            };
+            draw_ai_sections(e, ctx, &default_ai(), &uv);
+        },
+    );
+}
+
+#[test]
+fn oversized_photo_allows_unchecking_pasted_ai_upscale() {
+    use crate::app::develop::panels::inspector::{ai_denoise, ai_upscale};
+    use crate::app::ui::shots;
+
+    let err = rawmakase_decode::ai::upscale::check_limits(10_000, 7_000)
+        .unwrap_err()
+        .to_string();
+    let base_ai = ai_denoise::View {
+        installed: true,
+        progress: None,
+        install_failure: None,
+        megabytes: 10,
+        status: None,
+        unavailable: None,
+    };
+
+    // Pasted AI Upscale enabled on an oversized photo: checkbox stays enabled so
+    // the user can turn it off without resetting the whole Detail panel.
+    let uv_oversized = ai_upscale::View {
+        installed: true,
+        progress: None,
+        install_failure: None,
+        megabytes: crate::ai_upscale::pack::megabytes(),
+        status: None,
+        unavailable: Some(err),
+        allow_disable: true,
+    };
+    let check_disabled = |enabled: bool, uv: &ai_upscale::View| {
+        let mut r = crate::model::recipe::Recipe::default();
+        r.ai_upscale.enabled = enabled;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320., 400.),
+            )),
+            ..Default::default()
+        };
+        let mut draw = || {
+            let mut out = ctx.run_ui(input(), |ctx| {
+                shots::panel(ctx, 304., |ui| {
+                    let mut step = crate::app::develop::step_name::StepName::default();
+                    ui.push_id("ai-denoise", |ui| {
+                        let _ = ai_denoise::controls(ui, &mut step, &mut r, &base_ai);
+                    });
+                    ui.push_id("ai-upscale", |ui| {
+                        let _ = ai_upscale::controls(ui, &mut r, uv);
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("accesskit")
+        };
+        let _ = draw();
+        let update = draw();
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| {
+                n.role() == egui::accesskit::Role::CheckBox && n.label() == Some("AI Upscale")
+            })
+            .expect("AI Upscale checkbox")
+            .1
+            .is_disabled()
+    };
+
+    assert!(
+        !check_disabled(true, &uv_oversized),
+        "already-enabled AI Upscale on an oversized photo must be uncheckable"
+    );
+    assert!(
+        check_disabled(false, &uv_oversized),
+        "unchecked AI Upscale on an oversized photo must remain disabled"
+    );
+
+    // Offline editable preview keeps AI Upscale disabled even when saved as enabled.
+    let uv_offline = ai_upscale::View {
+        unavailable: Some(crate::app::develop::ai_upscale::OFFLINE_FOR_AI_UPSCALE.into()),
+        allow_disable: false,
+        ..uv_oversized
+    };
+    assert!(
+        check_disabled(true, &uv_offline),
+        "offline editable preview keeps saved AI Upscale locked"
+    );
+}

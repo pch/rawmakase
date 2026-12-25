@@ -380,9 +380,13 @@ impl LibraryCore {
         let screen = screen::ScreenPreviews::new(waker.clone());
         screen.set_libraries(libraries);
         screen.set_ai_cache(&libraries.ai_denoise);
+        screen.set_ai_upscale_cache(&libraries.ai_upscale);
         let cache = textures::PreviewTextures::new(waker.clone());
         cache.edit_tx.set_libraries(libraries.clone());
         cache.edit_tx.set_ai_cache(libraries.ai_denoise.clone());
+        cache
+            .edit_tx
+            .set_ai_upscale_cache(libraries.ai_upscale.clone());
         let sidecar_writer =
             sidecar_writer::SidecarWriter::new(session.catalog().location().clone(), waker.clone());
         let mut s = Self {

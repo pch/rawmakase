@@ -284,9 +284,13 @@ impl EditSource {
     /// Identifies this edit's Library preview in the preview cache: [`Self::tag`],
     /// how the preview is rendered (Develop's Fit path), so previews rendered
     /// another way are made again rather than shown beside new ones, and, for an
-    /// edit with AI Denoise, whether it shows the installed model's result.
+    /// edit with AI Denoise or AI Upscale, whether it shows the installed model's result.
     pub fn preview_tag(&self, ai: PreviewAi) -> String {
-        self.preview_tag_of(ai, &crate::ai_denoise::model_tag())
+        if self.renders_ai_upscale() {
+            self.preview_tag_of(ai, &crate::ai_upscale::model_tag())
+        } else {
+            self.preview_tag_of(ai, &crate::ai_denoise::model_tag())
+        }
     }
     /// [`preview_tag`](Self::preview_tag) with AI Denoise's result from `model`.
     pub fn preview_tag_of(&self, ai: PreviewAi, model: &str) -> String {
@@ -308,11 +312,19 @@ impl EditSource {
             Self::Recipe(_) | Self::Unreadable(_) | Self::Lightroom(..) => None,
         }
     }
-    /// Whether this edit renders AI Denoise, as far as the Library tells without
-    /// opening the file: a RAWmakase edit with it on. A Lightroom edit or the
-    /// defaults render without it here, as they did before.
+    /// Whether this edit renders AI Denoise or AI Upscale, as far as the
+    /// Library tells without opening the file: a RAWmakase edit with either on.
+    /// A Lightroom edit or the defaults render without it here, as they did before.
     pub fn renders_ai(&self) -> bool {
+        self.renders_ai_denoise() || self.renders_ai_upscale()
+    }
+    /// Whether this edit renders AI Denoise.
+    pub fn renders_ai_denoise(&self) -> bool {
         matches!(self, Self::Recipe(saved) if saved.recipe.as_rendered().ai_denoise.renders())
+    }
+    /// Whether this edit renders AI Upscale.
+    pub fn renders_ai_upscale(&self) -> bool {
+        matches!(self, Self::Recipe(saved) if saved.recipe.as_rendered().ai_upscale.renders())
     }
 }
 

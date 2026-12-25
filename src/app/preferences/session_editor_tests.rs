@@ -1101,6 +1101,10 @@ mod compatibility_tests {
             e.core
                 .session
                 .copy_groups
+                .set(SettingGroup::AiUpscale, ai_denoise);
+            e.core
+                .session
+                .copy_groups
                 .set(SettingGroup::ColorNoiseReduction, GroupInclusion::Included);
             e.core.session.maximized = true;
             e.core.session.auto_advance = true;

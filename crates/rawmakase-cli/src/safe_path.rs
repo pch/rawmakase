@@ -307,10 +307,12 @@ impl OpenedLocalFile {
         }
         tmp.as_file_mut().flush()?;
         self.verify_unchanged(offset, &prefix)?;
+        let identity = Identity::from_file(tmp.as_file_mut())?;
         Ok(Staged {
             // Close the write handle once the copy is flushed so readers (and
             // Windows file operations) never contend with an open write handle.
             file: tmp.into_temp_path(),
+            identity,
             sha256: sha.finalize().iter().map(|b| format!("{b:02x}")).collect(),
         })
     }
@@ -344,6 +346,8 @@ impl OpenedLocalFile {
 pub struct Staged {
     /// The copy, removed when dropped.
     pub file: tempfile::TempPath,
+    /// Content identity of the staged copy on disk (matches `Identity::read(&file)`).
+    pub identity: Identity,
     /// Lowercase hex SHA-256 of the copied bytes.
     pub sha256: String,
 }

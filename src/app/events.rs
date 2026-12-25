@@ -242,12 +242,34 @@ impl Editor {
                 Event::AiRemoved(done) => self.ai_remove_done(*done),
                 Event::AiDenoise(update) => self.ai_denoise_update(*update),
                 Event::AiDenoiseStored(path) => self.ai_result_stored(&path),
+                Event::AiUpscale(request_id, update) => self.ai_upscale_update(request_id, *update),
+                Event::AiUpscaleStored(path) => self.ai_upscale_result_stored(&path),
                 Event::ModelInstalled(result) => {
                     self.core.ai_denoise_model.finished(&result);
                     if matches!(result, Err(crate::model_install::InstallError::Cancelled)) {
                         self.core.messages.note("Model download cancelled");
                     } else {
                         self.model_installed(result);
+                    }
+                }
+                Event::UpscaleModelInstalled(result) => {
+                    self.core.ai_upscale_model.finished(&result);
+                    if matches!(result, Err(crate::model_install::InstallError::Cancelled)) {
+                        self.core
+                            .messages
+                            .note("AI Upscale model download cancelled");
+                    } else {
+                        self.upscale_model_installed(result);
+                    }
+                }
+                Event::UpscaleModelRemoved(result) => {
+                    self.core.ai_upscale_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("AI Upscale model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("AI Upscale model not removed: {e}")),
                     }
                 }
                 Event::Lensfun {
@@ -1405,8 +1427,11 @@ impl Editor {
         {
             return;
         }
+        let rendered_edit = self.core.document.edit.recipe().as_rendered();
         let shows = match ai {
-            _ if !self.core.document.edit.recipe().ai_denoise.renders() => PreviewAi::Off,
+            _ if !(rendered_edit.ai_denoise.renders() || rendered_edit.ai_upscale.renders()) => {
+                PreviewAi::Off
+            }
             RenderedAi::None => PreviewAi::Plain,
             RenderedAi::Complete => PreviewAi::Finished,
             RenderedAi::Partial => return,

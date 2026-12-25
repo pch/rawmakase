@@ -70,6 +70,10 @@ pub struct ServerConfig {
     pub ai_denoise_model: Option<PathBuf>,
     /// The ONNX Runtime provider recorded in an AI Denoise job's identity.
     pub ai_denoise_provider: Provider,
+    /// The installed AI Upscale model, if any.
+    pub ai_upscale_model: Option<PathBuf>,
+    /// The ONNX Runtime provider recorded in an AI Upscale job's identity.
+    pub ai_upscale_provider: Provider,
     /// The hard memory limit and its waiters.
     pub memory: MemoryLimiter,
     /// Jobs admitted at once: captured, waiting or running.
@@ -159,6 +163,8 @@ impl Admission {
             memory: &config.memory,
             ai_denoise_model_dir: config.ai_denoise_model.as_deref(),
             ai_denoise_provider: config.ai_denoise_provider,
+            ai_upscale_model_dir: config.ai_upscale_model.as_deref(),
+            ai_upscale_provider: config.ai_upscale_provider,
             staging_dir: &config.staging_dir,
         };
         let captured = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -362,6 +368,13 @@ impl JobServer {
     /// Stops the AI Denoise worker, waiting at most `deadline` for it.
     pub fn stop_ai_denoise(&self, deadline: Duration) {
         if let Some(service) = &self.inner.config.env.ai_denoise {
+            service.stop_within(deadline);
+        }
+    }
+
+    /// Stops the AI Upscale worker, waiting at most `deadline` for it.
+    pub fn stop_ai_upscale(&self, deadline: Duration) {
+        if let Some(service) = &self.inner.config.env.ai_upscale {
             service.stop_within(deadline);
         }
     }

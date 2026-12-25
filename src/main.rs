@@ -467,7 +467,7 @@ fn main() -> Result<()> {
             )?;
         }
         Some(Command::InstallModel(options)) => {
-            let dir = rawmakase::environment::ai_denoise_model();
+            let dir = options.model.default_dir();
             rawmakase::commands::install_model(
                 &options,
                 &dir,
@@ -856,6 +856,7 @@ fn command_line_context(
     let (folder, limits) = rawmakase::session::user_caches();
     libraries.decoded.set_folder(folder.as_deref());
     libraries.ai_denoise.set_folder(folder.as_deref());
+    libraries.ai_upscale.set_folder(folder.as_deref());
     rawmakase::render_command::context(folder.as_deref(), limits, gpu)
 }
 

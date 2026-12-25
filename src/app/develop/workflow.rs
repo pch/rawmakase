@@ -533,16 +533,18 @@ impl Editor {
     /// size instead. See
     /// [`Zoom::render_region`](crate::app::view::navigator::Zoom::render_region).
     pub(in crate::app) fn region(&self) -> Option<[u32; 4]> {
-        let im = self.core.document.full()?;
-        self.region_in(&Geometry::new(im, &self.effective_recipe(), 0))
+        let recipe = self.effective_recipe();
+        let im = self.effective_image_for(&recipe)?;
+        self.region_in(&Geometry::new(&im, &recipe, 0))
     }
-    /// The zoom in pixels of the decoded image rather than of the full-size photo
+    /// The zoom in pixels of the effective image rather than of the full-size photo
     /// ([`Self::zoom_geometry`]): a RAW's half-size draft is drawn at twice the
     /// level, so it fills the view as the full-size image will.
     pub(in crate::app) fn render_zoom(&self) -> crate::app::view::navigator::Zoom {
         let mut zoom = self.view.zoom;
-        if let (Some(im), Some(full)) = (self.core.document.full(), self.zoom_geometry()) {
-            let decoded = Geometry::new(im, &self.effective_recipe(), 0);
+        let recipe = self.effective_recipe();
+        if let (Some(im), Some(full)) = (self.effective_image_for(&recipe), self.zoom_geometry()) {
+            let decoded = Geometry::new(&im, &recipe, 0);
             zoom.level *= full.width as f32 / decoded.width as f32;
         }
         zoom
@@ -581,14 +583,18 @@ impl Editor {
             self.view.pinch_render = None;
             self.yield_sides();
             self.yield_magnifier();
-            let region = self.region();
+            let effective_recipe = self.effective_recipe();
+            let effective_image = self
+                .effective_image_for(&effective_recipe)
+                .unwrap_or_else(|| image.clone());
+            let geometry = Geometry::new(&effective_image, &effective_recipe, 0);
+            let region = self.region_in(&geometry);
             self.preview.last_region = region;
-            let geometry = Geometry::new(&image, &self.effective_recipe(), 0);
             let RenderEdges { fit, max_edge } = self.render_edges(&geometry);
             self.preview.last_fit_edge = fit;
             // Visualize Range renders the selected swatch's selection instead of its
             // adjustment; never as the photo's thumbnail.
-            let mut recipe = self.effective_recipe();
+            let mut recipe = effective_recipe;
             let visualize = self
                 .visualized_swatch()
                 .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
@@ -646,10 +652,10 @@ impl Editor {
                     }
                 };
             self.preview.last_view = Some(view);
-            let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
+            let ai = self.shown_ai_source_for(&image, &recipe);
             let rendered_ai = match &ai {
                 None => crate::app::develop::state::RenderedAi::None,
-                Some(_) if self.core.document.ai.is_complete() => {
+                Some(src) if src.is_upscale() || self.core.document.ai.is_complete() => {
                     crate::app::develop::state::RenderedAi::Complete
                 }
                 Some(_) => crate::app::develop::state::RenderedAi::Partial,
@@ -680,6 +686,7 @@ impl Editor {
             self.preview.thumbnail_requested =
                 (thumbnail && !overlay.replaces_photo()).then_some(id);
             self.request_ai_denoise(&image, &geometry, region);
+            self.request_ai_upscale(&image);
             // After the view's edge and region above: what the HDR preview is due
             // for reads them.
             let hdr = self.hdr_job();
@@ -763,10 +770,10 @@ impl Editor {
         }
         if self.shows_library_edit() {
             if let Some(image) = self.core.document.full() {
+                let recipe = self.core.document.edit.recipe();
                 let partial_ai = self
-                    .shown_ai_source(image, &self.core.document.edit.recipe().ai_denoise)
-                    .is_some()
-                    && !self.core.document.ai.is_complete();
+                    .shown_ai_source_for(image, recipe)
+                    .is_some_and(|src| src.is_denoise() && !self.core.document.ai.is_complete());
                 if !partial_ai {
                     self.schedule();
                 }

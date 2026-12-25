@@ -380,6 +380,7 @@ mod known_groups {
                         !matches!(
                             g,
                             SettingGroup::AiDenoise
+                                | SettingGroup::AiUpscale
                                 | SettingGroup::HighDynamicRange
                                 | SettingGroup::NegativeConversion
                                 | SettingGroup::InfraredDustRemoval
@@ -621,6 +622,13 @@ pub struct Session {
         skip_serializing_if = "Option::is_none"
     )]
     pub copy_ai_denoise: Option<bool>,
+    /// Whether Copy Settings includes AI Upscale, apart from `copy_groups`.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub copy_ai_upscale: Option<bool>,
     /// Whether Copy Settings includes High Dynamic Range, apart from `copy_groups`.
     #[serde(
         default,
@@ -847,6 +855,12 @@ impl Session {
             GroupInclusion::Excluded
         };
         groups.set(SettingGroup::AiDenoise, inclusion);
+        let inclusion = if self.copy_ai_upscale.unwrap_or(true) {
+            GroupInclusion::Included
+        } else {
+            GroupInclusion::Excluded
+        };
+        groups.set(SettingGroup::AiUpscale, inclusion);
         let inclusion = if self.copy_hdr.unwrap_or(true) {
             GroupInclusion::Included
         } else {
@@ -1031,6 +1045,25 @@ pub fn ai_denoise_cache_for(
 /// keeps it.
 pub fn user_ai_denoise_cache(libraries: &crate::libraries::Libraries) -> crate::ai_cache::AiCache {
     ai_denoise_cache_for(libraries, &load_session())
+}
+
+/// The AI Upscale cache of `libraries` as the app keeps it: in the folder
+/// `session`'s Preferences chose for decoded images, or the default one.
+pub fn ai_upscale_cache_for(
+    libraries: &crate::libraries::Libraries,
+    session: &Session,
+) -> crate::ai_upscale_cache::UpscaleCache {
+    let cache = libraries.ai_upscale.clone();
+    cache.set_folder(session.decoded_cache_folder.as_deref());
+    cache
+}
+
+/// The AI Upscale cache of the command line's `libraries`, where the app
+/// keeps it.
+pub fn user_ai_upscale_cache(
+    libraries: &crate::libraries::Libraries,
+) -> crate::ai_upscale_cache::UpscaleCache {
+    ai_upscale_cache_for(libraries, &load_session())
 }
 
 #[cfg(test)]
@@ -1387,12 +1420,14 @@ mod copy_groups_tests {
                 GroupInclusion::Excluded
             };
             groups.set(SettingGroup::AiDenoise, inclusion);
+            groups.set(SettingGroup::AiUpscale, inclusion);
             groups.set(SettingGroup::HighDynamicRange, inclusion);
             groups.set(SettingGroup::NegativeConversion, inclusion);
             groups.set(SettingGroup::InfraredDustRemoval, inclusion);
             let session = Session {
                 copy_groups: Some(groups.clone()),
                 copy_ai_denoise: Some(groups.contains(SettingGroup::AiDenoise)),
+                copy_ai_upscale: Some(groups.contains(SettingGroup::AiUpscale)),
                 copy_hdr: Some(groups.contains(SettingGroup::HighDynamicRange)),
                 copy_negative: Some(groups.contains(SettingGroup::NegativeConversion)),
                 copy_infrared_dust: Some(groups.contains(SettingGroup::InfraredDustRemoval)),
@@ -1401,6 +1436,8 @@ mod copy_groups_tests {
             let json = serde_json::to_value(&session).unwrap();
             let names = json["copy_groups"].as_array().unwrap();
             assert!(!names.iter().any(|n| n == "ai_denoise"), "{names:?}");
+            assert!(!names.iter().any(|n| n == "ai_upscale"), "{names:?}");
+            assert_eq!(json["copy_ai_upscale"], included);
             assert!(
                 !names.iter().any(|n| n == "high_dynamic_range"),
                 "{names:?}"
@@ -1426,6 +1463,7 @@ mod copy_groups_tests {
         let groups = older.copy_groups().unwrap();
         assert!(groups.contains(SettingGroup::Exposure));
         assert!(groups.contains(SettingGroup::AiDenoise));
+        assert!(groups.contains(SettingGroup::AiUpscale));
         assert!(groups.contains(SettingGroup::HighDynamicRange));
         assert!(groups.contains(SettingGroup::NegativeConversion));
         // Infrared Dust Removal is chosen by hand.

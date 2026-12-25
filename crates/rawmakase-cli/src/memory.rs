@@ -54,6 +54,8 @@ pub const GAIN_MAP_OUTPUT_BPP: u64 = 52;
 pub const AI_DENOISE_FIXED_BYTES: u64 = 512 << 20;
 /// Additional full-frame AI Denoise buffers per source pixel.
 pub const AI_DENOISE_BYTES_PER_PIXEL: u64 = 40;
+/// Fixed ONNX Runtime session + tile buffer overhead when AI Upscale is active.
+pub const AI_UPSCALE_FIXED_BYTES: u64 = 256 << 20;
 /// Additional full-frame Infrared Dust Removal buffers per source pixel: the
 /// scan's infrared plane (2), the healed photo beside the decoded one (12), and
 /// the dust mask's film, level and distance planes while it is found (10).
@@ -76,6 +78,8 @@ pub struct MemoryEstimateInput {
     pub hdr: Option<HdrOutput>,
     /// Whether AI Denoise renders for this recipe.
     pub ai_denoise: bool,
+    /// Whether 2× AI Upscale renders for this recipe.
+    pub ai_upscale: bool,
     /// Whether the recipe turns on Infrared Dust Removal, which heals a film scan
     /// (a rendered file, or a scanner's linear DNG) from its infrared plane.
     /// Counted whether or not the file has a plane, which only decoding finds
@@ -89,7 +93,13 @@ pub fn estimate_job_bytes(input: &MemoryEstimateInput) -> u64 {
     let src_w = u64::from(input.width.max(1));
     let src_h = u64::from(input.height.max(1));
     let src_px = src_w.saturating_mul(src_h);
-    let out_px = output_pixels(src_w, src_h, input.long_edge);
+    let (dev_w, dev_h) = if input.ai_upscale {
+        (src_w.saturating_mul(2), src_h.saturating_mul(2))
+    } else {
+        (src_w, src_h)
+    };
+    let dev_px = dev_w.saturating_mul(dev_h);
+    let out_px = output_pixels(dev_w, dev_h, input.long_edge);
 
     let decode_bpp = if input.is_raw {
         RAW_BYTES_PER_PIXEL
@@ -106,15 +116,18 @@ pub fn estimate_job_bytes(input: &MemoryEstimateInput) -> u64 {
     };
 
     let mut total = BASE_JOB_OVERHEAD_BYTES
-        .saturating_add(src_px.saturating_mul(decode_bpp))
+        .saturating_add(dev_px.saturating_mul(decode_bpp))
         .saturating_add(out_px.saturating_mul(output_bpp));
     if input.ai_denoise {
         total = total
             .saturating_add(AI_DENOISE_FIXED_BYTES)
             .saturating_add(src_px.saturating_mul(AI_DENOISE_BYTES_PER_PIXEL));
     }
+    if input.ai_upscale {
+        total = total.saturating_add(AI_UPSCALE_FIXED_BYTES);
+    }
     if input.infrared_dust {
-        total = total.saturating_add(src_px.saturating_mul(INFRARED_DUST_BYTES_PER_PIXEL));
+        total = total.saturating_add(dev_px.saturating_mul(INFRARED_DUST_BYTES_PER_PIXEL));
     }
     total
 }
@@ -124,6 +137,7 @@ pub fn estimate_job_bytes(input: &MemoryEstimateInput) -> u64 {
 ///
 /// Upgraded to the exact [`estimate_job_bytes`] reservation once the photo
 /// header is opened and before full-size decoding allocates pixel buffers.
+#[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 pub fn estimate_provisional_s3_bytes(
     content_length: Option<u64>,
     is_raw: bool,
@@ -131,6 +145,7 @@ pub fn estimate_provisional_s3_bytes(
     format: Format,
     hdr: Option<HdrOutput>,
     ai_denoise: bool,
+    ai_upscale: bool,
     infrared_dust: bool,
 ) -> u64 {
     // Compressed RAWs average ~1–2 bytes/pixel; fall back to 24 MP when
@@ -147,6 +162,7 @@ pub fn estimate_provisional_s3_bytes(
         format,
         hdr,
         ai_denoise,
+        ai_upscale,
         infrared_dust,
     })
 }
@@ -441,6 +457,7 @@ mod tests {
             format: Format::Jpeg,
             hdr: None,
             ai_denoise: false,
+            ai_upscale: false,
             infrared_dust: false,
         };
         let jpeg = estimate_job_bytes(&base);
@@ -492,6 +509,7 @@ mod tests {
             format: Format::Tiff,
             hdr: None,
             ai_denoise: false,
+            ai_upscale: false,
             infrared_dust: false,
         };
         let off = estimate_job_bytes(&scan);
@@ -512,6 +530,38 @@ mod tests {
             }) - estimate_job_bytes(&raw),
             24_000_000 * INFRARED_DUST_BYTES_PER_PIXEL
         );
+    }
+
+    #[test]
+    fn ai_upscale_quadruples_develop_and_output_pixels_and_adds_fixed_overhead() {
+        let base = MemoryEstimateInput {
+            width: 6000,
+            height: 4000,
+            is_raw: true,
+            long_edge: None,
+            format: Format::Jpeg,
+            hdr: None,
+            ai_denoise: false,
+            ai_upscale: false,
+            infrared_dust: false,
+        };
+        let up = estimate_job_bytes(&MemoryEstimateInput {
+            ai_upscale: true,
+            ..base
+        });
+        assert_eq!(
+            up,
+            BASE_JOB_OVERHEAD_BYTES
+                + AI_UPSCALE_FIXED_BYTES
+                + 96_000_000 * (RAW_BYTES_PER_PIXEL + SDR_8BIT_OUTPUT_BPP)
+        );
+        // A long edge of 8000 is above 1× 6000 but shrinks 2× 12000×8000 to 8000×5334.
+        let resized = estimate_job_bytes(&MemoryEstimateInput {
+            ai_upscale: true,
+            long_edge: Some(8000),
+            ..base
+        });
+        assert!(resized < up);
     }
 
     #[test]

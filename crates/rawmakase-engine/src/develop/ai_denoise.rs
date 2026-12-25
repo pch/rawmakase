@@ -8,47 +8,66 @@ use rawmakase_cancel::Cancel;
 use rayon::prelude::*;
 use std::sync::Arc;
 
-/// A photo's AI Denoise source, highlights recovered on its own (never with the plain
-/// image's recovery: recovery depends on each pixel's own values). Each result the
-/// session publishes, partial or final, is a new source, so caches keyed by it see the
-/// change. Equal only to itself.
+/// A photo's AI source: either AI Denoise (same dimensions as `plain`, highlights
+/// recovered on its own) or AI Upscale (2× dimensions, already highlight-recovered).
+/// Mutual exclusion is enforced by the enum itself. Each published result is a new
+/// source (`Arc::ptr_eq`), so caches keyed by it see the change.
 #[derive(Clone)]
-pub struct AiSource(Arc<CameraImage>);
+pub struct AiSource(Kind);
+
+#[derive(Clone)]
+enum Kind {
+    Denoise(Arc<CameraImage>),
+    Upscale(Arc<CameraImage>),
+}
+
 impl AiSource {
-    /// Recovers the highlights of `image`, the assembled AI source
+    /// Recovers the highlights of `image`, the assembled AI Denoise source
     /// (`rawmakase_decode::ai::denoise::assemble`), in its own buffer; its
     /// unrecovered pixels are let go.
     pub fn recover(image: CameraImage, cancel: Cancel<'_>) -> Result<Self> {
         let image = super::quality::with_recovered(image, cancel)?;
-        Ok(Self(super::quality::recovered(&image, cancel)?))
+        Ok(Self(Kind::Denoise(super::quality::recovered(
+            &image, cancel,
+        )?)))
     }
-    /// The recovered image.
+    /// Wraps an assembled 2× AI Upscale base image (`rawmakase_decode::ai::upscale::assemble`).
+    pub fn upscale(image: Arc<CameraImage>) -> Self {
+        Self(Kind::Upscale(image))
+    }
+    /// Whether this source carries an AI Denoise result.
+    pub fn is_denoise(&self) -> bool {
+        matches!(self.0, Kind::Denoise(_))
+    }
+    /// Whether this source carries a 2× AI Upscale result.
+    pub fn is_upscale(&self) -> bool {
+        matches!(self.0, Kind::Upscale(_))
+    }
+    /// The underlying image (1× recovered for Denoise, 2× base for Upscale).
     pub fn image(&self) -> &Arc<CameraImage> {
-        &self.0
+        match &self.0 {
+            Kind::Denoise(img) | Kind::Upscale(img) => img,
+        }
     }
     /// This source reduced as [`crate::develop::preview`] reduces its photo to
     /// `max`, so it fits the reduced photo. Box reduction and the blend match apart
     /// from below-black clipping before reduction and the highlight recovery the
     /// reduced photo makes on its own.
     pub fn reduced(&self, max: u32) -> Self {
-        let reduced = super::pipeline::preview_source((&*self.0).into(), max);
-        match (reduced.width, reduced.height) == (self.0.width, self.0.height) {
-            true => self.clone(),
-            false => Self(Arc::new(reduced)),
+        let inner = self.image();
+        let reduced = super::pipeline::preview_source((&**inner).into(), max);
+        if (reduced.width, reduced.height) == (inner.width, inner.height) {
+            return self.clone();
+        }
+        let img = Arc::new(reduced);
+        match self.0 {
+            Kind::Denoise(_) => Self(Kind::Denoise(img)),
+            Kind::Upscale(_) => Self(Kind::Upscale(img)),
         }
     }
     /// This source with AI-detected film dust healed as `recipe` asks of `photo`,
-    /// the photo it belongs to: what a render blends in place of it. The blend
-    /// takes its pixels from the source (all of them at Amount 100), so a speck
-    /// healed on the plain image alone would come back with it. The dust map
-    /// names the same pixels in both, and the source is healed from its own
-    /// surroundings, as the plain image is from its own.
-    ///
-    /// The healed source is kept with this one for the last setting asked, as the
-    /// plain image's is, so asking again returns the same source and what is
-    /// cached by it stays. This source itself when `recipe` heals nothing, the
-    /// map doesn't fit, or it isn't `photo`'s. Stops with an error once `cancel`
-    /// is set.
+    /// the photo it belongs to: what a render blends in place of it. Only applies to
+    /// AI Denoise sources; AI Upscale swaps the base image before dust healing.
     pub fn healed(
         &self,
         photo: &CameraImage,
@@ -56,11 +75,15 @@ impl AiSource {
         cancel: Cancel<'_>,
     ) -> Result<Self> {
         use super::retouch::{film_dust, infrared};
+        let Kind::Denoise(inner) = &self.0 else {
+            return Ok(self.clone());
+        };
         if !self.fits(photo) || film_dust::applies(photo, &recipe.film_dust).is_none() {
             return Ok(self.clone());
         }
         let ir_key = infrared::applies(photo, &recipe.infrared_dust);
-        film_dust::cleaned(&self.0, &self.0, &recipe.film_dust, ir_key, cancel).map(Self)
+        film_dust::cleaned(inner, inner, &recipe.film_dust, ir_key, cancel)
+            .map(|img| Self(Kind::Denoise(img)))
     }
     /// [`Self::healed`] as a render or a heal has already made it, without waiting,
     /// for the interface's thread: `None` until one has.
@@ -70,28 +93,83 @@ impl AiSource {
         recipe: &crate::model::recipe::Recipe,
     ) -> Option<Self> {
         use super::retouch::{film_dust, infrared};
+        let Kind::Denoise(inner) = &self.0 else {
+            return Some(self.clone());
+        };
         let key = match film_dust::applies(photo, &recipe.film_dust) {
             Some(key) if self.fits(photo) => key,
             _ => return Some(self.clone()),
         };
         let ir_key = infrared::applies(photo, &recipe.infrared_dust);
-        film_dust::kept(&self.0, &self.0, &key, ir_key).map(Self)
+        film_dust::kept(inner, inner, &key, ir_key).map(|img| Self(Kind::Denoise(img)))
     }
-    /// Whether this source belongs to `plain`'s frame: a result for another photo, or
-    /// for a draft, is never rendered.
+    /// Whether this source belongs to `plain`'s frame: 1:1 for Denoise, 2:1 for
+    /// Upscale; a result for another photo, or for a draft, is never rendered.
     pub fn fits(&self, plain: &CameraImage) -> bool {
-        self.0.width == plain.width && self.0.height == plain.height && !plain.fast
+        if plain.fast {
+            return false;
+        }
+        match &self.0 {
+            Kind::Denoise(img) => img.width == plain.width && img.height == plain.height,
+            Kind::Upscale(img) => {
+                img.width == plain.width.saturating_mul(2)
+                    && img.height == plain.height.saturating_mul(2)
+            }
+        }
+    }
+    /// Whether this source is an AI Denoise result matching `plain`.
+    pub fn fits_denoise(&self, plain: &CameraImage) -> bool {
+        self.is_denoise() && self.fits(plain)
+    }
+    /// Whether this source is a 2× AI Upscale result matching `plain`.
+    pub fn fits_upscale(&self, plain: &CameraImage) -> bool {
+        self.is_upscale() && self.fits(plain)
     }
 }
 impl PartialEq for AiSource {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        match (&self.0, &other.0) {
+            (Kind::Denoise(a), Kind::Denoise(b)) | (Kind::Upscale(a), Kind::Upscale(b)) => {
+                Arc::ptr_eq(a, b)
+            }
+            _ => false,
+        }
     }
 }
 impl std::fmt::Debug for AiSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AiSource({:p})", Arc::as_ptr(&self.0))
+        match &self.0 {
+            Kind::Denoise(img) => write!(f, "AiSource::Denoise({:p})", Arc::as_ptr(img)),
+            Kind::Upscale(img) => write!(f, "AiSource::Upscale({:p})", Arc::as_ptr(img)),
+        }
     }
+}
+
+/// Resolves the effective base image and downstream AI Denoise source at the top of
+/// every engine entry point (before `Geometry::new` and `quality::resolve`).
+///
+/// When `r` renders AI Upscale (with `Panel::Detail` on) and `ai` carries a matching
+/// 2× [`AiSource::upscale`] image, this primes 1× auto lateral CA on `plain` (shared
+/// into the 2× image via `Arc<OnceLock>`) if `lens_ca` is active, then swaps to the
+/// 2× image and clears `ai` to `None` so downstream AI Denoise stages see nothing.
+pub fn effective_base<'a>(
+    plain: &'a CameraImage,
+    r: &crate::model::recipe::Recipe,
+    ai: Option<&'a AiSource>,
+) -> (&'a CameraImage, Option<&'a AiSource>) {
+    let rendered = r.as_rendered();
+    if let Some(source) = ai
+        && source.fits_upscale(plain)
+        && rendered.ai_upscale.renders()
+    {
+        if rendered.lens_ca {
+            crate::lens::auto_ca::prime(plain);
+        }
+        return (source.image().as_ref(), None);
+    }
+    // Never forward an Upscale source to downstream AI Denoise stages.
+    let denoise_ai = ai.filter(|a| a.is_denoise());
+    (plain, denoise_ai)
 }
 
 /// The AI source and how much of it the photo renders.
@@ -353,5 +431,146 @@ mod tests {
         for (a, l) in [(0., 0.), (0.25, 0.4375), (0.5, 0.7), (0.75, 0.85), (1., 1.)] {
             assert!((weight(&LUMA_WEIGHTS, a) - l).abs() < 1e-6, "{a}");
         }
+    }
+
+    #[test]
+    fn effective_base_swaps_to_2x_upscale_before_geometry_and_primes_auto_ca() {
+        let mut plain = image([0.2, 0.3, 0.4]);
+        plain.metadata.width = 24;
+        plain.metadata.height = 16;
+        plain.metadata.raw_width = 24;
+        plain.metadata.raw_height = 16;
+        plain.metadata.crop_width = 24;
+        plain.metadata.crop_height = 16;
+
+        let mut img_2x = CameraImage {
+            width: 48,
+            height: 32,
+            recovered: Default::default(),
+            pixels: vec![[0.2, 0.3, 0.4]; 48 * 32].into(),
+            metadata: plain.metadata.scaled_2x(),
+            fast: false,
+            scale_factor: 1.0,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        img_2x.pixels.share();
+        let twin = img_2x.clone();
+        let _ = img_2x.recovered.set(Arc::new(twin));
+        let upscale = AiSource::upscale(Arc::new(img_2x));
+
+        assert!(upscale.is_upscale() && !upscale.is_denoise());
+        assert!(upscale.fits(&plain) && upscale.fits_upscale(&plain));
+        assert!(!upscale.fits_denoise(&plain));
+
+        let mut r = Recipe::default();
+        r.ai_upscale.enabled = true;
+        r.lens_ca = true;
+
+        // With Detail on, effective_base swaps to 2×, clears downstream AI, and primes 1× CA.
+        let (base, downstream) = effective_base(&plain, &r, Some(&upscale));
+        assert_eq!((base.width, base.height), (48, 32));
+        assert!(downstream.is_none());
+        assert!(plain.metadata.lateral_ca.get().is_some());
+        assert!(Arc::ptr_eq(
+            &plain.metadata.lateral_ca,
+            &base.metadata.lateral_ca
+        ));
+
+        // Full render outputs exact 2× dimensions.
+        let rendered = crate::develop::render_with_ai(
+            &plain,
+            &r.checked().unwrap(),
+            Some(&upscale),
+            0,
+            Cancel::NEVER,
+        )
+        .unwrap();
+        assert_eq!((rendered.width, rendered.height), (48, 32));
+        assert_eq!(
+            crate::develop::quality::rendered_size_with_ai(&plain, &r, Some(&upscale), 0).unwrap(),
+            (48, 32)
+        );
+
+        // Turning Panel::Detail off bypasses AI Upscale back to 1×.
+        let mut detail_off = r.clone();
+        detail_off.panels.set(
+            crate::model::panels::Panel::Detail,
+            crate::model::panels::PanelState::Off,
+        );
+        let (base_off, downstream_off) = effective_base(&plain, &detail_off, Some(&upscale));
+        assert_eq!((base_off.width, base_off.height), (24, 16));
+        assert!(downstream_off.is_none());
+    }
+
+    #[test]
+    fn preview_preserves_recovered_marker_for_already_recovered_2x_upscale_base() {
+        // Unequal bright channels above RAW clip level: if highlight recovery ran
+        // a second time on a reduced preview of an already-recovered 2× RAW base,
+        // the unequal bright channels would shift color compared to full-res.
+        let (w, h) = (32, 32);
+        let mut up = CameraImage {
+            width: w,
+            height: h,
+            pixels: vec![[1.6, 0.95, 0.4]; (w * h) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width: w,
+                height: h,
+                wb: [1.8, 1.0, 1.5],
+                daylight_wb: [1.8, 1.0, 1.5],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        up.pixels.share();
+        let _ = up.recovered.set(Arc::new(up.clone()));
+
+        let reduced = crate::develop::preview(&up, 16);
+        assert!(
+            reduced.recovered.get().is_some(),
+            "reducing an already-recovered 2× AI Upscale base must keep its recovered marker"
+        );
+        let rec_reduced = reduced.recovered.get().unwrap();
+        assert!(reduced.pixels.shares_identical_buffer(&rec_reduced.pixels));
+        // Pixels must remain identical (no second highlight recovery pass).
+        assert_eq!(reduced.pixels[0], [1.6, 0.95, 0.4]);
+
+        // Contrast: an ordinary unrecovered RAW whose `recovered` is a separate
+        // patched buffer still leaves `reduced.recovered` unset so its first
+        // highlight recovery pass runs normally.
+        let mut raw = CameraImage {
+            width: w,
+            height: h,
+            pixels: vec![[1.6, 0.95, 0.4]; (w * h) as usize].into(),
+            metadata: up.metadata.clone(),
+            recovered: Default::default(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let (patched, rec_buf) = crate::camera_data::Pixels::pair(
+            vec![[1.2, 0.95, 0.4]; (w * h) as usize],
+            [(0, [1.6, 0.95, 0.4])],
+        )
+        .unwrap();
+        raw.pixels = patched;
+        let mut raw_rec = raw.clone();
+        raw_rec.pixels = rec_buf;
+        let _ = raw.recovered.set(Arc::new(raw_rec));
+        let reduced_raw = crate::develop::preview(&raw, 16);
+        assert!(
+            reduced_raw.recovered.get().is_none(),
+            "ordinary unrecovered RAW preview must stay eligible for its first recovery"
+        );
     }
 }

@@ -50,10 +50,45 @@ pub enum LensfunCommand {
     Remove,
 }
 
-/// `install-model` options: installs AI Denoise's pinned model pack through
-/// `rawmakase-install`, verifying each file's size, SHA-256 and receipt.
+/// Which AI model pack `install-model` manages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum ModelPack {
+    /// AI Denoise (RawNIND UtNet2).
+    #[default]
+    #[value(name = "ai-denoise")]
+    AiDenoise,
+    /// AI Upscale (SPAN 2x).
+    #[value(name = "ai-upscale")]
+    AiUpscale,
+}
+
+impl ModelPack {
+    /// Human-readable model name used in status and progress messages.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AiDenoise => "AI Denoise",
+            Self::AiUpscale => "AI Upscale",
+        }
+    }
+
+    /// The default directory in this computer's local data folder where this
+    /// pack is kept.
+    pub fn default_dir(self) -> PathBuf {
+        match self {
+            Self::AiDenoise => crate::environment::ai_denoise_model(),
+            Self::AiUpscale => crate::environment::ai_upscale_model(),
+        }
+    }
+}
+
+/// `install-model` options: installs an AI model pack (`ai-denoise` or
+/// `ai-upscale`) through `rawmakase-install`, verifying each file's size,
+/// SHA-256 and receipt.
 #[derive(Clone, Debug, Default, clap::Args)]
 pub struct InstallModel {
+    /// Which model pack to install or inspect (`ai-denoise` or `ai-upscale`).
+    #[arg(value_enum, default_value_t = ModelPack::AiDenoise)]
+    pub model: ModelPack,
     /// Install from a local folder already holding the pack's files instead of
     /// downloading them. Each file is still checked against its pinned size
     /// and SHA-256.
@@ -245,8 +280,8 @@ pub fn inspect(input: &Path, libraries: &Libraries, console: &mut Console<'_>) -
     Ok(())
 }
 
-/// `install-model`: downloads or imports AI Denoise's pinned model pack into
-/// `dir` through `rawmakase-install`, checking every file's size, SHA-256 and
+/// `install-model`: downloads or imports the chosen AI model pack into `dir`
+/// through `rawmakase-install`, checking every file's size, SHA-256 and
 /// verified receipt.
 pub fn install_model(
     options: &InstallModel,
@@ -254,20 +289,33 @@ pub fn install_model(
     cancel: Cancel<'_>,
     console: &mut Console<'_>,
 ) -> Result<()> {
-    install_model_pack(
-        options,
-        dir,
-        &rawmakase_denoise::pack::files(),
-        rawmakase_inference::RAWNIND.attribution,
-        cancel,
-        console,
-    )
+    match options.model {
+        ModelPack::AiDenoise => install_model_pack(
+            options,
+            dir,
+            options.model.label(),
+            &rawmakase_denoise::pack::files(),
+            rawmakase_inference::RAWNIND.attribution,
+            cancel,
+            console,
+        ),
+        ModelPack::AiUpscale => install_model_pack(
+            options,
+            dir,
+            options.model.label(),
+            &rawmakase_upscale::pack::files(),
+            rawmakase_inference::SPAN_X2.attribution,
+            cancel,
+            console,
+        ),
+    }
 }
 
 /// Installs or reports status of a pinned `files` pack into `dir`.
 fn install_model_pack(
     options: &InstallModel,
     dir: &Path,
+    label: &str,
     files: &[PinnedFile],
     attribution: &str,
     cancel: Cancel<'_>,
@@ -286,7 +334,7 @@ fn install_model_pack(
     if options.from.is_none() && rawmakase_pack::is_installed(dir, files) {
         writeln!(
             console.out,
-            "AI Denoise model is already installed in {}",
+            "{label} model is already installed in {}",
             dir.display()
         )?;
         return Ok(());
@@ -303,13 +351,13 @@ fn install_model_pack(
     match &options.from {
         Some(from) => writeln!(
             console.err,
-            "Installing AI Denoise model ({total_mb} MB) from {} into {}...",
+            "Installing {label} model ({total_mb} MB) from {} into {}...",
             from.display(),
             dir.display()
         )?,
         None => writeln!(
             console.err,
-            "Downloading AI Denoise model ({total_mb} MB) into {}...",
+            "Downloading {label} model ({total_mb} MB) into {}...",
             dir.display()
         )?,
     }
@@ -345,14 +393,10 @@ fn install_model_pack(
     result.map_err(|e| anyhow!("{e}"))?;
     ensure!(
         rawmakase_pack::is_installed(dir, files),
-        "AI Denoise model receipt verification failed in {}",
+        "{label} model receipt verification failed in {}",
         dir.display()
     );
-    writeln!(
-        console.out,
-        "Installed AI Denoise model in {}",
-        dir.display()
-    )?;
+    writeln!(console.out, "Installed {label} model in {}", dir.display())?;
     Ok(())
 }
 
@@ -414,10 +458,12 @@ mod tests {
         let (res, out, _) = run(|c| {
             install_model_pack(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: None,
                     status: true,
                 },
                 &dst,
+                "AI Denoise",
                 &files,
                 "Test attribution",
                 Cancel::NEVER,
@@ -431,10 +477,12 @@ mod tests {
         let (res, out, err) = run(|c| {
             install_model_pack(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: Some(src.clone()),
                     status: false,
                 },
                 &dst,
+                "AI Denoise",
                 &files,
                 "Test attribution",
                 Cancel::NEVER,
@@ -450,10 +498,12 @@ mod tests {
         let (res, out, _) = run(|c| {
             install_model_pack(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: None,
                     status: true,
                 },
                 &dst,
+                "AI Denoise",
                 &files,
                 "Test attribution",
                 Cancel::NEVER,
@@ -468,10 +518,12 @@ mod tests {
         let (res, out, _) = run(|c| {
             install_model_pack(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: None,
                     status: false,
                 },
                 &dst,
+                "AI Denoise",
                 &files,
                 "Test attribution",
                 Cancel::NEVER,
@@ -502,10 +554,12 @@ mod tests {
         let (res, _, _) = run(|c| {
             install_model_pack(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: Some(src),
                     status: false,
                 },
                 &dst,
+                "AI Denoise",
                 &files,
                 "Test attribution",
                 Cancel::NEVER,
@@ -527,6 +581,7 @@ mod tests {
         let (res, _, _) = run(|c| {
             install_model(
                 &InstallModel {
+                    model: ModelPack::AiDenoise,
                     from: Some(temp.path().to_path_buf()),
                     status: false,
                 },
@@ -538,5 +593,26 @@ mod tests {
         let err = res.expect_err("cancelled install must fail").to_string();
         assert!(err.contains("Cancelled"), "{err}");
         assert!(!dst.join(rawmakase_pack::RECEIPT).exists());
+    }
+
+    #[test]
+    fn install_model_status_reports_ai_upscale_attribution() {
+        let temp = tempfile::tempdir().unwrap();
+        let dst = temp.path().join("upscale");
+        let (res, out, _) = run(|c| {
+            install_model(
+                &InstallModel {
+                    model: ModelPack::AiUpscale,
+                    from: None,
+                    status: true,
+                },
+                &dst,
+                Cancel::NEVER,
+                c,
+            )
+        });
+        assert!(res.is_ok(), "{res:?}");
+        assert!(out.contains("Not installed"), "{out}");
+        assert!(out.contains("SPAN"), "{out}");
     }
 }

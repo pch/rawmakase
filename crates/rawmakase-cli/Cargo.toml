@@ -16,9 +16,10 @@ test-support = []
 rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
 # The embedding library without `edit` (edit session / History is not needed by
 # headless CLI commands). GPU backends compile only on their own platforms.
-rawmakase-core = { path = "../rawmakase-core", version = "0.1.0", default-features = false, features = ["export", "ai-denoise", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
+rawmakase-core = { path = "../rawmakase-core", version = "0.1.0", default-features = false, features = ["export", "ai-denoise", "ai-upscale", "gpu-metal", "gpu-vulkan", "gpu-dx12"] }
 rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
 rawmakase-denoise = { path = "../rawmakase-denoise", version = "0.1.0" }
+rawmakase-upscale = { path = "../rawmakase-upscale", version = "0.1.0" }
 rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0", features = ["metal", "vulkan", "dx12"] }
 rawmakase-export = { path = "../rawmakase-export", version = "0.1.0" }
 rawmakase-fs = { path = "../rawmakase-fs", version = "0.1.0" }

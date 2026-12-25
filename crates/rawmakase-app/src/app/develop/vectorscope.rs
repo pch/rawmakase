@@ -601,8 +601,13 @@ fn render(job: &Job, kept: &mut Option<Kept>) -> anyhow::Result<(Vectorscope, Sc
         })
         .transpose()?;
     anyhow::ensure!(!cancel.is_cancelled(), "Render superseded");
-    let weights = crate::develop::masks::overlay_weights(
+    let (base, _) = crate::develop::effective_base(
         &job.image,
+        recipe,
+        job.key.ai.as_ref().filter(|a| a.fits(&job.image)),
+    );
+    let weights = crate::develop::masks::overlay_weights(
+        base,
         recipe,
         index,
         unfinished.as_ref().unwrap_or(out),
@@ -640,9 +645,10 @@ fn keep<'k>(
         // The old photo goes before the next is reduced.
         *kept = None;
         let reduce = EDGE * 2;
+        let (base, denoise_ai) = crate::develop::effective_base(&job.image, &job.key.recipe, ai);
         let mut renderer = crate::develop::PreviewRenderer::default();
         // Healed of film dust at full size, as the photo is, before it is reduced.
-        let healed_ai = match ai {
+        let healed_ai = match denoise_ai {
             Some(a) => Some(a.healed(&job.image, &job.key.recipe, cancel)?),
             None => None,
         };
@@ -653,7 +659,7 @@ fn keep<'k>(
             dust,
             film_dust,
             reduced: crate::develop::quality::healed_preview(
-                &job.image,
+                base,
                 &job.key.recipe,
                 reduce,
                 cancel,

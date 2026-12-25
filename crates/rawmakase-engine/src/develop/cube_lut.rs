@@ -222,6 +222,7 @@ fn adapt_recipe_for_lut(
     r.noise_luma = 0.;
     r.noise_chroma = 0.;
     r.ai_denoise = Default::default();
+    r.ai_upscale = Default::default();
     r.masks.clear();
     r.retouch.clear();
     r.red_eye = Default::default();
@@ -699,5 +700,16 @@ mod tests {
             bake_cube_lut(&high_amt_r, &meta, 3, "High Amount").is_ok(),
             "High profile_amount on a valid look table must bake without validation failure"
         );
+    }
+
+    #[test]
+    fn cube_lut_clears_ai_upscale() {
+        let meta = rendered_meta();
+        let base = Recipe::for_rendered(&meta);
+        let mut upscaled = base.clone();
+        upscaled.switch_ai_upscale(true);
+        let lut_base = bake_cube_lut(&base, &meta, 5, "Base").unwrap();
+        let lut_up = bake_cube_lut(&upscaled, &meta, 5, "Upscale").unwrap();
+        assert_eq!(lut_base.entries, lut_up.entries);
     }
 }
