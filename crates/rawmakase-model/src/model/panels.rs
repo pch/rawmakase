@@ -216,6 +216,7 @@ impl EditSection {
                     || e.chroma_detail != de.chroma_detail
                     || e.chroma_smoothness != de.chroma_smoothness
                     || r.ai_denoise != d.ai_denoise
+                    || r.ai_upscale != d.ai_upscale
             }
             Self::LensCorrections => {
                 r.panels.state(Panel::LensCorrections) != d.panels.state(Panel::LensCorrections)
@@ -585,5 +586,11 @@ mod tests {
         bypassed.panels.set(Panel::Detail, PanelState::Off);
         assert!(EditCategory::Detail.is_edited(&bypassed, &defaults));
         assert!(edited_section_keys(&bypassed, &defaults).contains("Detail"));
+
+        // AI Upscale lives in Detail and lights up Detail's edited dot.
+        let mut upscaled = defaults.clone();
+        upscaled.ai_upscale.enabled = true;
+        assert!(EditCategory::Detail.is_edited(&upscaled, &defaults));
+        assert!(edited_section_keys(&upscaled, &defaults).contains("Detail"));
     }
 }

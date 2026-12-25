@@ -346,6 +346,7 @@ fn ai_upscale_mutual_exclusion_and_alignment_in_accesskit() {
 
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     // 1. Default: both switches enabled and aligned on their left edge.
     let tree = frame(&ctx, &mut e, egui::Modifiers::NONE, vec![]);
     let find_checkbox = |t: &egui::accesskit::TreeUpdate, name: &str| {

@@ -456,9 +456,18 @@ fn develop_panels_name_every_control() {
     found.extend(audit("Develop, Looks tab", &settled(&mut e), None));
     e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
     found.extend(audit("Develop, History tab", &settled(&mut e), None));
-    e.show_develop_edit();
+    e.show_develop_edit_category(crate::model::panels::EditCategory::Color);
     e.core.document.edit.setup_mut().effects.monochrome = true;
-    found.extend(audit("Develop, black and white", &settled(&mut e), None));
+    let bw_tree = settled(&mut e);
+    assert!(
+        bw_tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Reset B&W"))
+            && bw_tree.nodes.iter().any(|(_, n)| n.label() == Some("Auto")),
+        "B&W mixer was not audited in Develop, black and white"
+    );
+    found.extend(audit("Develop, black and white", &bw_tree, None));
     // Over the Develop panels audited above.
     e.open_copy_dialog(crate::app::develop::settings_transfer::Transfer::Copy);
     found.extend(audit(
