@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 /// The id of `"Default (camera matrix)"` in `profiles` and `profile`.
-pub const MATRIX_ID: &str = "camera-matrix";
+const MATRIX_ID: &str = "camera-matrix";
 
 /// The profile a `profile` command names.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,31 +34,31 @@ pub enum ProfileTarget {
 /// Develop Profile menu shows it.
 #[derive(Clone, Debug)]
 pub struct ProfileCandidate {
-    pub id: String,
-    pub name: String,
-    pub raw_name: String,
-    pub short_name: Option<String>,
-    pub group: Option<String>,
-    pub section: Option<String>,
-    pub profile: Option<Arc<CameraProfile>>,
+    id: String,
+    name: String,
+    raw_name: String,
+    short_name: Option<String>,
+    group: Option<String>,
+    section: Option<String>,
+    profile: Option<Arc<CameraProfile>>,
 }
 
 /// A camera profile as `profiles` lists it.
 #[derive(Debug, Serialize)]
 pub struct ProfileSummary {
-    pub id: String,
-    pub name: String,
+    id: String,
+    name: String,
     /// The Profile menu submenu group, or `null` for top-level profiles.
-    pub group: Option<String>,
+    group: Option<String>,
     /// Optional section heading inside `group`, when the menu groups variants.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub section: Option<String>,
+    section: Option<String>,
     /// Whether this profile supports Profile Amount (`0..=200` percent).
-    pub supports_amount: bool,
+    supports_amount: bool,
     /// Whether choosing this profile switches the photo to Black & White.
-    pub monochrome: bool,
+    monochrome: bool,
     /// Whether this profile is currently active on the open photo.
-    pub active: bool,
+    active: bool,
 }
 
 /// The profile left active after a `profile` command.
@@ -66,25 +66,25 @@ pub struct ProfileSummary {
 pub struct AppliedProfile {
     /// The profile's id from `profiles`, or `null` when adjusting amount on an
     /// embedded profile not present in the open photo's listed profiles.
-    pub id: Option<String>,
-    pub name: String,
-    pub group: Option<String>,
-    pub supports_amount: bool,
+    id: Option<String>,
+    name: String,
+    group: Option<String>,
+    supports_amount: bool,
     /// Profile Amount in displayed percent (`0..=200`) when `supports_amount`
     /// is true; `null` otherwise.
-    pub amount: Option<f64>,
+    amount: Option<f64>,
     /// Whether the recipe changed.
-    pub changed: bool,
+    changed: bool,
 }
 
 /// Converts a recipe's `profile_amount` (`0.0..=2.0`) into displayed percent
 /// (`0..=200`), rounded to three decimal places to strip f32 noise.
-pub fn displayed_amount(amount: f32) -> f64 {
+fn displayed_amount(amount: f32) -> f64 {
     (f64::from(amount) * 100. * 1000.).round() / 1000.
 }
 
 /// The current profile name and displayed Profile Amount for [`super::reply::State`].
-pub fn current_state(
+pub(crate) fn current_state(
     recipe: &Recipe,
     metadata: Option<&Metadata>,
     groups: &Groups,
@@ -195,15 +195,36 @@ pub fn summaries(
         .collect()
 }
 
-/// The listed id of `current` in `candidates`, if present.
-pub fn id_of(
+/// Builds the [`AppliedProfile`] result from the recipe left active after a
+/// `profile` command.
+pub fn applied(
+    recipe: &Recipe,
+    metadata: Option<&Metadata>,
+    groups: &Groups,
     candidates: &[ProfileCandidate],
-    current: Option<&Arc<CameraProfile>>,
-) -> Option<String> {
-    candidates
+    changed: bool,
+) -> AppliedProfile {
+    let (name, amount) = current_state(recipe, metadata, groups);
+    let group = recipe
+        .profile
+        .as_deref()
+        .and_then(|p| groups.entry(p).group);
+    let supports_amount = recipe
+        .profile
+        .as_deref()
+        .is_some_and(CameraProfile::supports_amount);
+    let id = candidates
         .iter()
-        .find(|c| same(current, c.profile.as_ref()))
-        .map(|c| c.id.clone())
+        .find(|c| same(recipe.profile.as_ref(), c.profile.as_ref()))
+        .map(|c| c.id.clone());
+    AppliedProfile {
+        id,
+        name: name.unwrap_or_default(),
+        group,
+        supports_amount,
+        amount,
+        changed,
+    }
 }
 
 /// Whether `asked` names `group`, in any case of any script.
@@ -211,8 +232,16 @@ fn same_group(group: &str, asked: &str) -> bool {
     group.to_lowercase() == asked.to_lowercase()
 }
 
-/// Resolves `target` against the open photo's fitting `candidates`.
-pub fn find<'a>(
+/// Resolves `target` against the open photo's fitting `candidates` and returns
+/// the chosen profile (`None` for `"Default (camera matrix)"`).
+pub fn find(
+    candidates: &[ProfileCandidate],
+    target: &ProfileTarget,
+) -> Result<Option<Arc<CameraProfile>>> {
+    find_candidate(candidates, target).map(|c| c.profile.clone())
+}
+
+fn find_candidate<'a>(
     candidates: &'a [ProfileCandidate],
     target: &ProfileTarget,
 ) -> Result<&'a ProfileCandidate> {
@@ -359,20 +388,20 @@ mod tests {
         let all = candidates(&listed.profiles, &listed.groups, true);
 
         assert_eq!(
-            find(&all, &ProfileTarget::Id(MATRIX_ID.into()))
+            find_candidate(&all, &ProfileTarget::Id(MATRIX_ID.into()))
                 .unwrap()
                 .name,
             MATRIX
         );
         // Any filesystem path is never looked up outside the open photo's list.
         assert_eq!(
-            find(&all, &ProfileTarget::Id("/etc/hosts".into()))
+            find_candidate(&all, &ProfileTarget::Id("/etc/hosts".into()))
                 .unwrap_err()
                 .code,
             "not_found"
         );
         assert_eq!(
-            find(
+            find_candidate(
                 &all,
                 &ProfileTarget::Name {
                     name: "  ".into(),
@@ -384,7 +413,7 @@ mod tests {
             "invalid_request"
         );
         // Exact match wins over substring.
-        let standard = find(
+        let standard = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "rawmakase standard".into(),
@@ -395,7 +424,7 @@ mod tests {
         assert_eq!(standard.name, crate::camera_profiles::open::STANDARD);
 
         // Unique substring match works across groups.
-        let warm = find(
+        let warm = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "war".into(),
@@ -407,7 +436,7 @@ mod tests {
         assert_eq!(warm.group.as_deref(), Some("Pack B"));
 
         // Exact match wins over another look whose title contains it.
-        let pack_b_portra = find(
+        let pack_b_portra = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "Portra".into(),
@@ -419,7 +448,7 @@ mod tests {
 
         // Substring matching multiple looks is ambiguous without a group filter,
         // and unambiguous with one.
-        let ambiguous = find(
+        let ambiguous = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "Port".into(),
@@ -431,7 +460,7 @@ mod tests {
         assert!(ambiguous.message.contains("Film / Portra (Film)"));
         assert!(ambiguous.message.contains("Pack B / Portra"));
 
-        let film_portra = find(
+        let film_portra = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "Port".into(),
@@ -441,7 +470,7 @@ mod tests {
         .unwrap();
         assert_eq!(film_portra.group.as_deref(), Some("Film"));
         assert_eq!(
-            find(&all, &ProfileTarget::Id(film_portra.id.clone()))
+            find_candidate(&all, &ProfileTarget::Id(film_portra.id.clone()))
                 .unwrap()
                 .id,
             film_portra.id
@@ -470,7 +499,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            find(
+            find_candidate(
                 &dup,
                 &ProfileTarget::Name {
                     name: "Classic".into(),
@@ -482,7 +511,7 @@ mod tests {
             "ambiguous"
         );
         assert_eq!(
-            find(
+            find_candidate(
                 &dup,
                 &ProfileTarget::Name {
                     name: "Classic".into(),
@@ -493,13 +522,60 @@ mod tests {
             .id,
             "look:BBB"
         );
+
+        // A submenu short name matches only when its group is specified,
+        // avoiding false exact matches across groups.
+        let with_short = vec![
+            ProfileCandidate {
+                id: "profile:RAWmakase Color".into(),
+                name: "RAWmakase Color".into(),
+                raw_name: "RAWmakase Color".into(),
+                short_name: None,
+                group: None,
+                section: None,
+                profile: None,
+            },
+            ProfileCandidate {
+                id: "profile:Camera Color".into(),
+                name: "Camera Color".into(),
+                raw_name: "Camera Color".into(),
+                short_name: Some("Color".into()),
+                group: Some("Camera (Community)".into()),
+                section: None,
+                profile: None,
+            },
+        ];
+        assert_eq!(
+            find_candidate(
+                &with_short,
+                &ProfileTarget::Name {
+                    name: "Color".into(),
+                    group: None,
+                },
+            )
+            .unwrap_err()
+            .code,
+            "ambiguous"
+        );
+        assert_eq!(
+            find_candidate(
+                &with_short,
+                &ProfileTarget::Name {
+                    name: "Color".into(),
+                    group: Some("Camera (Community)".into()),
+                },
+            )
+            .unwrap()
+            .id,
+            "profile:Camera Color"
+        );
     }
 
     #[test]
     fn summaries_mark_active_and_filter_by_group() {
         let listed = listed_library();
         let all = candidates(&listed.profiles, &listed.groups, true);
-        let warm = find(
+        let warm = find_candidate(
             &all,
             &ProfileTarget::Name {
                 name: "Warm".into(),

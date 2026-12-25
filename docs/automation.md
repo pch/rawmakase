@@ -339,6 +339,8 @@ use target guards for a sequence that must refer to the same edit.
 | `set_photo_metadata` | `photo_id`; at least one of `title`, `caption`, `note` (empty text clears the field; one left out stays) | `photo`: its `id` and the fields set, as they are after the change (never a field not asked about); one undo step |
 | `presets` | optional `group` | Develop presets: `id`, `name`, `group`, `builtin`, `issue` |
 | `preset` | `id`, or `name` with optional `group`; optional `target` | `applied` preset and skipped settings |
+| `profiles` | optional `group` | Fitting camera profiles for the open Develop photo: `id`, `name`, `group`, optional `section`, `supports_amount`, `monochrome`, `active` |
+| `profile` | `id`, or `name` with optional `group`, and/or `amount` (0…200); optional `target` | `profile`: `id`, `name`, `group`, `supports_amount`, `amount`, `changed`; one undo step |
 | `set` | `param`, finite `value`, optional `target` | Post-edit state |
 | `curve` | `channel`: `rgb`, `red`, `green` or `blue`; `points`: 2–32 normalized input/output pairs; optional `target` | Post-edit state |
 | `crop` | exactly one of `rect` (`[left, top, right, bottom]` in 0–1, width/height ≥ 0.01), `aspect` (positive number or `W:H` string, with optional `center`: `[x, y]` in 0–1), or `reset: true`; optional `target` | Post-edit state |
@@ -378,8 +380,8 @@ different command ends that group. Auto tone and white-balance commands return
 
 Common error codes include `invalid_request`, `unsupported_protocol`,
 `unauthorized`, `adapter_disabled`, `busy`, `stale_target`, `target_required`, `no_document`,
-`not_ready`, `unsupported_parameter`, `not_editable`, `protected`, `save_failed`,
-`already_exists`, `not_found`, `no_catalog`, `not_applied` (the catalog refused
+`not_ready`, `unsupported_parameter`, `unsupported_amount`, `not_editable`, `protected`, `save_failed`,
+`already_exists`, `not_found`, `ambiguous`, `no_catalog`, `not_applied` (the catalog refused
 the change, with its reason) and `unknown_job`. `open` returns `not_editable` for a photo whose
 file is offline, or a JPEG, PNG or TIFF Develop can't edit (a CMYK JPEG, say);
 any other JPEG, PNG or TIFF opens as a RAW does. On a JPEG, PNG or TIFF,

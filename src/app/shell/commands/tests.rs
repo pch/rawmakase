@@ -540,6 +540,21 @@ fn profiles_are_listed_reported_in_state_and_set_as_one_history_step() {
     .unwrap();
     assert_eq!(json(e.command_state())["black_and_white"], true);
     assert_eq!(json(e.command_state())["profile"], "Test Monochrome");
+    // Switching away from a monochrome profile back to a color profile restores Color.
+    e.execute_command(
+        Command::new(Operation::Profile {
+            target: ProfileTarget::Id(look_id.clone()),
+            amount: None,
+        }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(json(e.command_state())["black_and_white"], false);
+    assert_eq!(json(e.command_state())["profile"], look_name);
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(json(e.command_state())["black_and_white"], true);
+    assert_eq!(json(e.command_state())["profile"], "Test Monochrome");
     e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
         .unwrap();
     assert_eq!(json(e.command_state())["black_and_white"], false);
@@ -547,6 +562,38 @@ fn profiles_are_listed_reported_in_state_and_set_as_one_history_step() {
         json(e.command_state())["profile"],
         "Default (camera matrix)"
     );
+
+    // Amount-only updates work on an embedded look absent from document.profiles,
+    // returning id: null while updating state.profile_amount as one undo step.
+    let mut embedded = (*e
+        .core
+        .document
+        .profiles
+        .iter()
+        .find(|p| p.supports_amount())
+        .unwrap()
+        .as_ref())
+    .clone();
+    embedded.name = "Embedded Look".into();
+    embedded.enhanced.as_mut().unwrap().uuid = "99999999888877776666555544443333".into();
+    e.core.document.edit.setup_mut().profile = Some(Arc::new(embedded));
+    e.core.document.edit.setup_mut().profile_amount = 1.0;
+    let embedded_tuned = json(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Current,
+                amount: Some(0.6),
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    assert_eq!(embedded_tuned["profile"]["id"], Value::Null);
+    assert_eq!(embedded_tuned["profile"]["name"], "Embedded Look");
+    assert_eq!(embedded_tuned["profile"]["amount"], 60.0);
+    assert_eq!(json(e.command_state())["profile_amount"], 60.0);
+    e.core.document.edit.setup_mut().profile = None;
+    e.core.document.edit.setup_mut().profile_amount = 1.0;
 
     // Passing amount on a profile that does not support Amount fails without mutating.
     assert_eq!(
@@ -599,7 +646,8 @@ fn profiles_are_listed_reported_in_state_and_set_as_one_history_step() {
         "unsupported_amount"
     );
 
-    // Mask scope, stale target, missing profile, and Library mode are refused cleanly.
+    // Mask scope, stale target, busy modal, loading state, missing profile,
+    // and Library mode are refused cleanly.
     let mut masked = Command::new(Operation::Profile {
         target: ProfileTarget::Id("camera-matrix".into()),
         amount: None,
@@ -611,6 +659,49 @@ fn profiles_are_listed_reported_in_state_and_set_as_one_history_step() {
         e.execute_command(masked, &ctx).unwrap_err().code,
         "unsupported_scope"
     );
+    let mut stale = Command::new(Operation::Profile {
+        target: ProfileTarget::Id("camera-matrix".into()),
+        amount: None,
+    });
+    stale.target.generation = Some(e.core.document.load_id() + 1);
+    assert_eq!(
+        e.execute_command(stale, &ctx).unwrap_err().code,
+        "stale_target"
+    );
+    e.preferences.open = true;
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id("camera-matrix".into()),
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "busy"
+    );
+    e.preferences.open = false;
+    let (loading_gen, _) = e.core.document.start_load();
+    assert_eq!(
+        e.execute_command(Command::new(Operation::Profiles { group: None }), &ctx)
+            .unwrap_err()
+            .code,
+        "not_ready"
+    );
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id("camera-matrix".into()),
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "not_ready"
+    );
+    e.core.document.finish_load(loading_gen);
     assert_eq!(
         e.execute_command(
             Command::new(Operation::Profile {

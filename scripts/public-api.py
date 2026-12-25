@@ -89,10 +89,15 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # (`WorkspacePanels::edit_category` and 10 `registry::bindings::DEVELOP_*`
 # bindings), control/MCP crop reporting & commands
 # (`reply::{State::crop, Capabilities::crop, CropCapabilities}`,
-# `types::{Operation::Crop, CropCommand}`), and RAW+JPEG sidecar pairing in
-# Import Photos (`scan::Source::treat_jpeg_separate`), which the app reads
-# across the crate boundary.
-APP_ITEM_BUDGET = 4473
+# `types::{Operation::Crop, CropCommand}`), RAW+JPEG sidecar pairing in
+# Import Photos (`scan::Source::treat_jpeg_separate`), and MCP/control camera
+# profile state, listing, and selection (`commands::profile::{ProfileTarget,
+# ProfileCandidate, ProfileSummary, AppliedProfile, candidates, summaries,
+# find, applied}`, `commands::types::{ProfileTarget, Operation::{Profiles,
+# Profile}}`, `commands::reply::{State::{profile, profile_amount},
+# Outcome::{Profiles, Profile}}`), which the app reads across the crate
+# boundary.
+APP_ITEM_BUDGET = 4485
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

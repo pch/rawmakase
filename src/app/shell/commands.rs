@@ -423,35 +423,19 @@ impl Editor {
                     types::ProfileTarget::Current => {
                         self.core.document.edit.recipe().profile.clone()
                     }
-                    other => profile::find(&candidates, &other)?.profile.clone(),
+                    other => profile::find(&candidates, &other)?,
                 };
                 let changed = self
                     .apply_look_with_amount(chosen, amount)
                     .map_err(|msg| Error::new("unsupported_amount", msg))?;
-                let recipe = self.core.document.edit.recipe();
-                let (name, shown_amount) = profile::current_state(
-                    recipe,
-                    self.core.document.metadata.as_ref(),
-                    &self.core.document.profile_groups,
-                );
-                let group = recipe
-                    .profile
-                    .as_deref()
-                    .and_then(|p| self.core.document.profile_groups.entry(p).group);
-                let supports_amount = recipe
-                    .profile
-                    .as_deref()
-                    .is_some_and(crate::camera_profiles::CameraProfile::supports_amount);
-                let id = profile::id_of(&candidates, recipe.profile.as_ref());
                 return Ok(Outcome::Profile {
-                    profile: profile::AppliedProfile {
-                        id,
-                        name: name.unwrap_or_default(),
-                        group,
-                        supports_amount,
-                        amount: shown_amount,
+                    profile: profile::applied(
+                        self.core.document.edit.recipe(),
+                        self.core.document.metadata.as_ref(),
+                        &self.core.document.profile_groups,
+                        &candidates,
                         changed,
-                    },
+                    ),
                 });
             }
             Operation::Curve(channel, points) => {
