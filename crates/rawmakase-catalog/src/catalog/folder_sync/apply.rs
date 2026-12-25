@@ -918,17 +918,21 @@ fn refresh_moved_sidecars(
                 jpegs.insert(name.as_str());
             }
         }
-        raws.len() == 1 && jpegs.len() == 1 && jpegs.contains(jpeg_name)
+        let expected_raws = usize::from(is_raw);
+        raws.len() == expected_raws && jpegs.len() == 1 && jpegs.contains(jpeg_name)
     };
 
     for ext in &old_exts {
-        if paired_sidecars::is_jpeg_ext(ext) && (treat_jpeg_separate || !is_raw) {
+        if paired_sidecars::is_jpeg_ext(ext) && treat_jpeg_separate {
             continue;
         }
         let Some((disk_name, disk_ext)) = resolve_disk_sidecar(dir, &all_files, new_name, ext)
         else {
             continue;
         };
+        if !paired_sidecars::is_valid_ext(new_name, &disk_ext) {
+            continue;
+        }
         if paired_sidecars::is_jpeg_ext(&disk_ext) && is_non_pairable(&disk_name) {
             continue;
         }

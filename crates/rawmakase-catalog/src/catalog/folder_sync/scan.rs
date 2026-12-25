@@ -647,6 +647,14 @@ pub fn scan(
             }
         }
         let mut moved_raws_by_dir: HashMap<PathBuf, HashMap<String, PhotoId>> = HashMap::new();
+        // Non-RAW moved masters (e.g. Lightroom-imported TIFFs) that already
+        // carry a recorded JPEG sidecar, keyed by caseless stem so their moved
+        // JPEG stays paired instead of being offered as an independent addition
+        // (which would put it into `non_pairable` and drop the association).
+        let mut moved_nonraw_jpeg_owners_by_dir: HashMap<
+            PathBuf,
+            HashMap<String, Vec<(PhotoId, String)>>,
+        > = HashMap::new();
         let mut moved_names_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
         for m in &plan.moves {
             if let (Some(dir), Some(name)) =
@@ -661,6 +669,20 @@ pub fn scan(
                         .entry(dir.to_path_buf())
                         .or_default()
                         .insert(name.to_string(), m.photo);
+                } else if let Some((stem, _)) = paired_sidecars::stem_and_ext(name)
+                    && inputs.sidecars.get(&m.photo).is_some_and(|exts| {
+                        exts.iter().any(|e| {
+                            paired_sidecars::is_jpeg_ext(e)
+                                && paired_sidecars::is_valid_ext(name, e)
+                        })
+                    })
+                {
+                    moved_nonraw_jpeg_owners_by_dir
+                        .entry(dir.to_path_buf())
+                        .or_default()
+                        .entry(caseless(OsStr::new(stem)))
+                        .or_default()
+                        .push((m.photo, name.to_string()));
                 }
             }
         }
@@ -743,6 +765,7 @@ pub fn scan(
                 })
                 .collect();
             let moved_raws = moved_raws_by_dir.get(&dir);
+            let moved_nonraw_jpeg_owners = moved_nonraw_jpeg_owners_by_dir.get(&dir);
             let choice_names = choice_names_by_dir.get(&dir);
             for a in dir_adds {
                 let mut paired = false;
@@ -754,13 +777,13 @@ pub fn scan(
                     let stem_key = caseless(OsStr::new(stem));
                     let unique_jpeg = jpegs_by_stem.get(&stem_key).is_some_and(|v| v.len() == 1);
                     let unique_raw = raws_by_stem.get(&stem_key).filter(|v| v.len() == 1);
+                    let missing_owner = missing_master_jpeg_sidecars
+                        .get(&(dir.clone(), caseless(OsStr::new(jpeg_name))))
+                        .map(|(id, _)| *id);
                     if unique_jpeg
                         && let Some(raws) = unique_raw
                         && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
                     {
-                        let missing_owner = missing_master_jpeg_sidecars
-                            .get(&(dir.clone(), caseless(OsStr::new(jpeg_name))))
-                            .map(|(id, _)| *id);
                         let raw_name = &raws[0];
                         let raw_caseless = caseless(OsStr::new(raw_name));
                         let raw_in_choice = choice_names.is_some_and(|c| c.contains(&raw_caseless));
@@ -788,6 +811,26 @@ pub fn scan(
                             // Rule 5: paired with a new RAW addition in Phase 2.
                             paired = true;
                         }
+                    } else if unique_jpeg
+                        && !raws_by_stem.contains_key(&stem_key)
+                        && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
+                        && let Some([(moved_photo, master_name)]) = moved_nonraw_jpeg_owners
+                            .and_then(|m| m.get(&stem_key))
+                            .map(Vec::as_slice)
+                        && !choice_names
+                            .is_some_and(|c| c.contains(&caseless(OsStr::new(master_name))))
+                        && inputs.sidecars.get(moved_photo).is_some_and(|exts| {
+                            exts.iter().any(|e| {
+                                e.eq_ignore_ascii_case(ext)
+                                    && paired_sidecars::is_valid_ext(master_name, e)
+                            })
+                        })
+                        && ((is_new && missing_owner.is_none())
+                            || missing_owner == Some(*moved_photo))
+                    {
+                        // Preserve a Lightroom-imported non-RAW master's
+                        // recorded JPEG sidecar when both move together.
+                        paired = true;
                     }
                 }
                 if !paired {

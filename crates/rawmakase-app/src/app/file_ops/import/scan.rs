@@ -227,7 +227,11 @@ fn scan(
     }
     files.sort();
     files.dedup();
-    let catalog_folders = load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate);
+    let catalog_folders =
+        match load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate) {
+            Ok(state) => state,
+            Err(why) => return Some(Err(why)),
+        };
     let (files, sidecars_by_raw) =
         pair_folder_files(files, source.treat_jpeg_separate, &catalog_folders);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
@@ -350,7 +354,11 @@ fn scan_selected_only(
     }
     files.sort();
     files.dedup();
-    let catalog_folders = load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate);
+    let catalog_folders =
+        match load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate) {
+            Ok(state) => state,
+            Err(why) => return Some(Err(why)),
+        };
     let (files, mut sidecars_by_raw) =
         pair_folder_files(files, source.treat_jpeg_separate, &catalog_folders);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
@@ -614,14 +622,15 @@ type CatalogFolderState = HashMap<PathBuf, (Vec<String>, HashMap<String, (String
 /// Looks up existing catalog masters and already-paired sidecars for any
 /// scanned directories that belong to `location` when RAW+JPEG pairing is
 /// active. Uncataloged directories (e.g. SD cards) return empty with zero DB
-/// reads.
+/// reads. Catalog open or query errors are propagated so pairing decisions are
+/// never made without the required catalog state.
 fn load_catalog_folders(
     location: &CatalogLocation,
     files: &[PathBuf],
     treat_jpeg_separate: bool,
-) -> CatalogFolderState {
+) -> Result<CatalogFolderState, String> {
     if treat_jpeg_separate || files.is_empty() {
-        return HashMap::new();
+        return Ok(HashMap::new());
     }
     let mut dirs: Vec<PathBuf> = files
         .iter()
@@ -629,12 +638,12 @@ fn load_catalog_folders(
         .collect();
     dirs.sort();
     dirs.dedup();
-    let Ok(catalog) = crate::catalog_environment::catalogs().open(location) else {
-        return HashMap::new();
-    };
+    let catalog = crate::catalog_environment::catalogs()
+        .open(location)
+        .map_err(|e| format!("The catalog could not be checked for existing photos: {e:#}"))?;
     catalog
         .folder_masters_and_sidecars(&dirs)
-        .unwrap_or_default()
+        .map_err(|e| format!("The catalog could not be checked for existing photos: {e:#}"))
 }
 
 /// Groups `files` by parent directory and pairs eligible RAW+JPEG siblings via
@@ -1165,15 +1174,14 @@ mod tests {
         std::fs::write(&exist_raw, b"new-raw-beside-existing-jpg")?;
         std::fs::write(&solo_jpg, b"new-jpg-beside-existing-raw")?;
 
-        let reader: FileReader = Arc::new(|_| Ok(NameFields::default()));
         let source = Source {
             generation: 1,
             folders: vec![real_dir.clone()],
             subfolders: false,
             treat_jpeg_separate: false,
             selected_only: None,
-            catalog: CatalogLocation::File(cat_path.clone()),
-            reader: reader.clone(),
+            catalog: CatalogLocation::File(d.path().join("test.rawmakase")),
+            reader: Arc::new(|_| Ok(NameFields::default())),
             cancel: Arc::new(AtomicBool::new(false)),
             thumbnails: Arc::new(AtomicBool::new(false)),
             progress: Progress::default(),
@@ -1209,6 +1217,10 @@ mod tests {
             !summary.in_catalog.contains_key(&solo_jpg.canonicalize()?),
             "unpaired SOLO.JPG is not yet in catalog"
         );
+        assert_eq!(
+            summary.in_catalog.get(&pair_raw.canonicalize()?),
+            Some(&pair_id)
+        );
         assert!(
             by_name("PAIR.CR3").unwrap().has_jpeg_sidecar() && by_name("PAIR.JPG").is_none(),
             "already-paired PAIR.JPG collapses onto PAIR.CR3"
@@ -1228,7 +1240,7 @@ mod tests {
                 treat_jpeg_separate: false,
                 selected_only: Some(vec![opened.clone()]),
                 catalog: CatalogLocation::File(cat_path),
-                reader,
+                reader: Arc::new(|_| Ok(NameFields::default())),
                 cancel: Arc::new(AtomicBool::new(false)),
                 thumbnails: Arc::new(AtomicBool::new(false)),
                 progress: Progress::default(),
@@ -1238,6 +1250,30 @@ mod tests {
                 .expect("ok");
             assert_eq!(sel_summary.in_catalog.get(&opened), Some(&pair_id));
         }
+
+        // A catalog that cannot be opened fails the scan before publishing
+        // pairing decisions instead of silently treating the folder as
+        // uncataloged.
+        let bad_source = Source {
+            generation: 3,
+            folders: vec![real_dir],
+            subfolders: false,
+            treat_jpeg_separate: false,
+            selected_only: None,
+            catalog: CatalogLocation::File(d.path().join("missing.rawmakase")),
+            reader: Arc::new(|_| Ok(NameFields::default())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            thumbnails: Arc::new(AtomicBool::new(false)),
+            progress: Progress::default(),
+        };
+        let mut bad_found = Vec::new();
+        let bad_result =
+            scan(&bad_source, |_| {}, |batch| bad_found.extend(batch)).expect("not cancelled");
+        assert!(bad_result.is_err(), "unopenable catalog must fail the scan");
+        assert!(
+            bad_found.is_empty(),
+            "must not publish pairing decisions when catalog lookup fails"
+        );
         Ok(())
     }
 }

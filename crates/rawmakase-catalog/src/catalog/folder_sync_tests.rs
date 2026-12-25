@@ -2208,6 +2208,45 @@ mod scenarios {
             "non-RAW master keeps present non-JPEG WAV companion across Move"
         );
 
+        // 7b. Lightroom-imported non-RAW TIFF master keeps its recorded `JPG`
+        // sidecar across a Move when `!treat_jpeg_separate`, and drops it when
+        // `treat_jpeg_separate` is enabled.
+        let tif_master = dir_a.join("SCAN.TIF");
+        let tif_jpg = dir_a.join("SCAN.JPG");
+        std::fs::write(&tif_master, bytes(67))?;
+        std::fs::write(&tif_jpg, bytes(68))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let tif_id = f2.id("SCAN.TIF");
+        let tif_jpg_id = f2.id("SCAN.JPG");
+        // Model Lightroom import state: SCAN.TIF owns SCAN.JPG as a recorded
+        // sidecar instead of an independent photo row.
+        f2.cat
+            .db_mut_for_tests()
+            .execute("DELETE FROM photos WHERE id=?1", [tif_jpg_id.0])?;
+        f2.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+            [tif_id.0],
+        )?;
+        std::fs::rename(&tif_master, dir_b.join("SCAN.TIF"))?;
+        std::fs::rename(&tif_jpg, dir_b.join("SCAN.JPG"))?;
+        let inputs7b = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan7b = scan(&inputs7b, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan7b.moves.len(), 1);
+        let applied7b = f2.cat.apply_folder_sync(
+            &plan7b,
+            &plan7b.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied7b.skipped.is_empty(), "{:?}", applied7b.skipped);
+        assert_eq!(
+            f2.cat.photos_of(&[tif_id])?[0].sidecars,
+            ["JPG"],
+            "non-RAW TIFF master keeps recorded JPG sidecar across Move when pairing is active"
+        );
+
         // 8. On case-sensitive volumes, a distinct case-variant JPEG (`CASEVIS.jpg`)
         // dropped beside paired `CASEVIS.CR3` + `CASEVIS.JPG` is not hidden by
         // `known_sidecars`.
