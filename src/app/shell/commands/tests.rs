@@ -164,6 +164,155 @@ fn straighten_is_a_global_parameter_in_degrees() {
     assert_eq!(e.core.document.edit.recipe().straighten, 0.);
 }
 #[test]
+fn detail_parameters_edit_globally_record_history_and_reject_masks() {
+    use crate::model::panels::{Panel, PanelState};
+
+    let (mut e, ctx) = editor();
+    let initial_luma = e.core.document.edit.recipe().noise_luma;
+    let initial_masking = e.core.document.edit.recipe().sharpening_masking;
+    // Switching off the Detail panel turns back on when a Detail parameter changes.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Detail, PanelState::Off);
+
+    e.execute_command(
+        Command::new(Operation::Set(
+            Param::Setting(ParameterId::LuminanceNoise),
+            20.,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert!((e.core.document.edit.recipe().noise_luma - 0.2).abs() < 1e-6);
+    assert_eq!(
+        e.core.document.edit.recipe().panels.state(Panel::Detail),
+        PanelState::On
+    );
+    assert_eq!(json(e.command_state())["values"]["luminance_noise"], 20.);
+
+    e.execute_command(
+        Command::new(Operation::Set(
+            Param::Setting(ParameterId::SharpeningMasking),
+            75.,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert!((e.core.document.edit.recipe().sharpening_masking - 0.75).abs() < 1e-6);
+    assert_eq!(json(e.command_state())["values"]["sharpening_masking"], 75.);
+
+    let history_names: Vec<&str> = e
+        .core
+        .document
+        .edit
+        .history()
+        .steps()
+        .0
+        .iter()
+        .map(|row| row.step().name.as_str())
+        .collect();
+    assert!(
+        history_names.ends_with(&["Luminance Noise Reduction", "Sharpening Masking"]),
+        "unexpected history: {history_names:?}"
+    );
+
+    // Each edit is one undo step.
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(
+        e.core.document.edit.recipe().sharpening_masking,
+        initial_masking
+    );
+    assert!((e.core.document.edit.recipe().noise_luma - 0.2).abs() < 1e-6);
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.recipe().noise_luma, initial_luma);
+
+    // Mask scope is rejected without altering the global recipe.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .masks
+        .push(Default::default());
+    let state = e.command_state();
+    let mut masked = Command::new(Operation::Set(
+        Param::Setting(ParameterId::LuminanceNoise),
+        40.,
+    ));
+    masked.target = Target {
+        mask: Some(0),
+        generation: Some(state.generation),
+        revision: Some(state.revision),
+        ..Default::default()
+    };
+    let err = e.execute_command(masked, &ctx).unwrap_err();
+    assert_eq!(err.code, "unsupported_parameter");
+    assert_eq!(e.core.document.edit.recipe().noise_luma, initial_luma);
+
+    // Relative turns on a Detail parameter turn on a switched-off Detail panel,
+    // coalesce into one undo step, and also reject mask scope.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Detail, PanelState::Off);
+    let initial_amount = e.core.document.edit.recipe().sharpening;
+    let initial_shown = json(e.command_state())["values"]["sharpening_amount"]
+        .as_f64()
+        .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            1,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            2,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        e.core.document.edit.recipe().panels.state(Panel::Detail),
+        PanelState::On
+    );
+    assert!(
+        (json(e.command_state())["values"]["sharpening_amount"]
+            .as_f64()
+            .unwrap()
+            - (initial_shown + 3.))
+            .abs()
+            < 1e-3
+    );
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
+
+    let state = e.command_state();
+    let mut masked_turn = Command::new(Operation::Adjust(
+        Param::Setting(ParameterId::SharpeningAmount),
+        1,
+    ));
+    masked_turn.target = Target {
+        mask: Some(0),
+        generation: Some(state.generation),
+        revision: Some(state.revision),
+        ..Default::default()
+    };
+    let err = e.execute_command(masked_turn, &ctx).unwrap_err();
+    assert_eq!(err.code, "unsupported_parameter");
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
+}
+#[test]
 fn presets_are_listed_and_applied_by_name_as_one_history_step() {
     let (mut e, ctx) = editor();
     let xmp = |exposure: &str| {
@@ -373,6 +522,31 @@ fn named_actions_are_discoverable_and_parameter_values_are_finite() {
                 && v["max"] == 45.
                 && v["mask"] == false)
     );
+    for (name, unit, min, max) in [
+        ("sharpening_amount", "amount", 0., 150.),
+        ("sharpening_radius", "pixels", 0.5, 3.),
+        ("sharpening_detail", "percent", 0., 100.),
+        ("sharpening_masking", "percent", 0., 100.),
+        ("luminance_noise", "percent", 0., 100.),
+        ("luminance_detail", "percent", 0., 100.),
+        ("luminance_contrast", "percent", 0., 100.),
+        ("color_noise", "percent", 0., 100.),
+        ("color_noise_detail", "percent", 0., 100.),
+        ("color_noise_smoothness", "percent", 0., 100.),
+    ] {
+        assert!(
+            capabilities["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == name
+                    && v["unit"] == unit
+                    && v["min"] == min
+                    && v["max"] == max
+                    && v["mask"] == false),
+            "missing capability for {name}"
+        );
+    }
 }
 #[test]
 fn refused_open_does_not_claim_another_photo_opened() -> anyhow::Result<()> {

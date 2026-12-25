@@ -145,6 +145,168 @@ mod mapping_tests {
         );
     }
     #[test]
+    fn detail_parameters_parse_clamp_turn_and_label_globally() {
+        let cases = [
+            (
+                "sharpening_amount",
+                ParameterId::SharpeningAmount,
+                0.,
+                150.,
+                "Sharpening Amount",
+            ),
+            (
+                "sharpening_radius",
+                ParameterId::SharpeningRadius,
+                0.5,
+                3.,
+                "Sharpening Radius",
+            ),
+            (
+                "sharpening_detail",
+                ParameterId::SharpeningDetail,
+                0.,
+                100.,
+                "Sharpening Detail",
+            ),
+            (
+                "sharpening_masking",
+                ParameterId::SharpeningMasking,
+                0.,
+                100.,
+                "Sharpening Masking",
+            ),
+            (
+                "luminance_noise",
+                ParameterId::LuminanceNoise,
+                0.,
+                100.,
+                "Luminance Noise Reduction",
+            ),
+            (
+                "luminance_detail",
+                ParameterId::LuminanceDetail,
+                0.,
+                100.,
+                "Luminance Detail",
+            ),
+            (
+                "luminance_contrast",
+                ParameterId::LuminanceContrast,
+                0.,
+                100.,
+                "Luminance Contrast",
+            ),
+            (
+                "color_noise",
+                ParameterId::ColorNoise,
+                0.,
+                100.,
+                "Color Noise Reduction",
+            ),
+            (
+                "color_noise_detail",
+                ParameterId::ColorNoiseDetail,
+                0.,
+                100.,
+                "Color Noise Detail",
+            ),
+            (
+                "color_noise_smoothness",
+                ParameterId::ColorNoiseSmoothness,
+                0.,
+                100.,
+                "Color Noise Smoothness",
+            ),
+        ];
+        let mask = crate::model::masks::LocalAdjust::default();
+        for (name, id, min, max, label) in cases {
+            let param = Param::Setting(id);
+            assert_eq!(Param::parse(name), Some(param), "{name}");
+            assert_eq!(param.spec(), name);
+            assert_eq!(param.range(false), (min, max), "{name}");
+            assert_eq!(param.label(0), label, "{name}");
+            assert_eq!(param.local_shown(&mask), None, "{name}");
+
+            let mut r = Recipe::default();
+            param.set(&mut r, max + 100., 0);
+            assert_eq!(param.shown(&mut r, 0), f64::from(max), "{name} max clamp");
+            param.set(&mut r, min - 100., 0);
+            assert_eq!(param.shown(&mut r, 0), f64::from(min), "{name} min clamp");
+            assert!(r.validate().is_ok(), "{name} valid");
+        }
+
+        let mut r = Recipe::default();
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 0., 0),
+            "0"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1, 0),
+            "1"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+            1.
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 40., 0),
+            "40"
+        );
+        for expected in 41..=45 {
+            assert_eq!(
+                Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1, 0),
+                expected.to_string()
+            );
+            assert_eq!(
+                Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+                f64::from(expected)
+            );
+        }
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1000, 0),
+            "150"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+            150.
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, -1000, 0),
+            "0"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 75., 0),
+            "75"
+        );
+        assert!((r.sharpening - 0.5).abs() < 1e-6);
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+            75.
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningRadius).set(&mut r, 1.4, 0),
+            "1.4"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningRadius).turn(&mut r, 3, 0),
+            "1.7"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningRadius).shown(&mut r, 0),
+            1.7
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::LuminanceNoise).set(&mut r, 20., 0),
+            "20"
+        );
+        assert!((r.noise_luma - 0.2).abs() < 1e-6);
+        assert_eq!(
+            Param::Setting(ParameterId::LuminanceNoise).turn(&mut r, 5, 0),
+            "25"
+        );
+        assert!(r.validate().is_ok());
+    }
+    #[test]
     fn slider_names_parse_with_bands_and_channels() {
         assert_eq!(
             Param::parse("Temp"),
