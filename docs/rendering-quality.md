@@ -229,7 +229,7 @@ Profile-based recipes also store a camera exposure baseline independently of the
 
 Every resolved recipe has a camera profile (without an imported or embedded one, the camera matrix with the DNG default tone curve) and uses the profile tone curve. Before it, the scene tone stage keeps scene values above 1 and rolls them off to a white point measured from the sensor's white and the photo's maximum, as Camera Raw's default render does; Shadows and Highlights are a measured local operator there ([tone controls](tone-controls.md#shadows-and-highlights)).
 
-Highlight reconstruction follows Camera Raw 18.7's measured rule in white-balanced camera space, before color conversion ([partially clipped highlights](#partially-clipped-highlights)): every channel is pulled up towards the mean of the other two by a weight that rises with its own sensor level, so a clipped channel becomes that mean and a channel near the sensor's white mostly follows the others. It cannot recreate fully clipped texture. The recovered image is lazily cached per decoded image. Extreme WB changes after demosaicing still have limitations.
+Highlight reconstruction runs in white-balanced camera space before color conversion. It uses opposite-channel estimates when the capture supports them and a per-pixel fallback otherwise. See [partially clipped highlights](#partially-clipped-highlights). The recovered image is cached per decoded image. Extreme white-balance changes after demosaicing still have limitations.
 
 Master point curves still have a saturated-color residual. The parametric curve is measured ([tone controls](tone-controls.md#parametric-curve)). Generated-ramp regression data checks neutral master and independent RGB curves separately from RAW/profile differences; see `tests/data/README.md`. Exact Lightroom rendering parity is **not** established.
 
@@ -246,32 +246,24 @@ The primary sliders render Camera Raw 18.7's measured changes (in `calibration.r
 ## Partially clipped highlights
 
 Highlight recovery runs once on the full decoded camera image, before the scene
-tone controls, and feeds Fit, regions and export. It is Camera Raw 18.7's rule as
-measured on flat patches rendered through a linear profile (`scripts/corpus/probe_dng.py`
-with an As Shot neutral, so channels clip at different scene levels): in
-white-balanced camera space each channel is pulled up towards the mean of the other
-two, never down, by the weight `((s − 0.25) / 0.75)^1.8`, where `s` is the channel's
-own fraction of the sensor's white. A clipped channel (`s` = 1) becomes the mean of the
-other two outright; a channel at 0.9 of its white follows them by 0.77 of the gap, one
-at half by 0.14, one in the lower quarter not at all. The
-three pulls are solved together (each channel's target is the others' pulled values,
-anchored at what the sensor recorded), so with two channels clipped the lower one lands
-between the unclipped channel and the higher clip, and once the unclipped channel passes
-the higher clip the pixel is neutral at that level, as Camera Raw renders it. Nothing
-reads neighbouring pixels: on flat patches Camera Raw's result is exactly this per-pixel
-rule, and a clipped sky keeps whatever gradient its unclipped channels carry.
+tone controls, and feeds Fit, regions and export. If two sensor channels
+agree on a narrow saturation plateau above nominal white, the renderer can use
+an approach inspired by darktable's Inpaint Opposed. It estimates one correction
+per channel from samples near saturation and uses the other two channels to
+fill a clipped channel. Smooth weights cover the transition into saturation.
+The neutral fallback gains more weight as all three channels clip. The
+per-pixel fallback is also used when the RAW lacks a clear plateau or the
+neighboring samples give inconsistent estimates.
 
-Measured on 136 patches (six hue directions at two saturations and six levels of the
-sensor's white, all unclipped; four hues at eight levels through every clip, under two
-As Shot neutrals), the rule reproduces Camera Raw within 0.005 RMS of the level per
-channel, the shoulder both renderers apply above white excluded. It replaces the
-neighbourhood-ratio estimate and the connected-area color map of earlier releases: those
-reconstructed the patch's true color (a warm patch with green clipped stayed warm,
-where Camera Raw moves it towards neutral and brighter), which is why clipped skies
-rendered duller and pinker than Camera Raw's. The rule also changes unclipped colors
-whose channels approach the white, as Camera Raw does: a saturated red at 0.9 of its
-white loses a third of its chroma. This infers Camera Raw's color, not missing detail,
-and is not Adobe's algorithm. Cancellation discards the recovered image.
+The fallback follows Camera Raw 18.7's rule as measured on flat patches with a
+linear profile and an As Shot neutral (`scripts/corpus/probe_dng.py`).
+In white-balanced camera RGB, each channel is pulled toward the mean of the
+other two by `clamp((s − 0.25) / 0.75, 0, 1)^1.8`, where `s` is the channel's
+fraction of sensor white. The pull runs upward from the recorded value. The
+renderer solves the pulls together and keeps the highest recorded channel
+as the anchor. Before the display shoulder, this fit within 0.005 RMS per
+channel over 136 flat patches under two white balances. Cancellation discards
+the recovered image.
 
 ## Camera profiles
 

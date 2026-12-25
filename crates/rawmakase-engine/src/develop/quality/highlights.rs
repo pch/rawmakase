@@ -18,34 +18,202 @@ use rawmakase_cancel::Cancel;
 /// the weight's rise from there to the white.
 const PULL_FLOOR: f32 = 0.25;
 const PULL_POWER: f32 = 1.8;
-/// Fixed-point iterations of the three pulls (the weights are at most 1 and the
-/// targets are means, so the error shrinks by at least half each round).
-const ROUNDS: usize = 8;
-
 /// Camera Raw's reconstruction of one white-balanced pixel: `sensor` is each
 /// channel's fraction of the sensor's white (1 and above is clipped).
 fn reconstruct(p: [f32; 3], sensor: [f32; 3]) -> [f32; 3] {
-    let weight = sensor.map(|s| {
-        ((s - PULL_FLOOR) / (1. - PULL_FLOOR))
+    let [mut low, mut mid, mut high] = [0, 1, 2];
+    if p[low] > p[mid] {
+        std::mem::swap(&mut low, &mut mid);
+    }
+    if p[mid] > p[high] {
+        std::mem::swap(&mut mid, &mut high);
+    }
+    if p[low] > p[mid] {
+        std::mem::swap(&mut low, &mut mid);
+    }
+
+    // The highest channel is an anchor. The other channels can rise no
+    // higher than it, so it never needs a pull.
+    let half_weight = |c: usize| {
+        0.5 * ((sensor[c] - PULL_FLOOR) / (1. - PULL_FLOOR))
             .clamp(0., 1.)
             .powf(PULL_POWER)
-    });
-    let mut x = p;
-    for _ in 0..ROUNDS {
+    };
+    let (a, b) = (half_weight(low), half_weight(mid));
+    let (l, m, h) = (p[low], p[mid], p[high]);
+    // First hold the middle channel at its recorded floor. If its target
+    // exceeds that floor after raising the low channel, solve both pulls.
+    let low_pull = a * ((h - l) + (m - l));
+    let mid_pull = (b * ((h - m) + (l - m) + low_pull)).max(0.) / (1. - a * b);
+    let mut out = p;
+    out[low] = (l + (low_pull + a * mid_pull)).min(h);
+    out[mid] = (m + mid_pull).min(h);
+    out
+}
+
+/// A consistent saturation plateau above the reference white shows that
+/// the sensor recorded extra headroom. The channel ratios at that plateau
+/// agree because the samples are already multiplied by white balance.
+fn saturation_scale(pixels: &[[f32; 3]], wb: [f32; 3]) -> Option<f32> {
+    const BINS: usize = 512;
+    let mut histogram = [[0u32; BINS + 1]; 3];
+    for p in pixels.iter().step_by(19) {
         for c in 0..3 {
-            let mean = (x[(c + 1) % 3] + x[(c + 2) % 3]) * 0.5;
-            x[c] = p[c] + weight[c] * (mean - p[c]).max(0.);
+            let level = p[c] / wb[c];
+            if level > 1. {
+                let bin = ((level - 1.) * BINS as f32).round() as usize;
+                histogram[c][bin.min(BINS)] += 1;
+            }
         }
     }
-    x
+    let minimum = (pixels.len() / 19_000).max(16) as u32;
+    let mut above = histogram.map(|h| h[BINS]);
+    for bin in (12..BINS).rev() {
+        let agrees = (0..3)
+            .filter(|&c| {
+                let peak = histogram[c][bin] + histogram[c][bin - 1];
+                peak >= minimum && peak >= 2 * above[c]
+            })
+            .count();
+        if agrees >= 2 {
+            return Some(1. + (bin as f32 - 0.5) / BINS as f32);
+        }
+        for c in 0..3 {
+            above[c] += histogram[c][bin];
+        }
+    }
+    None
+}
+
+fn opposed_mean(p: [f32; 3]) -> [f32; 3] {
+    let roots = p.map(|v| v.max(0.).cbrt());
+    std::array::from_fn(|c| ((roots[(c + 1) % 3] + roots[(c + 2) % 3]) * 0.5).powi(3))
+}
+
+fn fade(value: f32, from: f32, to: f32) -> f32 {
+    let t = ((value - from) / (to - from)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+/// As in darktable's Inpaint Opposed, use the other channels as a guide
+/// and estimate one color offset per channel from the edge of saturation.
+/// Use a photo-wide estimate so a flat clipped sky does not pick up a
+/// different tint as the pixels come into range of a new group of donors.
+struct Opposed {
+    white: [f32; 3],
+    offset: [f32; 3],
+}
+
+impl Opposed {
+    fn measure(
+        pixels: &[[f32; 3]],
+        im: &CameraImage,
+        wb: [f32; 3],
+        cancel: Cancel<'_>,
+    ) -> Option<Self> {
+        if im.metadata.hdr_source.is_some() {
+            return None;
+        }
+        let scale = saturation_scale(pixels, wb)?;
+        let white = wb.map(|v| v * scale);
+        let step = (3. * im.photo_scale()).round().max(1.) as usize;
+        let width = im.width.max(1) as usize;
+        let grid_w = width.div_ceil(step);
+        let mask: Vec<u8> = pixels
+            .chunks_exact(width)
+            .step_by(step)
+            .flat_map(|row| row.iter().step_by(step))
+            .map(|p| {
+                (0..3).fold(0, |bits, c| {
+                    bits | (u8::from(p[c] >= white[c] * 0.988) << c)
+                })
+            })
+            .collect();
+        let grid_h = mask.len() / grid_w;
+        let (sum, squares, count) = pixels
+            .par_chunks_exact(width * step)
+            .enumerate()
+            .map(|(y, block)| {
+                let (mut sum, mut squares, mut count) = ([0f64; 3], [0f64; 3], [0u32; 3]);
+                if cancel.is_cancelled() {
+                    return (sum, squares, count);
+                }
+                for (x, p) in block[..width].iter().step_by(step).enumerate() {
+                    let mut near = 0;
+                    for yy in y.saturating_sub(1)..=(y + 1).min(grid_h - 1) {
+                        for xx in x.saturating_sub(1)..=(x + 1).min(grid_w - 1) {
+                            near |= mask[yy * grid_w + xx];
+                        }
+                    }
+                    let eligible = near & !mask[y * grid_w + x];
+                    if eligible == 0 {
+                        continue;
+                    }
+                    let mean = opposed_mean(*p);
+                    for c in 0..3 {
+                        if eligible & (1 << c) != 0 && p[c] > 0.2 * white[c] {
+                            let delta = f64::from((p[c] - mean[c]) / white[c]);
+                            sum[c] += delta;
+                            squares[c] += delta * delta;
+                            count[c] += 1;
+                        }
+                    }
+                }
+                (sum, squares, count)
+            })
+            .reduce(
+                || ([0.; 3], [0.; 3], [0; 3]),
+                |a, b| {
+                    (
+                        std::array::from_fn(|c| a.0[c] + b.0[c]),
+                        std::array::from_fn(|c| a.1[c] + b.1[c]),
+                        std::array::from_fn(|c| a.2[c] + b.2[c]),
+                    )
+                },
+            );
+        let mut offset = [0.; 3];
+        for c in 0..3 {
+            if count[c] < 100 {
+                return None;
+            }
+            let mean = sum[c] / f64::from(count[c]);
+            let variance = squares[c] / f64::from(count[c]) - mean * mean;
+            if variance > 0.15f64.powi(2) {
+                return None;
+            }
+            offset[c] = mean as f32 * white[c];
+        }
+        Some(Self { white, offset })
+    }
+
+    fn recover(&self, p: [f32; 3], base: [f32; 3]) -> [f32; 3] {
+        let levels: [f32; 3] = std::array::from_fn(|c| p[c] / self.white[c]);
+        let blend = fade(levels.into_iter().fold(0., f32::max), 0.925, 0.985);
+        // Where even the least exposed channel reaches saturation, the image
+        // supplies less evidence of color. Give the neutral fallback more weight.
+        let blend =
+            blend * (1. - 0.5 * fade(levels.into_iter().fold(f32::INFINITY, f32::min), 0.76, 0.99));
+        if blend == 0. || p.iter().any(|v| !v.is_finite()) {
+            return base;
+        }
+        let mean = opposed_mean(p);
+        std::array::from_fn(|c| {
+            let lift = (mean[c] + self.offset[c] - p[c]).max(0.);
+            let recovered = p[c] + fade(levels[c], 0.94, 0.99) * lift;
+            base[c] + blend * (recovered - base[c])
+        })
+    }
 }
 
 /// One white-balanced pixel reconstructed, or `None` for a pixel no channel of
 /// which is bright enough to be pulled: `wb` are the photo's as-shot multipliers,
 /// which give each channel's fraction of the sensor's white.
-fn recovered_pixel(p: [f32; 3], wb: [f32; 3]) -> Option<[f32; 3]> {
+fn recovered_pixel(p: [f32; 3], wb: [f32; 3], opposed: Option<&Opposed>) -> Option<[f32; 3]> {
     let sensor = std::array::from_fn(|c| p[c] / wb[c]);
-    (!sensor.iter().all(|s| *s <= PULL_FLOOR)).then(|| reconstruct(p, sensor))
+    (!sensor.iter().all(|s| *s <= PULL_FLOOR)).then(|| {
+        let base = reconstruct(p, sensor);
+        opposed.map_or(base, |opposed| opposed.recover(p, base))
+    })
 }
 
 /// The multipliers [`recovered_pixel`] takes, kept away from zero.
@@ -59,6 +227,8 @@ pub fn recover_highlights(im: &CameraImage, cancel: Cancel<'_>) -> Result<Camera
     check_cancel(cancel)?;
     let mut out = im.clone();
     let wb = sensor_white(im);
+    let opposed = Opposed::measure(&out.pixels, im, wb, cancel);
+    check_cancel(cancel)?;
     out.pixels
         .par_chunks_mut(im.width.max(1) as usize)
         .for_each(|row| {
@@ -66,7 +236,7 @@ pub fn recover_highlights(im: &CameraImage, cancel: Cancel<'_>) -> Result<Camera
                 return;
             }
             for p in row {
-                if let Some(recovered) = recovered_pixel(*p, wb) {
+                if let Some(recovered) = recovered_pixel(*p, wb, opposed.as_ref()) {
                     *p = recovered;
                 }
             }
@@ -76,7 +246,7 @@ pub fn recover_highlights(im: &CameraImage, cancel: Cancel<'_>) -> Result<Camera
 }
 
 /// [`recover_highlights`] on `pixels`, the pixels of `im`, where they are:
-/// reconstruction is each pixel's own, so the values are the same. Returns which
+/// both paths measure the same offset before changing any pixels. Returns which
 /// pixels it changed, one bit a pixel (64 a word, from the lowest bit), and the
 /// values those had, in pixel order: what [`Pixels::pair_masked`] takes. A pixel
 /// counts as changed when any bit of it is, so writing the returned values back
@@ -95,6 +265,8 @@ pub(super) fn recover_in_place(
     use std::sync::atomic::{AtomicU64, Ordering};
     check_cancel(cancel)?;
     let wb = sensor_white(im);
+    let opposed = Opposed::measure(pixels, im, wb, cancel);
+    check_cancel(cancel)?;
     let width = im.width.max(1) as usize;
     // Rows are recovered side by side, and a word of the mask can span two of
     // them: each bit is set atomically.
@@ -110,7 +282,7 @@ pub(super) fn recover_in_place(
                 return had;
             }
             for (x, p) in row.iter_mut().enumerate() {
-                if let Some(recovered) = recovered_pixel(*p, wb)
+                if let Some(recovered) = recovered_pixel(*p, wb, opposed.as_ref())
                     && recovered.map(f32::to_bits) != p.map(f32::to_bits)
                 {
                     let i = y * width + x;
@@ -158,6 +330,12 @@ mod tests {
         );
     }
     #[test]
+    fn fully_clipped_channels_converge_without_channel_order_bias() {
+        for p in [[2., 1., 0.5], [0.5, 2., 1.], [1., 0.5, 2.]] {
+            assert_eq!(reconstruct(p, [1.; 3]), [2.; 3]);
+        }
+    }
+    #[test]
     fn the_pull_is_upwards_only_and_the_recorded_value_is_a_floor() {
         // Red clipped over a dark green and blue: red stays at the white (the
         // light was at least that bright); green and blue barely move.
@@ -170,6 +348,44 @@ mod tests {
         let w = (0.65f32 / 0.75).powf(PULL_POWER);
         assert!(close(r, [1., 1., 0.9 + w * 0.1]), "{r:?}");
     }
+    #[test]
+    fn headroom_recovery_uses_measured_color_in_both_paths() -> Result<()> {
+        let mut im = crate::develop::quality::tests::fixture();
+        let wb = [1.8, 1., 1.4];
+        im.metadata.wb = wb;
+        let width = im.width as usize;
+        for (i, p) in im.pixels.iter_mut().enumerate() {
+            let levels = if (i / width) % 12 < 6 {
+                [1.2; 3]
+            } else {
+                [1.05, 0.86, 0.94]
+            };
+            *p = std::array::from_fn(|c| levels[c] * wb[c]);
+        }
+        let p = im.pixels[0];
+        let base = reconstruct(p, [1.2; 3]);
+        let recovery = recover_highlights(&im, Cancel::NEVER)?;
+        let result = recovery.pixels[0];
+        assert!(
+            result[0] > p[0] && result[1] >= p[1] && base[1] - result[1] > 0.4,
+            "{p:?} {base:?} {result:?}"
+        );
+        let mut owned = im.pixels.clone().into_vec();
+        let (changed, values) = recover_in_place(&mut owned, &im, Cancel::NEVER)?;
+        let (old, new) = crate::camera_data::Pixels::pair_masked(owned, changed, values)
+            .expect("record the original values of each changed pixel");
+        assert_eq!(&*old, &*im.pixels);
+        assert_eq!(&*new, &*recovery.pixels);
+        Ok(())
+    }
+
+    #[test]
+    fn one_bright_channel_does_not_identify_extra_headroom() {
+        let wb = [1.8, 1., 1.4];
+        let pixels = vec![[2.16, 0.8, 0.67]; 4096];
+        assert_eq!(saturation_scale(&pixels, wb), None);
+    }
+
     #[test]
     fn dark_pixels_are_untouched_and_white_balance_sets_the_sensor_fraction() {
         let mut im = crate::develop::quality::tests::fixture();
