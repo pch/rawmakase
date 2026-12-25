@@ -94,28 +94,33 @@ impl Default for VectorscopeView {
         }
     }
 }
-/// The preview's latest frame of the whole photo for the scope, with the photo
-/// and the edit it was rendered from: what the edit's scope is measured on.
+/// The preview's latest frame of the whole photo for the scope, with the photo,
+/// the edit, the SDR rendition mode, and the AI source it was rendered from:
+/// what the edit's scope is measured on.
 #[derive(Clone)]
 pub struct Frame {
     image: Weak<CameraImage>,
     recipe: Recipe,
     pixels: ScopeFrame,
     sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    ai: Option<crate::develop::AiSource>,
 }
 impl Frame {
-    /// The frame `pixels` of `image`, rendered with `recipe` under `sdr_rendition`.
+    /// The frame `pixels` of `image`, rendered with `recipe` under `sdr_rendition`
+    /// and `ai`.
     pub fn new(
         image: &Arc<CameraImage>,
         recipe: Recipe,
         pixels: ScopeFrame,
         sdr_rendition: crate::model::hdr::SdrRenditionMode,
+        ai: Option<crate::develop::AiSource>,
     ) -> Self {
         Self {
             image: Arc::downgrade(image),
             recipe,
             pixels,
             sdr_rendition,
+            ai,
         }
     }
     pub fn image(&self) -> &Weak<CameraImage> {
@@ -173,7 +178,7 @@ impl Key {
             image: frame.image.clone(),
             recipe: frame.recipe.clone(),
             frame: Some(frame.pixels.clone()),
-            ai: None,
+            ai: frame.ai.clone(),
             mask: None,
             filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
             sdr_rendition: frame.sdr_rendition,
@@ -631,13 +636,17 @@ fn keep<'k>(
     cancel: rawmakase_cancel::Cancel<'_>,
 ) -> anyhow::Result<&'k mut Kept> {
     let ai = job.key.ai.as_ref().filter(|a| a.fits(&job.image));
-    let dust =
-        crate::develop::retouch::infrared::applies(&job.image, &job.key.recipe.infrared_dust);
-    let film_dust =
-        crate::develop::retouch::film_dust::applies(&job.image, &job.key.recipe.film_dust);
+    let (base, denoise_ai) = crate::develop::effective_base(&job.image, &job.key.recipe, ai);
+    let base_arc: &Arc<CameraImage> = match ai {
+        Some(source) if std::ptr::eq(base, source.image().as_ref()) => source.image(),
+        _ => &job.image,
+    };
+    let dust = crate::develop::retouch::infrared::applies(base, &job.key.recipe.infrared_dust);
+    let film_dust = crate::develop::retouch::film_dust::applies(base, &job.key.recipe.film_dust);
     let current = kept.as_ref().is_some_and(|k| {
-        std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&job.image))
-            && k.ai.as_ref() == ai
+        k.photo.strong_count() > 0
+            && std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(base_arc))
+            && k.ai.as_ref() == denoise_ai
             && k.dust == dust
             && k.film_dust == film_dust
     });
@@ -645,17 +654,16 @@ fn keep<'k>(
         // The old photo goes before the next is reduced.
         *kept = None;
         let reduce = EDGE * 2;
-        let (base, denoise_ai) = crate::develop::effective_base(&job.image, &job.key.recipe, ai);
         let mut renderer = crate::develop::PreviewRenderer::default();
         // Healed of film dust at full size, as the photo is, before it is reduced.
         let healed_ai = match denoise_ai {
-            Some(a) => Some(a.healed(&job.image, &job.key.recipe, cancel)?),
+            Some(a) => Some(a.healed(base, &job.key.recipe, cancel)?),
             None => None,
         };
         renderer.set_ai(healed_ai.map(|a| a.reduced(reduce)));
         *kept = Some(Kept {
-            photo: Arc::downgrade(&job.image),
-            ai: ai.cloned(),
+            photo: Arc::downgrade(base_arc),
+            ai: denoise_ai.cloned(),
             dust,
             film_dust,
             reduced: crate::develop::quality::healed_preview(
@@ -867,6 +875,7 @@ mod tests {
             recipe.clone(),
             Arc::new(out.clone()),
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
         );
         let job = |mask| Job {
             key: Key::of_frame(&frame).of_mask(mask),
@@ -889,6 +898,7 @@ mod tests {
             recipe,
             Arc::new(out),
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
         );
         assert!(Key::of_frame(&frame) != Key::of_frame(&again));
         assert!(Key::of_frame(&frame) == Key::of_frame(&frame.clone()));
@@ -926,6 +936,7 @@ mod tests {
             recipe,
             Arc::new(out),
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
         );
         let job = Job {
             key: Key::of_frame(&frame).of_mask(Some(0)),
@@ -937,6 +948,107 @@ mod tests {
         let (_, measured) = render(&job, &mut kept).unwrap();
         assert!(Arc::ptr_eq(&measured, &frame.pixels), "the frame itself");
         assert!(kept.is_none(), "nothing rendered");
+    }
+
+    /// A frame-backed HDR edit under `SdrRenditionMode::CameraRaw` with a range
+    /// mask discards the preview frame to re-render via `keep`; it must preserve
+    /// `AiSource::Upscale` (re-rendering from the 2× base rather than falling
+    /// back to 1×) and invalidate `Kept` if AI Upscale is later turned off.
+    #[test]
+    fn camera_raw_sdr_range_mask_on_frame_preserves_ai_upscale() {
+        use crate::model::masks::{MaskComponent, MaskGroup};
+        let plain = blue_image();
+        let (w2, h2) = (plain.width * 2, plain.height * 2);
+        let mut up = CameraImage {
+            width: w2,
+            height: h2,
+            pixels: (0..w2 * h2)
+                .map(|i| {
+                    let v = 0.05 + 0.3 * (i % w2) as f32 / w2 as f32;
+                    [2. * v, v, v]
+                })
+                .collect(),
+            metadata: plain.metadata.scaled_2x(),
+            recovered: Default::default(),
+            ..(*plain).clone()
+        };
+        up.pixels.share();
+        let _ = up.recovered.set(Arc::new(up.clone()));
+        let up = Arc::new(up);
+        let ai = crate::develop::AiSource::upscale(up.clone());
+        let mut recipe = Recipe {
+            masks: vec![MaskGroup {
+                components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                    low: 0.,
+                    high: 1.,
+                    falloff: [0.1, 0.1],
+                })],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        recipe.hdr.enabled = true;
+        recipe.switch_ai_upscale(true);
+        let dummy_frame: ScopeFrame = Arc::new(crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        });
+        let frame = Frame::new(
+            &plain,
+            recipe.clone(),
+            dummy_frame.clone(),
+            crate::model::hdr::SdrRenditionMode::CameraRaw,
+            Some(ai.clone()),
+        );
+        let job = Job {
+            key: Key::of_frame(&frame).of_mask(Some(0)),
+            attempt: 1,
+            image: plain.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let mut kept = None;
+        let (_, measured) = render(&job, &mut kept).unwrap();
+        assert!(
+            !Arc::ptr_eq(&measured, &dummy_frame),
+            "CameraRaw HDR range mask must re-render from the base"
+        );
+        let center = measured.pixels[measured.pixels.len() / 2];
+        assert!(
+            center[0] > center[2] + 0.05,
+            "re-render must use reddish 2× upscaled base, not bluish 1× plain: {center:?}"
+        );
+        assert!(
+            std::ptr::eq(kept.as_ref().unwrap().photo.as_ptr(), Arc::as_ptr(&up)),
+            "Kept must key on the resolved 2× base"
+        );
+        // Turning AI Upscale off while the same `AiSource::Upscale` is still attached
+        // must miss `Kept` and re-render from the bluish 1× plain image.
+        let mut off_recipe = recipe;
+        off_recipe.switch_ai_upscale(false);
+        let off_frame = Frame::new(
+            &plain,
+            off_recipe,
+            dummy_frame,
+            crate::model::hdr::SdrRenditionMode::CameraRaw,
+            Some(ai),
+        );
+        let off_job = Job {
+            key: Key::of_frame(&off_frame).of_mask(Some(0)),
+            attempt: 2,
+            image: plain.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let (_, off_measured) = render(&off_job, &mut kept).unwrap();
+        let off_center = off_measured.pixels[off_measured.pixels.len() / 2];
+        assert!(
+            off_center[2] > off_center[0] + 0.05,
+            "disabling AI Upscale must miss Kept and render bluish 1× plain: {off_center:?}"
+        );
+        assert!(
+            std::ptr::eq(kept.as_ref().unwrap().photo.as_ptr(), Arc::as_ptr(&plain)),
+            "Kept must switch back to the 1× base"
+        );
     }
 
     /// The edit's scope is due once a render of the open photo brings a frame,

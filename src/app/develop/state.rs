@@ -256,9 +256,14 @@ pub(in crate::app) struct PreviewState {
     /// (`thumbnail == true` without a photo-replacing overlay), used to avoid
     /// re-scheduling if a GPU `CachedHit::Lease` returns `thumbnail: None`.
     pub(in crate::app) thumbnail_requested: Option<u64>,
-    /// The SDR rendition mode submitted with each pending or overtaken render ID,
-    /// so vectorscope frames record the exact mode that produced their pixels.
-    pub(in crate::app) sdr_renditions: Vec<(u64, crate::model::hdr::SdrRenditionMode)>,
+    /// The SDR rendition mode and AI source submitted with each pending or
+    /// overtaken render ID, so vectorscope frames record the exact rendition
+    /// context that produced their pixels.
+    pub(in crate::app) sdr_renditions: Vec<(
+        u64,
+        crate::model::hdr::SdrRenditionMode,
+        Option<crate::develop::AiSource>,
+    )>,
     /// What a held slider label shows in place of the edit.
     pub(in crate::app) peek: crate::app::develop::peek::Peek,
     /// Before's render, while it shows beside the edit.
@@ -663,33 +668,41 @@ impl PreviewState {
                 .map(|(_, p)| p.clone())
         }
     }
-    /// Records the SDR rendition mode submitted with render `id`.
+    /// Records the SDR rendition mode and AI source submitted with render `id`.
     pub(in crate::app) fn note_sdr_rendition(
         &mut self,
         id: u64,
         mode: crate::model::hdr::SdrRenditionMode,
+        ai: Option<crate::develop::AiSource>,
     ) {
-        self.sdr_renditions.push((id, mode));
+        self.sdr_renditions.push((id, mode, ai));
     }
-    /// Returns the SDR rendition mode recorded for render `id`, or `HdrOff` if unknown.
-    pub(in crate::app) fn sdr_rendition_for(&self, id: u64) -> crate::model::hdr::SdrRenditionMode {
+    /// Returns the SDR rendition mode and AI source recorded for render `id`, or
+    /// `(HdrOff, None)` if unknown.
+    pub(in crate::app) fn sdr_rendition_for(
+        &self,
+        id: u64,
+    ) -> (
+        crate::model::hdr::SdrRenditionMode,
+        Option<crate::develop::AiSource>,
+    ) {
         self.sdr_renditions
             .iter()
             .rev()
-            .find(|(i, _)| *i == id)
-            .map(|(_, mode)| *mode)
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, mode, ai)| (*mode, ai.clone()))
             .unwrap_or_default()
     }
     /// Forgets render `id`, which the renderer replaced before taking it.
     pub(in crate::app) fn replaced(&mut self, id: u64) {
         self.overtaken.retain(|(i, _)| *i != id);
-        self.sdr_renditions.retain(|(i, _)| *i != id);
+        self.sdr_renditions.retain(|(i, _, _)| *i != id);
     }
     /// Notes that render `id`'s result is shown: earlier ones no longer are.
     pub(in crate::app) fn showing(&mut self, id: u64) {
         self.shown = id;
         self.overtaken.retain(|(i, _)| *i >= id);
-        self.sdr_renditions.retain(|(i, _)| *i >= id);
+        self.sdr_renditions.retain(|(i, _, _)| *i >= id);
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {

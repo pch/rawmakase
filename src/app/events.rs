@@ -554,11 +554,8 @@ impl Editor {
                             || scope.is_some()
                             || !self.view.vectorscope.shown)
                     {
-                        self.keep_scope_frame(
-                            request.recipe.as_ref(),
-                            self.preview.sdr_rendition_for(id),
-                            scope,
-                        );
+                        let (sdr_rendition, ai) = self.preview.sdr_rendition_for(id);
+                        self.keep_scope_frame(request.recipe.as_ref(), sdr_rendition, ai, scope);
                     }
                     let orientation = request
                         .recipe
@@ -679,9 +676,11 @@ impl Editor {
                             self.preview.histogram = *histogram;
                         }
                         if !request.alt_view {
+                            let (sdr_rendition, ai) = self.preview.sdr_rendition_for(id);
                             self.keep_scope_frame(
                                 request.recipe.as_ref(),
-                                self.preview.sdr_rendition_for(id),
+                                sdr_rendition,
+                                ai,
                                 scope,
                             );
                         }
