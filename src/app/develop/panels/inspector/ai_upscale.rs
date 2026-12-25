@@ -1,0 +1,210 @@
+//! Detail › AI Upscale: the 2× upscale switch (an edit like any other, one
+//! History step), the credit SPAN's Apache-2.0 licence asks for, mutual
+//! exclusion with AI Denoise, and a status line: the model to install, the
+//! result being computed, ready, or why there is none. The result arriving is
+//! not an edit.
+use super::lensfun::{accent_button, band, note, progress, small, title, warning};
+use super::{checkbox_row, control_row, subheading};
+use crate::ai_upscale::State;
+use crate::app::ui::design::text;
+use crate::model::recipe::Recipe;
+use eframe::egui;
+use rawmakase_inference::SPAN_X2;
+
+/// Inline note shown when AI Denoise is active and blocks AI Upscale.
+pub(in crate::app) const DISABLED_BY_AI_DENOISE: &str = "Turn off AI Denoise to use AI Upscale.";
+
+/// What the panel knows this frame.
+pub(in crate::app) struct View {
+    pub installed: bool,
+    pub progress: Option<(u64, u64)>,
+    pub install_failure: Option<String>,
+    pub megabytes: u64,
+    pub status: Option<State>,
+    /// Why AI Upscale can't run for the open photo, if it can't (e.g., an
+    /// offline editable preview or an oversized photo).
+    pub unavailable: Option<String>,
+    /// Whether an already-enabled switch may still be unchecked while
+    /// `unavailable` is shown (true for size-limit refusals so users can clear
+    /// a pasted setting and re-enable AI Denoise; false for offline previews).
+    pub allow_disable: bool,
+}
+
+/// What the user asked for that the panel can't do itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum Action {
+    Install,
+    Cancel,
+    Remove,
+}
+
+/// The AI Upscale rows of the Detail panel.
+pub(super) fn controls(ui: &mut egui::Ui, r: &mut Recipe, view: &View) -> Option<Action> {
+    let heading = subheading(ui, "AI Upscale");
+    credit_button(ui, heading);
+    if let Some(why) = view.unavailable.as_deref() {
+        if r.ai_upscale.enabled && view.allow_disable {
+            checkbox_row(ui, |ui| {
+                let mut on = r.ai_upscale.enabled;
+                if ui
+                    .checkbox(&mut on, "AI Upscale")
+                    .on_hover_text(why)
+                    .changed()
+                {
+                    r.switch_ai_upscale(on);
+                }
+            });
+        } else {
+            // The setting stays as saved; nothing about it changes while unavailable.
+            ui.add_enabled_ui(false, |ui| {
+                checkbox_row(ui, |ui| {
+                    let mut on = r.ai_upscale.enabled;
+                    ui.checkbox(&mut on, "AI Upscale")
+                        .on_disabled_hover_text(why);
+                });
+            });
+        }
+        status(ui, why);
+        return None;
+    }
+    if r.ai_denoise.enabled {
+        ui.add_enabled_ui(false, |ui| {
+            checkbox_row(ui, |ui| {
+                let mut on = r.ai_upscale.enabled;
+                ui.checkbox(&mut on, "AI Upscale")
+                    .on_disabled_hover_text(DISABLED_BY_AI_DENOISE);
+            });
+        });
+        status(ui, DISABLED_BY_AI_DENOISE);
+        return None;
+    }
+    checkbox_row(ui, |ui| {
+        let mut on = r.ai_upscale.enabled;
+        if ui
+            .checkbox(&mut on, "AI Upscale")
+            .on_hover_text(
+                "Double the photo's width and height (2×) with a local neural network \
+                 (SPAN). Computed once per photo on this computer; manual Sharpening \
+                 and Noise Reduction stay as set.",
+            )
+            .changed()
+        {
+            r.switch_ai_upscale(on);
+        }
+    });
+    if !r.ai_upscale.enabled {
+        return None;
+    }
+    let mut action = None;
+    if !view.installed {
+        band(ui, "Model", |ui| action = install_offer(ui, view));
+        return action;
+    }
+    if let Some(remove) = remove_link(ui) {
+        action = Some(remove);
+    }
+    match &view.status {
+        Some(State::Queued) => status(ui, "Waiting for another photo…"),
+        Some(State::Running(done)) => {
+            status(ui, &format!("Upscaling… {:.0}%", done * 100.));
+        }
+        Some(State::Ready(_)) => status(ui, "Ready"),
+        Some(State::Failed(why)) => {
+            control_row(ui, "", |ui| warning(ui, why));
+        }
+        None => {}
+    }
+    action
+}
+
+/// The installed model's removal, beside the status.
+fn remove_link(ui: &mut egui::Ui) -> Option<Action> {
+    control_row(ui, "", |ui| {
+        ui.small_button("Remove model")
+            .on_hover_text(
+                "Delete AI Upscale's model from this computer; edits keep their settings",
+            )
+            .clicked()
+            .then_some(Action::Remove)
+    })
+}
+
+fn status(ui: &mut egui::Ui, text: &str) {
+    control_row(ui, "", |ui| note(ui, text));
+}
+
+/// The download offer: the credit and licence first; nothing is fetched until the
+/// user accepts.
+fn install_offer(ui: &mut egui::Ui, view: &View) -> Option<Action> {
+    let mut action = None;
+    title(ui, "SPAN 2× (ch48)");
+    note(ui, SPAN_X2.attribution);
+    if let Some(why) = &view.install_failure {
+        warning(ui, &format!("The download failed: {why}"));
+    }
+    if let Some((done, total)) = view.progress {
+        if progress(ui, done, total) {
+            action = Some(Action::Cancel);
+        }
+    } else {
+        let label = if view.install_failure.is_some() {
+            "Retry".to_string()
+        } else {
+            format!("Accept and download · {} MB", view.megabytes)
+        };
+        if accent_button(ui, &label)
+            .on_hover_text("Accept the licence above and download the model")
+            .clicked()
+        {
+            action = Some(Action::Install);
+        }
+    }
+    links(ui);
+    action
+}
+
+fn links(ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.;
+        ui.hyperlink_to(
+            egui::RichText::new("Apache-2.0").size(text::SMALL),
+            "https://www.apache.org/licenses/LICENSE-2.0",
+        );
+        small(ui, " · ");
+        ui.hyperlink_to(
+            egui::RichText::new("SPAN").size(text::SMALL),
+            "https://github.com/hongyuanyu/SPAN",
+        );
+        small(ui, " · ");
+        ui.hyperlink_to(
+            egui::RichText::new("arXiv:2311.12770").size(text::SMALL),
+            "https://arxiv.org/abs/2311.12770",
+        );
+    });
+}
+
+/// The ⓘ beside the heading: the credit, from the manifest's one text.
+fn credit_button(ui: &mut egui::Ui, heading: egui::Rect) {
+    let size = egui::vec2(16., 16.);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(
+            heading.right() - size.x - 4.,
+            heading.center().y - size.y / 2.,
+        ),
+        size,
+    );
+    let response = ui
+        .put(
+            rect,
+            egui::Button::new(egui::RichText::new("ⓘ").size(text::SMALL)).frame(false),
+        )
+        .on_hover_text("About AI Upscale's model");
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_max_width(320.);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            note(ui, SPAN_X2.attribution);
+            links(ui);
+        });
+}

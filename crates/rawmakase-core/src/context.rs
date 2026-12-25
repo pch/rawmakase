@@ -36,9 +36,9 @@ struct Inner {
     data_dirs: Vec<PathBuf>,
     libraries: Libraries,
     decodes_unkept: bool,
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     local_data_dir: Option<PathBuf>,
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: crate::gpu::GpuState,
@@ -59,12 +59,13 @@ struct Inner {
 pub struct ContextBuilder {
     data_dirs: Vec<PathBuf>,
     cache: Option<(PathBuf, CacheLimits, String)>,
+    ai_upscale_cache_limit: Option<u64>,
     cache_folder: Option<PathBuf>,
     /// An app's full decodes are not added to the cache.
     decodes_unkept: bool,
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     local_data_dir: Option<PathBuf>,
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     onnx_runtimes: Vec<PathBuf>,
     #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
     gpu: Option<crate::Gpu>,
@@ -88,7 +89,7 @@ impl ContextBuilder {
     /// given together. There is no default build id: a default would let a
     /// newer library read an older one's results. An app gives one that
     /// changes with every build of itself and of the library. Without a cache,
-    /// decoded photos and AI Denoise's results are not kept.
+    /// decoded photos, AI Denoise results and AI Upscale results are not kept.
     pub fn cache(
         mut self,
         dir: impl Into<PathBuf>,
@@ -99,17 +100,25 @@ impl ContextBuilder {
         self
     }
 
+    /// Maximum size in bytes of the AI Upscale disk cache (`ai-upscale/` or
+    /// `RAWmakase AI Upscale` under [`cache_folder`](Self::cache_folder)).
+    /// Defaults to 10 GiB when [`cache`](Self::cache) is set; pass `0` to
+    /// disable writing AI Upscale cache entries.
+    pub fn ai_upscale_cache_limit(mut self, bytes: u64) -> Self {
+        self.ai_upscale_cache_limit = Some(bytes);
+        self
+    }
+
     /// This computer's own data folder, never one synced between computers:
-    /// AI Denoise's model pack is kept in its `models`, where the desktop
-    /// installs it. Without one, AI Denoise has no model. With the
-    /// `ai-denoise` feature.
-    #[cfg(feature = "ai-denoise")]
+    /// AI Denoise's and AI Upscale's model packs are kept in its `models`, where
+    /// the desktop installs them. With the `ai-denoise` or `ai-upscale` feature.
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub fn local_data_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.local_data_dir = Some(dir.into());
         self
     }
 
-    /// The ONNX Runtime libraries AI Denoise may run on, tried in order
+    /// The ONNX Runtime libraries AI Denoise and AI Upscale may run on, tried in order
     /// until one loads: each the library file itself, by its absolute path
     /// (`onnxruntime.dll`, `libonnxruntime.dylib` or `libonnxruntime.so`),
     /// which the library never looks for. An app that found several (its own
@@ -117,8 +126,8 @@ impl ContextBuilder {
     /// that won't load gives way to the next. A process runs one ONNX
     /// Runtime: once one has loaded, a context none of whose libraries is
     /// that one is refused when it first runs a model. With the `ai-denoise`
-    /// feature.
-    #[cfg(feature = "ai-denoise")]
+    /// or `ai-upscale` feature.
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub fn onnx_runtimes<P: Into<PathBuf>>(
         mut self,
         libraries: impl IntoIterator<Item = P>,
@@ -127,12 +136,13 @@ impl ContextBuilder {
         self
     }
 
-    /// A folder chosen for the cache's decoded photos and AI Denoise's
-    /// results, in place of the cache folder's own, as the desktop's
-    /// Preferences choose one: they are kept in its `RAWmakase Cache` and
-    /// `RAWmakase AI Denoise`. Only with a [`cache`](Self::cache), whose
-    /// limits and build id still hold, and whose folder keeps Camera Look's
-    /// fits: [`build`](Self::build) refuses it without one.
+    /// A folder chosen for the cache's decoded photos, AI Denoise results and
+    /// AI Upscale results, in place of the cache folder's own, as the desktop's
+    /// Preferences choose one: they are kept in its `RAWmakase Cache`,
+    /// `RAWmakase AI Denoise` and `RAWmakase AI Upscale`. Only with a
+    /// [`cache`](Self::cache), whose limits and build id still hold, and whose
+    /// folder keeps Camera Look's fits: [`build`](Self::build) refuses it
+    /// without one.
     pub fn cache_folder(mut self, folder: impl Into<PathBuf>) -> Self {
         self.cache_folder = Some(folder.into());
         self
@@ -191,18 +201,22 @@ impl ContextBuilder {
         let cache =
             (self.cache.as_ref()).map(|(dir, limits, id)| (dir.as_path(), *limits, id.as_str()));
         let libraries = Libraries::new(&self.data_dirs, cache);
+        if let Some(limit) = self.ai_upscale_cache_limit {
+            libraries.ai_upscale.set_limit(limit);
+        }
         if let Some(folder) = &self.cache_folder {
             libraries.decoded.set_folder(Some(folder));
             libraries.ai_denoise.set_folder(Some(folder));
+            libraries.ai_upscale.set_folder(Some(folder));
         }
         Ok(Context {
             inner: Arc::new(Inner {
                 libraries,
                 decodes_unkept: self.decodes_unkept,
                 data_dirs: self.data_dirs,
-                #[cfg(feature = "ai-denoise")]
+                #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
                 local_data_dir: self.local_data_dir,
-                #[cfg(feature = "ai-denoise")]
+                #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
                 onnx_runtimes: self.onnx_runtimes,
                 #[cfg(any(feature = "gpu-metal", feature = "gpu-vulkan", feature = "gpu-dx12"))]
                 gpu: crate::gpu::GpuState::new(self.gpu.unwrap_or_default()),
@@ -230,8 +244,8 @@ impl Context {
     }
 
     /// The cache folder as given. A chosen cache folder
-    /// ([`ContextBuilder::cache_folder`]) holds the decodes and AI Denoise's
-    /// results in its place; Camera Look's fits stay here.
+    /// ([`ContextBuilder::cache_folder`]) holds the decodes, AI Denoise results
+    /// and AI Upscale results in its place; Camera Look's fits stay here.
     pub fn cache_dir(&self) -> Option<&Path> {
         self.inner.libraries.cache_dir.as_deref()
     }
@@ -261,7 +275,7 @@ impl Context {
 /// What the operations read of the context.
 impl Context {
     /// Whether `other` is this context, or a clone of it.
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub(crate) fn is(&self, other: &Context) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
@@ -311,15 +325,15 @@ impl Context {
     pub(crate) fn fits(&self) -> FitCache {
         self.inner.libraries.fits.clone()
     }
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub(crate) fn libraries(&self) -> &Libraries {
         &self.inner.libraries
     }
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub(crate) fn local_data_dir(&self) -> Option<&Path> {
         self.inner.local_data_dir.as_deref()
     }
-    #[cfg(feature = "ai-denoise")]
+    #[cfg(any(feature = "ai-denoise", feature = "ai-upscale"))]
     pub(crate) fn onnx_runtimes(&self) -> &[PathBuf] {
         &self.inner.onnx_runtimes
     }

@@ -167,8 +167,12 @@ impl Editor {
         let hovered = pointer.and_then(hit);
         let command = ui.input(|i| i.modifiers.command);
         let visible = rect.intersect(ui.clip_rect());
+        let recipe = self.effective_recipe();
+        let dust_im = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| im.clone());
         let film_dust_found = (!generating && self.view.retouch.show_film_dust)
-            .then(|| self.found_film_dust(&im, &recipe.infrared_dust, &recipe.film_dust))
+            .then(|| self.found_film_dust(&dust_im, &recipe.infrared_dust, &recipe.film_dust))
             .flatten();
         let hit_film_dust = |pos: Pos2| -> Option<usize> {
             film_dust_found.as_deref().and_then(|found| {
@@ -284,7 +288,7 @@ impl Editor {
         }
 
         let dust = (!generating && self.view.retouch.show_dust)
-            .then(|| self.found_dust(&im, &recipe.infrared_dust))
+            .then(|| self.found_dust(&dust_im, &recipe.infrared_dust))
             .flatten();
         let painter = ui.painter().with_clip_rect(visible);
         let tool = &self.view.retouch;

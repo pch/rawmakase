@@ -191,6 +191,9 @@ mod tests {
         let ai_loupe = crate::app::worker::Latest::new(
             |_: crate::app::develop::ai_denoise_state::CachedLoad| {},
         );
+        let ai_upscale_loupe = crate::app::worker::Latest::new(
+            |_: crate::app::develop::ai_upscale_state::CachedLoad| {},
+        );
         let export_backend = Arc::new(crate::develop::ExportBackend::cpu_only());
         let session = Session::default();
         let updates = crate::app::shell::updates_state::Updates::new(&session, None);
@@ -232,6 +235,15 @@ mod tests {
             ai_denoise_model: ModelInstaller::new(
                 std::env::temp_dir().join("rawmakase-headless-models"),
             ),
+            ai_upscale: crate::ai_upscale::Service::new(
+                libraries.ai_upscale.clone(),
+                Default::default(),
+            ),
+            ai_upscale_model: ModelInstaller::upscale(
+                std::env::temp_dir()
+                    .join("rawmakase-headless-models")
+                    .join("upscale"),
+            ),
             faces_model: ModelInstaller::faces(
                 std::env::temp_dir()
                     .join("rawmakase-headless-models")
@@ -239,6 +251,7 @@ mod tests {
             ),
             onnx_runtime: Default::default(),
             ai_loupe,
+            ai_upscale_loupe,
             lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
                 false,
                 libraries.lensfun.clone(),

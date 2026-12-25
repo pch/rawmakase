@@ -177,6 +177,14 @@ impl Preset {
             .filter(|a| a.is_finite() && (0. ..=100.).contains(a))
     }
 
+    /// Whether an Enhance filter in this preset requests 2× Super Resolution
+    /// (AI Upscale).
+    pub fn ai_upscale(&self) -> bool {
+        self.settings
+            .get(filter_list::AI_UPSCALE)
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true"))
+    }
+
     /// The point-curve key prefixes these settings render, first choice first.
     /// In Camera Raw 19.0.1, `ExtendedToneCurvePV2012` overrides
     /// `ToneCurvePV2012` whenever present. Before process version 2012,

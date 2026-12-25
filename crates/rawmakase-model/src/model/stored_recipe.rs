@@ -148,9 +148,23 @@ pub fn to_text(r: &Recipe) -> String {
 /// The stored recipe's key naming its look's Lightroom settings.
 pub const LOOK_SOURCE: &str = "look_source";
 
+/// Normalizes legacy conflicts that an older build can write into a v8 catalog
+/// without envelope schema protection: an older build preserves `ai_upscale` in
+/// `unknown` while its AI Denoise switch can enable `ai_denoise`, leaving both
+/// flags true on disk. Honoring the older build's latest action (AI Denoise) lets
+/// saved edits, snapshots, and Develop History load cleanly instead of failing
+/// validation or locking the photo in `Protected` state.
+pub fn resolve_stored_conflicts(recipe: &mut Recipe) {
+    if recipe.ai_denoise.enabled && recipe.ai_upscale.enabled {
+        recipe.ai_upscale.enabled = false;
+    }
+}
+
 /// The recipe stored as `text`, its references resolved through `source`.
 pub fn from_text(source: &dyn AssetSource, text: &str) -> serde_json::Result<Recipe> {
-    recipe_assets::reading(source, text, || serde_json::from_str(text))
+    let mut recipe: Recipe = recipe_assets::reading(source, text, || serde_json::from_str(text))?;
+    resolve_stored_conflicts(&mut recipe);
+    Ok(recipe)
 }
 
 #[cfg(test)]

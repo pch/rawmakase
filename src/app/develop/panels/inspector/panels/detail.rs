@@ -1,6 +1,6 @@
-//! The Detail panel: Sharpening, Noise Reduction and AI Denoise
-//! (`inspector::ai_denoise`).
-use super::super::{PanelSwitch, ai_denoise, subheading};
+//! The Detail panel: Sharpening, Noise Reduction, AI Denoise
+//! (`inspector::ai_denoise`), and AI Upscale (`inspector::ai_upscale`).
+use super::super::{PanelSwitch, ai_denoise, ai_upscale, subheading};
 use super::Action;
 use crate::app::develop::state::ViewState;
 use crate::app::develop::step_name::StepName;
@@ -12,14 +12,16 @@ use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use eframe::egui;
 
-/// Draws the panel; `ai_view` is what AI Denoise's controls show. A Sharpening
-/// slider held with Alt shows its grayscale view while it stays held.
+/// Draws the panel; `ai_view` and `upscale_view` are what AI Denoise's and AI
+/// Upscale's controls show. A Sharpening slider held with Alt shows its
+/// grayscale view while it stays held.
 pub(in crate::app::develop::panels::inspector) fn show(
     ui: &mut egui::Ui,
     step: &mut StepName,
     r: &mut Recipe,
     view: &mut ViewState,
     ai_view: &ai_denoise::View,
+    upscale_view: &ai_upscale::View,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
     let mut switch = PanelSwitch::new(r, Panel::Detail);
@@ -74,8 +76,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 actions.push(Action::AiDenoise(action));
             }
         });
+        ui.push_id("ai-upscale", |ui| {
+            if let Some(action) = ai_upscale::controls(ui, r, upscale_view) {
+                actions.push(Action::AiUpscale(action));
+            }
+        });
     }) {
         r.ai_denoise = Default::default();
+        r.ai_upscale = Default::default();
         let d = Recipe::default().effects;
         r.noise_luma = 0.;
         r.effects.luma_detail = d.luma_detail;

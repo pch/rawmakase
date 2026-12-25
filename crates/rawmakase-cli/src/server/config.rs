@@ -64,6 +64,9 @@ pub struct FileConfig {
     /// AI Denoise's installed model pack. Without it, jobs that need AI
     /// Denoise are refused.
     pub ai_denoise_model: Option<PathBuf>,
+    /// AI Upscale's installed model pack. Without it, jobs that need AI
+    /// Upscale are refused.
+    pub ai_upscale_model: Option<PathBuf>,
     pub max_s3_source_mib: Option<u64>,
     /// The environment variable holding the bearer token HTTP clients send.
     pub auth_token_env: Option<String>,

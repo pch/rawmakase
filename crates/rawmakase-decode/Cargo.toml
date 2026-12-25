@@ -26,7 +26,9 @@ rawmakase-raw = { path = "../rawmakase-raw", version = "0.1.0" }
 anyhow.workspace = true
 # Adobe's gain-map XMP (`raster::gain_map`).
 roxmltree.workspace = true
-# AI Denoise results are cached at half precision.
+# AI Denoise and AI Upscale results are cached at half precision; AI Upscale
+# streams 256-row deflate bands in pure Rust (`miniz_oxide`, zero C deps).
+flate2.workspace = true
 half = "2.7"
 bytemuck.workspace = true
 image.workspace = true

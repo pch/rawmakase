@@ -22,6 +22,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use panels::transform::GuidedAction;
 
 mod ai_denoise;
+mod ai_upscale;
 mod lens_profile;
 pub(in crate::app) mod lensfun;
 mod panels;
@@ -733,6 +734,31 @@ impl Editor {
                 .opened_from_copy()
                 .then_some(crate::app::develop::ai_denoise::CONNECT_FOR_AI_DENOISE),
         };
+        let (upscale_unavailable, upscale_allow_disable) = if self.core.document.opened_from_copy()
+        {
+            (
+                Some(crate::app::develop::ai_upscale::OFFLINE_FOR_AI_UPSCALE.to_string()),
+                false,
+            )
+        } else if let Some(im) = self.core.document.full().filter(|im| !im.fast) {
+            (
+                rawmakase_decode::ai::upscale::check_limits(im.width, im.height)
+                    .err()
+                    .map(|e| e.to_string()),
+                true,
+            )
+        } else {
+            (None, false)
+        };
+        let upscale_view = ai_upscale::View {
+            installed: self.core.ai_upscale_model.installed(),
+            progress: self.core.ai_upscale_model.progress(),
+            install_failure: self.core.ai_upscale_model.failure().map(str::to_string),
+            megabytes: crate::ai_upscale::pack::megabytes(),
+            status: self.core.document.ai_upscale.status().cloned(),
+            unavailable: upscale_unavailable,
+            allow_disable: upscale_allow_disable,
+        };
         // Cached per camera: this scans Adobe's profile folders.
         let metadata = self.core.document.metadata.clone();
         let profiles = self.core.libraries.profiles.clone();
@@ -854,7 +880,14 @@ impl Editor {
                 ui, step, r, view, &photo, targeted, &palette,
             ));
             panels::color_grading::show(ui, step, r, view, grading_document);
-            requests.add(panels::detail::show(ui, step, r, view, &ai_view));
+            requests.add(panels::detail::show(
+                ui,
+                step,
+                r,
+                view,
+                &ai_view,
+                &upscale_view,
+            ));
             requests.add(panels::lens_corrections::show(
                 ui,
                 step,
@@ -930,7 +963,7 @@ impl Editor {
     )> {
         let image = self.core.document.full()?;
         let recipe = self.effective_recipe();
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        let ai = self.shown_ai_source_for(image, &recipe);
         Some((
             crate::app::develop::curve_histogram::Key::new(image, &recipe, ai.as_ref()),
             image.clone(),
@@ -960,6 +993,7 @@ impl Editor {
             offer: offer_action,
             import_lens,
             ai_denoise: ai_action,
+            ai_upscale: upscale_action,
             lensfun: lensfun_action,
             import_folder,
             import_luts,
@@ -1025,6 +1059,16 @@ impl Editor {
             Some(ai_denoise::Action::Remove) => self.remove_ai_denoise_model(),
             Some(ai_denoise::Action::Cancel) => {
                 self.core.ai_denoise_model.cancel();
+            }
+            None => {}
+        }
+        match upscale_action {
+            Some(ai_upscale::Action::Install) => {
+                self.install_upscale_model();
+            }
+            Some(ai_upscale::Action::Remove) => self.remove_ai_upscale_model(),
+            Some(ai_upscale::Action::Cancel) => {
+                self.core.ai_upscale_model.cancel();
             }
             None => {}
         }

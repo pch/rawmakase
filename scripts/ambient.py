@@ -89,6 +89,7 @@ CRATES = [
     "rawmakase-catalog",
     "rawmakase-inference",
     "rawmakase-denoise",
+    "rawmakase-upscale",
     "rawmakase-dust",
     "rawmakase-hdr-merge",
     "rawmakase-install",

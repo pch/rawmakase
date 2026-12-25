@@ -75,18 +75,19 @@ impl Editor {
         Some((whole.of_mask(mask), image.clone()))
     }
     /// Keeps `scope`, a frame of the open photo's whole render with `recipe` under
-    /// `sdr_rendition`, for the vectorscope. A whole render without one, asked for
-    /// while the scope was hidden, leaves none, so a scope shown again never measures
-    /// an earlier edit.
+    /// `sdr_rendition` and `ai`, for the vectorscope. A whole render without one,
+    /// asked for while the scope was hidden, leaves none, so a scope shown again
+    /// never measures an earlier edit.
     pub(in crate::app) fn keep_scope_frame(
         &mut self,
         recipe: Option<&Recipe>,
         sdr_rendition: crate::model::hdr::SdrRenditionMode,
+        ai: Option<crate::develop::AiSource>,
         scope: Option<ScopeFrame>,
     ) {
         self.preview.scope = match (self.core.document.full(), recipe, scope) {
             (Some(image), Some(recipe), Some(pixels)) => {
-                Some(Frame::new(image, recipe.clone(), pixels, sdr_rendition))
+                Some(Frame::new(image, recipe.clone(), pixels, sdr_rendition, ai))
             }
             _ => None,
         };
@@ -101,6 +102,7 @@ impl Editor {
         recipe: Recipe,
     ) {
         let image = self.core.document.full().expect("a decoded photo").clone();
+        let ai = self.shown_ai_source_for(&image, &recipe);
         self.preview.histogram = out.histogram();
         let pixels = Arc::new(crate::develop::quality::reduced(
             out,
@@ -111,6 +113,7 @@ impl Editor {
             recipe,
             pixels,
             self.core.session.sdr_rendition,
+            ai,
         ));
     }
     /// The mask whose selection the scope shows: the one it is pinned to, with
@@ -138,8 +141,9 @@ impl Editor {
     /// making them overlap, and read by its sample points: its key and decoded
     /// photo. `None` without Reference View, before the reference is developed,
     /// or while neither Show Both Photos nor a sample point on the reference
-    /// needs it, so the reference isn't rendered for nothing. It renders without
-    /// AI Denoise, as the Reference side shows it.
+    /// needs it, so the reference isn't rendered for nothing. It carries the
+    /// open document's AI source when the reference is the open photo, matching
+    /// the Reference pane.
     pub(in crate::app) fn reference_scope_due(&self) -> Option<(Key, Arc<CameraImage>)> {
         if !self.reference_view() {
             return None;
@@ -149,9 +153,10 @@ impl Editor {
             return None;
         }
         let side = self.reference_side()?;
+        let ai = self.core.document.ai_source_for(&side.image, &side.recipe);
         let filters = self.core.extensions.filters.resolve(&side.recipe);
         Some((
-            Key::new(&side.image, &side.recipe, None)
+            Key::new(&side.image, &side.recipe, ai.as_ref())
                 .with_filters(filters)
                 .with_sdr_rendition(self.core.session.sdr_rendition),
             side.image,
@@ -257,6 +262,7 @@ mod tests {
         e.keep_scope_frame(
             Some(&recipe),
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
             Some(pixels.clone()),
         );
         let (key, shown) = e.vectorscope_due().expect("the frame's scope");
@@ -279,12 +285,14 @@ mod tests {
             Some(&recipe),
             crate::model::hdr::SdrRenditionMode::HdrOff,
             None,
+            None,
         );
         assert!(e.vectorscope_due().is_none());
         // A frame kept for a photo since replaced is not due for the next.
         e.keep_scope_frame(
             Some(&recipe),
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
             Some(pixels),
         );
         e.core.document.set_image(photo(&ctx));
@@ -493,5 +501,36 @@ mod tests {
         e.view.sample_points = SamplePoints::default();
         e.view.vectorscope.reference_trace = true;
         assert!(e.reference_scope_due().is_some(), "Show Both Photos");
+    }
+
+    /// When Reference View shows the open document with AI Upscale ready,
+    /// `reference_scope_due` carries the document's `AiSource::Upscale`,
+    /// matching the Reference pane render.
+    #[test]
+    fn same_photo_reference_scope_carries_ai_upscale() {
+        let ctx = egui::Context::default();
+        let (mut e, image) =
+            crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+        let id = crate::catalog::PhotoId(7);
+        e.core.document.catalog_photo = Some(id);
+        let mut recipe = Recipe::default();
+        recipe.switch_ai_upscale(true);
+        e.core.document.edit.setup_mut().ai_upscale = recipe.ai_upscale;
+        let mut up = (*image).clone();
+        up.width *= 2;
+        up.height *= 2;
+        up.pixels = vec![[0.2, 0.2, 0.2]; (up.width * up.height) as usize].into();
+        up.metadata = image.metadata.scaled_2x();
+        up.recovered = Default::default();
+        up.pixels.share();
+        let _ = up.recovered.set(Arc::new(up.clone()));
+        let ai = crate::develop::AiSource::upscale(Arc::new(up));
+        e.core.document.ai_upscale.source = Some(ai.clone());
+        e.show_reference(id, image.clone(), recipe.clone());
+        e.view.vectorscope.reference_trace = true;
+        let (key, shown) = e.reference_scope_due().expect("same-photo reference scope");
+        assert!(Arc::ptr_eq(&shown, &image));
+        assert_eq!(key, Key::new(&image, &recipe, Some(&ai)));
+        assert_ne!(key, Key::new(&image, &recipe, None));
     }
 }

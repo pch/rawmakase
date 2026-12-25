@@ -306,6 +306,16 @@ impl core::cmp::PartialEq for rawmakase_core::AiDenoise
 pub fn rawmakase_core::AiDenoise::eq(&self, &Self) -> bool
 impl core::fmt::Debug for rawmakase_core::AiDenoise
 pub fn rawmakase_core::AiDenoise::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct rawmakase_core::AiUpscale
+impl rawmakase_core::AiUpscale
+pub fn rawmakase_core::AiUpscale::is_installed(&self) -> bool
+pub fn rawmakase_core::AiUpscale::stop(&self, core::time::Duration) -> bool
+impl core::clone::Clone for rawmakase_core::AiUpscale
+pub fn rawmakase_core::AiUpscale::clone(&self) -> Self
+impl core::cmp::PartialEq for rawmakase_core::AiUpscale
+pub fn rawmakase_core::AiUpscale::eq(&self, &Self) -> bool
+impl core::fmt::Debug for rawmakase_core::AiUpscale
+pub fn rawmakase_core::AiUpscale::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct rawmakase_core::Applied
 pub rawmakase_core::Applied::recipe: rawmakase_core::Recipe
 pub rawmakase_core::Applied::skipped: alloc::vec::Vec<alloc::string::String>
@@ -338,6 +348,8 @@ pub struct rawmakase_core::Context
 impl rawmakase_core::Context
 pub fn rawmakase_core::Context::ai_denoise(&self) -> rawmakase_core::AiDenoise
 impl rawmakase_core::Context
+pub fn rawmakase_core::Context::ai_upscale(&self) -> rawmakase_core::AiUpscale
+impl rawmakase_core::Context
 pub fn rawmakase_core::Context::build_id(&self) -> core::option::Option<&str>
 pub fn rawmakase_core::Context::builder() -> rawmakase_core::ContextBuilder
 pub fn rawmakase_core::Context::cache_dir(&self) -> core::option::Option<&std::path::Path>
@@ -361,6 +373,7 @@ impl core::fmt::Debug for rawmakase_core::Context
 pub fn rawmakase_core::Context::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rawmakase_core::ContextBuilder
 impl rawmakase_core::ContextBuilder
+pub fn rawmakase_core::ContextBuilder::ai_upscale_cache_limit(self, u64) -> Self
 pub fn rawmakase_core::ContextBuilder::build(self) -> rawmakase_core::Result<rawmakase_core::Context>
 pub fn rawmakase_core::ContextBuilder::cache(self, impl core::convert::Into<std::path::PathBuf>, rawmakase_decode::libraries::CacheLimits, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn rawmakase_core::ContextBuilder::cache_folder(self, impl core::convert::Into<std::path::PathBuf>) -> Self
@@ -475,6 +488,7 @@ pub rawmakase_core::ExportRequest::target: std::path::PathBuf
 impl rawmakase_core::ExportRequest
 pub fn rawmakase_core::ExportRequest::new(impl core::convert::Into<std::path::PathBuf>) -> Self
 pub fn rawmakase_core::ExportRequest::set_ai_denoise(&mut self, core::option::Option<rawmakase_core::AiDenoise>)
+pub fn rawmakase_core::ExportRequest::set_ai_upscale(&mut self, core::option::Option<rawmakase_core::AiUpscale>)
 impl core::clone::Clone for rawmakase_core::ExportRequest
 pub fn rawmakase_core::ExportRequest::clone(&self) -> Self
 impl core::cmp::PartialEq for rawmakase_core::ExportRequest
@@ -677,6 +691,7 @@ impl core::marker::StructuralPartialEq for rawmakase_core::RawDefaults
 pub struct rawmakase_core::Recipe(_)
 impl rawmakase_core::Recipe
 pub fn rawmakase_core::Recipe::ai_denoise(&self) -> bool
+pub fn rawmakase_core::Recipe::ai_upscale(&self) -> bool
 pub fn rawmakase_core::Recipe::curve(&self) -> &rawmakase_model::color::curve::ToneCurve
 pub fn rawmakase_core::Recipe::curve_mut(&mut self) -> rawmakase_core::CurveMut<'_>
 pub fn rawmakase_core::Recipe::from_json(&str) -> rawmakase_core::Result<rawmakase_core::Recipe>
@@ -686,9 +701,11 @@ pub fn rawmakase_core::Recipe::negative(&self) -> core::option::Option<rawmakase
 pub fn rawmakase_core::Recipe::profile(&self) -> core::option::Option<&str>
 pub fn rawmakase_core::Recipe::save_to(&self, impl core::convert::AsRef<std::path::Path>) -> rawmakase_core::Result<()>
 pub fn rawmakase_core::Recipe::set_ai_denoise(&mut self, bool)
+pub fn rawmakase_core::Recipe::set_ai_upscale(&mut self, bool)
 pub fn rawmakase_core::Recipe::set_hdr(&mut self, bool)
 pub fn rawmakase_core::Recipe::to_json(&self) -> alloc::string::String
 pub fn rawmakase_core::Recipe::uses_ai_denoise(&self) -> bool
+pub fn rawmakase_core::Recipe::uses_ai_upscale(&self) -> bool
 pub fn rawmakase_core::Recipe::validate(&self) -> rawmakase_core::Result<()>
 impl core::clone::Clone for rawmakase_core::Recipe
 pub fn rawmakase_core::Recipe::clone(&self) -> Self

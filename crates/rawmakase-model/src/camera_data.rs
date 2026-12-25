@@ -364,6 +364,24 @@ impl Metadata {
         self.source == Source::Rendered
     }
 
+    /// Returns a copy of this metadata for a 2× upscaled image: image and crop
+    /// pixel dimensions are doubled, while [`lateral_ca`](Self::lateral_ca) is
+    /// shared via `Arc::clone` so auto-CA measured on 1× is reused directly, and
+    /// normalized lens/coverage fields stay intact.
+    pub fn scaled_2x(&self) -> Self {
+        let mut m = self.clone();
+        m.width = m.width.saturating_mul(2);
+        m.height = m.height.saturating_mul(2);
+        m.raw_width = m.raw_width.saturating_mul(2);
+        m.raw_height = m.raw_height.saturating_mul(2);
+        m.crop_left = m.crop_left.saturating_mul(2);
+        m.crop_top = m.crop_top.saturating_mul(2);
+        m.crop_width = m.crop_width.saturating_mul(2);
+        m.crop_height = m.crop_height.saturating_mul(2);
+        m.lateral_ca = std::sync::Arc::clone(&self.lateral_ca);
+        m
+    }
+
     /// Adobe's default crop (DNG DefaultCrop, or the RAF header's crop, which is
     /// 2 px larger per side than LibRaw's), as `[left, top, width, height]`;
     /// ignored unless it fits the image.
@@ -730,5 +748,30 @@ mod source_tests {
         };
         let back: Metadata = serde_json::from_value(serde_json::to_value(&r).unwrap()).unwrap();
         assert!(back.is_rendered());
+    }
+
+    #[test]
+    fn metadata_scaled_2x_doubles_dimensions_and_shares_lateral_ca() {
+        let m = Metadata {
+            width: 3000,
+            height: 2000,
+            raw_width: 3040,
+            raw_height: 2020,
+            crop_left: 10,
+            crop_top: 20,
+            crop_width: 2980,
+            crop_height: 1960,
+            ..Default::default()
+        };
+        let s = m.scaled_2x();
+        assert_eq!(
+            (s.width, s.height, s.raw_width, s.raw_height),
+            (6000, 4000, 6080, 4040)
+        );
+        assert_eq!(
+            (s.crop_left, s.crop_top, s.crop_width, s.crop_height),
+            (20, 40, 5960, 3920)
+        );
+        assert!(std::sync::Arc::ptr_eq(&m.lateral_ca, &s.lateral_ca));
     }
 }

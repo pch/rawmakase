@@ -760,6 +760,7 @@ impl Editor {
             cache: Some(self.core.libraries.decoded.clone()),
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
+            ai_upscale: self.ai_upscale_service(),
             file: self.core.document.image_file.clone(),
             filters,
         })
@@ -1130,6 +1131,7 @@ impl Editor {
             fits: self.core.libraries.fits.clone(),
             watermarks: self.watermarks(),
             ai: self.ai_service(),
+            ai_upscale: self.ai_upscale_service(),
             in_flight: self.exports.in_flight.clone(),
             filter_resolver: Some(rawmakase_export::export::batch::FilterResolver(
                 std::sync::Arc::new(move |r| (*filter_host.resolve(r)).clone()),

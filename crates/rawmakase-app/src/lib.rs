@@ -15,6 +15,7 @@
 pub use rawmakase_catalog::catalog;
 pub use rawmakase_cli::{environment, thumbnail};
 pub use rawmakase_decode::ai::cache as ai_cache;
+pub use rawmakase_decode::ai::upscale_cache as ai_upscale_cache;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
 pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
@@ -32,6 +33,7 @@ pub use rawmakase_model::{
     camera_data, camera_profiles, cameras, collection_rules, color, dng, ids, lens, metadata,
     model, optics, rendered, storage, tiff, time, xml,
 };
+pub use rawmakase_upscale as ai_upscale;
 
 pub mod app;
 pub mod build_info;

@@ -288,6 +288,9 @@ fn stage_recipes(r: &Recipe) -> StageRecipes {
         noise_luma,
         noise_chroma,
         ai_denoise,
+        // AI Upscale swaps the base `CameraImage` before stage caching, so the
+        // resulting 2× image is keyed directly via `ImageKey`.
+        ai_upscale: _,
         effects,
         // White balance, the profile and the camera's exposure render in the per-pixel
         // stage, and the photo's measures read them (Temperature and Tint set the

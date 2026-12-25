@@ -109,11 +109,19 @@ jobs:
           # builds, and with each of them alone.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --no-default-features
-          for part in edit export ai-denoise; do
+          # AI Upscale only where the source has it: release rebuilds of older tags run this too.
+          if [ -d crates/rawmakase-upscale ]; then
+            parts=(edit export ai-denoise ai-upscale)
+            ai_features="ai-denoise,ai-upscale"
+          else
+            parts=(edit export ai-denoise)
+            ai_features="ai-denoise"
+          fi
+          for part in "${parts[@]}"; do
             cargo check --locked --all-targets -p rawmakase-core --no-default-features --features "$part"
           done
-          cargo clippy --locked --all-targets -p rawmakase-core --features ai-denoise -- -D warnings
-          cargo test --locked --lib --tests -p rawmakase-core --features ai-denoise
+          cargo clippy --locked --all-targets -p rawmakase-core --features "$ai_features" -- -D warnings
+          cargo test --locked --lib --tests -p rawmakase-core --features "$ai_features"
           # The library with each GPU backend alone and with all three. The
           # runner has no GPU: its renderers fall back to the CPU, and the GPU's
           # own tests are ignored.
@@ -144,8 +152,9 @@ jobs:
       # libheif, installed above, decodes the HEIC pixel tests, which fail
       # here rather than skip without it.
       - run: |
-          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
-          cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
+          if [ -d crates/rawmakase-upscale ]; then upscale=(-p rawmakase-upscale); else upscale=(); fi
+          PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise "${upscale[@]}" -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
+          cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise "${upscale[@]}" -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
           cargo test --locked --lib --bins -p rawmakase --no-default-features
         env:
           RAWMAKASE_REQUIRE_EXIFTOOL: "1"
@@ -293,11 +302,18 @@ jobs:
       - name: The library for iOS
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          if [ -d crates/rawmakase-upscale ]; then
+            ios_ai_features="gpu-metal,ai-denoise,ai-upscale"
+            ios_ai_crates=(-p rawmakase-denoise -p rawmakase-upscale)
+          else
+            ios_ai_features="gpu-metal,ai-denoise"
+            ios_ai_crates=(-p rawmakase-denoise)
+          fi
           for target in aarch64-apple-ios aarch64-apple-ios-sim; do
             cargo check --locked --target "$target" -p rawmakase-core --all-targets
             cargo check --locked --target "$target" -p rawmakase-core --all-targets --no-default-features
-            cargo check --locked --target "$target" -p rawmakase-core --all-targets --features gpu-metal,ai-denoise
-            cargo check --locked --target "$target" -p rawmakase-denoise
+            cargo check --locked --target "$target" -p rawmakase-core --all-targets --features "$ios_ai_features"
+            cargo check --locked --target "$target" "${ios_ai_crates[@]}"
             cargo check --locked --target "$target" -p rawmakase-catalog -p rawmakase-selection -p rawmakase-install
           done
 

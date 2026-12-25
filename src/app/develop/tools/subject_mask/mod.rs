@@ -238,6 +238,7 @@ pub(in crate::app) fn content(recipe: &Recipe) -> u64 {
             )
         }),
         recipe.camera_exposure.to_bits(),
+        recipe.as_rendered().ai_upscale.renders(),
         [
             crate::model::panels::Panel::SpotRemoval,
             crate::model::panels::Panel::RedEye,

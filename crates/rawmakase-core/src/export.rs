@@ -175,6 +175,11 @@ pub struct ExportRequest {
     /// feature.
     #[cfg(feature = "ai-denoise")]
     ai_denoise: Option<crate::AiDenoise>,
+    /// The AI Upscale service an edit with AI Upscale on is exported with,
+    /// given by [`ExportRequest::set_ai_upscale`]; without one, such an edit
+    /// is refused.
+    #[cfg(feature = "ai-upscale")]
+    ai_upscale: Option<crate::AiUpscale>,
 }
 
 impl ExportRequest {
@@ -187,6 +192,8 @@ impl ExportRequest {
             existing: Existing::Refuse,
             #[cfg(feature = "ai-denoise")]
             ai_denoise: None,
+            #[cfg(feature = "ai-upscale")]
+            ai_upscale: None,
         }
     }
 
@@ -197,6 +204,15 @@ impl ExportRequest {
     #[cfg(feature = "ai-denoise")]
     pub fn set_ai_denoise(&mut self, ai: Option<crate::AiDenoise>) {
         self.ai_denoise = ai;
+    }
+
+    /// The AI Upscale service an edit with AI Upscale on is exported with,
+    /// made by [`Context::ai_upscale`](crate::Context::ai_upscale) for the
+    /// context the photo was opened in. With the `ai-upscale` feature;
+    /// without a service, such an edit is refused.
+    #[cfg(feature = "ai-upscale")]
+    pub fn set_ai_upscale(&mut self, ai: Option<crate::AiUpscale>) {
+        self.ai_upscale = ai;
     }
 }
 
@@ -374,6 +390,7 @@ impl Photo {
             }
         }
         let ai = ai_service(self.context(), recipe, request)?;
+        let ai_upscale = ai_upscale_service(self.context(), recipe, request)?;
         if recipe.0.has_active_filters() {
             return Err(Error::new(
                 crate::ErrorKind::Unsupported,
@@ -409,6 +426,7 @@ impl Photo {
             cache: ctx.decoded().cloned(),
             lenses: ctx.lenses().clone(),
             ai,
+            ai_upscale,
             file: self.identity().cloned(),
             filters: std::sync::Arc::new(
                 rawmakase_engine::develop::filters::ResolvedFilters::none(),
@@ -487,6 +505,42 @@ fn ai_service(ctx: &crate::Context, recipe: &Recipe, request: &ExportRequest) ->
         Err(Error::of(
             rawmakase_decode::ai::denoise::Unsupported(
                 "This build of the library doesn't run AI Denoise (its `ai-denoise` feature); switch it off in the recipe",
+            )
+            .into(),
+        ))
+    }
+}
+
+/// What an export of `recipe` asks for AI Upscale: the request's service when
+/// the edit has it on, and a refusal otherwise.
+fn ai_upscale_service(
+    ctx: &crate::Context,
+    recipe: &Recipe,
+    request: &ExportRequest,
+) -> Result<rawmakase_decode::ai::upscale::UpscaleService> {
+    use rawmakase_decode::ai::upscale::UpscaleService;
+    let refusing = UpscaleService::refusing("The edit has AI Upscale off");
+    if !recipe.uses_ai_upscale() {
+        return Ok(refusing);
+    }
+    #[cfg(feature = "ai-upscale")]
+    {
+        let ai = request.ai_upscale.as_ref().ok_or_else(|| {
+            Error::of(
+                rawmakase_model::error::Invalid::new(
+                    "The edit has AI Upscale on: give the export an AI Upscale service",
+                )
+                .into(),
+            )
+        })?;
+        Ok(UpscaleService(std::sync::Arc::new(ai.ready(ctx)?)))
+    }
+    #[cfg(not(feature = "ai-upscale"))]
+    {
+        let _ = (ctx, request, refusing);
+        Err(Error::of(
+            rawmakase_decode::ai::upscale::UpscaleUnsupported(
+                "This build of the library doesn't run AI Upscale (its `ai-upscale` feature); switch it off in the recipe",
             )
             .into(),
         ))

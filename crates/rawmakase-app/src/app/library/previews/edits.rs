@@ -1,6 +1,9 @@
 //! The edited-preview scheduler: the queue, its pace, the photos asked ahead and the
 //! worker rendering them.
-use super::render::{finished_entry, plain_of, preview_tags, render_edited, render_edited_with_ai};
+use super::render::{
+    FinishedAi, finished_entry, plain_of, preview_tags, render_edited, render_edited_with_ai,
+    render_edited_with_upscale,
+};
 use super::source::{EditSource, PreviewAi};
 use super::thumbnails::Worker;
 use crate::app::preferences::display_profile::DisplayProfile;
@@ -9,6 +12,7 @@ use crate::catalog::PhotoId;
 use crate::catalog::preview_cache::{PreviewCache, Previews, Stamp, StoreOutcome};
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
+use rawmakase_decode::ai::upscale_cache::UpscaleCache;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -190,6 +194,9 @@ struct State {
     /// Where AI Denoise's results are, which an edit with it renders from once
     /// finished; none until the app sets it.
     ai: Option<AiCache>,
+    /// Where AI Upscale's results are, which an edit with it renders from once
+    /// finished; none until the app sets it.
+    ai_upscale: Option<UpscaleCache>,
     /// What photos are opened with: the editor's libraries, given as the
     /// Library is made.
     libraries: crate::libraries::Libraries,
@@ -411,6 +418,10 @@ impl EditQueue {
     /// Finished AI Denoise results come from `cache` from now on.
     pub fn set_ai_cache(&self, cache: AiCache) {
         self.0.lock().ai = Some(cache);
+    }
+    /// Finished AI Upscale results come from `cache` from now on.
+    pub fn set_ai_upscale_cache(&self, cache: UpscaleCache) {
+        self.0.lock().ai_upscale = Some(cache);
     }
     /// Photos are opened with `libraries` from now on.
     pub fn set_libraries(&self, libraries: crate::libraries::Libraries) {
@@ -968,7 +979,7 @@ impl Renders {
     /// Answers the job at `index` from the cache, else renders it when
     /// `render`, else marks it to wait for a render.
     fn look(&self, index: usize, render: bool) {
-        let (id, ticket, path, copy, source, ahead, display, ai) = {
+        let (id, ticket, path, copy, source, ahead, display, ai, ai_upscale) = {
             let state = self.results.shared.lock();
             match &state.jobs[index].job {
                 EditJob::Render {
@@ -989,6 +1000,7 @@ impl Renders {
                     *ahead,
                     display.clone(),
                     state.ai.clone(),
+                    state.ai_upscale.clone(),
                 ),
                 EditJob::Store { .. } | EditJob::Convert { .. } => {
                     unreachable!("stores and conversions are not looked up")
@@ -998,7 +1010,7 @@ impl Renders {
         let tags: Vec<(&Path, String)> = std::iter::once(&path)
             .chain(&copy)
             .flat_map(|at| {
-                preview_tags(at, &source, ai.as_ref())
+                preview_tags(at, &source, ai.as_ref(), ai_upscale.as_ref())
                     .into_iter()
                     .map(move |tag| (at.as_path(), tag))
             })
@@ -1092,6 +1104,7 @@ impl Renders {
         let remote = !local;
         let full = state.pace == Pace::Full && !remote;
         let ai = state.ai.clone();
+        let ai_upscale = state.ai_upscale.clone();
         let libraries = state.libraries.clone();
         let slot = state.next_slot;
         state.next_slot += 1;
@@ -1135,24 +1148,45 @@ impl Renders {
                         .is_none_or(|named| profiles(&libraries.profiles) == named)
                 };
                 let named_before = as_named();
-                let (image, shows) = match finished_entry(&path, &source, ai.as_ref()) {
-                    Some((file, entry)) => (
-                        render_ai(
-                            &path,
-                            &libraries,
-                            &file,
-                            &source,
-                            &entry,
-                            Cancel::new(&cancel),
-                        )
-                        .ok()?,
-                        PreviewAi::Finished,
-                    ),
-                    None => (
-                        render(&path, &libraries, &source, Cancel::new(&cancel)).ok()?,
-                        plain_of(&source),
-                    ),
-                };
+                let (image, shows) =
+                    match finished_entry(&path, &source, ai.as_ref(), ai_upscale.as_ref()) {
+                        Some((file, FinishedAi::Denoise(entry))) => (
+                            render_ai(
+                                &path,
+                                &libraries,
+                                &file,
+                                &source,
+                                &entry,
+                                Cancel::new(&cancel),
+                            )
+                            .ok()?,
+                            PreviewAi::Finished,
+                        ),
+                        Some((file, FinishedAi::Upscale { cache, key })) => {
+                            match render_edited_with_upscale(
+                                &path,
+                                &libraries,
+                                &file,
+                                &source,
+                                &cache,
+                                &key,
+                                Cancel::new(&cancel),
+                            )
+                            .ok()?
+                            {
+                                Some(image) => (image, PreviewAi::Finished),
+                                None => (
+                                    render(&path, &libraries, &source, Cancel::new(&cancel))
+                                        .ok()?,
+                                    plain_of(&source),
+                                ),
+                            }
+                        }
+                        None => (
+                            render(&path, &libraries, &source, Cancel::new(&cancel)).ok()?,
+                            plain_of(&source),
+                        ),
+                    };
                 // A file changed while it rendered is shown but not kept, and
                 // that is not a cache failure.
                 if named_before

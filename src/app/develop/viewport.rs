@@ -380,11 +380,14 @@ impl Editor {
     /// its own pixels.
     pub(in crate::app) fn zoom_geometry(&self) -> Option<Geometry> {
         let recipe = self.effective_recipe();
-        match (self.core.document.full(), &self.core.document.metadata) {
+        match (
+            self.effective_image_for(&recipe),
+            &self.core.document.metadata,
+        ) {
             (Some(im), Some(m)) if im.fast && !self.core.document.opened_from_copy() => {
                 Some(Geometry::for_metadata(m, &recipe))
             }
-            (Some(im), _) => Some(Geometry::new(im, &recipe, 0)),
+            (Some(im), _) => Some(Geometry::new(&im, &recipe, 0)),
             (None, Some(m)) => Some(Geometry::for_metadata(m, &recipe)),
             (None, None) => None,
         }
@@ -530,17 +533,18 @@ impl Editor {
                     .request_repaint_after(std::time::Duration::from_secs_f64(left));
             }
         }
-        if !self.view.zoom.on
-            && let Some(im) = self.core.document.full().cloned()
-        {
-            let g = Geometry::new(&im, &self.effective_recipe(), 0);
-            let edge = crate::develop::quality::fit_edge(
-                g.width,
-                g.height,
-                [self.view.viewport.x as u32, self.view.viewport.y as u32],
-            );
-            if edge != self.preview.last_fit_edge {
-                self.schedule();
+        if !self.view.zoom.on {
+            let recipe = self.effective_recipe();
+            if let Some(im) = self.effective_image_for(&recipe) {
+                let g = Geometry::new(&im, &recipe, 0);
+                let edge = crate::develop::quality::fit_edge(
+                    g.width,
+                    g.height,
+                    [self.view.viewport.x as u32, self.view.viewport.y as u32],
+                );
+                if edge != self.preview.last_fit_edge {
+                    self.schedule();
+                }
             }
         }
         // Before's own size can need a new render when the edit's does not, e.g. a
@@ -576,10 +580,8 @@ impl Editor {
         // The edit as shown this frame, read once: it copies the whole recipe.
         let recipe = self.effective_recipe();
         let geometry = self
-            .core
-            .document
-            .full()
-            .map(|im| Geometry::new(im, &recipe, 0));
+            .effective_image_for(&recipe)
+            .map(|im| Geometry::new(&im, &recipe, 0));
         let zoomed = self.zoom_geometry();
         self.view
             .glide_pan(ui.ctx(), self.core.document.catalog_photo);
@@ -1945,8 +1947,8 @@ impl crate::app::Editor {
         if max_edge == 0 {
             return Err("the photo is still opening");
         }
-        // The AI Denoise result the SDR rendition's render of the same side shows.
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        // The AI Denoise or AI Upscale result the SDR rendition's render of the same side shows.
+        let ai = self.shown_ai_source_for(image, recipe);
         let ai = ai.as_ref();
         let filters = self.core.extensions.filters.resolve(recipe);
         let whole = Key::new(image, recipe, ai, Part::Whole(max_edge), headroom)
@@ -1983,7 +1985,10 @@ impl crate::app::Editor {
             return Err("the photo is still opening");
         }
         let recipe = self.effective_recipe();
-        let g = Geometry::new(image, &recipe, 0);
+        let geom_image = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| image.clone());
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
         let due = self.hdr_due_for(image, &recipe, self.region_in(&g), max_edge)?;
         Ok(HdrDue {
@@ -2047,7 +2052,10 @@ impl crate::app::Editor {
         }
         let recipe = self.effective_recipe();
         hdr_master_refused(&recipe, image)?;
-        let g = Geometry::new(image, &recipe, 0);
+        let geom_image = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| image.clone());
+        let g = Geometry::new(&geom_image, &recipe, 0);
         let max_edge = self.render_edges(&g).max_edge;
         let due = self.hdr_due_at(image, &recipe, self.region_in(&g), max_edge, marks.headroom)?;
         Ok(HdrDue {

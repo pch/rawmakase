@@ -70,6 +70,8 @@ struct Usage {
     decode_cache: (usize, u64),
     /// AI Denoise results: entries and bytes.
     ai_cache: (usize, u64),
+    /// AI Upscale results: entries and bytes.
+    ai_upscale_cache: (usize, u64),
     /// The preview cache's file, and what each kind of preview holds of it.
     previews: u64,
     preview_kinds: Option<crate::catalog::preview_cache::PreviewUsage>,
@@ -214,6 +216,7 @@ impl Editor {
             lens_profiles: count(lenses, &["lcp"]),
             decode_cache: files(&self.core.libraries.decoded.dir(), &["decoded"]),
             ai_cache: files(&self.ai_denoise_cache().dir(), &["aidenoise"]),
+            ai_upscale_cache: files(&self.ai_upscale_cache().dir(), &["aiupscale"]),
             previews: std::fs::metadata(crate::catalog_environment::previews().path())
                 .map_or(0, |m| m.len()),
             preview_kinds: (crate::catalog_environment::previews().open())
@@ -1508,6 +1511,18 @@ impl Editor {
                 ),
             );
         });
+        let (upscale_entries, upscale_size) = self.preferences.usage.ai_upscale_cache;
+        form_row(ui, "AI Upscale", |ui| {
+            value(
+                ui,
+                &format!(
+                    "{} of {} GiB · {}",
+                    bytes(upscale_size),
+                    self.ai_upscale_cache().limit() >> 30,
+                    plural(upscale_entries, "result", "results")
+                ),
+            );
+        });
         let (mut purge, mut choose, mut default) = (false, false, false);
         form_row(ui, "", |ui| {
             choose = ui.button("Choose Folder…").clicked();
@@ -1517,7 +1532,10 @@ impl Editor {
         });
         form_row(ui, "", |ui| {
             purge = ui
-                .add_enabled(entries + ai_entries > 0, egui::Button::new("Purge Cache"))
+                .add_enabled(
+                    entries + ai_entries + upscale_entries > 0,
+                    egui::Button::new("Purge Cache"),
+                )
                 .clicked();
             reveal_button(ui, &dir);
         });
@@ -1541,10 +1559,12 @@ impl Editor {
         if purge {
             let removed = self.core.libraries.decoded.purge();
             let denoised = self.ai_denoise_cache().purge();
+            let upscaled = self.ai_upscale_cache().purge();
             self.core.messages.done(format!(
-                "Purged {} and {} from the cache",
+                "Purged {}, {} and {} from the cache",
                 plural(removed, "photo", "photos"),
-                plural(denoised, "AI Denoise result", "AI Denoise results")
+                plural(denoised, "AI Denoise result", "AI Denoise results"),
+                plural(upscaled, "AI Upscale result", "AI Upscale results")
             ));
             self.measure_usage();
         }
@@ -1627,6 +1647,23 @@ impl Editor {
     /// and removes those in the old location: moving is usually meant to free
     /// that drive. A folder that cannot be written keeps the cache where it is.
     pub(in crate::app) fn move_decode_cache(&mut self, folder: Option<PathBuf>) {
+        // Validate every cache destination before moving any cache so a blocked
+        // AI Denoise or AI Upscale subfolder never leaves a mismatched shared
+        // folder saved in the session.
+        let check = self
+            .core
+            .libraries
+            .decoded
+            .check_relocate(folder.as_deref())
+            .and_then(|()| self.ai_denoise_cache().check_relocate(folder.as_deref()))
+            .and_then(|()| self.ai_upscale_cache().check_relocate(folder.as_deref()));
+        if let Err(e) = check {
+            self.core
+                .messages
+                .fail(format!("The cache can't be moved there: {e}"));
+            return;
+        }
+        let previous = self.core.libraries.decoded.folder();
         let removed = match self.core.libraries.decoded.relocate(folder.as_deref()) {
             Ok(removed) => removed,
             Err(e) => {
@@ -1636,12 +1673,30 @@ impl Editor {
                 return;
             }
         };
-        // AI Denoise's results follow, in a subfolder of their own.
+        // AI Denoise's and AI Upscale's results follow, each in a subfolder of its own.
+        let mut partial_failure = None;
         if let Err(e) = self.ai_denoise_cache().relocate(folder.as_deref()) {
-            self.core.messages.fail(format!(
+            partial_failure = Some(format!(
                 "AI Denoise results stay in {}: {e}",
                 self.ai_denoise_cache().dir().display()
             ));
+        }
+        if partial_failure.is_none()
+            && let Err(e) = self.ai_upscale_cache().relocate(folder.as_deref())
+        {
+            partial_failure = Some(format!(
+                "AI Upscale results stay in {}: {e}",
+                self.ai_upscale_cache().dir().display()
+            ));
+        }
+        if let Some(why) = partial_failure {
+            // Keep the active cache directories and saved preference aligned.
+            self.core.libraries.decoded.set_folder(previous.as_deref());
+            self.ai_denoise_cache().set_folder(previous.as_deref());
+            self.ai_upscale_cache().set_folder(previous.as_deref());
+            self.core.messages.fail(why);
+            self.measure_usage();
+            return;
         }
         let saved = self.save_session();
         let moved = match &saved {
@@ -2017,7 +2072,22 @@ mod tests {
         std::fs::create_dir(&current).unwrap();
         e.core.libraries.decoded.set_folder(Some(&current));
         e.move_decode_cache(Some(dir.path().join("missing")));
+        assert_eq!(e.core.libraries.decoded.folder(), Some(current.clone()));
+        assert!(
+            e.core.messages.line().contains("can't be moved"),
+            "{}",
+            e.core.messages.line()
+        );
+
+        // If the chosen folder has a regular file colliding with the AI Upscale
+        // subfolder, none of the caches move and the broken folder is not saved.
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("RAWmakase AI Upscale"), b"not a dir").unwrap();
+        let prev_upscale_dir = e.ai_upscale_cache().dir();
+        e.move_decode_cache(Some(blocked));
         assert_eq!(e.core.libraries.decoded.folder(), Some(current));
+        assert_eq!(e.ai_upscale_cache().dir(), prev_upscale_dir);
         assert!(
             e.core.messages.line().contains("can't be moved"),
             "{}",
@@ -2675,8 +2745,11 @@ mod tests {
 
 /// The models RAWmakase downloads on request that ask for credit wherever they are used,
 /// each with the manifest's credit text: listed in About.
-pub(in crate::app) fn third_party_models() -> [(&'static str, &'static str); 1] {
-    [("AI Denoise model", rawmakase_inference::RAWNIND.attribution)]
+pub(in crate::app) fn third_party_models() -> [(&'static str, &'static str); 2] {
+    [
+        ("AI Denoise model", rawmakase_inference::RAWNIND.attribution),
+        ("AI Upscale model", rawmakase_inference::SPAN_X2.attribution),
+    ]
 }
 
 #[cfg(test)]
@@ -2687,6 +2760,11 @@ mod third_party_tests {
             super::third_party_models()
                 .iter()
                 .any(|(_, credit)| *credit == rawmakase_inference::RAWNIND.attribution)
+        );
+        assert!(
+            super::third_party_models()
+                .iter()
+                .any(|(_, credit)| *credit == rawmakase_inference::SPAN_X2.attribution)
         );
     }
 }

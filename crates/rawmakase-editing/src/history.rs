@@ -511,6 +511,14 @@ fn describe(before: &Recipe, after: &Recipe) -> Step {
     if a.profile_amount != b.profile_amount {
         return Step::new("Profile Amount", format!("{:.0}", a.profile_amount * 100.));
     }
+    if a.ai_upscale.enabled != b.ai_upscale.enabled
+        && (a.ai_upscale.enabled || a.ai_denoise.enabled == b.ai_denoise.enabled)
+    {
+        return Step::new(
+            "AI Upscale",
+            if a.ai_upscale.enabled { "On" } else { "Off" },
+        );
+    }
     if a.ai_denoise.enabled != b.ai_denoise.enabled {
         return Step::new(
             "AI Denoise",

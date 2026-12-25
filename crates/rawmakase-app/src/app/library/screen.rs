@@ -5,7 +5,7 @@
 //! Renders run on two threads, newest request first, so both photos of a
 //! comparison come in together; a request no longer shown is skipped. The
 //! results are kept as textures, a few at a time, oldest dropped first.
-use super::previews::render::{Within, develop_for_preview, develop_quickly};
+use super::previews::render::{Within, develop_for_preview_with_ai, develop_quickly};
 use super::previews::source::EditSource;
 use super::thumbnails;
 use crate::app::image_buffer::RgbBuffer;
@@ -13,6 +13,7 @@ use crate::app::preferences::display_profile::DisplayProfile;
 use crate::catalog::{Photo, PhotoId};
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::ai::cache::AiCache;
+use rawmakase_decode::ai::upscale_cache::UpscaleCache;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
@@ -84,6 +85,8 @@ struct Shared {
     cancel: AtomicBool,
     /// Where AI Denoise's finished results are; none until the app sets it.
     ai: Mutex<Option<AiCache>>,
+    /// Where AI Upscale's finished results are; none until the app sets it.
+    ai_upscale: Mutex<Option<UpscaleCache>>,
     /// What photos are opened with: the editor's libraries, given as the
     /// Library is made.
     libraries: Mutex<crate::libraries::Libraries>,
@@ -151,6 +154,10 @@ impl ScreenPreviews {
     /// Previews of edits with AI Denoise render from the finished results in `cache`.
     pub fn set_ai_cache(&self, cache: &AiCache) {
         *self.shared.ai.lock().unwrap() = Some(cache.clone());
+    }
+    /// Previews of edits with AI Upscale render from the finished results in `cache`.
+    pub fn set_ai_upscale_cache(&self, cache: &UpscaleCache) {
+        *self.shared.ai_upscale.lock().unwrap() = Some(cache.clone());
     }
     /// Photos are opened with `libraries` from now on.
     pub fn set_libraries(&self, libraries: &crate::libraries::Libraries) {
@@ -505,16 +512,18 @@ fn work(
             Outcome::Skipped
         } else {
             let ai = shared.ai.lock().unwrap().clone();
+            let ai_upscale = shared.ai_upscale.lock().unwrap().clone();
             let libraries = shared.libraries.lock().unwrap().clone();
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match (&edit, &ai) {
+                match (&edit, ai.is_some() || ai_upscale.is_some()) {
                     // As the Library's edited previews: from a finished result, else plain.
-                    (Some(source), Some(_)) if source.renders_ai() => develop_for_preview(
+                    (Some(source), true) if source.renders_ai() => develop_for_preview_with_ai(
                         &key.1,
                         &libraries,
                         source,
                         Within::View(key.2),
                         ai.as_ref(),
+                        ai_upscale.as_ref(),
                         Cancel::new(&shared.cancel),
                     )
                     .map(|(image, _)| image),

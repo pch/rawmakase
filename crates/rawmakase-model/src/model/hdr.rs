@@ -259,7 +259,7 @@ const DEHAZE_MEASURED: f32 = -0.5;
 /// tables and curve, [`crate::camera_profiles::hdr_look`], at any Profile Amount, and
 /// their own settings checked as the user's), and what works
 /// on the camera's samples before tone: lens corrections, geometry, noise reduction,
-/// AI Denoise, Red Eye, Heal and Clone, and output sharpening. The SDR rendition's sliders never
+/// AI Denoise, AI Upscale, Red Eye, Heal and Clone, and output sharpening. The SDR rendition's sliders never
 /// change the master, so they are not checked.
 pub fn check_recipe(r: &super::recipe::Recipe) -> Result<()> {
     check(r, true)
@@ -508,7 +508,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
             && c.points.last() == Some(&[1., 1.])
             && c.points.iter().all(|p| p[0] == p[1])
     };
-    let refused: [(&str, bool); 16] = [
+    let refused: [(&str, bool); 17] = [
         // The master renders the file's light with Exposure applied first
         // (`quality::hdr_file_scene`); a conversion reading it after would take a
         // brighter Exposure for denser film. The SDR rendition renders it.
@@ -558,6 +558,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
                 || r.noise_chroma != d.noise_chroma,
         ),
         ("AI Denoise", r.ai_denoise.enabled),
+        ("AI Upscale", r.ai_upscale.enabled),
         (
             "Lens corrections",
             r.lens_builtin != d.lens_builtin
@@ -660,7 +661,7 @@ mod tests {
         fine.hdr.sdr.brightness = 0.1;
         assert!(check_for(&fine, &file).is_ok());
         type Change = fn(&mut super::super::recipe::Recipe);
-        let refusals: [(&str, Change); 9] = [
+        let refusals: [(&str, Change); 10] = [
             ("White balance", |r| r.incremental_temperature = 10.),
             // The master renders the file's light after its Exposure, which a
             // conversion would then read as the scan: Exposure would run backwards.
@@ -672,6 +673,7 @@ mod tests {
             ("Tone", |r| r.contrast = 10.),
             ("Detail", |r| r.sharpening = 40.),
             ("AI Denoise", |r| r.ai_denoise.enabled = true),
+            ("AI Upscale", |r| r.ai_upscale.enabled = true),
             ("Transform", |r| r.transform.vertical = 10.),
             ("Color", |r| r.saturation = 10.),
             ("Presence and Effects", |r| r.effects.clarity = 10.),

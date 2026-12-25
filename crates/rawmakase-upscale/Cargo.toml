@@ -1,0 +1,34 @@
+[package]
+name = "rawmakase-upscale"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "RAWmakase's AI Upscale service: one queue and one worker over the ONNX Runtime for the desktop app, library and command line, its banded results cache and pinned model pack"
+license.workspace = true
+publish = false
+
+[features]
+# Stand-in 2× mock loader and service helper for desktop, core and CLI tests.
+test-support = [
+    "dep:tempfile",
+    "rawmakase-model/test-support",
+    "rawmakase-engine/test-support",
+    "rawmakase-decode/test-support",
+]
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+rawmakase-decode = { path = "../rawmakase-decode", version = "0.1.0" }
+rawmakase-engine = { path = "../rawmakase-engine", version = "0.1.0" }
+rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0" }
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+anyhow.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+rawmakase-model = { path = "../rawmakase-model", version = "0.1.0", features = ["test-support"] }
+
+[lints]
+workspace = true

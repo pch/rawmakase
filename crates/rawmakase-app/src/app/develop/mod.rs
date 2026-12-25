@@ -1,6 +1,7 @@
 //! Headless `app/develop` modules extracted into `rawmakase-app`.
 
 pub mod ai_denoise_state;
+pub mod ai_upscale_state;
 pub mod auto_kind;
 pub mod autosave;
 pub mod clipping;

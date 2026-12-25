@@ -1650,10 +1650,10 @@ impl Editor {
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
     fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Result<Option<[f32; 3]>, SampleDeferred> {
-        let Some(im) = self.core.document.full().cloned() else {
+        let mut r = self.range_source_recipe();
+        let Some(im) = self.effective_image_for(&r) else {
             return Ok(None);
         };
-        let mut r = self.range_source_recipe();
         let (im, _) = self.range_source(&im, &mut r)?;
         Ok(Self::lab_at(&im, &r, pos, rect))
     }
@@ -1748,13 +1748,13 @@ impl Editor {
         from: [f32; 2],
         to: [f32; 2],
     ) -> Result<Vec<[f32; 3]>, SampleDeferred> {
-        let Some(im) = self.core.document.full().cloned() else {
-            return Ok(Vec::new());
-        };
         let mut recipe = self.range_source_recipe();
         if recipe.validate().is_err() {
             return Ok(Vec::new());
         }
+        let Some(im) = self.effective_image_for(&recipe) else {
+            return Ok(Vec::new());
+        };
         let healing = crate::model::recipe::Recipe {
             infrared_dust: recipe.infrared_dust.clone(),
             film_dust: recipe.film_dust.clone(),
@@ -1763,7 +1763,8 @@ impl Editor {
         let (base, dust) = self.range_source(&im, &mut recipe)?;
         // AI Denoise's blend takes its pixels from its source, so the dust healed
         // on the photo is healed on the source too, as a render heals it. Like
-        // the photo's, that heal is never run on this thread.
+        // the photo's, that heal is never run on this thread. When AI Upscale is
+        // ready, `im` is already the 2× image and `shown_ai_source` is `None`.
         let ai = match self
             .shown_ai_source(&im, &recipe.ai_denoise)
             .filter(|a| a.fits(&im))
@@ -4112,7 +4113,7 @@ impl Editor {
                     let (histogram, hover_rgb) =
                         if let Some(image) = self.core.document.full().cloned() {
                             let recipe = self.effective_recipe();
-                            let ai = self.shown_ai_source(&image, &recipe.ai_denoise);
+                            let ai = self.shown_ai_source_for(&image, &recipe);
                             let key = crate::app::develop::curve_histogram::Key::for_mask(
                                 &image,
                                 &recipe,

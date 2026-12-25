@@ -711,13 +711,14 @@ fn render(
     let mut inner = None;
     let sharpened = matches!(job.overlay, Overlay::Sharpening(_)).then(|| {
         if let Some([x, y, w, h]) = job.region {
-            let g = develop::Geometry::new(&job.image, &job.recipe, 0);
+            let (base, _) = develop::effective_base(&job.image, &job.recipe, job.ai.as_ref());
+            let g = develop::Geometry::new(base, &job.recipe, 0);
             if w > 0
                 && h > 0
                 && x.checked_add(w).is_some_and(|v| v <= g.width)
                 && y.checked_add(h).is_some_and(|v| v <= g.height)
             {
-                let m = develop::sharpening::margin(job.image.photo_scale());
+                let m = develop::sharpening::margin(base.photo_scale());
                 let (left, top) = (x.saturating_sub(m), y.saturating_sub(m));
                 let right = (x + w).saturating_add(m).min(g.width);
                 let bottom = (y + h).saturating_add(m).min(g.height);
@@ -890,12 +891,14 @@ fn render(
                     (Overlay::Sharpening(view), Some(edit)) => {
                         // Output pixels per pixel of the photo: a region is at 100%
                         // of the decoded image, a Fit reduced from it.
-                        let decoded = develop::Geometry::new(&job.image, &job.recipe, 0).width;
+                        let (base, _) =
+                            develop::effective_base(&job.image, &job.recipe, job.ai.as_ref());
+                        let decoded = develop::Geometry::new(base, &job.recipe, 0).width;
                         let reduced = match job.region {
                             Some(_) => 1.,
                             None => out.width as f32 / decoded.max(1) as f32,
                         };
-                        let scale = job.image.photo_scale() * reduced;
+                        let scale = base.photo_scale() * reduced;
                         let rgb = develop::sharpening::preview(&out, edit, view, scale);
                         match inner {
                             Some(area) => (crop(&out, area), Some(crop_rgb(&rgb, out.width, area))),
@@ -941,8 +944,10 @@ fn render(
                         color,
                         opacity,
                     } => {
+                        let (base, _) =
+                            develop::effective_base(&job.image, &job.recipe, job.ai.as_ref());
                         let weights = develop::masks::overlay_weights(
-                            &job.image,
+                            base,
                             &job.recipe,
                             index,
                             &out,
@@ -1212,6 +1217,7 @@ fn render(
                     let ai_changed = zoomed.as_ref().is_some_and(|s| {
                         !Origin::is_ai(&s.ai, &job.ai)
                             || s.recipe.ai_denoise != job.recipe.ai_denoise
+                            || s.recipe.ai_upscale != job.recipe.ai_upscale
                     });
                     if drafts && region_drafts.wanted(editing) && !ai_changed {
                         let mut out = processor.render_region_preview_to(
@@ -1362,7 +1368,8 @@ fn render(
                     .as_ref()
                     .is_some_and(|s| s.image.is(&job.image) && s.max_edge == job.max_edge);
             let draft = || {
-                let g = develop::Geometry::new(&job.image, &job.recipe, job.max_edge);
+                let (base, _) = develop::effective_base(&job.image, &job.recipe, job.ai.as_ref());
+                let g = develop::Geometry::new(base, &job.recipe, job.max_edge);
                 draft_edge(g.width, g.height)
             };
             if drafts

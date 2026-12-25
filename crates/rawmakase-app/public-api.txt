@@ -28,6 +28,7 @@ pub use rawmakase_catalog::catalog
 pub use rawmakase_cli::environment
 pub use rawmakase_cli::thumbnail
 pub use rawmakase_decode::ai::cache as ai_cache
+pub use rawmakase_decode::ai::upscale_cache as ai_upscale_cache
 pub use rawmakase_decode::camera_look
 pub use rawmakase_decode::color_management
 pub use rawmakase_decode::decode_cache
@@ -70,3 +71,4 @@ pub use rawmakase_model::storage
 pub use rawmakase_model::tiff
 pub use rawmakase_model::time
 pub use rawmakase_model::xml
+pub use rawmakase_upscale as ai_upscale

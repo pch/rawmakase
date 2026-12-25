@@ -164,8 +164,9 @@ impl CacheGc {
             .name("cache-gc".into())
             .spawn(move || {
                 crate::raw::lower_thread_priority();
-                libraries.collect_cache_garbage(
+                libraries.collect_cache_garbage_with(
                     Some(ai_key_is_current),
+                    Some(crate::ai_upscale::is_current_cache_key),
                     rawmakase_cancel::Cancel::new(&flag),
                 );
             })
@@ -482,6 +483,8 @@ impl Editor {
         let models = tempfile::tempdir().expect("a temporary models folder");
         editor.core.ai_denoise_model =
             crate::app::develop::model_installer::Installer::new(models.path().to_path_buf());
+        editor.core.ai_upscale_model =
+            crate::app::develop::model_installer::Installer::upscale(models.path().join("upscale"));
         editor.core.film_dust_model = crate::app::develop::model_installer::Installer::film_dust(
             models.path().join("film-dust"),
         );
@@ -592,6 +595,8 @@ impl Editor {
         decode_cache.set_folder(session.decoded_cache_folder.as_deref());
         let ai_cache = libraries.ai_denoise.clone();
         ai_cache.set_folder(session.decoded_cache_folder.as_deref());
+        let ai_upscale_cache = libraries.ai_upscale.clone();
+        ai_upscale_cache.set_folder(session.decoded_cache_folder.as_deref());
         let onnx_runtime = crate::environment::onnx_runtime();
         let ai_denoise = crate::ai_denoise::Service::new(ai_cache, onnx_runtime.clone());
         ai_denoise.set_neural_engine(session.ai_denoise_neural_engine);
@@ -604,6 +609,17 @@ impl Editor {
                 .send(worker::Event::AiDenoiseStored(path.to_path_buf()));
             stored_wake();
         }));
+        let ai_upscale = crate::ai_upscale::Service::new(ai_upscale_cache, onnx_runtime.clone());
+        let ai_upscale_loupe =
+            crate::app::develop::ai_upscale::cached_loader(tx.clone(), wake.clone());
+        let (upscale_tx, upscale_wake) = (std::sync::Mutex::new(tx.clone()), wake.clone());
+        ai_upscale.set_on_stored(Some(std::sync::Arc::new(move |path: &std::path::Path| {
+            let _ = upscale_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .send(worker::Event::AiUpscaleStored(path.to_path_buf()));
+            upscale_wake();
+        })));
         let lensfun = libraries.lensfun.clone();
         let profile_library = libraries.profiles.fingerprint();
         let loader = worker::Loader::new(
@@ -655,11 +671,16 @@ impl Editor {
             ai_denoise_model: crate::app::develop::model_installer::Installer::new(
                 crate::environment::ai_denoise_model(),
             ),
+            ai_upscale,
+            ai_upscale_model: crate::app::develop::model_installer::Installer::upscale(
+                crate::environment::ai_upscale_model(),
+            ),
             faces_model: crate::app::develop::model_installer::Installer::faces(
                 crate::app::library::people::models_dir(),
             ),
             onnx_runtime,
             ai_loupe,
+            ai_upscale_loupe,
             lensfun: crate::app::develop::lensfun::Lensfun::suggesting(
                 !session.no_lensfun_suggestions,
                 lensfun.clone(),

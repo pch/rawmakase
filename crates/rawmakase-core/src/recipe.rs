@@ -183,6 +183,34 @@ impl Recipe {
     pub fn uses_ai_denoise(&self) -> bool {
         self.0.as_rendered().ai_denoise.renders()
     }
+
+    /// Whether AI Upscale's switch is on, as the desktop's switch in the Detail
+    /// panel shows it.
+    pub fn ai_upscale(&self) -> bool {
+        self.0.ai_upscale.enabled
+    }
+
+    /// Switches 2× AI Upscale on or off. Mutually exclusive with AI Denoise
+    /// (switching AI Upscale on turns AI Denoise off and restores default Color NR
+    /// if needed; manual Sharpening and Noise Reduction are otherwise untouched).
+    /// Turns a switched-off Detail panel back on.
+    pub fn set_ai_upscale(&mut self, on: bool) {
+        let before = self.0.clone();
+        self.0.switch_ai_upscale(on);
+        rawmakase_model::model::edit::turn_on_edited_panel(&before, &mut self.0);
+        if on {
+            self.0.panels.set(
+                rawmakase_model::model::panels::Panel::Detail,
+                rawmakase_model::model::panels::PanelState::On,
+            );
+        }
+    }
+
+    /// Whether the edit renders AI Upscale, which an export runs with the
+    /// `ai-upscale` feature and an interactive renderer doesn't run.
+    pub fn uses_ai_upscale(&self) -> bool {
+        self.0.as_rendered().ai_upscale.renders()
+    }
 }
 
 /// A recipe's point curve while it is changed, from [`Recipe::curve_mut`]:
@@ -214,4 +242,33 @@ impl Drop for CurveMut<'_> {
 
 pub(crate) fn invalid(e: anyhow::Error) -> Error {
     Error::of(rawmakase_model::error::Invalid::from_error(e).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Recipe;
+    use rawmakase_model::model::panels::{Panel, PanelState};
+
+    #[test]
+    fn set_ai_upscale_re_enables_detail_even_when_switch_was_already_on() {
+        let mut inner = rawmakase_model::model::recipe::Recipe::default();
+        inner.ai_upscale.enabled = true;
+        inner.panels.set(Panel::Detail, PanelState::Off);
+        let text = rawmakase_model::model::saved_format::to_text(&inner);
+        let mut recipe = Recipe::from_json(&text).unwrap();
+        assert!(recipe.ai_upscale());
+        assert!(!recipe.uses_ai_upscale());
+
+        recipe.set_ai_upscale(true);
+        assert!(recipe.uses_ai_upscale());
+
+        // Calling set_ai_upscale(false) when already false must not turn a bypassed
+        // Detail panel back on.
+        let mut off_inner = rawmakase_model::model::recipe::Recipe::default();
+        off_inner.panels.set(Panel::Detail, PanelState::Off);
+        let off_text = rawmakase_model::model::saved_format::to_text(&off_inner);
+        let mut off_recipe = Recipe::from_json(&off_text).unwrap();
+        off_recipe.set_ai_upscale(false);
+        assert_eq!(off_recipe.0.panels.state(Panel::Detail), PanelState::Off);
+    }
 }

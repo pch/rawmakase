@@ -61,6 +61,8 @@ impl Setup {
                 memory: &self.memory,
                 ai_denoise_model_dir: None,
                 ai_denoise_provider: Provider::default(),
+                ai_upscale_model_dir: None,
+                ai_upscale_provider: Provider::default(),
                 staging_dir: &staging,
             },
             Cancel::NEVER,
@@ -76,6 +78,7 @@ impl Setup {
             decode_cache: None,
             fit_cache: FitCache::none(),
             ai_denoise: None,
+            ai_upscale: None,
             max_s3_source_bytes: 1 << 20,
             before_render_hook: None,
         }
@@ -707,4 +710,65 @@ fn capture_refuses_uncarried_film_dust_map() {
             dust_map_count: 1,
         }
     );
+}
+
+#[test]
+fn predicts_ai_matches_apply_with_sparse_photo_settings_xmp_and_local_staging_identity() {
+    let sparse_sidecar_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    photoshop:SidecarForExtension="DNG"
+    crs:Exposure2012="+0.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let parsed = rawmakase_interop::xmp::parse(Path::new("overlay.xmp"), sparse_sidecar_xml)
+        .expect("parse sparse sidecar");
+    assert!(parsed.photo_settings);
+    let overlay = CapturedXmp {
+        preset: parsed,
+        sha256: String::new(),
+    };
+
+    let mut denoise_recipe = Recipe::default();
+    denoise_recipe.switch_ai_denoise(true);
+    assert!(
+        predicts_ai_denoise(Some(&denoise_recipe), None, None, Some(&overlay)),
+        "sparse photo_settings overlay must not clear base AI Denoise"
+    );
+
+    let mut upscale_recipe = Recipe::default();
+    upscale_recipe.switch_ai_upscale(true);
+    assert!(
+        predicts_ai_upscale(Some(&upscale_recipe), None, None, Some(&overlay)),
+        "sparse photo_settings overlay must not clear base AI Upscale"
+    );
+
+    // A raw-default preset with Super Resolution enables AI Upscale prediction
+    // when no base recipe or sidecar is present, unless Detail is switched off.
+    let sr_xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+                   xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+                   photoshop:SidecarForExtension="DNG"
+                   crs:Table_A0F7710F5E380FEBD226974D8C53114D="U5000pY/cq'KcVfG'+7/!ZTkT{DIRK3Szw9FFP=:rIbH7.l]-L5uMl:u9sEB'h2A+EY6$}@%Y-j'^woHb..DVNT!]d/A:=SmOZDio3{t:8i)^7)@l!*`68NK'.E.zKWMY:3odz7BF@Cp2oNveTq+b76lcv4N@'mtyIzPWKvAwu7k1bXlS1'=HnlQ?:vL4vK3cRkURi8Vk`L9nJD9|o9b3S.r0[I/(2qw^zviNfyy+2KpJ*)Cs6Cc/?r4$btHOIP=J)^I*eBZX)]n0@:8I+jr6xie@d0=vKckyZOy8gj?wAtl#CgSf0hpQRLj|84?1ry`S#M:}E)K]fV|)`scjZ(|cx+piZ=EdZi0IeCtf|0M{T@(6}3Bq-*0L9PuZF8">
+    <crs:FilterList><crs:Filters><rdf:Seq><rdf:li><rdf:Description crs:CompressedSettings="A0F7710F5E380FEBD226974D8C53114D"/></rdf:li></rdf:Seq></crs:Filters></crs:FilterList>
+  </rdf:Description>
+</rdf:RDF>
+</x:xmpmeta>"#;
+    let sr_default =
+        rawmakase_interop::xmp::parse(Path::new("default-sr.xmp"), sr_xml).expect("parse sr");
+    assert!(predicts_ai_upscale(None, Some(&sr_default), None, None));
+    assert!(!predicts_ai_denoise(None, Some(&sr_default), None, None));
+
+    // Local staged source carries the staged file's own Identity so AI Upscale
+    // identity checks match `staged` on disk instead of failing with Changed.
+    let s = Setup::new();
+    let job = s.capture(request("out-staged.jpg", None)).unwrap();
+    let Ok((staged, identity)) = stage_source(&job, &s.env(), Cancel::NEVER) else {
+        panic!("expected local stage_source to succeed");
+    };
+    let actual = rawmakase_model::storage::Identity::read(&staged).unwrap();
+    assert_eq!(identity, actual);
 }

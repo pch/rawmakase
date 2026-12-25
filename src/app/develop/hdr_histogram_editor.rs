@@ -21,7 +21,7 @@ impl Editor {
             .ok_or("the photo is still opening")?;
         let recipe = self.effective_recipe();
         crate::app::develop::viewport::hdr_master_refused(&recipe, image)?;
-        let ai = self.shown_ai_source(image, &recipe.ai_denoise);
+        let ai = self.shown_ai_source_for(image, &recipe);
         let filters = self.core.extensions.filters.resolve(&recipe);
         Ok((
             Key::new(image, &recipe, ai.as_ref()).with_filters(filters),

@@ -183,6 +183,9 @@ fn shared_reduced(base: &Arc<CameraImage>) -> Arc<CameraImage> {
 fn reduced_from(base: &CameraImage) -> CameraImage {
     let mut small = preview(base, SOURCE_EDGE);
     small.fast = true;
+    // Reset any recovered marker carried from `preview` (which had `fast = false`)
+    // before sharing the buffer and re-marking this `fast = true` copy as recovered.
+    small.recovered = Default::default();
     // One buffer for the copy and its recovered image.
     small.pixels.share();
     let _ = small.recovered.set(Arc::new(small.clone()));

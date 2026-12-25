@@ -58,6 +58,8 @@ pub enum Kind {
     AiRemove,
     AiDenoise,
     AiLoupe,
+    AiUpscale,
+    AiUpscaleLoupe,
     Auto,
     CameraLook,
     Upright,
@@ -96,6 +98,8 @@ pub const CORE_KINDS: &[Kind] = &[
     Kind::StandIns,
     Kind::AiDenoise,
     Kind::AiLoupe,
+    Kind::AiUpscale,
+    Kind::AiUpscaleLoupe,
     Kind::Auto,
     Kind::CameraLook,
     Kind::Upright,
@@ -116,7 +120,7 @@ pub const CORE_KINDS: &[Kind] = &[
 pub const fn core_kind_slows_previews(kind: Kind) -> bool {
     matches!(
         kind,
-        Kind::Loader | Kind::PreviewBuilds | Kind::AiDenoise | Kind::Outputs
+        Kind::Loader | Kind::PreviewBuilds | Kind::AiDenoise | Kind::AiUpscale | Kind::Outputs
     )
 }
 
@@ -145,6 +149,8 @@ pub const fn core_kind_has_stop(kind: Kind) -> bool {
             | Kind::StandIns
             | Kind::AiDenoise
             | Kind::AiLoupe
+            | Kind::AiUpscale
+            | Kind::AiUpscaleLoupe
             | Kind::Lensfun
             | Kind::Outputs
             | Kind::Controls
@@ -186,6 +192,7 @@ impl AppCore {
             Kind::PreviewBuilds => self.preview_builds.running(),
             Kind::EditableBuilds => self.editable_builds.running(),
             Kind::AiDenoise => self.ai_denoise().busy(),
+            Kind::AiUpscale => self.ai_upscale().busy(),
             Kind::Outputs => self.automation.outputs_running(),
             Kind::SidecarWrite => self
                 .library
@@ -282,6 +289,12 @@ impl AppCore {
                 stopping
             }
             Kind::AiLoupe => vec![self.ai_loupe.stop()],
+            Kind::AiUpscale => {
+                let mut stopping = vec![task::Stopping::new(self.ai_upscale().stop())];
+                stopping.extend(self.ai_upscale_model.stop());
+                stopping
+            }
+            Kind::AiUpscaleLoupe => vec![self.ai_upscale_loupe.stop()],
             Kind::Lensfun => self.lensfun.stop(),
             Kind::Outputs => self.automation.stop_outputs(),
             Kind::Controls => self.controls.stop(),

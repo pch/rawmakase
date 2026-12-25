@@ -15,7 +15,7 @@ pub(super) mod negative;
 pub(super) mod tone_curve;
 pub(super) mod transform;
 
-use super::{ai_denoise, lensfun};
+use super::{ai_denoise, ai_upscale, lensfun};
 use crate::app::develop::panels::curve_menu::CurveChoice;
 use crate::app::develop::profile_download::OfferAction;
 use crate::app::worker::AutoKind;
@@ -50,6 +50,7 @@ pub(super) enum Action {
     Offer(OfferAction),
     ImportLens,
     AiDenoise(ai_denoise::Action),
+    AiUpscale(ai_upscale::Action),
     Lensfun(lensfun::Action),
     ImportFolder(ImportKind),
     ImportLuts,
@@ -80,6 +81,7 @@ pub(super) struct Requests {
     pub offer: Option<OfferAction>,
     pub import_lens: bool,
     pub ai_denoise: Option<ai_denoise::Action>,
+    pub ai_upscale: Option<ai_upscale::Action>,
     pub lensfun: Option<lensfun::Action>,
     pub import_folder: Option<ImportKind>,
     pub import_luts: bool,
@@ -109,6 +111,7 @@ impl Requests {
                 Action::Offer(offer) => self.offer = Some(offer),
                 Action::ImportLens => self.import_lens = true,
                 Action::AiDenoise(ai) => self.ai_denoise = Some(ai),
+                Action::AiUpscale(upscale) => self.ai_upscale = Some(upscale),
                 Action::Lensfun(lensfun) => self.lensfun = Some(lensfun),
                 Action::ImportFolder(kind) => self.import_folder = Some(kind),
                 Action::ImportLuts => self.import_luts = true,

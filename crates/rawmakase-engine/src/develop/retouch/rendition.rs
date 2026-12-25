@@ -286,6 +286,7 @@ pub fn render(
     if let Some(why) = refusal(im, r) {
         bail!(why);
     }
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
     // As every render reads it: switched-off panels bypassed (Detail's noise
     // reduction, Spot Removal's and Red Eye's corrections).
     let r = &*r.resolved(&im.metadata);

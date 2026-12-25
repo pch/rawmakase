@@ -528,6 +528,16 @@ impl Preset {
                 enabled: true,
                 amount: amount / 100.,
             };
+            r.ai_upscale = Default::default();
+        }
+        // Lightroom's 2× Super Resolution, from the Enhance filter (`filter_list`):
+        // imports as AI Upscale, clearing any conflicting AI Denoise. Without one,
+        // the photo's own setting stays (symmetrically with AI Denoise above).
+        let upscale_key = super::filter_list::AI_UPSCALE;
+        settings.seen.insert(upscale_key.into());
+        if boolean(settings.values, upscale_key)? == Some(true) {
+            r.ai_upscale = crate::model::ai_upscale::AiUpscale { enabled: true };
+            r.ai_denoise.enabled = false;
         }
         Ok(())
     }

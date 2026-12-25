@@ -391,6 +391,18 @@ impl DecodeCache {
         *self.0.dir.write().unwrap_or_else(|e| e.into_inner()) =
             Dir::of_in(DECODED, folder, &self.0.default);
     }
+    /// Checks that `folder` (or the default directory for `None`) can be created
+    /// and written to without changing this cache's current directory or purging
+    /// existing entries.
+    pub fn check_relocate(&self, folder: Option<&Path>) -> std::io::Result<()> {
+        if !self.0.kept {
+            return Ok(());
+        }
+        let next = Dir::of_in(DECODED, folder, &self.0.default);
+        next.create()?;
+        tempfile::tempfile_in(&next.path)?;
+        Ok(())
+    }
     /// [`set_folder`](Self::set_folder), then removes the previous directory's
     /// entries, which nothing reads any more. Returns how many were removed.
     /// The new directory is created and written to first: if either fails,

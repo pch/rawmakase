@@ -156,6 +156,14 @@ pub struct Recipe {
         skip_serializing_if = "crate::model::ai_denoise::AiDenoise::is_default"
     )]
     pub ai_denoise: crate::model::ai_denoise::AiDenoise,
+    /// AI Upscale (Detail): non-destructive 2× upscaling, mutually exclusive with AI
+    /// Denoise. Omitted when off, so releases that predate it read the recipe; when on,
+    /// saved with [`crate::model::saved_format::AI_UPSCALE_SCHEMA`].
+    #[serde(
+        default,
+        skip_serializing_if = "crate::model::ai_upscale::AiUpscale::is_default"
+    )]
+    pub ai_upscale: crate::model::ai_upscale::AiUpscale,
     /// High Dynamic Range editing. Omitted when off with every value at its default,
     /// so releases that predate it read the recipe; an active HDR edit needs the saved
     /// format that knows it (`saved_format::schema_for`).
@@ -293,6 +301,7 @@ impl Default for Recipe {
             noise_luma: 0.,
             noise_chroma: 0.,
             ai_denoise: Default::default(),
+            ai_upscale: Default::default(),
             hdr: Default::default(),
             sharpening: 0.35,
             crop: [0., 0., 1., 1.],
@@ -629,6 +638,10 @@ impl Recipe {
             "Invalid detail adjustment"
         );
         ensure!(self.ai_denoise.is_valid(), "Invalid AI Denoise Amount");
+        ensure!(
+            !(self.ai_denoise.enabled && self.ai_upscale.enabled),
+            "AI Denoise and AI Upscale cannot both be enabled"
+        );
         self.hdr.validate()?;
         ensure!(
             self.crop.iter().all(|v| Self::CROP_RANGE.contains(v))
@@ -916,6 +929,9 @@ impl Recipe {
         if self.ai_denoise.enabled == on {
             return;
         }
+        if on {
+            self.ai_upscale.enabled = false;
+        }
         self.ai_denoise.enabled = on;
         if on {
             self.noise_luma = 0.;
@@ -923,6 +939,17 @@ impl Recipe {
         } else if self.noise_chroma == 0. {
             self.set_color_noise_defaults();
         }
+    }
+    /// AI Upscale's switch: strictly mutually exclusive with AI Denoise, leaving
+    /// Sharpening and manual Noise Reduction untouched.
+    pub fn switch_ai_upscale(&mut self, on: bool) {
+        if self.ai_upscale.enabled == on {
+            return;
+        }
+        if on && self.ai_denoise.enabled {
+            self.switch_ai_denoise(false);
+        }
+        self.ai_upscale.enabled = on;
     }
     /// Color noise reduction at its defaults: Lightroom's Amount 25 for raw files
     /// (Detail and Smoothness 50).
@@ -2383,6 +2410,41 @@ mod tests {
         r.noise_chroma = 0.4;
         r.switch_ai_denoise(false);
         assert_eq!(r.noise_chroma, 0.4);
+    }
+
+    #[test]
+    fn ai_upscale_is_mutually_exclusive_with_ai_denoise_and_preserves_manual_nr() {
+        let mut r = Recipe {
+            sharpening: 0.45,
+            noise_luma: 0.3,
+            noise_chroma: 0.25,
+            ..Default::default()
+        };
+        r.switch_ai_upscale(true);
+        assert!(r.ai_upscale.enabled);
+        assert_eq!(
+            (r.sharpening, r.noise_luma, r.noise_chroma),
+            (0.45, 0.3, 0.25)
+        );
+        assert!(r.validate().is_ok());
+        // Validation rejects having both enabled at once.
+        let mut both = r.clone();
+        both.ai_denoise.enabled = true;
+        assert!(both.validate().is_err());
+        // Switching AI Denoise on clears AI Upscale.
+        r.switch_ai_denoise(true);
+        assert!(r.ai_denoise.enabled && !r.ai_upscale.enabled);
+        assert_eq!((r.noise_luma, r.noise_chroma), (0., 0.));
+        assert!(r.validate().is_ok());
+        // Switching AI Upscale back on turns AI Denoise off (restoring Color NR) and validates.
+        r.switch_ai_upscale(true);
+        assert!(r.ai_upscale.enabled && !r.ai_denoise.enabled);
+        assert_eq!(r.noise_chroma, 0.25);
+        assert!(r.validate().is_ok());
+        // Turning AI Upscale off leaves manual NR untouched.
+        r.switch_ai_upscale(false);
+        assert!(!r.ai_upscale.enabled);
+        assert_eq!(r.noise_chroma, 0.25);
     }
 
     /// A film negative conversion round-trips under its stored name; a recipe without

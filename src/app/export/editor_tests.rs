@@ -189,6 +189,9 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
                 demosaic: Default::default(),
                 cache: editor.core.libraries.decoded.clone(),
                 ai: rawmakase_decode::ai::denoise::AiService::refusing("no AI Denoise in tests"),
+                ai_upscale: rawmakase_decode::ai::upscale::UpscaleService::refusing(
+                    "no AI Upscale in tests",
+                ),
                 in_flight: Default::default(),
                 filter_resolver: None,
             },

@@ -26,9 +26,9 @@ Commands in `rawmakase-cli`:
   `.cube`/HaldCLUT LUTs, and Adobe `.lcp` lens profiles.
 - `lensfun` (`status`, `install`, `update`, `remove`) — manage Lensfun's
   community lens database.
-- `install-model` (`--status`, `--from <DIR>`) — download or import AI Denoise's
-  pinned model pack through `rawmakase-install`, verifying SHA-256 digests and
-  the `verified.txt` receipt.
+- `install-model` (`[ai-denoise|ai-upscale]`, `--status`, `--from <DIR>`) — download
+  or import AI Denoise's or AI Upscale's pinned model pack through
+  `rawmakase-install`, verifying SHA-256 digests and the `verified.txt` receipt.
 - `inspect` — print decoder metadata and matching camera profiles without
   developing the photo.
 - `thumbnail` — write an upright thumbnail from an embedded preview or rendered
@@ -65,8 +65,8 @@ option, and [XMP presets](xmp-presets.md) for what a preset carries.
 | What | Where on Linux | Moved by |
 | --- | --- | --- |
 | Profiles, lens profiles, Lensfun, presets, preferences (raw defaults) | `$XDG_DATA_HOME/rawmakase` (default `~/.local/share/rawmakase`) | `RAWMAKASE_DATA_DIR` |
-| AI Denoise's model (`models/`) and an ONNX Runtime the app downloaded (`runtime/`) | `$XDG_DATA_HOME/rawmakase` | Not `RAWMAKASE_DATA_DIR`: this computer's own data folder only |
-| Caches (decoded photos, AI Denoise results, Camera Look fits) | `$XDG_CACHE_HOME/rawmakase` (default `~/.cache/rawmakase`) | `RAWMAKASE_CACHE_DIR` |
+| AI Denoise and AI Upscale models (`models/`) and an ONNX Runtime the app downloaded (`runtime/`) | `$XDG_DATA_HOME/rawmakase` | Not `RAWMAKASE_DATA_DIR`: this computer's own data folder only |
+| Caches (decoded photos, AI Denoise results, AI Upscale results, Camera Look fits) | `$XDG_CACHE_HOME/rawmakase` (default `~/.cache/rawmakase`) | `RAWMAKASE_CACHE_DIR` |
 
 Set `RAWMAKASE_DATA_DIR` and `RAWMAKASE_CACHE_DIR` explicitly in a container,
 and make the cache folder writable. A render that starts from no saved edit
@@ -99,22 +99,25 @@ Two kinds of XMP file look alike:
   profile: import it with `import-profiles`. Passed to `--xmp`, it is refused
   with `Unsupported preset settings: RGBTable`.
 
-## AI Denoise
+## AI Denoise and AI Upscale
 
-An edit with AI Denoise on needs its model, else the render fails (`AI Denoise
-is on but its model is not installed`). Install it from the command line (or
-from a pre-downloaded folder with `--from`):
+An edit with AI Denoise or AI Upscale on needs its model, else the render fails
+(`AI Denoise is on but its model is not installed` / `AI Upscale is on but its
+model is not installed`). Install them from the command line (or from a
+pre-downloaded folder with `--from`):
 
 ```sh
-rawmakase-cli install-model
+rawmakase-cli install-model              # AI Denoise (default)
+rawmakase-cli install-model ai-upscale   # AI Upscale (SPAN 2x)
 rawmakase-cli install-model --status
+rawmakase-cli install-model ai-upscale --status
 ```
 
 The command verifies every pinned file's size and SHA-256 and writes the
 `verified.txt` receipt into `$XDG_DATA_HOME/rawmakase/models` (or copies from a
 local machine's `~/.local/share/rawmakase/models` folder, receipts included).
 Set `RAWMAKASE_ORT_LIB` or place `libonnxruntime.so` beside the binary so AI
-Denoise can load ONNX Runtime.
+Denoise and AI Upscale can load ONNX Runtime.
 
 ## Server mode
 
@@ -209,6 +212,7 @@ data_dirs = ["/opt/rawmakase/data"]   # camera and lens profiles, Lensfun
 input_roots = ["/srv/photos"]
 output_roots = ["/srv/exports"]
 # ai_denoise_model = "..."     # optional: the model folder install-model wrote
+# ai_upscale_model = "..."     # optional: the AI Upscale model folder install-model ai-upscale wrote
 
 [raw_defaults]
 master = { kind = "adobe" }
@@ -229,6 +233,9 @@ Each job reserves an estimate of its peak memory before it decodes: 32 MiB,
 plus 64 bytes per pixel of a RAW (48 of a JPEG, PNG or TIFF), plus per output
 pixel 8 bytes for an 8-bit file, 16 for a 16-bit TIFF, 36 for an HDR master
 and 52 for a gain map, plus 512 MiB and 40 bytes per pixel with AI Denoise.
+When AI Upscale is active, the output dimensions double (`2×` width and height),
+the develop working-set pixels scale by `4×` (including infrared dust buffers),
+and 256 MiB is added for tile buffers and ONNX session overhead.
 The RAW figure is the batch export's measured 46–57 bytes per pixel with
 room to spare; the HDR, gain-map and AI Denoise figures are allowances, not
 yet measured. A job whose estimate exceeds `max_memory_mib` is refused

@@ -32,21 +32,24 @@ That is the only RAWmakase crate an app names. The crates under it
 (`rawmakase-model`, `rawmakase-decode` and the others) are how it is built;
 their own public items promise nothing.
 
-Its features (`edit`, `export`, `ai-denoise` and the `gpu-*` ones) are
-additive: turning one on adds items, and code that compiles without it
+Its features (`edit`, `export`, `ai-denoise`, `ai-upscale` and the `gpu-*`
+ones) are additive: turning one on adds items, and code that compiles without it
 still compiles with it, since another crate in an app's build may turn it
 on. A type whose fields or variants a feature changes is
 `#[non_exhaustive]`, what a feature adds to a type every build has is a
 method, never a public field, and a type that is `Send`, `Sync`,
 `UnwindSafe` or `RefUnwindSafe` stays so. So an `ExportRequest` is made by
 `ExportRequest::new` and changed in place, and a match on a `GpuBackend`
-has a `_` arm. Two features change what runs:
+has a `_` arm. Three features change what runs:
 
 - With a `gpu-*` feature, a context never given a `Gpu` opens a device of
   its own and renders on it (`Gpu::Open`, the default).
 - With `ai-denoise`, an export of an edit with AI Denoise on and no service
   in its request is `Invalid` ("give the export an AI Denoise service"),
   where it was `Unsupported`.
+- With `ai-upscale`, an export of an edit where `Recipe::uses_ai_upscale()` is
+  true and no service is in its request is `Invalid` ("give the export an AI
+  Upscale service"), where it was `Unsupported`.
 
 It builds for Linux, Windows, macOS, and iOS and iPadOS (`aarch64-apple-ios`,
 and `aarch64-apple-ios-sim` for the simulator). On Apple's systems a HEIC is
@@ -816,3 +819,13 @@ change to the listing comes with a line here.
   exports and gain-map bases of HDR edits), and `Notice::SdrRenditionFallback`
   (reported when Camera Raw SDR rendition falls back to HDR-off because the
   edit's HDR master cannot render; `Notice` is `Clone` rather than `Copy`).
+- **AI Upscale** (#1725): the `ai-upscale` feature, with `Context::ai_upscale`,
+  `AiUpscale` (`is_installed`, `stop`), `ExportRequest::set_ai_upscale`, and
+  `Recipe::{ai_upscale, set_ai_upscale, uses_ai_upscale}` (strictly mutually
+  exclusive with AI Denoise). An export where `Recipe::uses_ai_upscale()` is
+  true (AI Upscale enabled with the Detail panel on; a stored
+  `Recipe::ai_upscale() == true` with the Detail panel off exports at 1×) runs
+  the 2× upscaler with the request's service (never falling back silently to
+  1×), and `Image::can_export` refuses reduced previews when
+  `Recipe::uses_ai_upscale()` is true. Interactive `Renderer` frames do not run
+  AI Upscale.

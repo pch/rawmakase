@@ -56,12 +56,12 @@ impl RenderedRecipe for Recipe {
         im: Option<&crate::camera_data::CameraImage>,
         ai: Option<&crate::develop::AiSource>,
     ) -> Option<Denoise> {
-        let ai = ai.filter(|_| self.ai_denoise.renders()).map(|source| {
-            crate::develop::ai_denoise::AiBlend {
+        let ai = ai
+            .filter(|source| source.is_denoise() && self.ai_denoise.renders())
+            .map(|source| crate::develop::ai_denoise::AiBlend {
                 source: source.clone(),
                 amount: self.ai_denoise.amount.min(1.),
-            }
-        });
+            });
         let chroma = crate::develop::color_noise::ChromaDenoise::new(
             self.noise_chroma,
             self.effects.chroma_detail,

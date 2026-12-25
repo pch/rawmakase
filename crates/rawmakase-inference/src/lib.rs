@@ -25,7 +25,8 @@ pub mod manifest;
 #[cfg(target_vendor = "apple")]
 pub mod neural_engine;
 pub mod runtime;
+pub mod upscale;
 
 pub use error::InferenceError;
-pub use manifest::{DenoiseSpec, RAWNIND};
-pub use runtime::{Denoiser, LoadOptions, Provider, RUNTIME_ENV};
+pub use manifest::{DenoiseSpec, RAWNIND, SPAN_X2, UpscaleSpec};
+pub use runtime::{Denoiser, LoadOptions, Provider, RUNTIME_ENV, Upscaler};

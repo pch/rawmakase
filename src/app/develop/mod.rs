@@ -1,6 +1,8 @@
 //! Develop: the open photo, its edit, its rendering and the views of it.
 pub(crate) mod ai_denoise;
 pub(crate) use rawmakase_app::app::develop::ai_denoise_state;
+pub(crate) mod ai_upscale;
+pub(crate) use rawmakase_app::app::develop::ai_upscale_state;
 pub(in crate::app) mod auto;
 pub(in crate::app) use rawmakase_app::app::develop::auto_kind;
 pub(in crate::app) mod auto_sync;

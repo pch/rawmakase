@@ -108,7 +108,8 @@ impl StoredState {
             let value = pool.get(n).context("Missing pooled History setting")?;
             fields.insert(key, value.clone());
         }
-        let recipe: Recipe = serde_json::from_value(Value::Object(fields))?;
+        let mut recipe: Recipe = serde_json::from_value(Value::Object(fields))?;
+        crate::model::stored_recipe::resolve_stored_conflicts(&mut recipe);
         recipe.validate()?;
         Ok(recipe)
     }
@@ -294,5 +295,37 @@ impl Catalog {
         };
         let source = super::recipe_assets::ReadsSource(&self.db);
         stored(decode(&data, &source))
+    }
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+
+    #[test]
+    fn decode_history_resolves_older_build_denoise_and_upscale_conflict() {
+        let mut step_recipe = Recipe::default();
+        step_recipe.ai_denoise.enabled = true;
+        step_recipe.ai_upscale.enabled = true;
+        let saved = SavedHistory {
+            origin: Recipe::default(),
+            steps: vec![SavedStep {
+                name: "AI Denoise".into(),
+                value: "On".into(),
+                recipe: step_recipe,
+            }],
+            applied: 1,
+        };
+        let mut storer = Storer::new();
+        let bytes = encode(&saved, &mut storer).unwrap();
+        let empty = rawmakase_model::storage::recipe_assets::NoAssets;
+        match decode_history(&bytes, &empty) {
+            StoredHistory::Saved(history) => {
+                assert_eq!(history.steps.len(), 1);
+                assert!(history.steps[0].recipe.ai_denoise.enabled);
+                assert!(!history.steps[0].recipe.ai_upscale.enabled);
+            }
+            other => panic!("expected Saved history after conflict resolution, got {other:?}"),
+        }
     }
 }

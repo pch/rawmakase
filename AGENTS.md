@@ -28,7 +28,9 @@ browser automation.
   `raw::developed()` when RAW decoding or demosaicing output changes,
   `decode_cache::DECODE_VERSION` when highlight recovery or the decode cache
   payload changes, `RAWNIND.version` or `ai::cache::FORMAT` when AI Denoise
-  packing/input or cache format changes, `camera_look::FIT_VERSION` when Camera
+  packing/input or cache format changes, `SPAN_X2.version` or
+  `ai::upscale_cache::FORMAT` when AI Upscale companding/input or cache format
+  changes, `camera_look::FIT_VERSION` when Camera
   Look fit inputs change, and `lcp_index::FORMAT` when LCP identity parsing
   changes.
 - Keep mechanical refactors separate from behavior changes. Preserve XMP and

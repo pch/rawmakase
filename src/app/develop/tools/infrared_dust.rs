@@ -68,7 +68,11 @@ impl Editor {
                     .on_hover_text("Outline the regions found in the infrared channel");
             });
         });
-        let found = self.found_dust(&im, &dust);
+        let recipe = self.effective_recipe();
+        let dust_im = self
+            .effective_image_for(&recipe)
+            .unwrap_or_else(|| im.clone());
+        let found = self.found_dust(&dust_im, &dust);
         hint(ui, &status(&dust, found.as_deref()));
         draft.infrared_dust = dust;
         if crate::app::ui::widgets::take_peeked(ui) {
