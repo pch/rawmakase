@@ -2073,11 +2073,13 @@ fn originals_protects_unicode_equivalent_paired_sidecars_without_ui_scan() -> Re
 
     // Expected sidecar paths derived purely from `<master_stem>.<ext>` (no UI-side
     // `read_dir`), while on disk the paired JPEGs use NFD (`cafe\u{0301}.JPG`) and
-    // full Unicode case folding (`STRASSE.JPG`).
+    // full Unicode case folding (`STRASSE.JPG` and `STRAẞE.JPG`).
     let on_disk_nfd = dir.join("cafe\u{0301}.JPG");
     let on_disk_strasse = dir.join("STRASSE.JPG");
+    let on_disk_capital_eszett = dir.join("STRA\u{1e9e}E.JPG");
     std::fs::write(&on_disk_nfd, b"nfd-camera-jpeg")?;
     std::fs::write(&on_disk_strasse, b"strasse-camera-jpeg")?;
+    std::fs::write(&on_disk_capital_eszett, b"capital-eszett-camera-jpeg")?;
     photos[0].sidecars.push(dir.join("caf\u{00e9}.JPG"));
     photos[1].sidecars.push(dir.join("Stra\u{00df}e.JPG"));
 
@@ -2089,6 +2091,36 @@ fn originals_protects_unicode_equivalent_paired_sidecars_without_ui_scan() -> Re
     assert!(
         originals.contains(&on_disk_strasse)?,
         "Originals::contains must protect STRASSE.JPG matching Straße.JPG"
+    );
+    assert!(
+        originals.contains(&on_disk_capital_eszett)?,
+        "Originals::contains must protect STRAẞE.JPG matching Straße.JPG"
+    );
+
+    // End-to-end SameFolder + Overwrite export of `Straße.dng` must refuse to
+    // overwrite `STRAẞE.JPG` even when `spelled_otherwise` redirects `Straße.jpg`
+    // onto `STRAẞE.JPG`.
+    let f2 = fixture(&["Stra\u{00df}e.dng"])?;
+    let mut photos2 = f2.batch_photos()?;
+    let dir2 = photos2[0].source.parent().unwrap().to_path_buf();
+    let eszett_jpg = dir2.join("STRA\u{1e9e}E.JPG");
+    std::fs::write(&eszett_jpg, b"camera-original-eszett-jpeg")?;
+    photos2[0].sidecars.push(dir2.join("Stra\u{00df}e.JPG"));
+
+    let mut s = settings(&f2.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f2.batch(photos2, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite STRAẞE.JPG paired sidecar: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&eszett_jpg)?,
+        b"camera-original-eszett-jpeg",
+        "STRAẞE.JPG bytes must remain untouched"
     );
     Ok(())
 }

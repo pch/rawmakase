@@ -1183,13 +1183,19 @@ fn spelled_otherwise(path: &Path) -> Option<PathBuf> {
 }
 
 /// Folds a filename for paired-sidecar overwrite protection: NFKC-normalized
-/// then upper- and lower-cased, matching `paired_sidecars::caseless_name` so
-/// NFC/NFD, NFKC, and full Unicode case equivalents (`ß`/`SS`, `Σ`/`σ`/`ς`)
-/// are protected off the UI thread.
+/// then lowered, uppered, lowered, and NFKC-normalized again, matching
+/// `sidecar::caseless` (`paired_sidecars::caseless_name`) so NFC/NFD, NFKC,
+/// and full Unicode case equivalents (`ẞ`/`ß`/`SS`, `Σ`/`σ`/`ς`) are
+/// protected off the UI thread.
 fn fold_sidecar_name(name: &std::ffi::OsStr) -> String {
     use unicode_normalization::UnicodeNormalization;
-    let normalized: String = name.to_string_lossy().nfkc().collect();
-    normalized.to_uppercase().to_lowercase()
+    let text: String = name.to_string_lossy().nfkc().collect();
+    // Lower first, so `ẞ` becomes `ß` and then, through upper case, `ss`.
+    text.to_lowercase()
+        .to_uppercase()
+        .to_lowercase()
+        .nfkc()
+        .collect()
 }
 
 /// The files a batch exports from, which it never replaces: a photo's own, and
@@ -1214,12 +1220,13 @@ impl<'a> Originals<'a> {
             // could be replaced. On case-sensitive volumes, a paired sidecar
             // may live under a different stem/extension case or Unicode form
             // than `<master_stem>.<ext>` (e.g. `img_0001.CR3` + `IMG_0001.JPG`,
-            // `Straße.CR3` + `STRASSE.JPG`, or NFC master + NFD JPEG), and
-            // `spelled_otherwise` may target a case-folded sibling; protect
-            // every Unicode-normalized, case-folded match in the sidecar's
-            // directory.
+            // `Straße.CR3` + `STRAẞE.JPG` / `STRASSE.JPG`, or NFC master + NFD
+            // JPEG), and `spelled_otherwise` may redirect a write to any `fold`
+            // sibling; protect every entry matching either `fold` or
+            // `fold_sidecar_name` in the sidecar's directory.
+            type DirIndex = (HashMap<String, Vec<PathBuf>>, HashMap<String, Vec<PathBuf>>);
             let mut set = HashSet::new();
-            let mut dir_entries: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>> = HashMap::new();
+            let mut dir_entries: HashMap<PathBuf, DirIndex> = HashMap::new();
             for p in self.photos {
                 if let Ok(c) = std::fs::canonicalize(&p.source) {
                     set.insert(c);
@@ -1230,23 +1237,36 @@ impl<'a> Originals<'a> {
                     }
                     if let Some(name) = sidecar.file_name() {
                         let dir = crate::storage::parent_dir(sidecar).to_path_buf();
-                        let folded = fold_sidecar_name(name);
-                        let by_folded = dir_entries.entry(dir.clone()).or_insert_with(|| {
-                            let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
-                            if let Ok(entries) = std::fs::read_dir(&dir) {
-                                for entry in entries.flatten() {
-                                    map.entry(fold_sidecar_name(&entry.file_name()))
-                                        .or_default()
-                                        .push(entry.path());
+                        let simple = fold(name);
+                        let caseless = fold_sidecar_name(name);
+                        let (by_fold, by_caseless) =
+                            dir_entries.entry(dir.clone()).or_insert_with(|| {
+                                let mut by_fold: HashMap<String, Vec<PathBuf>> = HashMap::new();
+                                let mut by_caseless: HashMap<String, Vec<PathBuf>> = HashMap::new();
+                                if let Ok(entries) = std::fs::read_dir(&dir) {
+                                    for entry in entries.flatten() {
+                                        let entry_name = entry.file_name();
+                                        let path = entry.path();
+                                        by_fold
+                                            .entry(fold(&entry_name))
+                                            .or_default()
+                                            .push(path.clone());
+                                        by_caseless
+                                            .entry(fold_sidecar_name(&entry_name))
+                                            .or_default()
+                                            .push(path);
+                                    }
                                 }
-                            }
-                            map
-                        });
-                        if let Some(paths) = by_folded.get(&folded) {
-                            for entry_path in paths {
-                                if let Ok(c) = std::fs::canonicalize(entry_path) {
-                                    set.insert(c);
-                                }
+                                (by_fold, by_caseless)
+                            });
+                        for entry_path in by_fold
+                            .get(&simple)
+                            .into_iter()
+                            .flatten()
+                            .chain(by_caseless.get(&caseless).into_iter().flatten())
+                        {
+                            if let Ok(c) = std::fs::canonicalize(entry_path) {
+                                set.insert(c);
                             }
                         }
                     }
