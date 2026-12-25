@@ -237,6 +237,44 @@ mod mapping_tests {
 
         let mut r = Recipe::default();
         assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 0., 0),
+            "0"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1, 0),
+            "1"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+            1.
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 40., 0),
+            "40"
+        );
+        for expected in 41..=45 {
+            assert_eq!(
+                Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1, 0),
+                expected.to_string()
+            );
+            assert_eq!(
+                Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+                f64::from(expected)
+            );
+        }
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, 1000, 0),
+            "150"
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).shown(&mut r, 0),
+            150.
+        );
+        assert_eq!(
+            Param::Setting(ParameterId::SharpeningAmount).turn(&mut r, -1000, 0),
+            "0"
+        );
+        assert_eq!(
             Param::Setting(ParameterId::SharpeningAmount).set(&mut r, 75., 0),
             "75"
         );

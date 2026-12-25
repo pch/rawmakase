@@ -209,8 +209,8 @@ impl Param {
         }
     }
 
-    /// The slider's number as it shows: EV, kelvin, tint units or degrees, else
-    /// -100..100.
+    /// The slider's number as it shows: EV, kelvin, tint units, degrees,
+    /// pixels, 0..150 for sharpening amount, else percent.
     pub fn shown(self, r: &mut Recipe, channel: usize) -> f64 {
         let value = *self.value(r, channel);
         match self {

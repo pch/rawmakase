@@ -376,7 +376,8 @@ const DESCRIPTORS: [Descriptor; 60] = [
         display: HUNDREDTHS,
     },
     Descriptor {
-        // Lightroom's 0..150.
+        // Lightroom's 0..150, one displayed unit per tick.
+        tick: Tick::Linear(1. / 150.),
         display: Display {
             scale: 150.,
             decimals: 0,

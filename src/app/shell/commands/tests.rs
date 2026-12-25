@@ -252,6 +252,65 @@ fn detail_parameters_edit_globally_record_history_and_reject_masks() {
     let err = e.execute_command(masked, &ctx).unwrap_err();
     assert_eq!(err.code, "unsupported_parameter");
     assert_eq!(e.core.document.edit.recipe().noise_luma, initial_luma);
+
+    // Relative turns on a Detail parameter turn on a switched-off Detail panel,
+    // coalesce into one undo step, and also reject mask scope.
+    e.core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Detail, PanelState::Off);
+    let initial_amount = e.core.document.edit.recipe().sharpening;
+    let initial_shown = json(e.command_state())["values"]["sharpening_amount"]
+        .as_f64()
+        .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            1,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    e.execute_command(
+        Command::new(Operation::Adjust(
+            Param::Setting(ParameterId::SharpeningAmount),
+            2,
+        )),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        e.core.document.edit.recipe().panels.state(Panel::Detail),
+        PanelState::On
+    );
+    assert!(
+        (json(e.command_state())["values"]["sharpening_amount"]
+            .as_f64()
+            .unwrap()
+            - (initial_shown + 3.))
+            .abs()
+            < 1e-3
+    );
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
+
+    let state = e.command_state();
+    let mut masked_turn = Command::new(Operation::Adjust(
+        Param::Setting(ParameterId::SharpeningAmount),
+        1,
+    ));
+    masked_turn.target = Target {
+        mask: Some(0),
+        generation: Some(state.generation),
+        revision: Some(state.revision),
+        ..Default::default()
+    };
+    let err = e.execute_command(masked_turn, &ctx).unwrap_err();
+    assert_eq!(err.code, "unsupported_parameter");
+    assert!((e.core.document.edit.recipe().sharpening - initial_amount).abs() < 1e-6);
 }
 #[test]
 fn presets_are_listed_and_applied_by_name_as_one_history_step() {
