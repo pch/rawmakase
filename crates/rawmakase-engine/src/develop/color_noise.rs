@@ -563,10 +563,10 @@ pub(crate) fn smoothest(blocks: Vec<(f32, f32)>) -> Option<f32> {
 /// noise to take out, while black areas have none to measure.
 const MAX_BLACK: f32 = 0.9;
 /// Where the noise can be measured at one pyramid level.
-struct Mask {
+pub(super) struct Mask {
     w: usize,
     h: usize,
-    data: Vec<MaskPixel>,
+    pub(super) data: Vec<MaskPixel>,
 }
 /// A level's [`Mask`], or the photo the finest level's is made from when the
 /// filter comes to measure its noise: made up front, it would lie beside the
@@ -584,16 +584,16 @@ impl Measurable<'_> {
     }
 }
 #[derive(Clone, Copy)]
-struct MaskPixel {
+pub(super) struct MaskPixel {
     /// No channel near the sensor's clipping.
-    unclipped: bool,
+    pub(super) unclipped: bool,
     /// The share of pixels black in a channel.
-    black: f32,
+    pub(super) black: f32,
 }
 impl Mask {
     /// Where `im`'s noise can be measured: below the sensor's clipping, and above
     /// black (see [`noise`]).
-    fn of(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> Self {
+    pub(super) fn of(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> Self {
         let wb = im.metadata.wb.map(|v| v.max(0.001));
         let (w, h) = (im.width as usize, im.height as usize);
         let classify = |p: [f32; 3]| {
@@ -616,7 +616,7 @@ impl Mask {
     }
     /// Halved as [`Plane::down`] halves: unclipped where every pixel its filter reads
     /// is, with their share of black.
-    fn down(&self) -> Self {
+    pub(super) fn down(&self) -> Self {
         let (w, h) = (self.w.div_ceil(2), self.h.div_ceil(2));
         let data = (0..w * h)
             .into_par_iter()

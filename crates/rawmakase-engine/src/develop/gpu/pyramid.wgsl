@@ -296,6 +296,15 @@ fn up_vec2_v_sub(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[out + 1u] = dst[out + 1u] - up.y;
 }
 
+// Measurability in camera RGB: a negative mask entry marks a clipped color,
+// otherwise the value is its share of black.
+fn camera_noise_mask(p: vec3<f32>) -> f32 {
+    if (!all(p / vec3<f32>(u.f0, u.f1, u.f2) < vec3<f32>(u.f3))) {
+        return -1.0;
+    }
+    return select(0.0, 1.0, any(clip_at_black(p) <= vec3<f32>(0.0)));
+}
+
 // Level-0 chroma 8x8 block stats reading detail from `src_a` and camera RGB from `src_b`.
 // `u.f0..f2` = wb, `u.f3` = MEASURABLE_PEAK, `u.aux0` = output float offset.
 @compute @workgroup_size(16, 16)
@@ -313,18 +322,13 @@ fn chroma_block_stats_l0(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var dx = 0u; dx < 8u; dx++) {
             let i = row + dx;
             let p = i * 3u;
-            let r = src_b[p];
-            let g = src_b[p + 1u];
-            let b = src_b[p + 2u];
-            if (!(r / u.f0 < u.f3 && g / u.f1 < u.f3 && b / u.f2 < u.f3)) {
+            let mask = camera_noise_mask(vec3<f32>(src_b[p], src_b[p + 1u], src_b[p + 2u]));
+            if (mask < 0.0) {
                 dst[out_idx] = -1.0;
                 dst[out_idx + 1u] = 0.0;
                 return;
             }
-            let c = clip_at_black(vec3<f32>(r, g, b));
-            if (c.x <= 0.0 || c.y <= 0.0 || c.z <= 0.0) {
-                black += 1.0;
-            }
+            black += mask;
             let d = read_vec2(i);
             sum += d.x * d.x + d.y * d.y;
         }
@@ -378,15 +382,11 @@ fn mask_down_l0(@builtin(global_invocation_id) gid: vec3<u32>) {
         let row = mirror(iy + dy, u.src_h) * u.src_w;
         for (var dx = -2; dx <= 2; dx++) {
             let p = (row + mirror(ix + dx, u.src_w)) * 3u;
-            let r = src_a[p];
-            let g = src_a[p + 1u];
-            let b = src_a[p + 2u];
-            if (!(r / u.f0 < u.f3 && g / u.f1 < u.f3 && b / u.f2 < u.f3)) {
+            let mask = camera_noise_mask(vec3<f32>(src_a[p], src_a[p + 1u], src_a[p + 2u]));
+            if (mask < 0.0) {
                 unclipped = false;
-            }
-            let c = clip_at_black(vec3<f32>(r, g, b));
-            if (c.x <= 0.0 || c.y <= 0.0 || c.z <= 0.0) {
-                black += 1.0 / 25.0;
+            } else {
+                black += mask / 25.0;
             }
         }
     }
@@ -561,7 +561,8 @@ fn up_f32_v_sub(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Luminance Noise Reduction
 // ============================================================================
 
-// Luminance 8x8 block stats: `src_a` = Gaussian plane, `src_b` = detail band, `u.f0` = white.
+// Luminance 8x8 block stats: `src_a` = detail band, `src_b` = packed mask,
+// or camera RGB at level zero (`u.aux1` = 1).
 @compute @workgroup_size(16, 16)
 fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bx = gid.x;
@@ -571,24 +572,28 @@ fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x0 = bx * 8u;
     let y0 = by * 8u;
     var energy = 0.0;
-    var valid = 0u;
+    var black = 0.0;
     for (var dy = 0u; dy < 8u; dy++) {
         let row = (y0 + dy) * u.src_w + x0;
         for (var dx = 0u; dx < 8u; dx++) {
             let i = row + dx;
-            let v = src_a[i];
-            if (v >= u.f0) {
+            var mask = 0.0;
+            if (u.aux1 == 1u) {
+                let p = i * 3u;
+                mask = camera_noise_mask(vec3<f32>(src_b[p], src_b[p + 1u], src_b[p + 2u]));
+            } else {
+                mask = src_b[i];
+            }
+            if (mask < 0.0) {
                 dst[out_idx] = -1.0;
                 return;
             }
-            if (v > 1e-5) {
-                valid += 1u;
-            }
-            let b = src_b[i];
+            black += mask;
+            let b = src_a[i];
             energy += b * b;
         }
     }
-    dst[out_idx] = select(-1.0, energy / 64.0, valid >= 8u);
+    dst[out_idx] = select(-1.0, energy / 64.0, black <= 56.0);
 }
 
 // Reconstruct luminance level: `src_a` = horizontally expanded coarse, `src_b` = detail band,

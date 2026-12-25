@@ -869,12 +869,17 @@ impl GpuPyramid {
         Self::check_limits(host, n0 * 4, width, height)?;
 
         let device = host.device();
-        let white = luminance_noise::white_threshold(wb);
+        let wb_safe = wb.map(|v| v.max(0.001));
 
         // Ping-pong Gaussian/reconstructed buffers (`plane_a` holds level 0, `plane_b` holds level 1+).
         let plane_a = Self::alloc_storage(device, "Luma plane A", n0 * 4, false);
         let n1 = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
         let plane_b = Self::alloc_storage(device, "Luma plane B", n1 * 4, false);
+        // The finest band reads clipping from the camera buffer. Coarser
+        // bands carry it through the same filter footprint as chroma.
+        let n2 = u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4));
+        let mask_a = Self::alloc_storage(device, "Luma noise mask A", n1 * 4, false);
+        let mask_b = Self::alloc_storage(device, "Luma noise mask B", n2 * 4, false);
 
         // Detail bands (`levels.len()` buffers) and residual buffer.
         let mut bands: Vec<wgpu::Buffer> = Vec::with_capacity(levels.len());
@@ -993,13 +998,19 @@ impl GpuPyramid {
                 },
             );
             let (stat_off, bw, bh) = stats_offsets[l];
+            let (mask, next_mask) = if l.is_multiple_of(2) {
+                (&mask_b, &mask_a)
+            } else {
+                (&mask_a, &mask_b)
+            };
+            let mask_input = if l == 0 { photo } else { mask };
             if bw > 0 && bh > 0 {
                 self.dispatch(
                     device,
                     &mut encoder,
                     P_LUMA_STATS,
-                    cur,
                     &bands[l],
+                    mask_input,
                     &stats_buf,
                     PyramidParams {
                         src_w: lw,
@@ -1007,7 +1018,33 @@ impl GpuPyramid {
                         dst_w: bw,
                         dst_h: bh,
                         aux0: stat_off as u32,
-                        f0: white,
+                        aux1: u32::from(l == 0),
+                        f0: wb_safe[0],
+                        f1: wb_safe[1],
+                        f2: wb_safe[2],
+                        f3: color_noise::MEASURABLE_PEAK,
+                        ..Default::default()
+                    },
+                );
+            }
+            if l + 1 < levels.len() {
+                let pass = if l == 0 { P_MASK_DOWN_L0 } else { P_MASK_DOWN };
+                self.dispatch(
+                    device,
+                    &mut encoder,
+                    pass,
+                    mask_input,
+                    &self.dummy,
+                    next_mask,
+                    PyramidParams {
+                        src_w: lw,
+                        src_h: lh,
+                        dst_w: cw,
+                        dst_h: ch,
+                        f0: wb_safe[0],
+                        f1: wb_safe[1],
+                        f2: wb_safe[2],
+                        f3: color_noise::MEASURABLE_PEAK,
                         ..Default::default()
                     },
                 );
