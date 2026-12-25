@@ -1184,9 +1184,13 @@ impl Editor {
                 None
             } else if held {
                 ui.input(|i| i.pointer.press_origin())
+                    .filter(|p| interactive.contains(*p))
                     .map(|p| grip_at(on_screen, p))
             } else {
-                response.hover_pos().map(|p| grip_at(on_screen, p))
+                response
+                    .hover_pos()
+                    .filter(|p| interactive.contains(*p))
+                    .map(|p| grip_at(on_screen, p))
             };
             let active = grip.and_then(Grip::handle);
             for h in Handle::ALL {
@@ -1207,6 +1211,7 @@ impl Editor {
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
                     .or_else(|| response.interact_pointer_pos())
+                    .filter(|p| interactive.contains(*p))
             {
                 // What is under the press, not under the pointer once it has moved far
                 // enough to start a drag: a quick flick would otherwise miss a handle.

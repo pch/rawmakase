@@ -2790,4 +2790,40 @@ fn side_panel_resize_edges_stay_clean_while_crop_is_open() {
             "{panel} resize drag must not turn the photo"
         );
     }
+    // Hovering or dragging just inside the adjacent bottom toolbar (within
+    // egui's 5 pt interact_radius of the stage's bottom edge) must not show the
+    // turn cursor or start a turn drag.
+    let drop = editor.drop_area.expect("the photo stage is known");
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let in_toolbar = egui::pos2(rect.center().x, drop.bottom() + 3.);
+    let (cursor, turn_drawn) = run(&mut editor, vec![egui::Event::PointerMoved(in_toolbar)]);
+    assert_ne!(
+        cursor,
+        CursorIcon::None,
+        "toolbar padding at {in_toolbar:?} must not hide cursor for turn"
+    );
+    assert!(
+        !turn_drawn,
+        "toolbar padding at {in_toolbar:?} must not draw a turn cursor"
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    run(&mut editor, vec![button(in_toolbar, true)]);
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(in_toolbar + egui::vec2(40., 0.))],
+    );
+    run(
+        &mut editor,
+        vec![button(in_toolbar + egui::vec2(40., 0.), false)],
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().straighten,
+        0.,
+        "drag starting in toolbar padding must not turn the photo"
+    );
 }
