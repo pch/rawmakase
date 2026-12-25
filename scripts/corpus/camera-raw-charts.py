@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 
@@ -107,13 +108,16 @@ def xmp(base, case, extra):
         xml += f'<crs:{name}><rdf:Seq>' + ''.join(f'<rdf:li>{p}</rdf:li>' for p in points) + f'</rdf:Seq></crs:{name}>'
     masks = case.get('masks', [])
     if masks:
+        def attr_escape(val):
+            return xml_escape(str(val), {'"': '&quot;'})
+
         xml += '<crs:MaskGroupBasedCorrections><rdf:Seq>'
         for idx, mask in enumerate(masks):
-            name = mask.get('name', f'Mask {idx + 1}')
+            name = attr_escape(mask.get('name', f'Mask {idx + 1}'))
             settings = dict(mask.get('settings', {}))
             if 'CorrectionAmount' not in settings:
                 settings['CorrectionAmount'] = '1'
-            attrs = ' '.join(f'crs:{k}="{settings[k]}"' for k in sorted(settings))
+            attrs = ' '.join(f'crs:{k}="{attr_escape(settings[k])}"' for k in sorted(settings))
             shape = mask.get('shape', 'full')
             if shape == 'full':
                 shape_xml = (

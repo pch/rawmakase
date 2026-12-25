@@ -220,12 +220,15 @@ impl Case {
             xml += &format!("</rdf:Seq></crs:{name}>");
         }
         if !self.masks.is_empty() {
+            let xml_attr = |s: &str| {
+                s.replace('&', "&amp;")
+                    .replace('"', "&quot;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+            };
             xml += "<crs:MaskGroupBasedCorrections><rdf:Seq>";
             for (idx, mask) in self.masks.iter().enumerate() {
-                let name = mask
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| format!("Mask {}", idx + 1));
+                let name = xml_attr(mask.name.as_deref().unwrap_or(&format!("Mask {}", idx + 1)));
                 xml += &format!(
                     r#"<rdf:li><rdf:Description crs:What="Correction" crs:CorrectionActive="true" crs:CorrectionName="{name}""#
                 );
@@ -233,6 +236,7 @@ impl Case {
                     xml += r#" crs:CorrectionAmount="1""#;
                 }
                 for (k, v) in &mask.settings {
+                    let v = xml_attr(v);
                     xml += &format!(r#" crs:{k}="{v}""#);
                 }
                 xml += "><crs:CorrectionMasks><rdf:Seq>";
@@ -903,10 +907,26 @@ pub fn check_parity(
             }
             .write(&Path::new(&dir).join(format!("{chart}.json")));
         }
-        println!(
-            "\n{title}: {chart} (Camera Raw {})",
-            reference.about.get("camera_raw").map_or("?", |s| s)
-        );
+        let extra_versions: Vec<&str> = reference
+            .about
+            .get("rendered")
+            .into_iter()
+            .flat_map(|s| s.split(';'))
+            .map(str::trim)
+            .filter(|part| part.contains("(Camera Raw "))
+            .collect();
+        if extra_versions.is_empty() {
+            println!(
+                "\n{title}: {chart} (Camera Raw {})",
+                reference.about.get("camera_raw").map_or("?", |s| s)
+            );
+        } else {
+            println!(
+                "\n{title}: {chart} (Camera Raw {}; {})",
+                reference.about.get("camera_raw").map_or("?", |s| s),
+                extra_versions.join("; ")
+            );
+        }
         println!(
             "{:44} {:>6} {:>6} {:>7} {:>8} {:>6} {:>7}",
             "case", "ΔE00", "p95", "tone L*", "contrast", "hue °", "chroma%"

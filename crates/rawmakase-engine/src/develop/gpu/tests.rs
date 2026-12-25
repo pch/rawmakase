@@ -7948,7 +7948,8 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
         );
     }
 
-    // Also verify banded GPU export matches CPU export for mask Color Grading.
+    // Also verify multi-band GPU export matches CPU export for mask Color Grading
+    // without silently falling back to CPU.
     let export_recipe = cases[1].1.checked().unwrap();
     let cpu_export = crate::develop::render_export(
         &image,
@@ -7959,6 +7960,7 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
         Cancel::NEVER,
     )?;
     let backend = crate::develop::gpu::ExportBackend::auto();
+    backend.set_band_height_override(Some(16));
     let (gpu_export, _) = backend.render_export_with_filters(
         &image,
         &export_recipe,
@@ -7969,6 +7971,15 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
         &empty,
         Cancel::NEVER,
     )?;
+    let status = backend.status();
+    assert_eq!(
+        status.gpu_renders, 1,
+        "expected GPU export path to run (status={status:?})"
+    );
+    assert_eq!(
+        status.cpu_renders, 0,
+        "GPU export unexpectedly fell back to CPU (status={status:?})"
+    );
     let max_export = gpu_export
         .pixels()
         .iter()

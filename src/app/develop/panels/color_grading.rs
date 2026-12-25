@@ -161,8 +161,9 @@ fn view_buttons(ui: &mut egui::Ui, view: &mut GradingView) {
             .interact(rect, ui.id().with(("grading-view", name)), Sense::click())
             .on_hover_text(name);
         let selected = *view == option;
+        let label = format!("Color Grading: {name}");
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, &label)
         });
         if selected || response.hovered() {
             ui.painter().rect_filled(
@@ -516,9 +517,14 @@ fn wheel(
                 drag.update(to_offset(pointer), delta.into(), precision, constraint)
                     .store(grade);
                 register_escape_drag(ui.ctx(), id);
+            } else if accepted && response.is_pointer_button_down_on() {
+                // Register on initial press so Escape arriving on the very
+                // first drag frame cancels here instead of closing Masking.
+                register_escape_drag(ui.ctx(), id);
             }
         }
-        if response.drag_stopped() {
+        if response.drag_stopped() || (!response.dragged() && !response.is_pointer_button_down_on())
+        {
             clear_escape_drag(ui.ctx(), id);
         }
     }
