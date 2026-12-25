@@ -761,6 +761,115 @@ fn a_result_for_pixels_that_changed_is_dropped_and_other_edits_survive() {
 }
 
 #[test]
+fn ai_remove_guard_ignores_distortion_only_changes_and_invalidates_effective_ca() {
+    let mut f = fixture(0.25);
+    let (e, folder) = (&mut f.editor, f.folder.clone());
+    let distortion =
+        crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.01, 1.04, 1.09]).unwrap();
+    let chromatic = [
+        crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.008, 1.022, 1.03]).unwrap(),
+        crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.995, 0.985, 0.98]).unwrap(),
+    ];
+
+    // 1. Distortion-only profile correction with Color NR active and Auto CA off:
+    // lens_distortion scales the geometric distortion (`lens_amounts()[0]` moves 1.0 -> 0.5),
+    // yet PreDenoiseCa::for_image is None before and after, so the pending request
+    // completes cleanly instead of reporting STALE.
+    let mut dist_only = (*image(0.25)).clone();
+    dist_only.metadata.lens = Some(crate::optics::LensCorrection {
+        source: "Distortion only".into(),
+        default_on: false,
+        distortion: Some(distortion.clone()),
+        chromatic: None,
+        ..Default::default()
+    });
+    e.core.document.set_image(Arc::new(dist_only));
+    e.change_edit(None, |r| {
+        r.noise_chroma = 0.25;
+        r.lens_profile = true;
+        r.lens_ca = false;
+        r.lens_distortion = 1.0;
+    });
+    hold(&folder);
+    remove_with(e, "gate");
+    started(e, &folder);
+    e.change_edit(
+        Some(crate::app::history::Step::new("Distortion", "")),
+        |r| r.lens_distortion = 0.5,
+    );
+    release(&folder);
+    pump(e, "the removal", settled);
+    assert_eq!(generated(e).len(), 1, "{}", e.core.messages.line());
+    assert_eq!(e.ai_remove.failure, None);
+
+    // 2. Toggling Auto CA on while pending DOES invalidate when Color NR is active.
+    hold(&folder);
+    remove_with(e, "gate");
+    started(e, &folder);
+    e.change_edit(Some(crate::app::history::Step::new("Auto CA", "")), |r| {
+        r.lens_ca = true
+    });
+    release(&folder);
+    pump(e, "the removal", settled);
+    assert_eq!(generated(e).len(), 1);
+    assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
+
+    // 3. Running with Auto CA already on (unprimed lateral_ca at start, primed by the
+    // worker during render) completes without a false STALE mismatch.
+    hold(&folder);
+    remove_with(e, "gate");
+    started(e, &folder);
+    release(&folder);
+    pump(e, "the removal", settled);
+    assert_eq!(generated(e).len(), 2, "{}", e.core.messages.line());
+    assert_eq!(e.ai_remove.failure, None);
+
+    // 4. Profile correction WITH chromatic tables and distortion: changing
+    // lens_distortion alters the re-tabulated PreDenoiseCa curve and MUST invalidate.
+    let mut with_ca = (*image(0.25)).clone();
+    with_ca.metadata.lens = Some(crate::optics::LensCorrection {
+        source: "Distortion + CA".into(),
+        default_on: false,
+        distortion: Some(distortion),
+        chromatic: Some(chromatic),
+        ..Default::default()
+    });
+    e.core.document.set_image(Arc::new(with_ca));
+    e.change_edit(None, |r| {
+        r.noise_chroma = 0.25;
+        r.lens_profile = true;
+        r.lens_ca = false;
+        r.lens_distortion = 1.0;
+    });
+    hold(&folder);
+    remove_with(e, "gate");
+    started(e, &folder);
+    e.change_edit(
+        Some(crate::app::history::Step::new("Distortion", "")),
+        |r| r.lens_distortion = 0.5,
+    );
+    release(&folder);
+    pump(e, "the removal", settled);
+    assert_eq!(generated(e).len(), 2);
+    assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
+
+    // 5. Turning off the profile correction removes PreDenoiseCa and MUST invalidate.
+    hold(&folder);
+    remove_with(e, "gate");
+    started(e, &folder);
+    e.change_edit(
+        Some(crate::app::history::Step::new("Lens Profile", "")),
+        |r| r.lens_profile = false,
+    );
+    release(&folder);
+    pump(e, "the removal", settled);
+    assert_eq!(generated(e).len(), 2);
+    assert_eq!(e.ai_remove.failure, Some(Failure::Failed(STALE.into())));
+
+    pump(e, "the leases to end", |e| leased(e) == 0);
+}
+
+#[test]
 fn cancel_another_photo_and_quitting_end_the_request() {
     let mut f = fixture(0.25);
     let (e, folder) = (&mut f.editor, f.folder.clone());

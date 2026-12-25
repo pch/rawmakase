@@ -3449,7 +3449,7 @@ fn a_lensfun_choice_reaches_the_warp_and_the_gpu() {
     assert_eq!(warp.map.amount, 2.);
     assert!(warp.vignetting.is_some());
     let mut tables = Vec::new();
-    let params = super::gpu_params::lens_gpu_params(&im, &r, 0, &mut tables);
+    let params = super::gpu_params::lens_gpu_params(&im, &r, false, 0, &mut tables);
     assert_eq!(params[0], 2., "lateral CA at the source radius");
     assert!(params[8] >= 0. && params[10] >= 0., "red and blue tables");
     // Switched off, the edit renders no Lensfun correction.
@@ -5252,6 +5252,7 @@ fn vignette_pipeline_crop_region_fit_and_range_mask_invariance() {
     let empty = crate::develop::filters::ResolvedFilters::none();
     let toned = Toned {
         image: std::sync::Arc::new(im),
+        ca_applied: false,
         scale: 1.,
         untextured: None,
         measured: None,

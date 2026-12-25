@@ -203,6 +203,7 @@ fn render_resident(
         signed_measured: copies.signed_measured,
         measures: Some(stages.cache.measures.clone()),
         measure_crop: stages.measure_crop,
+        ca_applied: full.ca_applied(),
     };
     let params = {
         let mut gpu_laplacian = |logs: &[f32], w: usize, h: usize, levels: usize, sym: bool| {
@@ -265,7 +266,13 @@ fn render_resident(
     sampling[slot::MANUAL].copy_from_slice(&g.gpu_manual());
     sampling[slot::XTRANS.start] = f32::from(toned_image.metadata.xtrans);
     let mut tables = Vec::new();
-    let lens = develop::pipeline::lens_gpu_params(&toned_image, &base, slot::HEADER, &mut tables);
+    let lens = develop::pipeline::lens_gpu_params(
+        &toned_image,
+        &base,
+        full.ca_applied(),
+        slot::HEADER,
+        &mut tables,
+    );
     sampling[slot::LENS.start..slot::GAIN_MAP.end].copy_from_slice(&lens);
     sampling.extend(tables);
     let backend = &mut *stages.backend;
@@ -639,6 +646,7 @@ pub(crate) fn render_level_for(
 pub(crate) fn render_resident_gpu_level(
     recovered: &Arc<CameraImage>,
     tag: &Arc<develop::stage_cache::GpuImageTag>,
+    ca_applied: bool,
     buffer: wgpu::Buffer,
     r: &Recipe,
     frame: LevelFrame,
@@ -655,7 +663,11 @@ pub(crate) fn render_resident_gpu_level(
             key: develop::stage_cache::ImageKey::gpu(tag),
             buffer,
         },
-        FullPhoto::GpuDenoised { recovered, tag },
+        FullPhoto::GpuDenoised {
+            recovered,
+            tag,
+            ca_applied,
+        },
         r,
         level_scale,
         &plan.geometry,
@@ -673,6 +685,7 @@ pub(crate) fn render_resident_gpu_level(
 pub(crate) fn render_resident_gpu_preview(
     recovered: &Arc<CameraImage>,
     tag: &Arc<develop::stage_cache::GpuImageTag>,
+    ca_applied: bool,
     buffer: wgpu::Buffer,
     resolved: &Resolved,
     max_edge: u32,
@@ -715,7 +728,11 @@ pub(crate) fn render_resident_gpu_preview(
             key: develop::stage_cache::ImageKey::gpu(tag),
             buffer,
         },
-        FullPhoto::GpuDenoised { recovered, tag },
+        FullPhoto::GpuDenoised {
+            recovered,
+            tag,
+            ca_applied,
+        },
         r,
         scale,
         &g,

@@ -140,6 +140,8 @@ pub(crate) struct Retouched {
     /// Highlight-recovered image before noise reduction and retouching, keeping signed
     /// below-black demosaiced noise intact for Contrast pivot measurement.
     pub(crate) recovered: Arc<CameraImage>,
+    /// Whether lateral CA was already applied before Color noise reduction on `image`.
+    pub(crate) ca_applied: bool,
 }
 /// The recovered image with Color and luminance noise reduction, then the recipe's red
 /// eye corrections and spot removal, so those stay within their shapes: from the
@@ -164,9 +166,15 @@ pub(crate) fn retouched_with_backend(
     backend: Option<&mut develop::preview_renderer::Backend>,
     keep_resident: bool,
 ) -> Result<Retouched> {
+    if r.lens_ca {
+        crate::lens::auto_ca::prime(im);
+    }
     let recovered = source_recovered(im, r, cancel)?;
     let ops = develop::retouch::Retouching::of(r);
-    let denoise = r.denoise_with(ai_source(im, r, ai, cancel)?.as_ref());
+    let denoise = r.denoise_for(&recovered, ai_source(im, r, ai, cancel)?.as_ref());
+    let ca_applied = denoise
+        .as_ref()
+        .is_some_and(develop::recipe::Denoise::applies_ca);
     let (base, image) = match cache {
         Some(cache) => {
             let base = cache.denoised_with(
@@ -181,13 +189,17 @@ pub(crate) fn retouched_with_backend(
         }
         None => {
             let base = match denoise {
-                Some(d) => d.apply_with(&recovered, cancel, |base, chroma, luminance| {
-                    let b = backend?;
-                    if !b.gpu.as_ref().is_some_and(|gpu| gpu.fits_pyramid(base)) {
-                        return None;
-                    }
-                    b.run_pyramid(cancel, |gpu| gpu.denoise(base, chroma, luminance, cancel))
-                })?,
+                Some(d) => {
+                    d.apply_with(&recovered, cancel, |base, chroma, chromatic, luminance| {
+                        let b = backend?;
+                        if !b.gpu.as_ref().is_some_and(|gpu| gpu.fits_pyramid(base)) {
+                            return None;
+                        }
+                        b.run_pyramid(cancel, |gpu| {
+                            gpu.denoise(base, chroma, chromatic, luminance, cancel)
+                        })
+                    })?
+                }
                 None => recovered.clone(),
             };
             let image = match ops.is_empty() {
@@ -201,6 +213,7 @@ pub(crate) fn retouched_with_backend(
         image,
         unretouched: base,
         recovered,
+        ca_applied,
     })
 }
 /// Point Color's dropper at (`u`, `v`) of the shown photo: the color Point Color sees
@@ -335,7 +348,7 @@ pub fn render_stage_sized(
         && develop::rule_dump::path().is_none()
     {
         return develop::pipeline::auto_basis_samples(
-            develop::pipeline::Source::new(&source.image),
+            develop::pipeline::Source::new(&source.image).with_ca_applied(source.ca_applied),
             r,
             &g,
             [0, 0, g.width, g.height],

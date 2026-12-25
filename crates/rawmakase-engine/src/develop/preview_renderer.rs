@@ -234,6 +234,12 @@ pub fn render_fitted_with_filters(
     let notices = renderer.take_filter_notices();
     Ok((rendered, notices))
 }
+struct GpuDenoisedHandle {
+    recovered: Arc<CameraImage>,
+    tag: Arc<super::stage_cache::GpuImageTag>,
+    ca_applied: bool,
+}
+
 impl PreviewRenderer {
     /// With a device of its own, opened as `options` say. A hardware device is
     /// optional; failure leaves a fully working CPU renderer.
@@ -269,8 +275,14 @@ impl PreviewRenderer {
         cancel: Cancel<'_>,
     ) -> Result<()> {
         use super::recipe::RenderedRecipe;
+        if recipe.lens_ca {
+            crate::lens::auto_ca::prime(image);
+        }
         let recovered = quality::source_recovered(image, recipe, cancel)?;
-        let d = recipe.denoise_with(quality::ai_source(image, recipe, ai, cancel)?.as_ref());
+        let d = recipe.denoise_for(
+            &recovered,
+            quality::ai_source(image, recipe, ai, cancel)?.as_ref(),
+        );
         if let Some(old) = self.retouch.replaced_by(&recovered, d.as_ref()) {
             let old_key = super::stage_cache::ImageKey::cpu(&old);
             if self
@@ -317,21 +329,24 @@ impl PreviewRenderer {
         image: &CameraImage,
         resolved: &quality::Resolved,
         cancel: Cancel<'_>,
-    ) -> Result<Option<(Arc<CameraImage>, Arc<super::stage_cache::GpuImageTag>)>> {
+    ) -> Result<Option<GpuDenoisedHandle>> {
         use super::recipe::RenderedRecipe;
         if self.backend.pyramid_fallback.is_some()
             || !super::retouch::Retouching::of(&resolved.recipe).is_empty()
         {
             return Ok(None);
         }
+        // Prime Auto CA before building `Denoise` so `PreDenoiseCa` sees the measured tables.
+        resolved.prepare_image(image)?;
+        let recovered = quality::source_recovered(image, &resolved.recipe, cancel)?;
         let ai = quality::ai_source(image, &resolved.recipe, self.ai.as_ref(), cancel)?;
-        let Some(d) = resolved.recipe.denoise_with(ai.as_ref()) else {
+        let Some(d) = resolved.recipe.denoise_for(&recovered, ai.as_ref()) else {
             return Ok(None);
         };
         if d.chroma.is_none() && d.luminance.is_none() {
             return Ok(None);
         }
-        let recovered = quality::source_recovered(image, &resolved.recipe, cancel)?;
+        let ca_applied = d.applies_ca();
         if self.retouch.has_denoised(&recovered, &d)
             || !self
                 .backend
@@ -341,7 +356,6 @@ impl PreviewRenderer {
         {
             return Ok(None);
         }
-        resolved.prepare_image(image)?;
         // The source as it was handed over, as the other renders pass it:
         // `release_replaced` heals it itself, to the one `d` holds.
         let handed = self.ai.clone();
@@ -352,7 +366,11 @@ impl PreviewRenderer {
             cancel.check("Render superseded")?;
             return Ok(None);
         };
-        Ok(Some((recovered, tag)))
+        Ok(Some(GpuDenoisedHandle {
+            recovered,
+            tag,
+            ca_applied,
+        }))
     }
     /// Renders a Fit or 100% drag preview level straight from a GPU-only denoised photo
     /// buffer when available, avoiding a full-resolution CPU denoised copy. Returns
@@ -370,7 +388,12 @@ impl PreviewRenderer {
         display: Option<&gpu::Display>,
         hdr: Option<f32>,
     ) -> Result<Option<Rendering>> {
-        let Some((recovered, tag)) = self.try_gpu_denoised(image, resolved, cancel)? else {
+        let Some(GpuDenoisedHandle {
+            recovered,
+            tag,
+            ca_applied,
+        }) = self.try_gpu_denoised(image, resolved, cancel)?
+        else {
             return Ok(None);
         };
         let k = Pyramid::level_index(recovered.width, recovered.height, needed);
@@ -395,6 +418,7 @@ impl PreviewRenderer {
                 quality::render_resident_gpu_level(
                     &recovered,
                     &tag,
+                    ca_applied,
                     buf,
                     &resolved.recipe,
                     frame,
@@ -441,6 +465,7 @@ impl PreviewRenderer {
                         quality::FullPhoto::GpuDenoised {
                             recovered: &recovered,
                             tag: &tag,
+                            ca_applied,
                         },
                         &resolved.recipe,
                         frame,
@@ -1004,7 +1029,11 @@ impl PreviewRenderer {
             && (display.is_some() || self.judge_only)
             && self.backend.resident_fallback.is_none()
             && quality::resident_gpu_eligible(&resolved.recipe, image, hdr.is_some(), &self.filters)
-            && let Some((recovered, tag)) = self.try_gpu_denoised(image, &resolved, cancel)?
+            && let Some(GpuDenoisedHandle {
+                recovered,
+                tag,
+                ca_applied,
+            }) = self.try_gpu_denoised(image, &resolved, cancel)?
             && let Some(buf) = self
                 .backend
                 .gpu
@@ -1016,6 +1045,7 @@ impl PreviewRenderer {
             if let Some(out) = quality::render_resident_gpu_preview(
                 &recovered,
                 &tag,
+                ca_applied,
                 buf,
                 &resolved,
                 max_edge,
@@ -1340,6 +1370,7 @@ impl PreviewRenderer {
             image: scene.clone(),
             unretouched: scene.clone(),
             recovered: scene.clone(),
+            ca_applied: false,
         };
         let mut stages = Stages {
             cache: &mut self.hdr_files.cache,

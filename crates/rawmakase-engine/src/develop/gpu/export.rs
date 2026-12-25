@@ -703,7 +703,10 @@ impl ExportBackend {
         let recovered = quality::source_recovered(image, r, cancel)?;
         cancel.check("Render superseded")?;
 
-        let denoise = r.denoise_with(quality::ai_source(image, r, ai, cancel)?.as_ref());
+        let denoise = r.denoise_for(
+            &recovered,
+            quality::ai_source(image, r, ai, cancel)?.as_ref(),
+        );
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
             None => recovered.clone(),
@@ -888,8 +891,10 @@ impl ExportBackend {
         let recovered = quality::source_recovered(scene_img, r, cancel)?;
         cancel.check("Render superseded")?;
 
-        let denoise =
-            r.denoise_with(quality::ai_source(scene_img, r, effective_ai, cancel)?.as_ref());
+        let denoise = r.denoise_for(
+            &recovered,
+            quality::ai_source(scene_img, r, effective_ai, cancel)?.as_ref(),
+        );
         let ai_base = match denoise.as_ref().and_then(|d| d.ai.as_ref()) {
             Some(ai_blend) => ai_blend.apply(&recovered),
             None => recovered.clone(),
@@ -1033,12 +1038,19 @@ impl ExportBackend {
 
         let r_hdr = resolved_hdr.as_ref();
         let r_sdr = resolved_sdr.recipe.as_ref();
+        if r_hdr.lens_ca || r_sdr.lens_ca {
+            crate::lens::auto_ca::prime(image);
+        }
         let g_hdr = Geometry::new(image, r_hdr, 0);
         let g_sdr = resolved_sdr.geometry;
-        let hdr_denoise =
-            r_hdr.denoise_with(quality::ai_source(image, r_hdr, ai, cancel)?.as_ref());
-        let sdr_denoise =
-            r_sdr.denoise_with(quality::ai_source(image, r_sdr, ai, cancel)?.as_ref());
+        let hdr_denoise = r_hdr.denoise_for(
+            image,
+            quality::ai_source(image, r_hdr, ai, cancel)?.as_ref(),
+        );
+        let sdr_denoise = r_sdr.denoise_for(
+            image,
+            quality::ai_source(image, r_sdr, ai, cancel)?.as_ref(),
+        );
         let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata, filters)
             && unsupported_recipe_reason(r_sdr, filters).is_none()
             && g_hdr == g_sdr
@@ -1069,9 +1081,6 @@ impl ExportBackend {
         }
         if let Some(p) = &r_sdr.profile {
             p.ensure_camera(&image.metadata)?;
-        }
-        if r_hdr.lens_ca || r_sdr.lens_ca {
-            crate::lens::auto_ca::prime(image);
         }
         for (_, m) in crate::develop::masks::active_masks(&r_sdr.masks, filters) {
             rawmakase_model::storage::mask_assets::ensure_shaped(
@@ -2720,6 +2729,7 @@ struct PreparedGpuSource {
     unretouched_measured: Arc<CameraImage>,
     signed_measured: Option<Arc<CameraImage>>,
     mask_guide: Option<Arc<CameraImage>>,
+    ca_applied: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2776,7 +2786,9 @@ fn prepare_source_on_gpu(
     };
 
     let chroma = denoise.and_then(|d| d.chroma);
+    let chromatic = denoise.and_then(|d| d.chromatic.as_ref());
     let luminance = denoise.and_then(|d| d.luminance);
+    let ca_applied = denoise.is_some_and(Denoise::applies_ca);
 
     if !use_full_photo {
         // Source-strip upload mode: camera buffer exceeds storage limits, so run optional
@@ -2786,10 +2798,11 @@ fn prepare_source_on_gpu(
             let cpu_denoise = Denoise {
                 ai: None,
                 chroma,
+                chromatic: chromatic.cloned(),
                 luminance,
             };
             cpu_denoise
-                .apply_with(source_img, cancel, |_, _, _| None)
+                .apply_with(source_img, cancel, |_, _, _, _| None)
                 .map_err(|e| {
                     if cancel.is_cancelled() {
                         GpuFailure::Cancelled
@@ -2871,6 +2884,7 @@ fn prepare_source_on_gpu(
             unretouched_measured,
             signed_measured,
             mask_guide: Some(strip_img),
+            ca_applied,
         });
     }
 
@@ -2941,6 +2955,7 @@ fn prepare_source_on_gpu(
             source_img.metadata.wb,
             photo_scale,
             d,
+            chromatic,
             cancel,
         )?;
     }
@@ -3073,6 +3088,7 @@ fn prepare_source_on_gpu(
         unretouched_measured,
         signed_measured,
         mask_guide,
+        ca_applied,
     })
 }
 
@@ -3388,6 +3404,7 @@ fn run_banded_pass(
     let lens = pipeline::lens_gpu_params(
         source_img,
         &plan.base_no_tex,
+        prepared.ca_applied,
         sample_slot::HEADER,
         &mut lens_tables,
     );

@@ -4062,7 +4062,13 @@ fn preview_renderer_uses_shared_gpu_pyramids_for_nr_and_texture_with_cpu_and_exp
         let denoise = r.denoise_with(None).expect("NR active");
         let cpu_den = denoise.apply(&rec, Cancel::NEVER)?;
         let mut proc = super::Processor::new(&Default::default())?;
-        let gpu_den = proc.denoise(&rec, denoise.chroma, denoise.luminance, Cancel::NEVER)?;
+        let gpu_den = proc.denoise(
+            &rec,
+            denoise.chroma,
+            denoise.chromatic.as_ref(),
+            denoise.luminance,
+            Cancel::NEVER,
+        )?;
         let den_max = cpu_den
             .pixels
             .iter()

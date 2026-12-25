@@ -1958,11 +1958,52 @@ fn gpu_pyramid_matches_cpu_for_chroma_luma_texture_and_box_reduce() -> Result<()
                     im.metadata.wb,
                     im.photo_scale(),
                     dn,
+                    None,
                     Cancel::NEVER,
                 )
             });
             let rms = rms_f32_diff(&gpu, &cpu.pixels);
             assert!(rms <= 5e-5, "{label} chroma({a},{d},{s}): RMS {rms} > 5e-5");
+        }
+
+        // 1b. Color NR with PreDenoiseCa (Bayer lateral CA before Color NR)
+        {
+            let ca = crate::develop::color_noise::PreDenoiseCa {
+                center: [im.width as f32 * 0.48, im.height as f32 * 0.53],
+                half: ((im.width as f32).hypot(im.height as f32)) * 0.5,
+                chromatic: [
+                    crate::optics::Radial::new(
+                        vec![0., 0.5, 1.0, 1.2],
+                        vec![1., 1.008, 1.022, 1.03],
+                    )
+                    .unwrap(),
+                    crate::optics::Radial::new(
+                        vec![0., 0.5, 1.0, 1.2],
+                        vec![1., 0.996, 0.986, 0.98],
+                    )
+                    .unwrap(),
+                ],
+            };
+            let dn = ChromaDenoise::new(0.25, 0.5, 0.5).unwrap();
+            let cpu = dn.apply_with_ca(im, Some(&ca), Cancel::NEVER)?;
+            let gpu = upload_and_run(&mut ctx, &|ctx, buf| {
+                ctx.pyramid.apply_chroma_denoise(
+                    ctx,
+                    buf,
+                    im.width,
+                    im.height,
+                    im.metadata.wb,
+                    im.photo_scale(),
+                    dn,
+                    Some(&ca),
+                    Cancel::NEVER,
+                )
+            });
+            let rms = rms_f32_diff(&gpu, &cpu.pixels);
+            assert!(
+                rms <= 5e-5,
+                "{label} chroma+pre_denoise_ca: RMS {rms} > 5e-5"
+            );
         }
 
         // 2. Luminance NR
@@ -3421,6 +3462,164 @@ fn gpu_export_vignette_pipeline_matches_cpu_across_bands_and_spaces() -> Result<
                 );
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn bayer_pre_denoise_ca_gpu_export_matches_cpu_full_and_strip() -> anyhow::Result<()> {
+    let (w, h) = (160u32, 120u32);
+    let mut im = synthetic_photo(w, h);
+    im.metadata.lens = Some(crate::optics::LensCorrection {
+        source: "Test built-in".into(),
+        default_on: true,
+        distortion: Some(
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.01, 1.04, 1.09])
+                .unwrap(),
+        ),
+        chromatic: Some([
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.008, 1.022, 1.03])
+                .unwrap(),
+            crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.995, 0.985, 0.98])
+                .unwrap(),
+        ]),
+        gain_map: Some(crate::optics::GainGrid {
+            area: [0.0, 0.0, 1.0, 1.0],
+            after_warp: false,
+            points: [3, 4],
+            origin: [0., 0.],
+            spacing: [0.5, 1. / 3.],
+            planes: 3,
+            gains: (0..12)
+                .flat_map(|i| [1. + i as f32 * 0.03, 1.05, 1.2 - i as f32 * 0.015])
+                .collect(),
+        }),
+        centre: [0.48, 0.52],
+        ..Default::default()
+    });
+    let r = Recipe {
+        lens_builtin: true,
+        lens_file_correction: true,
+        noise_chroma: 0.25,
+        noise_luma: 0.3,
+        sharpening: 0.4,
+        ..profiled_recipe(&im)
+    };
+    let valid = r.checked()?;
+    let empty = ResolvedFilters::none();
+    let cpu = quality::render_export(&im, &valid, None, 0, OutputSpace::Srgb, Cancel::NEVER)?;
+
+    for (mode, cap) in [("full", None), ("strip", Some(w as u64 * h as u64 * 4))] {
+        let backend = ExportBackend::new(ExportBackendPolicy::Auto);
+        backend.set_max_binding_override(cap);
+        let (gpu_out, _) = backend.render_export_with_filters(
+            &im,
+            &valid,
+            None,
+            0,
+            OutputSpace::Srgb,
+            ExportFormat::F32,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        let status = backend.status();
+        if !status.gpu_active {
+            assert!(
+                matches!(
+                    status.fallback_kind,
+                    Some(ExportFallbackKind::NoHardwareAdapter | ExportFallbackKind::ConfiguredCpu)
+                ),
+                "Bayer pre-denoise CA ({mode}): GPU export failed unexpectedly: {status:?}"
+            );
+            eprintln!(
+                "skipping GPU Bayer pre-denoise CA parity ({mode}): {:?}",
+                status.fallback_kind
+            );
+            return Ok(());
+        }
+        assert_eq!(status.gpu_renders, 1);
+        assert_eq!(status.cpu_renders, 0);
+        let (max8, diff_count) = max_u8_diff(&gpu_out.rgb8(), &cpu.rgb8());
+        assert!(
+            max8 <= 1,
+            "Bayer pre-denoise CA ({mode}) drifted from CPU: max8={max8}, diff_count={diff_count}"
+        );
+    }
+
+    // Also cover Auto CA (`lens_ca = true`, `S_LENS == 6`) with pre-warp GainMap.
+    let _ = im.metadata.lateral_ca.set(Some([
+        crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 1.005, 1.015, 1.02]).unwrap(),
+        crate::optics::Radial::new(vec![0., 0.5, 1.0, 1.5], vec![1., 0.996, 0.988, 0.985]).unwrap(),
+    ]));
+    let r_auto_ca = Recipe {
+        lens_ca: true,
+        ..r.clone()
+    };
+    let valid_auto = r_auto_ca.checked()?;
+    let cpu_auto =
+        quality::render_export(&im, &valid_auto, None, 0, OutputSpace::Srgb, Cancel::NEVER)?;
+    let backend = ExportBackend::new(ExportBackendPolicy::Auto);
+    let (gpu_auto, _) = backend.render_export_with_filters(
+        &im,
+        &valid_auto,
+        None,
+        0,
+        OutputSpace::Srgb,
+        ExportFormat::F32,
+        &empty,
+        Cancel::NEVER,
+    )?;
+    let auto_status = backend.status();
+    if !auto_status.gpu_active {
+        assert!(
+            matches!(
+                auto_status.fallback_kind,
+                Some(ExportFallbackKind::NoHardwareAdapter | ExportFallbackKind::ConfiguredCpu)
+            ),
+            "Bayer Auto CA + pre-warp GainMap: GPU export failed unexpectedly: {auto_status:?}"
+        );
+        return Ok(());
+    }
+    assert_eq!(auto_status.gpu_renders, 1);
+    assert_eq!(auto_status.cpu_renders, 0);
+    let (max8, diff_count) = max_u8_diff(&gpu_auto.rgb8(), &cpu_auto.rgb8());
+    assert!(
+        max8 <= 1,
+        "Bayer Auto CA + pre-warp GainMap drifted from CPU: max8={max8}, diff_count={diff_count}"
+    );
+
+    // Exercise PreviewRenderer (Fit level + 100% resident + toggling CA / Color NR caches).
+    let mut renderer =
+        crate::develop::PreviewRenderer::with_gpu(&crate::develop::gpu::Options::default());
+    let mut cpu_renderer = crate::develop::PreviewRenderer::default();
+    for (label, recipe, edge) in [
+        ("fit_ca_on", r.clone(), 80u32),
+        ("full_ca_on", r.clone(), 0u32),
+        (
+            "full_ca_off",
+            Recipe {
+                lens_file_correction: false,
+                ..r.clone()
+            },
+            0u32,
+        ),
+        (
+            "full_cnr0",
+            Recipe {
+                noise_chroma: 0.0,
+                ..r.clone()
+            },
+            0u32,
+        ),
+        ("full_ca_on_again", r, 0u32),
+    ] {
+        let gpu_prev = renderer.render(&im, &recipe, edge, None, Cancel::NEVER)?;
+        let cpu_prev = cpu_renderer.render(&im, &recipe, edge, None, Cancel::NEVER)?;
+        let (max8, diff_count) = max_u8_diff(&gpu_prev.rgb8(), &cpu_prev.rgb8());
+        assert!(
+            max8 <= 1,
+            "PreviewRenderer ({label}) drifted from CPU: max8={max8}, diff_count={diff_count}"
+        );
     }
     Ok(())
 }

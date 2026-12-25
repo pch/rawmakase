@@ -9,6 +9,7 @@ use super::*;
 pub(crate) fn lens_gpu_params(
     im: &CameraImage,
     r: &Recipe,
+    ca_applied: bool,
     base: usize,
     tables: &mut Vec<f32>,
 ) -> [f32; 16] {
@@ -22,25 +23,38 @@ pub(crate) fn lens_gpu_params(
         None => [-1., 0.],
     };
     let mut out = [0.; 16];
-    let Some(warp) = LensWarp::new(im, r) else {
+    let Some(warp) = LensWarp::new_for(im, r, ca_applied) else {
         out[5..13].copy_from_slice(&[-1., 0., -1., 0., -1., 0., -1., 0.]);
         out[15] = -1.;
         return out;
     };
     let lens = &*warp.map.lens;
     let distortion = push(lens.distortion.as_ref());
-    let [red, blue] = match warp.map.chromatic.or(lens.chromatic.as_ref()) {
-        Some([red, blue]) => [push(Some(red)), push(Some(blue))],
-        None => [[-1., 0.]; 2],
+    // When lateral CA was already applied before Color NR, skip uploading the R/B tables
+    // unless a pre-warp GainMap still needs per-channel source coordinates.
+    let pre_warp_gain_map = warp.gain_map.as_ref().is_some_and(|g| !g.grid.after_warp);
+    let [red, blue] = if ca_applied && !pre_warp_gain_map {
+        [[-1., 0.]; 2]
+    } else {
+        match warp.map.chromatic.or(lens.chromatic.as_ref()) {
+            Some([red, blue]) => [push(Some(red)), push(Some(blue))],
+            None => [[-1., 0.]; 2],
+        }
     };
     let vignetting = push(warp.vignetting.as_ref().map(VignetteField::table));
     let m = &warp.map;
-    // 2 marks an aberration evaluated at the distorted radius: a measured one, or lens
-    // data given as a function of it (Lensfun's).
-    let mode = if m.chromatic.is_some() || lens.chromatic_at_source {
+    // 2 marks an aberration evaluated at the distorted radius (measured Auto CA or Lensfun);
+    // adding 4 marks lateral CA already applied before Color NR (pixels read at green's
+    // position while pre-warp GainMap still reads each channel at its CA position).
+    let base_mode = if m.chromatic.is_some() || lens.chromatic_at_source {
         2.
     } else {
         1.
+    };
+    let mode = if ca_applied {
+        base_mode + 4.
+    } else {
+        base_mode
     };
     out[..5].copy_from_slice(&[mode, m.center[0], m.center[1], m.half, m.fill]);
     out[5] = m.amount;
