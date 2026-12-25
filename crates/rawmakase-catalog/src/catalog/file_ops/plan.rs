@@ -1771,8 +1771,12 @@ impl<'a> Files<'a> {
             (Ok(a), Ok(b)) => a.id == b.id,
             _ => false,
         };
-        let catalog_photos = catalog_photos_in_dir(&self.catalog.db, &self.folders, &dir)
-            .map_err(|e| refuse(Refusal::Unreadable(format!("{e:#}"))))?;
+        let catalog_photos = if f.sidecars.is_empty() {
+            std::collections::HashSet::new()
+        } else {
+            catalog_photos_in_dir(&self.catalog.db, &self.folders, &dir)
+                .map_err(|e| refuse(Refusal::Unreadable(format!("{e:#}"))))?
+        };
         let Companions { carried, shared } =
             listing.companions(&filename, &f.sidecars, &catalog_photos, &same_file);
         let mut members = vec![NewMember {
@@ -1889,7 +1893,8 @@ pub(super) fn arrivals(
             .collect(),
     );
     let text = |n: &OsString| n.to_string_lossy().into_owned();
-    let arriving_paired: Vec<(PhotoId, Vec<OsString>)> = items
+    let mut batch_paired = target.paired.clone();
+    let arriving_paired: HashMap<PhotoId, Vec<OsString>> = items
         .iter()
         .map(|item| {
             let names = names_of(item);
@@ -1898,9 +1903,12 @@ pub(super) fn arrivals(
                     .iter()
                     .filter(|c| is_paired_sidecar(photo, c))
                     .cloned()
-                    .collect(),
+                    .collect::<Vec<_>>(),
                 None => Vec::new(),
             };
+            for s in &paired {
+                batch_paired.insert_filename(s);
+            }
             (item.preconditions.master, paired)
         })
         .collect();
@@ -1909,13 +1917,11 @@ pub(super) fn arrivals(
         let Some((photo, carried)) = names.split_first() else {
             return true;
         };
-        let mut paired_ctx = target.paired.clone();
-        for (master, sidecars) in &arriving_paired {
-            if *master != item.preconditions.master {
-                for s in sidecars {
-                    paired_ctx.insert_filename(s);
-                }
-            }
+        let own_paired = arriving_paired
+            .get(&item.preconditions.master)
+            .map_or(&[][..], Vec::as_slice);
+        for s in own_paired {
+            batch_paired.remove_filename(s);
         }
         let refusal = names
             .iter()
@@ -1928,15 +1934,13 @@ pub(super) fn arrivals(
                     .map(|n| Refusal::NameTwice(text(n)))
             })
             .or_else(|| {
-                let paired_carried: Vec<OsString> = carried
-                    .iter()
-                    .filter(|c| is_paired_sidecar(photo, c))
-                    .cloned()
-                    .collect();
                 projected
-                    .arrival_conflict(photo, carried, &paired_carried, &|_| false, &paired_ctx)
+                    .arrival_conflict(photo, carried, own_paired, &|_| false, &batch_paired)
                     .map(|n| Refusal::CompanionClash(text(&n)))
             });
+        for s in own_paired {
+            batch_paired.insert_filename(s);
+        }
         match refusal {
             None => true,
             Some(r) => {

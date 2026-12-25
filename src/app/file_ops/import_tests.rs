@@ -2724,3 +2724,38 @@ fn paired_jpeg_open_distinguishes_case_only_sibling_and_follows_symlink() -> any
     assert_eq!(e.core.document.catalog_photo, Some(raw_id));
     Ok(())
 }
+
+/// A mixed Add import that attaches a newly arrived JPEG onto an existing
+/// catalog RAW master AND adds another new photo must refresh the existing
+/// master in the session so its `sidecars` are immediately up to date.
+#[test]
+fn mixed_add_import_refreshes_existing_master_sidecars() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let photos = d.path().join("photos");
+    let raw_id = ids[0];
+    let paired_jpg = photos.join("a.JPG");
+    let new_raw = photos.join("b.RAF");
+    std::fs::write(&paired_jpg, b"newly arrived paired jpeg")?;
+    std::fs::write(&new_raw, b"brand new raw")?;
+
+    e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+    e.open_paths(vec![paired_jpg, new_raw]);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(e.file_ops.import_open());
+    e.press_import();
+    settle(&mut e);
+
+    let session_photos = e.core.library.as_ref().unwrap().session.photos();
+    let a = session_photos.iter().find(|p| p.id == raw_id).unwrap();
+    assert_eq!(
+        a.sidecars,
+        ["JPG"],
+        "existing master must refresh sidecars even when the Add run also added new photos"
+    );
+    assert!(
+        session_photos.iter().any(|p| p.filename == "b.RAF"),
+        "new photo b.RAF must also be in the session"
+    );
+    Ok(())
+}

@@ -26,24 +26,49 @@ use std::path::Path;
 #[derive(Clone, Debug, Default)]
 pub(super) struct PairedContext {
     /// Caseless filenames of paired sidecars belonging to other masters in the
-    /// destination folder, mapped to their display name.
-    by_name: HashMap<String, OsString>,
+    /// destination folder, mapped to `(display_name, count)`.
+    by_name: HashMap<String, (OsString, usize)>,
     /// Caseless stems of paired sidecars belonging to other masters in the
-    /// destination folder, mapped to a representative sidecar display name.
-    by_stem: HashMap<String, OsString>,
+    /// destination folder, mapped to `(representative_display_name, count)`.
+    by_stem: HashMap<String, (OsString, usize)>,
 }
 
 impl PairedContext {
     pub(super) fn insert_filename(&mut self, name: &OsStr) {
         self.by_name
             .entry(caseless(name))
-            .or_insert_with(|| name.to_os_string());
+            .and_modify(|(_, c)| *c += 1)
+            .or_insert_with(|| (name.to_os_string(), 1));
         if let Some(text) = name.to_str()
             && let Some((stem, _)) = stem_and_ext(text)
         {
             self.by_stem
                 .entry(caseless(OsStr::new(stem)))
-                .or_insert_with(|| name.to_os_string());
+                .and_modify(|(_, c)| *c += 1)
+                .or_insert_with(|| (name.to_os_string(), 1));
+        }
+    }
+
+    pub(super) fn remove_filename(&mut self, name: &OsStr) {
+        let key = caseless(name);
+        if let Some((_, count)) = self.by_name.get_mut(&key) {
+            if *count <= 1 {
+                self.by_name.remove(&key);
+            } else {
+                *count -= 1;
+            }
+        }
+        if let Some(text) = name.to_str()
+            && let Some((stem, _)) = stem_and_ext(text)
+        {
+            let stem_key = caseless(OsStr::new(stem));
+            if let Some((_, count)) = self.by_stem.get_mut(&stem_key) {
+                if *count <= 1 {
+                    self.by_stem.remove(&stem_key);
+                } else {
+                    *count -= 1;
+                }
+            }
         }
     }
 
@@ -309,6 +334,18 @@ impl Listing {
                         .copied()
                         .filter(|&i| same_file(&self.names[i], expected_os)),
                 );
+                // If no folded/same-file entry matched, fall back to
+                // `sidecar::caseless` (NFKC + Unicode case fold) so pairs
+                // accepted by `paired_sidecars::pair_directory` (such as
+                // `Straße.CR3` + `STRASSE.JPG` on case-sensitive volumes) are
+                // carried consistently, with >1 matches still treated as shared.
+                if matched.is_empty() {
+                    matched.extend(
+                        Self::at(&self.caseless, &caseless(expected_os))
+                            .iter()
+                            .copied(),
+                    );
+                }
                 let matched: Vec<&OsStr> = matched
                     .into_iter()
                     .map(|i| self.names[i].as_os_str())
@@ -395,18 +432,18 @@ impl Listing {
             }
         }
         // Paired sidecar collisions with destination catalog masters.
-        if let Some(sidecar) = paired.by_name.get(&caseless(photo)) {
+        if let Some((sidecar, _)) = paired.by_name.get(&caseless(photo)) {
             return Some(sidecar.clone());
         }
         if let Some(photo_str) = photo.to_str()
             && crate::storage::is_raw(Path::new(photo_str))
             && let Some((stem, _)) = stem_and_ext(photo_str)
-            && let Some(sidecar) = paired.by_stem.get(&caseless(OsStr::new(stem)))
+            && let Some((sidecar, _)) = paired.by_stem.get(&caseless(OsStr::new(stem)))
         {
             return Some(sidecar.clone());
         }
         for companion in paired_carried {
-            if let Some(sidecar) = paired.by_name.get(&caseless(companion)) {
+            if let Some((sidecar, _)) = paired.by_name.get(&caseless(companion)) {
                 return Some(sidecar.clone());
             }
             if let Some(comp_str) = companion.to_str()

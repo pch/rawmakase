@@ -272,9 +272,10 @@ impl Catalog {
             }
         }
         for a in &plan.additions {
-            if !a.copy_of.is_empty() || a.split_from.is_some() {
-                record_non_pairable(&a.file);
-            }
+            // Every JPEG offered as a standalone addition in `plan.additions`
+            // (duplicate copies, orphaned splits, or siblings of move choices)
+            // must stay protected from automatic pairing in both phases.
+            record_non_pairable(&a.file);
         }
         // Mutable expected digests seeded from T1's sealed snapshot, refreshed
         // immediately after Phase 1 SidecarUpdates so Phase 2 split_from checks
@@ -830,10 +831,13 @@ fn folder_root_and_logical(w: &impl Reads, id: PhotoId) -> Result<Option<(RootId
 
 /// Refreshes `photo_sidecars` for a master moved/relinked to `new_path` in
 /// `(root, logical)`:
-/// - clears all sidecars when the new filename is not a RAW
-/// - retains present non-JPEG recorded sidecars in either mode (subject to
-///   folder non-aliasing and not being reserved)
-/// - retains/attaches an unambiguous sibling JPEG only when `!treat_jpeg_separate`
+/// - preserves existing `photo_sidecars` untouched if the destination directory
+///   cannot be listed (`Listing::Failed`)
+/// - retains present non-JPEG recorded companions (`THM`, `WAV`, `MP3`) for
+///   both RAW and non-RAW masters (subject to folder non-aliasing and not being
+///   reserved)
+/// - retains/attaches an unambiguous sibling JPEG only for RAW masters when
+///   `!treat_jpeg_separate`
 #[allow(clippy::too_many_arguments)]
 fn refresh_moved_sidecars(
     w: &mut Write<'_>,
@@ -845,10 +849,7 @@ fn refresh_moved_sidecars(
     reserved: &HashSet<String>,
     non_pairable: &HashSet<(PathBuf, String)>,
 ) -> Result<()> {
-    if !crate::storage::is_raw(new_path) {
-        w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
-        return Ok(());
-    }
+    let is_raw = crate::storage::is_raw(new_path);
     let Some(dir) = new_path.parent() else {
         w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
         return Ok(());
@@ -857,14 +858,18 @@ fn refresh_moved_sidecars(
         w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
         return Ok(());
     };
-    let Listing::Listed {
-        files: disk_photo_set,
-        all_files,
-        ..
-    } = list(dir)
-    else {
-        w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
-        return Ok(());
+    let (disk_photo_set, all_files) = match list(dir) {
+        Listing::Listed {
+            files, all_files, ..
+        } => (files, all_files),
+        // A transient listing failure (e.g. directory lost read permission
+        // while keeping execute/search) does not prove companions vanished:
+        // preserve recorded sidecars rather than deleting them.
+        Listing::Failed(_) => return Ok(()),
+        Listing::Absent => {
+            w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
+            return Ok(());
+        }
     };
     let existing_masters: Vec<String> = w.read(
         sql!(
@@ -917,7 +922,7 @@ fn refresh_moved_sidecars(
     };
 
     for ext in &old_exts {
-        if paired_sidecars::is_jpeg_ext(ext) && treat_jpeg_separate {
+        if paired_sidecars::is_jpeg_ext(ext) && (treat_jpeg_separate || !is_raw) {
             continue;
         }
         let Some((disk_name, disk_ext)) = resolve_disk_sidecar(dir, &all_files, new_name, ext)
@@ -949,8 +954,8 @@ fn refresh_moved_sidecars(
         }
     }
     // When `!treat_jpeg_separate`, also attach an unambiguous sibling JPEG
-    // sitting beside the moved RAW even if the master had none before.
-    if !treat_jpeg_separate && !has_jpeg {
+    // sitting beside a moved RAW even if the master had none before.
+    if is_raw && !treat_jpeg_separate && !has_jpeg {
         let pairing = paired_sidecars::pair_directory(
             &normalized_existing
                 .iter()

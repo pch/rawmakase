@@ -971,6 +971,10 @@ impl Editor {
                 Vec::new().into_iter(),
             ),
         };
+        let mut sidecar_dir_index: std::collections::HashMap<
+            PathBuf,
+            std::collections::HashMap<String, Vec<PathBuf>>,
+        > = std::collections::HashMap::new();
         scope
             .photos
             .iter()
@@ -996,20 +1000,51 @@ impl Editor {
                 };
                 if let Some(id) = chosen.id
                     && let Some(l) = &self.core.library
-                    && let Some(cat_photo) = l.session.photos().iter().find(|p| p.id == id)
+                    && let Some(cat_photo) = l.photo(id)
+                    && !cat_photo.sidecars.is_empty()
                 {
                     let dir = crate::storage::parent_dir(&chosen.source);
-                    photo.sidecars = cat_photo
-                        .sidecars
-                        .iter()
-                        .filter_map(|ext| {
-                            crate::catalog::paired_sidecars::sidecar_filename(
-                                &cat_photo.filename,
-                                ext,
-                            )
-                        })
-                        .map(|name| dir.join(name))
-                        .collect();
+                    let by_caseless =
+                        sidecar_dir_index
+                            .entry(dir.to_path_buf())
+                            .or_insert_with(|| {
+                                let mut map: std::collections::HashMap<String, Vec<PathBuf>> =
+                                    std::collections::HashMap::new();
+                                if let Ok(entries) = std::fs::read_dir(dir) {
+                                    for entry in entries.flatten() {
+                                        if let Some(name) = entry.file_name().to_str() {
+                                            map.entry(
+                                                crate::catalog::paired_sidecars::caseless_name(
+                                                    name,
+                                                ),
+                                            )
+                                            .or_default()
+                                            .push(entry.path());
+                                        }
+                                    }
+                                }
+                                map
+                            });
+                    for ext in &cat_photo.sidecars {
+                        if let Some(name) = crate::catalog::paired_sidecars::sidecar_filename(
+                            &cat_photo.filename,
+                            ext,
+                        ) {
+                            let expected = dir.join(&name);
+                            photo.sidecars.push(expected.clone());
+                            // Also include any on-disk Unicode-equivalent / case-folded
+                            // match (e.g. NFC master paired with NFD JPEG on Linux) so
+                            // `Originals::contains` refuses to overwrite it.
+                            let key = crate::catalog::paired_sidecars::caseless_name(&name);
+                            if let Some(matches) = by_caseless.get(&key) {
+                                for path in matches {
+                                    if *path != expected {
+                                        photo.sidecars.push(path.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 // The keywords its name is made from leave out those that name
                 // someone now, as its metadata does, though the Example was made

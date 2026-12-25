@@ -694,7 +694,13 @@ fn pair_folder_files(
                 .or_default()
                 .push(dir.join(jpeg));
         }
-        if let Some(sidecar_map) = existing_sidecars {
+        if let Some(sidecar_map) = existing_sidecars
+            && !sidecar_map.is_empty()
+        {
+            let existing_folded: HashSet<String> = normalized_existing
+                .iter()
+                .map(|m| crate::catalog::paired_sidecars::caseless_name(m))
+                .collect();
             let mut disk_by_caseless: HashMap<String, Vec<&str>> = HashMap::new();
             for n in &names {
                 disk_by_caseless
@@ -706,13 +712,10 @@ fn pair_folder_files(
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if normalized_existing
-                    .iter()
-                    .any(|m| crate::catalog::paired_sidecars::same_name_caseless(m, name))
-                {
+                let folded = crate::catalog::paired_sidecars::caseless_name(name);
+                if existing_folded.contains(&folded) {
                     continue;
                 }
-                let folded = crate::catalog::paired_sidecars::caseless_name(name);
                 let Some((master_name, expected_sidecar)) = sidecar_map.get(&folded) else {
                     continue;
                 };

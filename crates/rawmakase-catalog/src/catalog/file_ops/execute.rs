@@ -1163,7 +1163,11 @@ impl Run<'_> {
             .map(|&k| OsString::from(k))
             .chain(carried.iter().filter(|_| here).cloned())
             .collect();
-        let catalog_photos = catalog_photos_in_dir(db, self.folders, from)?;
+        let catalog_photos = if item.sidecars.is_empty() {
+            HashSet::new()
+        } else {
+            catalog_photos_in_dir(db, self.folders, from)?
+        };
         let left = listings
             .get(from, pre.proofs.originals)?
             .companions(old, &item.sidecars, &catalog_photos, &same_file)
@@ -1350,7 +1354,11 @@ impl Run<'_> {
                 (Ok(a), Ok(b)) => a.id == b.id,
                 _ => false,
             };
-        let catalog_photos = catalog_photos_in_dir(w, self.folders, dir)?;
+        let catalog_photos = if item.sidecars.is_empty() {
+            HashSet::new()
+        } else {
+            catalog_photos_in_dir(w, self.folders, dir)?
+        };
         let mut carried: Vec<OsString> = listings
             .get(dir, pre.proofs.originals)?
             .companions(filename, &item.sidecars, &catalog_photos, &same_file)
@@ -1898,11 +1906,12 @@ pub(super) fn sync_moved_sidecars(
         for ext in &pre.kept_sidecars {
             if let Some(expected) =
                 super::super::paired_sidecars::sidecar_filename(master_filename, ext)
-                && disk
-                    .entry(&dest_dir.join(&expected))
-                    .is_ok_and(|e| e.kind == EntryKind::File)
             {
-                kept_exts.push(ext.clone());
+                match disk.entry(&dest_dir.join(&expected)) {
+                    Ok(e) if e.kind == EntryKind::File => kept_exts.push(ext.clone()),
+                    Ok(_) | Err(FsError::NotFound) => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
     }

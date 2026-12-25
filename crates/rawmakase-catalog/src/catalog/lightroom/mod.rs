@@ -557,6 +557,7 @@ fn copy_sidecars(lr: &mut LightroomWrite<'_>) -> Result<()> {
              FROM lr.Adobe_images i
              JOIN lr.AgLibraryFile f ON f.id_local = i.rootFile
              WHERE i.masterImage IS NULL
+               AND i.id_local IN (SELECT id FROM photos)
                AND f.sidecarExtensions IS NOT NULL
                AND CAST(f.sidecarExtensions AS TEXT) <> ''
              ORDER BY i.id_local"

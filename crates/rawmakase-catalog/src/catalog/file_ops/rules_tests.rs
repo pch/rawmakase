@@ -439,3 +439,19 @@ fn an_index_changed_name_by_name_answers_as_one_read_whole() {
         );
     }
 }
+
+#[test]
+fn companions_carries_unicode_caseless_paired_sidecar_on_case_sensitive_volume() {
+    let listing = companions::Listing::new(vec![
+        OsString::from("Straße.CR3"),
+        OsString::from("STRASSE.JPG"),
+    ]);
+    let found = listing.companions(
+        std::ffi::OsStr::new("Straße.CR3"),
+        &["JPG".to_string()],
+        &std::collections::HashSet::new(),
+        &|_, _| false,
+    );
+    assert_eq!(found.carried, vec![OsString::from("STRASSE.JPG")]);
+    assert!(found.shared.is_empty());
+}

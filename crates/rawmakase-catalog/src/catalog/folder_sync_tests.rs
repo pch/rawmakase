@@ -2175,6 +2175,58 @@ mod scenarios {
             "unrelated moved RAW must not hijack SWAP_A.JPG"
         );
         assert!(f2.cat.photos()?.iter().any(|p| p.filename == "SWAP_A.JPG"));
+
+        // 7. Non-RAW master (JPEG) preserves its recorded non-JPEG companion
+        // (`WAV`) across a Move.
+        let nonraw_jpg = dir_a.join("VOICE.JPG");
+        let nonraw_wav = dir_a.join("VOICE.WAV");
+        std::fs::write(&nonraw_jpg, bytes(63))?;
+        std::fs::write(&nonraw_wav, b"voice-memo")?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let voice_id = f2.id("VOICE.JPG");
+        f2.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'WAV')",
+            [voice_id.0],
+        )?;
+        std::fs::rename(&nonraw_jpg, dir_b.join("VOICE.JPG"))?;
+        std::fs::rename(&nonraw_wav, dir_b.join("VOICE.WAV"))?;
+        let inputs7 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan7 = scan(&inputs7, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan7.moves.len(), 1);
+        let applied7 = f2.cat.apply_folder_sync(
+            &plan7,
+            &plan7.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied7.skipped.is_empty(), "{:?}", applied7.skipped);
+        assert_eq!(
+            f2.cat.photos_of(&[voice_id])?[0].sidecars,
+            ["WAV"],
+            "non-RAW master keeps present non-JPEG WAV companion across Move"
+        );
+
+        // 8. On case-sensitive volumes, a distinct case-variant JPEG (`CASEVIS.jpg`)
+        // dropped beside paired `CASEVIS.CR3` + `CASEVIS.JPG` is not hidden by
+        // `known_sidecars`.
+        if is_case_sensitive {
+            let cv_raw = dir_a.join("CASEVIS.CR3");
+            let cv_upper = dir_a.join("CASEVIS.JPG");
+            let cv_lower = dir_a.join("CASEVIS.jpg");
+            std::fs::write(&cv_raw, bytes(64))?;
+            std::fs::write(&cv_upper, bytes(65))?;
+            f2.cat.add_folder(&dir_a)?;
+            std::fs::write(&cv_lower, bytes(66))?;
+            let inputs8 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+            let plan8 = scan(&inputs8, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert!(
+                plan8.additions.iter().any(|a| a.file == cv_lower),
+                "distinct CASEVIS.jpg must not be hidden by paired CASEVIS.JPG: {:?}",
+                plan8.additions
+            );
+        }
         Ok(())
     }
 }

@@ -232,7 +232,7 @@ pub fn scan(
     //   sidecar remains on disk, record ownership so any resulting `Addition`
     //   carries `split_from` and detaches cleanly in Phase 2 instead of being
     //   silently dropped by `known_in_photos_or_sidecars`.
-    let mut known_sidecars: HashSet<(PathBuf, String)> = HashSet::new();
+    let mut known_sidecars: HashSet<(PathBuf, OsString)> = HashSet::new();
     let mut sidecar_removed: HashMap<PhotoId, Vec<String>> = HashMap::new();
     let mut pending_splits: Vec<(PathBuf, PhotoId, String)> = Vec::new();
     let mut present_jpeg_sidecar_masters: HashSet<PhotoId> = HashSet::new();
@@ -258,7 +258,7 @@ pub fn scan(
                 if let Some((disk_name, _)) =
                     resolve_disk_sidecar(dir, all_files, &master.filename, ext)
                 {
-                    known_sidecars.insert((dir.clone(), caseless(&disk_name)));
+                    known_sidecars.insert((dir.clone(), disk_name));
                 }
             }
             continue;
@@ -287,8 +287,8 @@ pub fn scan(
                             .push(ext.clone());
                     }
                     Some((disk_name, _)) => {
-                        known_sidecars.insert((dir.clone(), caseless(&disk_name)));
                         let actual_path = dir.join(&disk_name);
+                        known_sidecars.insert((dir.clone(), disk_name.clone()));
                         let already_photo = known.contains(&actual_path)
                             || aliases.contains(&(dir.clone(), super::folded(&disk_name)));
                         if already_photo {
@@ -304,7 +304,7 @@ pub fn scan(
             } else {
                 match resolved {
                     Some((disk_name, _)) => {
-                        known_sidecars.insert((dir.clone(), caseless(&disk_name)));
+                        known_sidecars.insert((dir.clone(), disk_name));
                         if paired_sidecars::is_jpeg_ext(ext) {
                             present_jpeg_sidecar_masters.insert(master.id);
                         }
@@ -385,7 +385,7 @@ pub fn scan(
             files
                 .iter()
                 .filter(|name| !aliases.contains(&(path.clone(), super::folded(name))))
-                .filter(|name| !known_sidecars.contains(&(path.clone(), caseless(name))))
+                .filter(|name| !known_sidecars.contains(&(path.clone(), (*name).clone())))
                 .map(|name| path.join(name))
                 .filter(|file| !known.contains(file))
                 .map(|file| (file, places[path].clone())),

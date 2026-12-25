@@ -2147,7 +2147,18 @@ impl Editor {
                             library.show_grid();
                         }
                     }
-                    self.show_imported(&outcome.added, open_id.is_none());
+                    if attached > 0 {
+                        // Refresh the whole session so pre-existing masters
+                        // whose sidecars were attached also update immediately.
+                        self.reread_all();
+                        if open_id.is_none()
+                            && let Some(library) = &mut self.core.library
+                        {
+                            library.show_previous_import();
+                        }
+                    } else {
+                        self.show_imported(&outcome.added, open_id.is_none());
+                    }
                     // Their faces are offered for naming once found, when that is on.
                     if let Some(library) = &mut self.core.library {
                         library.people_imported(&outcome.added);

@@ -1207,7 +1207,7 @@ impl<'a> Originals<'a> {
             // `spelled_otherwise` may target any case-folded sibling; protect
             // every case-folded match in the sidecar's directory.
             let mut set = HashSet::new();
-            let mut dir_entries: HashMap<PathBuf, Vec<(String, PathBuf)>> = HashMap::new();
+            let mut dir_entries: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>> = HashMap::new();
             for p in self.photos {
                 if let Ok(c) = std::fs::canonicalize(&p.source) {
                     set.insert(c);
@@ -1219,20 +1219,22 @@ impl<'a> Originals<'a> {
                     if let Some(name) = sidecar.file_name() {
                         let dir = crate::storage::parent_dir(sidecar).to_path_buf();
                         let folded = fold(name);
-                        let entries = dir_entries.entry(dir.clone()).or_insert_with(|| {
-                            std::fs::read_dir(&dir)
-                                .ok()
-                                .into_iter()
-                                .flatten()
-                                .flatten()
-                                .map(|e| (fold(&e.file_name()), e.path()))
-                                .collect()
+                        let by_folded = dir_entries.entry(dir.clone()).or_insert_with(|| {
+                            let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
+                            if let Ok(entries) = std::fs::read_dir(&dir) {
+                                for entry in entries.flatten() {
+                                    map.entry(fold(&entry.file_name()))
+                                        .or_default()
+                                        .push(entry.path());
+                                }
+                            }
+                            map
                         });
-                        for (entry_folded, entry_path) in entries {
-                            if *entry_folded == folded
-                                && let Ok(c) = std::fs::canonicalize(entry_path)
-                            {
-                                set.insert(c);
+                        if let Some(paths) = by_folded.get(&folded) {
+                            for entry_path in paths {
+                                if let Ok(c) = std::fs::canonicalize(entry_path) {
+                                    set.insert(c);
+                                }
                             }
                         }
                     }

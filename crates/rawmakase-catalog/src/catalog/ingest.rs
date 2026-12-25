@@ -539,8 +539,9 @@ impl Catalog {
                         if known_in_photos(s, *root, logical, file)? {
                             continue;
                         }
+                        let parent = crate::storage::parent_dir(file);
                         if let Some(master_id) =
-                            known_in_photos_or_sidecars_id(s, *root, logical, file, &[])?
+                            known_photo_id_on_disk(s, *root, logical, parent, file)?
                         {
                             let master_name: Option<String> = s.read_optional(
                                 sql!("SELECT filename FROM photos WHERE id=?"),
@@ -551,6 +552,9 @@ impl Catalog {
                             {
                                 masters.insert(file.clone(), dir.join(master_name));
                             }
+                            continue;
+                        }
+                        if known_in_photos_or_sidecars(s, *root, logical, file, &[])? {
                             continue;
                         }
                         any_new = true;
@@ -981,6 +985,7 @@ impl Catalog {
             let mut batch: Option<i64> = None;
             let mut new_roots: HashMap<PathBuf, RootId> = HashMap::new();
             let mut folders: HashMap<(RootId, String), FolderId> = HashMap::new();
+            let mut dir_cache: HashMap<(RootId, String, PathBuf), DirPairingCache> = HashMap::new();
             let mut added = Vec::new();
             let mut added_paths = Vec::new();
             let mut sidecars_attached = Vec::new();
@@ -1036,24 +1041,10 @@ impl Catalog {
                     && super::paired_sidecars::is_jpeg_ext(jpeg_ext)
                 {
                     let dir = crate::storage::parent_dir(&photo.file);
-                    let existing_masters: Vec<String> = w.read(
-                        sql!(
-                            "SELECT filename FROM photos WHERE master_id IS NULL AND folder IN
-                             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
-                              WHERE f.root=? AND p.path=?)"
-                        ),
-                        &[&root, &logical],
-                    )?;
-                    let disk_photos = disk_photo_filenames(dir);
-                    let (normalized_existing, catalog_by_normalized) =
-                        super::paired_sidecars::normalize_existing_for_dir(
-                            dir,
-                            &disk_photos,
-                            &existing_masters,
-                        );
+                    let ctx = load_dir_pairing_cache(w, &mut dir_cache, root, &logical, dir)?;
                     let pairing = super::paired_sidecars::pair_directory(
-                        &normalized_existing,
-                        &disk_photos,
+                        &ctx.normalized_existing,
+                        &ctx.disk_photos,
                         &[jpeg_name.to_string()],
                         false,
                     );
@@ -1062,7 +1053,8 @@ impl Catalog {
                         .iter()
                         .find(|(_, j)| j == jpeg_name)
                     {
-                        let catalog_raw = catalog_by_normalized
+                        let catalog_raw = ctx
+                            .catalog_by_normalized
                             .get(existing_raw)
                             .unwrap_or(existing_raw);
                         let master_id: Option<PhotoId> = w.read_optional(
@@ -1104,6 +1096,16 @@ impl Catalog {
                 let paired_sidecars = photo.place.paired_sidecars.clone();
                 let file = photo.file.clone();
                 let (id, read) = writer.insert(w, photo, fid, batch_id)?;
+                if let Some(inserted_name) = file.file_name().and_then(|n| n.to_str()) {
+                    let dir_key = (
+                        root,
+                        logical.clone(),
+                        crate::storage::parent_dir(&file).to_path_buf(),
+                    );
+                    if let Some(ctx) = dir_cache.get_mut(&dir_key) {
+                        ctx.record_master(inserted_name);
+                    }
+                }
                 if !treat_jpeg_separate
                     && !paired_sidecars.is_empty()
                     && crate::storage::is_raw(&file)
@@ -1116,6 +1118,7 @@ impl Catalog {
                         &file,
                         &paired_sidecars,
                         &reserved,
+                        &mut dir_cache,
                     )?;
                 }
                 if let Some(captured) = captured {
@@ -1821,6 +1824,7 @@ impl Catalog {
             };
             let mut new_root = None;
             let mut folders: HashMap<(RootId, String), FolderId> = HashMap::new();
+            let mut dir_cache: HashMap<(RootId, String, PathBuf), DirPairingCache> = HashMap::new();
             let mut added = Vec::new();
             let mut sidecars_attached = Vec::new();
             let mut report = super::SidecarReport::default();
@@ -1925,6 +1929,16 @@ impl Catalog {
                 };
                 let file = photo.file.clone();
                 let (id, read) = writer.insert(w, photo, fid, batch_id)?;
+                if let Some(inserted_name) = file.file_name().and_then(|n| n.to_str()) {
+                    let dir_key = (
+                        root,
+                        logical.clone(),
+                        crate::storage::parent_dir(&file).to_path_buf(),
+                    );
+                    if let Some(ctx) = dir_cache.get_mut(&dir_key) {
+                        ctx.record_master(inserted_name);
+                    }
+                }
                 if let Some((jpeg_path, ext)) = paired_jpeg
                     && !defaults.treat_jpeg_separate()
                 {
@@ -1933,18 +1947,36 @@ impl Catalog {
                         || jpeg_path.canonicalize().ok().is_some_and(|c| {
                             reserved.contains(&super::sidecar::caseless(c.as_os_str()))
                         });
+                    let on_disk = std::fs::symlink_metadata(&jpeg_path)
+                        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
                     if !jpeg_reserved
+                        && on_disk
                         && !known_in_photos_or_sidecars(w, root, &logical, &jpeg_path, &[id])?
                         && let Some(master_name) = file.file_name().and_then(|n| n.to_str())
+                        && let Some(jpeg_name) = jpeg_path.file_name().and_then(|n| n.to_str())
                     {
-                        super::paired_sidecars::attach_ext(w, id, master_name, &ext)?;
+                        let dir = crate::storage::parent_dir(&file);
+                        let ctx = load_dir_pairing_cache(w, &mut dir_cache, root, &logical, dir)?;
+                        let pairing = super::paired_sidecars::pair_directory(
+                            &ctx.normalized_existing,
+                            &ctx.disk_photos,
+                            &[jpeg_name.to_string()],
+                            false,
+                        );
+                        if pairing.existing_raw_jpegs.iter().any(|(raw, jpeg)| {
+                            super::paired_sidecars::same_name_caseless(raw, master_name)
+                                && super::paired_sidecars::same_name_caseless(jpeg, jpeg_name)
+                        }) {
+                            super::paired_sidecars::attach_ext(w, id, master_name, &ext)?;
+                        }
                     }
                 }
                 report.add(read);
                 added.push(file);
             }
             // Attach newly arrived paired JPEGs to existing catalog RAW masters
-            // without creating a new import batch.
+            // without creating a new import batch, revalidating live disk state
+            // and stem uniqueness inside the write transaction.
             for att in existing_attachments {
                 let jpeg_reserved = reserved
                     .contains(&super::sidecar::caseless(att.jpeg_path.as_os_str()))
@@ -1955,7 +1987,29 @@ impl Catalog {
                     importing.push(att.jpeg_path);
                     continue;
                 }
+                let on_disk = std::fs::symlink_metadata(&att.jpeg_path)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+                if !on_disk {
+                    continue;
+                }
                 if known_in_photos_or_sidecars(w, att.root, &att.logical, &att.jpeg_path, &[])? {
+                    continue;
+                }
+                let Some(jpeg_name) = att.jpeg_path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let dir = crate::storage::parent_dir(&att.jpeg_path);
+                let ctx = load_dir_pairing_cache(w, &mut dir_cache, att.root, &att.logical, dir)?;
+                let pairing = super::paired_sidecars::pair_directory(
+                    &ctx.normalized_existing,
+                    &ctx.disk_photos,
+                    &[jpeg_name.to_string()],
+                    false,
+                );
+                if !pairing.existing_raw_jpegs.iter().any(|(raw, jpeg)| {
+                    super::paired_sidecars::same_name_caseless(raw, &att.master_filename)
+                        && super::paired_sidecars::same_name_caseless(jpeg, jpeg_name)
+                }) {
                     continue;
                 }
                 let master_id: Option<PhotoId> = w.read_optional(
@@ -2422,8 +2476,61 @@ fn disk_photo_filenames(dir: &Path) -> Vec<String> {
         .collect()
 }
 
+/// Cached per-directory catalog master and disk-photo listings reused across
+/// a single write transaction to avoid O(N²) directory enumerations and queries.
+struct DirPairingCache {
+    normalized_existing: Vec<String>,
+    catalog_by_normalized: HashMap<String, String>,
+    disk_photos: Vec<String>,
+}
+
+impl DirPairingCache {
+    fn record_master(&mut self, name: &str) {
+        if !self.normalized_existing.iter().any(|n| n == name) {
+            self.normalized_existing.push(name.to_string());
+        }
+    }
+}
+
+fn load_dir_pairing_cache<'a>(
+    w: &mut Write<'_>,
+    cache: &'a mut HashMap<(RootId, String, PathBuf), DirPairingCache>,
+    root: RootId,
+    logical: &str,
+    dir: &Path,
+) -> Result<&'a DirPairingCache> {
+    let key = (root, logical.to_string(), dir.to_path_buf());
+    if !cache.contains_key(&key) {
+        let existing_masters: Vec<String> = w.read(
+            sql!(
+                "SELECT filename FROM photos WHERE master_id IS NULL AND folder IN
+                 (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                  WHERE f.root=? AND p.path=?)"
+            ),
+            &[&root, &logical],
+        )?;
+        let disk_photos = disk_photo_filenames(dir);
+        let (normalized_existing, catalog_by_normalized) =
+            super::paired_sidecars::normalize_existing_for_dir(
+                dir,
+                &disk_photos,
+                &existing_masters,
+            );
+        cache.insert(
+            key.clone(),
+            DirPairingCache {
+                normalized_existing,
+                catalog_by_normalized,
+                disk_photos,
+            },
+        );
+    }
+    Ok(cache.get(&key).expect("just inserted"))
+}
+
 /// Transaction-time non-aliasing and stem-ambiguity guard for attaching paired
 /// JPEG sidecars during `execute_add_import`.
+#[allow(clippy::too_many_arguments)]
 fn attach_add_import_sidecars(
     w: &mut Write<'_>,
     master_id: PhotoId,
@@ -2432,22 +2539,13 @@ fn attach_add_import_sidecars(
     master_path: &Path,
     exts: &[String],
     reserved: &std::collections::HashSet<String>,
+    dir_cache: &mut HashMap<(RootId, String, PathBuf), DirPairingCache>,
 ) -> Result<()> {
     let Some(master_name) = master_path.file_name().and_then(|n| n.to_str()) else {
         return Ok(());
     };
     let dir = crate::storage::parent_dir(master_path);
-    let existing_masters: Vec<String> = w.read(
-        sql!(
-            "SELECT filename FROM photos WHERE master_id IS NULL AND folder IN
-             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
-              WHERE f.root=? AND p.path=?)"
-        ),
-        &[&root, &logical],
-    )?;
-    let disk_photos = disk_photo_filenames(dir);
-    let (normalized_existing, _) =
-        super::paired_sidecars::normalize_existing_for_dir(dir, &disk_photos, &existing_masters);
+    let ctx = load_dir_pairing_cache(w, dir_cache, root, logical, dir)?;
     for ext in exts {
         if !super::paired_sidecars::is_jpeg_ext(ext) {
             continue;
@@ -2458,10 +2556,11 @@ fn attach_add_import_sidecars(
         // Resolve the actual on-disk filename so case-sensitive volumes with
         // differing stem case (e.g. `img_0001.CR3` + `IMG_0001.JPG`) still
         // locate the unique paired JPEG without conflating multiple siblings.
-        let disk_name = if let Some(exact) = disk_photos.iter().find(|n| *n == &expected) {
+        let disk_name = if let Some(exact) = ctx.disk_photos.iter().find(|n| *n == &expected) {
             exact.clone()
         } else {
-            let mut matches = disk_photos
+            let mut matches = ctx
+                .disk_photos
                 .iter()
                 .filter(|n| super::paired_sidecars::same_name_caseless(n, &expected));
             match (matches.next(), matches.next()) {
@@ -2490,8 +2589,8 @@ fn attach_add_import_sidecars(
             continue;
         }
         let pairing = super::paired_sidecars::pair_directory(
-            &normalized_existing,
-            &disk_photos,
+            &ctx.normalized_existing,
+            &ctx.disk_photos,
             std::slice::from_ref(&disk_name),
             false,
         );
