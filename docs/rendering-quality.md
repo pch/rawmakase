@@ -246,7 +246,9 @@ The primary sliders render Camera Raw 18.7's measured changes (in `calibration.r
 ## Partially clipped highlights
 
 Highlight recovery runs once on the full decoded camera image, before the scene
-tone controls, and feeds Fit, regions and export. If two sensor channels
+tone controls, and feeds Fit, regions and export. Reduced HDR renders and
+curve-input samples downsample the recovered image so they use the same saturation
+evidence as full-size renders. If two sensor channels
 agree on a narrow saturation plateau above nominal white, the renderer can use
 an approach inspired by darktable's Inpaint Opposed. It estimates one correction
 per channel from samples near saturation and uses the other two channels to

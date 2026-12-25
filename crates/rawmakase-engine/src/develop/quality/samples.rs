@@ -58,14 +58,35 @@ pub(crate) fn ai_source(
 pub fn prepare_source(im: &CameraImage, r: &Recipe, cancel: Cancel<'_>) -> Result<()> {
     source_recovered(im, r, cancel).map(drop)
 }
+/// Reduce the RAW and its recovered image over the same footprints. Keep the RAW
+/// pixels for measurements such as Auto CA and reuse the full image's recovery
+/// for rendering, since downsampling changes the available saturation evidence.
+pub(super) fn recovered_preview(
+    im: &CameraImage,
+    max: u32,
+    cancel: Cancel<'_>,
+) -> Result<CameraImage> {
+    cancel.check("Render superseded")?;
+    let small = develop::preview(im, max);
+    if small.recovered.get().is_none()
+        && !im.metadata.is_rendered()
+        && im.metadata.hdr_source.is_none()
+    {
+        let full = recovered(im, cancel)?;
+        let reduced = develop::preview(&full, max);
+        cancel.check("Render superseded")?;
+        let _ = small.recovered.set(Arc::new(reduced));
+    }
+    Ok(small)
+}
+
 /// `im` reduced to `max` as [`develop::preview`] reduces it, from the image a render
 /// of `r` starts from: healed by Infrared Dust Removal when `r` asks and `im` has a
 /// plane, or by AI Film Dust Removal ([`source_recovered`]), since the reduced copy
 /// has no plane to heal from and a dust map fits the photo's own size only. That
 /// copy is of the recovered image, so it is its own recovered image: a render of
-/// it must not rebuild highlights a second time. Anything else is reduced from
-/// `im` itself, recovered later on the copy as before. Stops with an error once
-/// `cancel` is set.
+/// it must not rebuild highlights a second time. Other sources use
+/// [`recovered_preview`]. Stops with an error once `cancel` is set.
 pub fn healed_preview(
     im: &CameraImage,
     r: &Recipe,
@@ -85,7 +106,7 @@ pub fn healed_preview(
             let _ = small.recovered.set(Arc::new(small.clone()));
             Ok(small)
         }
-        false => Ok(develop::preview(im, max)),
+        false => recovered_preview(im, max, cancel),
     }
 }
 /// `image` with its highlight-recovered image made, which [`recovered`] then returns,

@@ -122,15 +122,16 @@ impl Opposed {
             })
             .collect();
         let grid_h = mask.len() / grid_w;
-        let (sum, squares, count) = pixels
-            .par_chunks_exact(width * step)
-            .enumerate()
-            .map(|(y, block)| {
+        let rows: Vec<_> = (0..grid_h)
+            .into_par_iter()
+            .map(|y| {
                 let (mut sum, mut squares, mut count) = ([0f64; 3], [0f64; 3], [0u32; 3]);
                 if cancel.is_cancelled() {
                     return (sum, squares, count);
                 }
-                for (x, p) in block[..width].iter().step_by(step).enumerate() {
+                let start = y * step * width;
+                let row = &pixels[start..start + width];
+                for (x, p) in row.iter().step_by(step).enumerate() {
                     let mut near = 0;
                     for yy in y.saturating_sub(1)..=(y + 1).min(grid_h - 1) {
                         for xx in x.saturating_sub(1)..=(x + 1).min(grid_w - 1) {
@@ -153,16 +154,16 @@ impl Opposed {
                 }
                 (sum, squares, count)
             })
-            .reduce(
-                || ([0.; 3], [0.; 3], [0; 3]),
-                |a, b| {
-                    (
-                        std::array::from_fn(|c| a.0[c] + b.0[c]),
-                        std::array::from_fn(|c| a.1[c] + b.1[c]),
-                        std::array::from_fn(|c| a.2[c] + b.2[c]),
-                    )
-                },
-            );
+            .collect();
+        // Keep the floating-point sums reproducible between recovery entry points.
+        let (mut sum, mut squares, mut count) = ([0.; 3], [0.; 3], [0; 3]);
+        for (row_sum, row_squares, row_count) in rows {
+            for c in 0..3 {
+                sum[c] += row_sum[c];
+                squares[c] += row_squares[c];
+                count[c] += row_count[c];
+            }
+        }
         let mut offset = [0.; 3];
         for c in 0..3 {
             if count[c] < 100 {
@@ -375,6 +376,71 @@ mod tests {
             .expect("record the original values of each changed pixel");
         assert_eq!(&*old, &*im.pixels);
         assert_eq!(&*new, &*recovery.pixels);
+        Ok(())
+    }
+
+    #[test]
+    fn donor_measurement_includes_the_last_sampled_row() {
+        let mut im = crate::develop::quality::tests::fixture();
+        im.width = 150;
+        im.height = 7;
+        im.metadata.width = im.width;
+        im.metadata.height = im.height;
+        im.metadata.wb = [1.; 3];
+        im.pixels = (0..im.width * im.height)
+            .map(|i| {
+                if (2..=4).contains(&(i / im.width)) {
+                    [1.2; 3]
+                } else {
+                    [0.9; 3]
+                }
+            })
+            .collect();
+
+        // Rows 0 and 6 each contribute 50 donors. Row 6 starts the final
+        // partial sampling block.
+        assert!(Opposed::measure(&im.pixels, &im, [1.; 3], Cancel::NEVER).is_some());
+    }
+
+    #[test]
+    fn reduced_preview_uses_full_source_recovery() -> Result<()> {
+        let mut im = crate::develop::quality::tests::fixture();
+        im.width = 288;
+        im.height = 96;
+        im.metadata.width = im.width;
+        im.metadata.height = im.height;
+        im.metadata.wb = [1.; 3];
+        im.pixels = (0..im.width * im.height)
+            .map(|i| match (i / im.width, i % im.width) {
+                (0..=11 | 18, _) => [1.2; 3],
+                (30..=71, 0..=143) => [1.2, 0.88, 0.91],
+                _ => [1.05, 0.86, 0.94],
+            })
+            .collect();
+
+        let small = crate::develop::preview(&im, 96);
+        assert!(Opposed::measure(&im.pixels, &im, [1.; 3], Cancel::NEVER).is_some());
+        assert!(Opposed::measure(&small.pixels, &small, [1.; 3], Cancel::NEVER).is_none());
+        let expected = crate::develop::preview(&recover_highlights(&im, Cancel::NEVER)?, 96);
+        let reduced = super::super::healed_preview(
+            &im,
+            &crate::model::recipe::Recipe::default(),
+            96,
+            Cancel::NEVER,
+        )?;
+        let actual = super::super::recovered(&reduced, Cancel::NEVER)?;
+        let i = 16 * 96 + 16;
+        let recovered_after_reduction = recover_highlights(&small, Cancel::NEVER)?;
+        assert!(!close(
+            recovered_after_reduction.pixels[i],
+            expected.pixels[i]
+        ));
+        assert!(
+            close(actual.pixels[i], expected.pixels[i]),
+            "{:?} != {:?}",
+            actual.pixels[i],
+            expected.pixels[i]
+        );
         Ok(())
     }
 

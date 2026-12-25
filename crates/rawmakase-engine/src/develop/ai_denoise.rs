@@ -50,9 +50,8 @@ impl AiSource {
         }
     }
     /// This source reduced as [`crate::develop::preview`] reduces its photo to
-    /// `max`, so it fits the reduced photo. Box reduction and the blend match apart
-    /// from below-black clipping before reduction and the highlight recovery the
-    /// reduced photo makes on its own.
+    /// `max`, using the same reduction footprints so it fits the reduced photo.
+    /// Preserve the plain photo's recovered highlights when reducing it for rendering.
     pub fn reduced(&self, max: u32) -> Self {
         let inner = self.image();
         let reduced = super::pipeline::preview_source((&**inner).into(), max);

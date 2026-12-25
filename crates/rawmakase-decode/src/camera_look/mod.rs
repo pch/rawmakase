@@ -46,7 +46,8 @@ type Rgb = [f32; 3];
 /// of a photo changes.
 // 9: RAWmakase Standard clamps negative linear ProPhoto channels toward achromatic,
 //    which changes the scene colors a fit over it sees for out-of-gamut pixels.
-pub const FIT_VERSION: u32 = 9;
+// 10: measured highlight recovery changes the scene colors and score renders.
+pub const FIT_VERSION: u32 = 10;
 /// The proxy's long edge, and how much larger its renders are.
 const PROXY_EDGE: u32 = 192;
 const RENDER_FACTOR: u32 = 4;
@@ -569,7 +570,9 @@ fn fit_pairs(
     }
     // Renders judge a look at the proxy's size: a small copy serves, at a fraction of
     // the half-size photo's cost.
-    let small = develop::preview(im, PROXY_EDGE * RENDER_FACTOR * 2);
+    let small =
+        develop::quality::healed_preview(im, &neutral, PROXY_EDGE * RENDER_FACTOR * 2, cancel)
+            .map_err(|e| refuse(format!("{e:#}")))?;
     let stages = [camera.width, camera.height];
     let baseline = full_render(&small, &pairing_recipe(m, known.clone()), stages, cancel)?;
     report.baseline = gate::score(&baseline, &target_srgb, &testing, w, h);

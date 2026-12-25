@@ -237,7 +237,7 @@ fn preview_master_unlimited(
             healed = recipe.checked()?;
             (healed_preview(im, r, reduce, cancel)?, &healed)
         }
-        None => (crate::develop::preview(im, reduce), r),
+        None => (super::samples::recovered_preview(im, reduce, cancel)?, r),
     };
     // The AI Denoise source is healed at full size too, before it is reduced.
     let ai = match &without {
@@ -708,7 +708,7 @@ pub(crate) fn render_camera_raw_sdr_region_preview_pair(
             healed = recipe.checked()?;
             (healed_preview(im, r, reduce, cancel)?, &healed)
         }
-        None => (crate::develop::preview(im, reduce), r),
+        None => (super::samples::recovered_preview(im, reduce, cancel)?, r),
     };
     let ai_reduced = match &without {
         Some(_) => ai_source(im, r_full, ai, cancel)?,
