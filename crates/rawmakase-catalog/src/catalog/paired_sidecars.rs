@@ -19,9 +19,65 @@ pub(crate) fn stem_and_ext(filename: &str) -> Option<(&str, &str)> {
     (!stem.is_empty() && !ext.is_empty()).then_some((stem, ext))
 }
 
+/// Canonical case- and Unicode-folded key for a filename (`sidecar::caseless`).
+pub fn caseless_name(name: &str) -> String {
+    caseless(OsStr::new(name))
+}
+
 /// Whether two filenames match under `sidecar::caseless` (NFKC + case fold).
 pub fn same_name_caseless(a: &str, b: &str) -> bool {
     caseless(OsStr::new(a)) == caseless(OsStr::new(b))
+}
+
+/// Reconciles `existing_masters` stored in the catalog against actual
+/// `read_dir` names (`disk_names`) in `dir` so a single physical file spelled
+/// differently in SQLite vs `read_dir` (for example NFC vs NFD on HFS+/FAT/
+/// exFAT, or differing case on APFS/NTFS) is not counted twice during stem
+/// ambiguity checks.
+///
+/// Returns `(normalized_existing, catalog_name_by_normalized)` where
+/// `catalog_name_by_normalized` maps any replaced disk spelling back to the
+/// original catalog `photos.filename`. Entries already exact-present in
+/// `disk_names`, missing on disk, or matching more than one entry in
+/// `disk_names` are left unchanged so genuine case-sensitive duplicates remain
+/// distinct and ambiguous.
+pub fn normalize_existing_for_dir(
+    dir: &Path,
+    disk_names: &[String],
+    existing_masters: &[String],
+) -> (Vec<String>, HashMap<String, String>) {
+    if existing_masters.is_empty() || disk_names.is_empty() {
+        return (existing_masters.to_vec(), HashMap::new());
+    }
+    let exact_disk: HashSet<&str> = disk_names.iter().map(String::as_str).collect();
+    let mut disk_by_caseless: HashMap<String, Vec<&str>> = HashMap::new();
+    for name in disk_names {
+        disk_by_caseless
+            .entry(caseless(OsStr::new(name)))
+            .or_default()
+            .push(name.as_str());
+    }
+    let mut normalized = Vec::with_capacity(existing_masters.len());
+    let mut catalog_by_normalized = HashMap::new();
+    for name in existing_masters {
+        if exact_disk.contains(name.as_str()) {
+            normalized.push(name.clone());
+            continue;
+        }
+        let folded = caseless(OsStr::new(name));
+        if let Some(matches) = disk_by_caseless.get(&folded)
+            && matches.len() == 1
+            && std::fs::symlink_metadata(dir.join(name))
+                .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+        {
+            let disk_name = matches[0].to_string();
+            catalog_by_normalized.insert(disk_name.clone(), name.clone());
+            normalized.push(disk_name);
+            continue;
+        }
+        normalized.push(name.clone());
+    }
+    (normalized, catalog_by_normalized)
 }
 
 /// Whether `ext` is a JPEG sidecar extension (`jpg`, `jpeg`, or `jpe`,
@@ -370,5 +426,27 @@ mod tests {
             false,
         );
         assert!(p.paired_jpegs.is_empty());
+    }
+
+    #[test]
+    fn normalize_existing_for_dir_keeps_missing_and_case_sensitive_duplicates_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        let lower = dir.path().join("a.cr3");
+        let upper = dir.path().join("A.CR3");
+        std::fs::write(&lower, b"lower").unwrap();
+        std::fs::write(&upper, b"upper").unwrap();
+        let disk = vec!["a.cr3".to_string(), "A.CR3".to_string()];
+        // Both present on disk -> neither collapsed.
+        let (norm, map) = normalize_existing_for_dir(dir.path(), &disk, &["a.cr3".to_string()]);
+        assert_eq!(norm, vec!["a.cr3"]);
+        assert!(map.is_empty());
+        // Missing entry that is not on disk -> left unchanged, never collapsed onto A.CR3.
+        let (norm2, map2) = normalize_existing_for_dir(
+            dir.path(),
+            &["A.CR3".to_string()],
+            &["missing.cr3".to_string()],
+        );
+        assert_eq!(norm2, vec!["missing.cr3"]);
+        assert!(map2.is_empty());
     }
 }

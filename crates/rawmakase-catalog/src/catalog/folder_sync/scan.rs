@@ -82,21 +82,25 @@ pub(super) fn resolve_disk_sidecar(
     if all_files.contains(expected_os) {
         return Some((expected_os.to_os_string(), ext.to_string()));
     }
-    // On a case-insensitive or Unicode-normalizing volume, the sidecar may
-    // exist on disk under a different spelling of the same name.
+    // Check `all_files` (existing non-hidden regular files in `dir`) for a
+    // unique `caseless` match. This covers both case-insensitive / Unicode-
+    // normalizing volumes AND case-sensitive volumes where the paired sidecar
+    // has a different stem case (e.g. `img_0001.CR3` paired with `IMG_0001.JPG`).
+    let want = caseless(expected_os);
+    let mut matches = all_files.iter().filter(|name| caseless(name) == want);
+    if let (Some(only), None) = (matches.next(), matches.next()) {
+        let disk_ext = only
+            .to_str()
+            .and_then(paired_sidecars::stem_and_ext)
+            .map(|(_, e)| e.to_string())
+            .unwrap_or_else(|| ext.to_string());
+        return Some((only.clone(), disk_ext));
+    }
+    // Fallback for volumes where a filename exists under `expected_os` via
+    // `symlink_metadata` even if `all_files` held >1 folded spelling.
     if std::fs::symlink_metadata(dir.join(expected_os))
         .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
     {
-        let want = caseless(expected_os);
-        let mut matches = all_files.iter().filter(|name| caseless(name) == want);
-        if let (Some(only), None) = (matches.next(), matches.next()) {
-            let disk_ext = only
-                .to_str()
-                .and_then(paired_sidecars::stem_and_ext)
-                .map(|(_, e)| e.to_string())
-                .unwrap_or_else(|| ext.to_string());
-            return Some((only.clone(), disk_ext));
-        }
         return Some((expected_os.to_os_string(), ext.to_string()));
     }
     None
@@ -608,7 +612,10 @@ pub fn scan(
                 && folder.anchor.as_deref().is_some_and(online)
                 && matches!(listings.get(dir), Some(Listing::Listed { .. }))
             {
-                present_scope_masters.insert((dir.clone(), master.filename.clone()), master.id);
+                present_scope_masters.insert(
+                    (dir.clone(), caseless(OsStr::new(&master.filename))),
+                    master.id,
+                );
             }
         }
         let mut moved_raws_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
@@ -664,13 +671,17 @@ pub fn scan(
                     disk_photos.push(name.to_string());
                 }
             }
+            // Reconcile catalog master filenames against `read_dir` spellings
+            // so NFC/NFD or case-insensitive aliases aren't double-counted.
+            let (normalized_existing, _) =
+                paired_sidecars::normalize_existing_for_dir(&dir, &disk_photos, existing);
             // Count distinct RAWs and JPEGs per caseless stem across the whole
             // folder (existing catalog masters + disk photos).
             let mut raws_by_stem: HashMap<String, Vec<String>> = HashMap::new();
             let mut jpegs_by_stem: HashMap<String, Vec<String>> = HashMap::new();
             let mut seen_raws: HashSet<&str> = HashSet::new();
             let mut seen_jpegs: HashSet<&str> = HashSet::new();
-            for name in existing.iter().chain(disk_photos.iter()) {
+            for name in normalized_existing.iter().chain(disk_photos.iter()) {
                 let Some((stem, ext)) = paired_sidecars::stem_and_ext(name) else {
                     continue;
                 };
@@ -683,8 +694,10 @@ pub fn scan(
                     jpegs_by_stem.entry(key).or_default().push(name.clone());
                 }
             }
-            let mut existing_caseless: HashSet<String> =
-                existing.iter().map(|n| caseless(OsStr::new(n))).collect();
+            let mut existing_caseless: HashSet<String> = normalized_existing
+                .iter()
+                .map(|n| caseless(OsStr::new(n)))
+                .collect();
             if let Some(moved) = moved_names_by_dir.get(&dir) {
                 existing_caseless.extend(moved.iter().cloned());
             }
@@ -718,10 +731,10 @@ pub fn scan(
                         && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
                     {
                         let raw_name = &raws[0];
-                        let raw_in_choice = choice_names
-                            .is_some_and(|c| c.contains(&caseless(OsStr::new(raw_name))));
+                        let raw_caseless = caseless(OsStr::new(raw_name));
+                        let raw_in_choice = choice_names.is_some_and(|c| c.contains(&raw_caseless));
                         if let Some(&master_id) =
-                            present_scope_masters.get(&(dir.clone(), raw_name.clone()))
+                            present_scope_masters.get(&(dir.clone(), raw_caseless))
                         {
                             if !present_jpeg_sidecar_masters.contains(&master_id) {
                                 sidecar_added

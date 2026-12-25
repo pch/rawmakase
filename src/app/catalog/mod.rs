@@ -989,12 +989,7 @@ impl Editor {
                 lexical_path_key(crate::storage::parent_dir(&p.path)) == target_parent
                     && p.sidecars.iter().any(|ext| {
                         crate::catalog::paired_sidecars::sidecar_filename(&p.filename, ext)
-                            .is_some_and(|name| {
-                                crate::catalog::paired_sidecars::same_name_caseless(
-                                    &name,
-                                    target_name,
-                                )
-                            })
+                            .is_some_and(|name| name == target_name)
                     })
             })
             .map(|p| p.id)

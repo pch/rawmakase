@@ -227,7 +227,9 @@ fn scan(
     }
     files.sort();
     files.dedup();
-    let (files, sidecars_by_raw) = pair_folder_files(files, source.treat_jpeg_separate);
+    let catalog_folders = load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate);
+    let (files, sidecars_by_raw) =
+        pair_folder_files(files, source.treat_jpeg_separate, &catalog_folders);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
     let _ = source.progress.listed.set(files.clone());
     listed(&files);
@@ -278,7 +280,7 @@ fn scan(
         return None;
     }
     let all_paths: Vec<PathBuf> = sources.iter().map(|s| s.file.path.clone()).collect();
-    let summary = summarize_catalog(&source.catalog, &sources, &all_paths, &[]);
+    let summary = summarize_catalog(&source.catalog, &sources, &all_paths, &[], &[]);
     Some(summary)
 }
 
@@ -348,7 +350,9 @@ fn scan_selected_only(
     }
     files.sort();
     files.dedup();
-    let (files, mut sidecars_by_raw) = pair_folder_files(files, source.treat_jpeg_separate);
+    let catalog_folders = load_catalog_folders(&source.catalog, &files, source.treat_jpeg_separate);
+    let (files, mut sidecars_by_raw) =
+        pair_folder_files(files, source.treat_jpeg_separate, &catalog_folders);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
     let matches_selected = |p: &PathBuf| {
         selected_exact.contains(p)
@@ -423,17 +427,35 @@ fn scan_selected_only(
     if cancelled() {
         return None;
     }
-    let summary = summarize_catalog(&source.catalog, &sources, &all_row_paths, &alias_pairs);
+    // Always check every explicitly selected path (and its canonical target)
+    // against the catalog, even when it collapsed as a paired JPEG sidecar of
+    // its RAW master, so opening a paired JPEG still jumps straight to Develop.
+    let mut extra_query_paths: Vec<PathBuf> = Vec::with_capacity(resolved_selected.len() * 2);
+    for (orig, canon, _) in &resolved_selected {
+        extra_query_paths.push(orig.clone());
+        if canon != orig {
+            extra_query_paths.push(canon.clone());
+        }
+    }
+    let summary = summarize_catalog(
+        &source.catalog,
+        &sources,
+        &all_row_paths,
+        &extra_query_paths,
+        &alias_pairs,
+    );
     Some(summary)
 }
 
 /// Opens the catalog once to check suspected duplicates for `sources` and
-/// exact-path catalog membership for `all_paths` (also recording any original
-/// symlink `alias_pairs` whose canonical target is known).
+/// exact-path catalog membership for `all_paths` plus `extra_query_paths`
+/// (also recording any original symlink `alias_pairs` whose canonical target
+/// is known).
 fn summarize_catalog(
     location: &CatalogLocation,
     sources: &[ImportSource],
     all_paths: &[PathBuf],
+    extra_query_paths: &[PathBuf],
     alias_pairs: &[(PathBuf, PathBuf)],
 ) -> Result<ScanSummary, String> {
     let catalog = crate::catalog_environment::catalogs()
@@ -442,12 +464,15 @@ fn summarize_catalog(
     let duplicates = file_ops::suspected_duplicates(&catalog, sources)
         .map_err(|e| format!("The catalog could not be checked for duplicates: {e:#}"))?;
     let mut query_paths: Vec<PathBuf> = all_paths.to_vec();
-    if !alias_pairs.is_empty() {
-        let present: HashSet<&PathBuf> = all_paths.iter().collect();
-        for (_, canon) in alias_pairs {
-            if !present.contains(canon) {
-                query_paths.push(canon.clone());
-            }
+    let mut present: HashSet<PathBuf> = all_paths.iter().cloned().collect();
+    for extra in extra_query_paths {
+        if present.insert(extra.clone()) {
+            query_paths.push(extra.clone());
+        }
+    }
+    for (_, canon) in alias_pairs {
+        if present.insert(canon.clone()) {
+            query_paths.push(canon.clone());
         }
     }
     let known = catalog
@@ -584,13 +609,50 @@ pub fn path_of(found: &Found) -> &Path {
     }
 }
 
+type CatalogFolderState = HashMap<PathBuf, (Vec<String>, HashMap<String, (String, String)>)>;
+
+/// Looks up existing catalog masters and already-paired sidecars for any
+/// scanned directories that belong to `location` when RAW+JPEG pairing is
+/// active. Uncataloged directories (e.g. SD cards) return empty with zero DB
+/// reads.
+fn load_catalog_folders(
+    location: &CatalogLocation,
+    files: &[PathBuf],
+    treat_jpeg_separate: bool,
+) -> CatalogFolderState {
+    if treat_jpeg_separate || files.is_empty() {
+        return HashMap::new();
+    }
+    let mut dirs: Vec<PathBuf> = files
+        .iter()
+        .map(|p| rawmakase_model::storage::parent_dir(p).to_path_buf())
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    let Ok(catalog) = crate::catalog_environment::catalogs().open(location) else {
+        return HashMap::new();
+    };
+    catalog
+        .folder_masters_and_sidecars(&dirs)
+        .unwrap_or_default()
+}
+
 /// Groups `files` by parent directory and pairs eligible RAW+JPEG siblings via
 /// [`crate::catalog::paired_sidecars::pair_directory`] when
-/// `!treat_jpeg_separate`. Returns the remaining primary photo paths in sorted
-/// order and a map from each paired RAW path to its paired sidecar paths.
+/// `!treat_jpeg_separate`.
+///
+/// Honors existing catalog state in `catalog_folders`:
+/// - an already-cataloged independent JPEG is never paired onto a new RAW;
+/// - a JPEG already recorded in `photo_sidecars` collapses onto its catalog
+///   master RAW tile (unless another exact-case sibling owns that spelling on a
+///   case-sensitive volume);
+/// - a newly arrived unpaired JPEG beside an existing catalog RAW stays as an
+///   importable tile so Copy mode can copy it and Add mode can attach it onto
+///   that RAW master.
 fn pair_folder_files(
     files: Vec<PathBuf>,
     treat_jpeg_separate: bool,
+    catalog_folders: &CatalogFolderState,
 ) -> (Vec<PathBuf>, HashMap<PathBuf, Vec<PathBuf>>) {
     if treat_jpeg_separate {
         return (files, HashMap::new());
@@ -608,15 +670,83 @@ fn pair_folder_files(
             .iter()
             .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
             .collect();
-        let pairing = crate::catalog::paired_sidecars::pair_directory(&[], &names, &names, false);
-        for path in dir_files {
-            let name = path.file_name().and_then(|n| n.to_str());
-            if let Some(name) = name {
-                if pairing.paired_jpegs.contains(name) {
+        let (existing_masters, existing_sidecars) = catalog_folders
+            .get(&dir)
+            .map(|(m, s)| (m.as_slice(), Some(s)))
+            .unwrap_or((&[], None));
+        let (normalized_existing, _) = crate::catalog::paired_sidecars::normalize_existing_for_dir(
+            &dir,
+            &names,
+            existing_masters,
+        );
+        let pairing = crate::catalog::paired_sidecars::pair_directory(
+            &normalized_existing,
+            &names,
+            &names,
+            false,
+        );
+        let mut collapsed_jpegs: HashSet<String> = HashSet::new();
+        let mut raw_to_sidecars: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for (raw, jpeg) in &pairing.incoming_raw_jpegs {
+            collapsed_jpegs.insert(jpeg.clone());
+            raw_to_sidecars
+                .entry(raw.clone())
+                .or_default()
+                .push(dir.join(jpeg));
+        }
+        if let Some(sidecar_map) = existing_sidecars {
+            let mut disk_by_caseless: HashMap<String, Vec<&str>> = HashMap::new();
+            for n in &names {
+                disk_by_caseless
+                    .entry(crate::catalog::paired_sidecars::caseless_name(n))
+                    .or_default()
+                    .push(n.as_str());
+            }
+            for path in &dir_files {
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if normalized_existing
+                    .iter()
+                    .any(|m| crate::catalog::paired_sidecars::same_name_caseless(m, name))
+                {
                     continue;
                 }
-                if let Some(jpeg) = pairing.incoming_raw_jpegs.get(name) {
-                    sidecars_by_raw.insert(path.clone(), vec![dir.join(jpeg)]);
+                let folded = crate::catalog::paired_sidecars::caseless_name(name);
+                let Some((master_name, expected_sidecar)) = sidecar_map.get(&folded) else {
+                    continue;
+                };
+                let master_folded = crate::catalog::paired_sidecars::caseless_name(master_name);
+                let Some(owner_disk) = disk_by_caseless.get(&master_folded).and_then(|v| {
+                    v.iter()
+                        .find(|n| **n == master_name.as_str())
+                        .copied()
+                        .or_else(|| (v.len() == 1).then_some(v[0]))
+                }) else {
+                    continue;
+                };
+                // On case-sensitive volumes, do not collapse a distinct
+                // case-only sibling when another entry owns the expected
+                // recorded spelling (or >1 caseless siblings exist).
+                let ambiguous_case_sibling = name != expected_sidecar
+                    && disk_by_caseless.get(&folded).is_some_and(|v| v.len() > 1);
+                if ambiguous_case_sibling {
+                    continue;
+                }
+                collapsed_jpegs.insert(name.to_string());
+                raw_to_sidecars
+                    .entry(owner_disk.to_string())
+                    .or_default()
+                    .push(path.clone());
+            }
+        }
+        for path in dir_files {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if collapsed_jpegs.contains(name) {
+                    continue;
+                }
+                if let Some(sidecars) = raw_to_sidecars.remove(name) {
+                    sidecars_by_raw.insert(path.clone(), sidecars);
                 }
             }
             primary.push(path);
@@ -997,6 +1127,114 @@ mod tests {
                 .any(|f| path_of(f) == jpg.canonicalize().unwrap()),
             "paired JPEG must not appear as a separate tile"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn scan_respects_existing_catalog_jpegs_unpaired_raws_and_symlinked_paired_jpeg()
+    -> anyhow::Result<()> {
+        let d = tempfile::tempdir()?;
+        let real_dir = d.path().join("photos");
+        std::fs::create_dir(&real_dir)?;
+        let exist_jpg = real_dir.join("EXIST.JPG");
+        let exist_raw = real_dir.join("EXIST.CR3");
+        let solo_raw = real_dir.join("SOLO.CR3");
+        let solo_jpg = real_dir.join("SOLO.JPG");
+        let pair_raw = real_dir.join("PAIR.CR3");
+        let pair_jpg = real_dir.join("PAIR.JPG");
+        std::fs::write(&exist_jpg, b"existing-independent-jpg")?;
+        std::fs::write(&solo_raw, b"existing-solo-raw")?;
+        std::fs::write(&pair_raw, b"existing-paired-raw")?;
+        std::fs::write(&pair_jpg, b"existing-paired-jpg")?;
+
+        let cat_path = d.path().join("test.rawmakase");
+        let mut cat = crate::catalog::Catalog::create(&cat_path)?;
+        cat.add_folder(&real_dir)?;
+        let pair_id = cat
+            .photos()?
+            .into_iter()
+            .find(|p| p.filename == "PAIR.CR3")
+            .unwrap()
+            .id;
+
+        // Drop new RAW beside existing independent JPEG, and new JPEG beside
+        // existing unpaired RAW.
+        std::fs::write(&exist_raw, b"new-raw-beside-existing-jpg")?;
+        std::fs::write(&solo_jpg, b"new-jpg-beside-existing-raw")?;
+
+        let reader: FileReader = Arc::new(|_| Ok(NameFields::default()));
+        let source = Source {
+            generation: 1,
+            folders: vec![real_dir.clone()],
+            subfolders: false,
+            treat_jpeg_separate: false,
+            selected_only: None,
+            catalog: CatalogLocation::File(cat_path.clone()),
+            reader: reader.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            thumbnails: Arc::new(AtomicBool::new(false)),
+            progress: Progress::default(),
+        };
+        let mut found = Vec::new();
+        let summary = scan(&source, |_| {}, |batch| found.extend(batch))
+            .expect("not cancelled")
+            .expect("ok");
+
+        let by_name = |name: &str| {
+            found.iter().find_map(|f| match f {
+                Found::Photo(p)
+                    if p.file.path.file_name().and_then(|n| n.to_str()) == Some(name) =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            })
+        };
+        assert!(
+            by_name("EXIST.CR3").unwrap().sidecars.is_empty(),
+            "new RAW must not pair already-cataloged independent EXIST.JPG"
+        );
+        assert!(
+            by_name("EXIST.JPG").is_some(),
+            "already-cataloged independent EXIST.JPG stays its own tile"
+        );
+        assert!(
+            by_name("SOLO.JPG").is_some(),
+            "newly arrived SOLO.JPG beside existing unpaired SOLO.CR3 stays importable"
+        );
+        assert!(
+            !summary.in_catalog.contains_key(&solo_jpg.canonicalize()?),
+            "unpaired SOLO.JPG is not yet in catalog"
+        );
+        assert!(
+            by_name("PAIR.CR3").unwrap().has_jpeg_sidecar() && by_name("PAIR.JPG").is_none(),
+            "already-paired PAIR.JPG collapses onto PAIR.CR3"
+        );
+
+        // Opening paired PAIR.JPG via a symlinked folder resolves in_catalog
+        // to PAIR.CR3's master PhotoId so the app jumps straight to Develop.
+        #[cfg(unix)]
+        {
+            let link_dir = d.path().join("link_photos");
+            std::os::unix::fs::symlink(&real_dir, &link_dir)?;
+            let opened = link_dir.join("PAIR.JPG");
+            let sel_source = Source {
+                generation: 2,
+                folders: vec![link_dir],
+                subfolders: false,
+                treat_jpeg_separate: false,
+                selected_only: Some(vec![opened.clone()]),
+                catalog: CatalogLocation::File(cat_path),
+                reader,
+                cancel: Arc::new(AtomicBool::new(false)),
+                thumbnails: Arc::new(AtomicBool::new(false)),
+                progress: Progress::default(),
+            };
+            let sel_summary = scan(&sel_source, |_| {}, |_| {})
+                .expect("not cancelled")
+                .expect("ok");
+            assert_eq!(sel_summary.in_catalog.get(&opened), Some(&pair_id));
+        }
         Ok(())
     }
 }

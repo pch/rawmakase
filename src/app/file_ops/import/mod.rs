@@ -2134,6 +2134,7 @@ impl Editor {
         match done {
             Ok(outcome) => {
                 let count = outcome.added.len();
+                let attached = outcome.sidecars_attached.len();
                 let open_id = (open_single_in_develop.is_some()
                     && requested == 1
                     && count == 1
@@ -2151,11 +2152,24 @@ impl Editor {
                     if let Some(library) = &mut self.core.library {
                         library.people_imported(&outcome.added);
                     }
+                } else if attached > 0 {
+                    self.reread_all();
                 }
                 let mut text = if outcome.stopped {
                     "Import stopped; nothing was added".to_string()
+                } else if count == 0 && attached > 0 {
+                    format!(
+                        "Paired {} with existing raw {}",
+                        plural(attached, "JPEG", "JPEGs"),
+                        if attached == 1 { "photo" } else { "photos" }
+                    )
                 } else {
-                    format!("Added {} to the catalog", plural(count, "photo", "photos"))
+                    let mut base =
+                        format!("Added {} to the catalog", plural(count, "photo", "photos"));
+                    if attached > 0 {
+                        base.push_str(&format!(" · paired {}", plural(attached, "JPEG", "JPEGs")));
+                    }
+                    base
                 };
                 if let Some((first, why)) = outcome.skipped.first() {
                     let name = first.file_name().unwrap_or_default().to_string_lossy();
@@ -2175,7 +2189,7 @@ impl Editor {
                 let detail = detail.join("\n");
                 if outcome.stopped {
                     self.core.messages.warn(text);
-                } else if count == 0 && !outcome.skipped.is_empty() {
+                } else if count == 0 && attached == 0 && !outcome.skipped.is_empty() {
                     self.core.messages.fail_with_detail(text, detail);
                 } else if !outcome.skipped.is_empty() || !outcome.report.unreadable.is_empty() {
                     self.core.messages.warn_with_detail(text, detail);

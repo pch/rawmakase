@@ -95,7 +95,8 @@ pub use format_upgrade::{OpeningProgress, Upgraded};
 pub use import_catalog::CatalogImport;
 pub use ingest::{
     AddImportFile, AddImportOutcome, AddImportPlan, AddImportRequest, Ambiguity, Choice, Conflict,
-    FileRefusal, FilesAdded, IMPORT_BURST_SECONDS, PendingBurstStacks, PlannedAddPhoto,
+    FileRefusal, FilesAdded, FolderCatalogSidecars, IMPORT_BURST_SECONDS, PendingBurstStacks,
+    PlannedAddPhoto,
 };
 pub use keywords::{
     KeywordChange, KeywordRows, ListedKeyword, find_typed_keyword, keyword_labels, labels_of,

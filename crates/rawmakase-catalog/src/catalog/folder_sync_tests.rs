@@ -1900,6 +1900,92 @@ mod scenarios {
         );
         Ok(())
     }
+
+    #[test]
+    fn folder_sync_dual_moves_duplicate_copies_and_differing_stem_case_sidecars() -> Result<()> {
+        let mut f2 = fixture()?;
+        let dir_a = f2.root.join("Lisbon");
+        let dir_b = f2.root.join("Porto");
+
+        // 1. Dual independent RAW + JPEG moved together: both verified moves
+        // succeed in one sync without the RAW hijacking the JPEG as a sidecar.
+        let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+        let d_raw = dir_a.join("DUAL.CR3");
+        let d_jpg = dir_a.join("DUAL.JPG");
+        std::fs::write(&d_raw, bytes(41))?;
+        std::fs::write(&d_jpg, bytes(42))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let id_raw = f2.id("DUAL.CR3");
+        let id_jpg = f2.id("DUAL.JPG");
+
+        std::fs::rename(&d_raw, dir_b.join("DUAL.CR3"))?;
+        std::fs::rename(&d_jpg, dir_b.join("DUAL.JPG"))?;
+
+        // Also place a duplicate copy of an existing JPEG next to a brand-new
+        // RAW in Porto: Phase 2 must NOT hijack the copy JPEG onto the RAW.
+        let orig_copy_jpg = dir_a.join("ORIG.JPG");
+        std::fs::write(&orig_copy_jpg, bytes(43))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        std::fs::write(dir_b.join("COPYPAIR.CR3"), bytes(44))?;
+        std::fs::write(dir_b.join("COPYPAIR.JPG"), bytes(43))?;
+
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(
+            plan.moves.len(),
+            2,
+            "both DUAL moves found: {:?}",
+            plan.moves
+        );
+        let mut accepted = plan.default_accepted();
+        // Accept both the new RAW and the duplicate-copy JPEG.
+        accepted.additions = plan.additions.iter().map(|a| a.file.clone()).collect();
+        let applied =
+            f2.cat
+                .apply_folder_sync(&plan, &accepted, &|_| true, None, &Default::default())?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.moved.len(), 2);
+        assert!(
+            f2.cat.photos_of(&[id_raw])?[0].sidecars.is_empty(),
+            "moved RAW must not hijack sibling moved JPEG"
+        );
+        assert_eq!(f2.cat.photos_of(&[id_jpg])?[0].path, dir_b.join("DUAL.JPG"));
+        let copypair_raw = f2.id("COPYPAIR.CR3");
+        assert!(
+            f2.cat.photos_of(&[copypair_raw])?[0].sidecars.is_empty(),
+            "new RAW must not hijack duplicate-copy JPEG"
+        );
+        assert!(
+            f2.cat
+                .photos()?
+                .iter()
+                .any(|p| p.filename == "COPYPAIR.JPG"),
+            "accepted duplicate-copy JPEG must be imported as its own photo"
+        );
+
+        // 2. Differing stem case on disk (`stemcase.CR3` paired with `STEMCASE.JPG`):
+        // sync must recognize the paired JPEG as present, not missing.
+        std::fs::write(dir_a.join("stemcase.CR3"), b"stem-case-raw")?;
+        std::fs::write(dir_a.join("STEMCASE.JPG"), b"stem-case-jpg")?;
+        f2.cat.add_folder(&dir_a)?;
+        let sc_raw = f2.id("stemcase.CR3");
+        assert_eq!(f2.cat.photos_of(&[sc_raw])?[0].sidecars, ["JPG"]);
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(
+            plan.sidecar_updates.is_empty(),
+            "differing-stem-case paired sidecar must stay present: {:?}",
+            plan.sidecar_updates
+        );
+        assert!(
+            plan.additions.is_empty(),
+            "differing-stem-case paired sidecar must not appear as unknown: {:?}",
+            plan.additions
+        );
+        Ok(())
+    }
 }
 
 #[test]

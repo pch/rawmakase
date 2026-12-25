@@ -1039,3 +1039,82 @@ fn import_catalog_copies_sidecars_with_bidirectional_non_aliasing_and_export_pre
     assert_eq!(exp_t1.sidecars, ["THM"]);
     Ok(())
 }
+
+#[test]
+fn import_catalog_prevents_duplicate_sidecar_ownership_and_spans_sibling_folder_ids() -> Result<()>
+{
+    let mut s = setup()?;
+    let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+    // Add a second RAW with the same stem in `src` (t1.ARW + t1.DNG), both
+    // claiming `JPG` in `src.photo_sidecars`. Only the first master may keep it.
+    std::fs::write(s.dir.join("trip/t1.DNG"), b"second raw same stem")?;
+    // Create a sibling FolderId in `dest` sharing `(root, folder_paths.path)`
+    // that already holds a photo with a `WAV` sidecar on `t1.CR3` and a `JPG`
+    // sidecar on `t2.CR3` (which `src`'s independent `t2.jpg` must detach).
+    std::fs::write(s.dir.join("trip/day 2/t2.jpg"), b"independent jpeg")?;
+    {
+        let mut trip = Catalog::open(s.trip.as_path())?;
+        trip.import_files(
+            &s.dir.join("trip"),
+            &[s.dir.join("trip/t1.DNG"), s.dir.join("trip/day 2/t2.jpg")],
+            &separate,
+            || true,
+        )?;
+        let trip_t1_arw = id_of(&trip, "t1.ARW")?;
+        let trip_t1_dng = id_of(&trip, "t1.DNG")?;
+        trip.db_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'JPG'), ({}, 'WAV'), ({}, 'JPG');",
+            trip_t1_arw.0, trip_t1_arw.0, trip_t1_dng.0
+        ))?;
+    }
+    // Seed `dest` with trip/ folder + a duplicate sibling FolderId for the same
+    // `(root, path)` holding `t1.CR3` (with WAV) and `t2.CR3` (with JPG).
+    std::fs::write(s.dir.join("trip/t1.CR3"), b"dest raw")?;
+    std::fs::write(s.dir.join("trip/day 2/t2.CR3"), b"dest raw 2")?;
+    s.main.import_files(
+        &s.dir.join("trip"),
+        &[s.dir.join("trip/t1.CR3"), s.dir.join("trip/day 2/t2.CR3")],
+        &separate,
+        || true,
+    )?;
+    let dest_t1_cr3 = id_of(&s.main, "t1.CR3")?;
+    let dest_t2_cr3 = id_of(&s.main, "t2.CR3")?;
+    s.main.db_mut_for_tests().execute_batch(&format!(
+        "INSERT INTO folders(root, relative_path)
+            SELECT root, relative_path || '-dup' FROM folders
+            WHERE id = (SELECT folder FROM photos WHERE id = {0});
+         INSERT INTO folder_paths(folder, path)
+            SELECT last_insert_rowid(), path FROM folder_paths
+            WHERE folder = (SELECT folder FROM photos WHERE id = {0});
+         UPDATE photos SET folder = last_insert_rowid() WHERE id = {0};
+         INSERT INTO photo_sidecars(photo, extension) VALUES ({0}, 'WAV');
+         INSERT INTO folders(root, relative_path)
+            SELECT root, relative_path || '-dup' FROM folders
+            WHERE id = (SELECT folder FROM photos WHERE id = {1});
+         INSERT INTO folder_paths(folder, path)
+            SELECT last_insert_rowid(), path FROM folder_paths
+            WHERE folder = (SELECT folder FROM photos WHERE id = {1});
+         UPDATE photos SET folder = last_insert_rowid() WHERE id = {1};
+         INSERT INTO photo_sidecars(photo, extension) VALUES ({1}, 'JPG');",
+        dest_t1_cr3.0, dest_t2_cr3.0
+    ))?;
+
+    s.main.import_catalog(&s.trip, || true)?.context("began")?;
+
+    let main_t1_arw = id_of(&s.main, "t1.ARW")?;
+    let main_t1_dng = id_of(&s.main, "t1.DNG")?;
+    assert_eq!(
+        s.main.photos_of(&[main_t1_arw])?[0].sidecars,
+        ["JPG"],
+        "WAV skipped because sibling folder_id's t1.CR3 already owns t1.WAV; JPG kept"
+    );
+    assert!(
+        s.main.photos_of(&[main_t1_dng])?[0].sidecars.is_empty(),
+        "second master t1.DNG must not also claim t1.JPG"
+    );
+    assert!(
+        s.main.photos_of(&[dest_t2_cr3])?[0].sidecars.is_empty(),
+        "Direction B must detach sidecar across sibling FolderId sharing (root, path)"
+    );
+    Ok(())
+}

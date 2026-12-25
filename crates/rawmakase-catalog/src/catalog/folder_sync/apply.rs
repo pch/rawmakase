@@ -250,6 +250,32 @@ impl Catalog {
                 Err(_) => skip(&mut applied, file, "no longer there"),
             }
         }
+        // Files claimed by planned moves (accepted or not), move choices, or
+        // duplicate-copy additions must never be hijacked into a RAW's
+        // `photo_sidecars` during Phase 1 move refreshes or Phase 2 additions.
+        let mut non_pairable: HashSet<(PathBuf, String)> = HashSet::new();
+        let mut record_non_pairable = |path: &Path| {
+            if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+                let folded = caseless(name);
+                non_pairable.insert((dir.to_path_buf(), folded.clone()));
+                if let Ok(canon) = dir.canonicalize() {
+                    non_pairable.insert((canon, folded));
+                }
+            }
+        };
+        for m in &plan.moves {
+            record_non_pairable(&m.to);
+        }
+        for c in &plan.choices {
+            for m in &c.options {
+                record_non_pairable(&m.to);
+            }
+        }
+        for a in &plan.additions {
+            if !a.copy_of.is_empty() {
+                record_non_pairable(&a.file);
+            }
+        }
         // Mutable expected digests seeded from T1's sealed snapshot, refreshed
         // immediately after Phase 1 SidecarUpdates so Phase 2 split_from checks
         // still see a coherent digest for the same master.
@@ -268,6 +294,7 @@ impl Catalog {
                 let busy_photos = crate::catalog::file_ops::unresolved_photos(w)?;
                 let reserved = crate::catalog::file_ops::reserved_for_import(w, &computer)?;
                 let mut moved = Vec::new();
+                let mut moved_to_refresh: Vec<(PhotoId, RootId, String, PathBuf)> = Vec::new();
                 let mut protected = Vec::new();
                 let mut removed = Vec::new();
                 let mut sidecars_updated = 0usize;
@@ -348,15 +375,11 @@ impl Catalog {
                         sql!("UPDATE photos SET folder=?, filename=? WHERE id=? OR master_id=?"),
                         &[&folder, &filename, &m.photo, &m.photo],
                     )?;
-                    refresh_moved_sidecars(
-                        w,
-                        m.photo,
-                        dest_root,
-                        &dest_logical,
-                        &m.to,
-                        plan.treat_jpeg_separate,
-                        &reserved,
-                    )?;
+                    // Defer sidecar refresh until every accepted move in this
+                    // transaction has updated `photos`, so a moved RAW cannot
+                    // claim a sibling JPEG whose own verified move is later in
+                    // the batch.
+                    moved_to_refresh.push((m.photo, dest_root, dest_logical, m.to.clone()));
                     if m.verified {
                         // The version the checksum was read from is the one found.
                         let was: Option<String> = w.read_optional(
@@ -398,6 +421,18 @@ impl Catalog {
                     // built from.
                     crate::catalog::editable_previews::note_found(w, m.photo, &m.identity)?;
                     moved.push(m.photo);
+                }
+                for (photo, dest_root, dest_logical, dest_path) in moved_to_refresh {
+                    refresh_moved_sidecars(
+                        w,
+                        photo,
+                        dest_root,
+                        &dest_logical,
+                        &dest_path,
+                        plan.treat_jpeg_separate,
+                        &reserved,
+                        &non_pairable,
+                    )?;
                 }
                 for u in sidecar_updates {
                     if let Some(reason) = unchanged(
@@ -474,6 +509,11 @@ impl Catalog {
                             .iter()
                             .filter_map(|n| n.to_str().map(str::to_string))
                             .collect();
+                        let (normalized_existing, _) = paired_sidecars::normalize_existing_for_dir(
+                            dir,
+                            &disk_photos,
+                            &existing_masters,
+                        );
                         for ext in &u.added {
                             if !paired_sidecars::is_jpeg_ext(ext) {
                                 continue;
@@ -488,6 +528,10 @@ impl Catalog {
                                 continue;
                             };
                             let sidecar_path = dir.join(&disk_name);
+                            if non_pairable.contains(&(dir.to_path_buf(), caseless(&disk_name))) {
+                                skip(&sidecar_path, "its sidecars changed since the scan");
+                                continue;
+                            }
                             let is_reserved =
                                 reserved.contains(&caseless(sidecar_path.as_os_str()))
                                     || sidecar_path.canonicalize().ok().is_some_and(|c| {
@@ -508,7 +552,7 @@ impl Catalog {
                                 continue;
                             }
                             let pairing = paired_sidecars::pair_directory(
-                                &existing_masters,
+                                &normalized_existing,
                                 &disk_photos,
                                 &[disk_name_str.to_string()],
                                 false,
@@ -589,7 +633,13 @@ impl Catalog {
             let sync_defaults = defaults
                 .clone()
                 .with_treat_jpeg_separate(plan.treat_jpeg_separate);
-            match self.add_files(&files, &sync_defaults, &splits, &expected_digests) {
+            match self.add_files(
+                &files,
+                &sync_defaults,
+                &splits,
+                &expected_digests,
+                &non_pairable,
+            ) {
                 Ok((added, report, not_placed)) => {
                     applied.added = added;
                     applied.report = report;
@@ -609,6 +659,7 @@ impl Catalog {
         defaults: &NewPhotoDefaults,
         splits: &HashMap<PathBuf, (PhotoId, String)>,
         expected_digests: &HashMap<PhotoId, FamilyDigest>,
+        non_pairable: &HashSet<(PathBuf, String)>,
     ) -> Result<(usize, SidecarReport, Vec<NotChecked>)> {
         let mut placed = self.place(files, Path::new(""), &[])?;
         let mut not_placed: Vec<NotChecked> = placed
@@ -649,6 +700,7 @@ impl Catalog {
             defaults,
             splits,
             expected_digests,
+            non_pairable,
         )?;
         not_placed.extend(importing.into_iter().map(|path| NotChecked {
             path,
@@ -765,6 +817,7 @@ fn folder_root_and_logical(w: &impl Reads, id: PhotoId) -> Result<Option<(RootId
 /// - retains present non-JPEG recorded sidecars in either mode (subject to
 ///   folder non-aliasing and not being reserved)
 /// - retains/attaches an unambiguous sibling JPEG only when `!treat_jpeg_separate`
+#[allow(clippy::too_many_arguments)]
 fn refresh_moved_sidecars(
     w: &mut Write<'_>,
     master: PhotoId,
@@ -773,6 +826,7 @@ fn refresh_moved_sidecars(
     new_path: &Path,
     treat_jpeg_separate: bool,
     reserved: &HashSet<String>,
+    non_pairable: &HashSet<(PathBuf, String)>,
 ) -> Result<()> {
     if !crate::storage::is_raw(new_path) {
         w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&master])?;
@@ -807,9 +861,20 @@ fn refresh_moved_sidecars(
         .iter()
         .filter_map(|n| n.to_str().map(str::to_string))
         .collect();
+    let (normalized_existing, _) =
+        paired_sidecars::normalize_existing_for_dir(dir, &disk_photos, &existing_masters);
     let old_exts = paired_sidecars::read_exts(w, master)?;
     let mut new_exts: Vec<String> = Vec::new();
     let mut has_jpeg = false;
+
+    let is_non_pairable = |disk_name: &OsStr| -> bool {
+        let folded = caseless(disk_name);
+        non_pairable.contains(&(dir.to_path_buf(), folded.clone()))
+            || dir
+                .canonicalize()
+                .ok()
+                .is_some_and(|c| non_pairable.contains(&(c, folded)))
+    };
 
     let is_unambiguous_jpeg = |jpeg_name: &str| -> bool {
         let Some((stem, _)) = paired_sidecars::stem_and_ext(new_name) else {
@@ -818,7 +883,7 @@ fn refresh_moved_sidecars(
         let stem_key = caseless(OsStr::new(stem));
         let mut raws: HashSet<&str> = HashSet::new();
         let mut jpegs: HashSet<&str> = HashSet::new();
-        for name in existing_masters.iter().chain(disk_photos.iter()) {
+        for name in normalized_existing.iter().chain(disk_photos.iter()) {
             let Some((s, e)) = paired_sidecars::stem_and_ext(name) else {
                 continue;
             };
@@ -842,6 +907,9 @@ fn refresh_moved_sidecars(
         else {
             continue;
         };
+        if paired_sidecars::is_jpeg_ext(&disk_ext) && is_non_pairable(&disk_name) {
+            continue;
+        }
         let sidecar_path = dir.join(&disk_name);
         let is_reserved = reserved.contains(&caseless(sidecar_path.as_os_str()))
             || sidecar_path
@@ -867,7 +935,7 @@ fn refresh_moved_sidecars(
     // sitting beside the moved RAW even if the master had none before.
     if !treat_jpeg_separate && !has_jpeg {
         let pairing = paired_sidecars::pair_directory(
-            &existing_masters
+            &normalized_existing
                 .iter()
                 .filter(|n| !paired_sidecars::same_name_caseless(n, new_name))
                 .cloned()
@@ -877,6 +945,7 @@ fn refresh_moved_sidecars(
             false,
         );
         if let Some(jpeg_name) = pairing.incoming_raw_jpegs.get(new_name)
+            && !is_non_pairable(OsStr::new(jpeg_name))
             && let Some((_, jpeg_ext)) = paired_sidecars::stem_and_ext(jpeg_name)
         {
             let sidecar_path = dir.join(jpeg_name);

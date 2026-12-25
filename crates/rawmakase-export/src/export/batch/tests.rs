@@ -2035,3 +2035,32 @@ fn same_folder_overwrite_protects_paired_original_jpeg_sidecar() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn same_folder_overwrite_protects_paired_jpeg_sidecar_with_differing_stem_case() -> Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let dir = photos[0].source.parent().unwrap().to_path_buf();
+    // Actual file on disk has uppercase stem `A.JPG`, while `BatchPhoto.sidecars`
+    // is built from `<master_stem>.<ext>` (`a.JPG`).
+    let on_disk_jpg = dir.join("A.JPG");
+    std::fs::write(&on_disk_jpg, b"camera-original-uppercase-jpeg")?;
+    photos[0].sidecars.push(dir.join("a.JPG"));
+
+    let mut s = settings(&f.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f.batch(photos, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite case-variant paired original camera JPEG: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&on_disk_jpg)?,
+        b"camera-original-uppercase-jpeg",
+        "paired original uppercase JPEG bytes must remain untouched"
+    );
+    Ok(())
+}

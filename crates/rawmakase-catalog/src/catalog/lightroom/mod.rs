@@ -558,26 +558,26 @@ fn copy_sidecars(lr: &mut LightroomWrite<'_>) -> Result<()> {
              JOIN lr.AgLibraryFile f ON f.id_local = i.rootFile
              WHERE i.masterImage IS NULL
                AND f.sidecarExtensions IS NOT NULL
-               AND CAST(f.sidecarExtensions AS TEXT) <> ''"
+               AND CAST(f.sidecarExtensions AS TEXT) <> ''
+             ORDER BY i.id_local"
         )),
         &[],
     )?;
     for row in rows {
-        let taken = folder_photos.get(&row.folder);
+        let taken = folder_photos.entry(row.folder).or_default();
         for ext in super::paired_sidecars::parse_lightroom_sidecars(&row.filename, &row.extensions)
         {
             let Some(sidecar_name) = super::paired_sidecars::sidecar_filename(&row.filename, &ext)
             else {
                 continue;
             };
-            if taken.is_some_and(|names| {
-                names.contains(&super::sidecar::caseless(std::ffi::OsStr::new(
-                    &sidecar_name,
-                )))
-            }) {
+            let folded = super::sidecar::caseless(std::ffi::OsStr::new(&sidecar_name));
+            if taken.contains(&folded) {
                 continue;
             }
-            super::paired_sidecars::attach_ext(lr.write(), row.photo, &row.filename, &ext)?;
+            if super::paired_sidecars::attach_ext(lr.write(), row.photo, &row.filename, &ext)? {
+                taken.insert(folded);
+            }
         }
     }
     Ok(())

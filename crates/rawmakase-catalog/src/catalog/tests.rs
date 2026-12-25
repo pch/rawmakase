@@ -2190,3 +2190,31 @@ fn lightroom_import_preserves_sidecar_extensions_virtual_copies_and_promotion() 
     );
     Ok(())
 }
+
+#[test]
+fn lightroom_import_prevents_duplicate_sidecar_ownership_across_masters() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("dup-sidecars.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "ALTER TABLE AgLibraryFile ADD COLUMN sidecarExtensions;
+             UPDATE AgLibraryFile SET sidecarExtensions = 'JPG,WAV' WHERE id_local = 30;
+             INSERT INTO AgLibraryFile(id_local, folder, idx_filename, baseName, extension, sidecarExtensions)
+                VALUES (33, 20, 'image.DNG', 'image', 'DNG', 'jpg,WAV,THM');
+             INSERT INTO Adobe_images(id_local, rootFile, masterImage)
+                VALUES (43, 33, NULL);",
+        )?;
+    }
+    let out = d.path().join("dup-sidecars.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &out)?;
+    let cat = Catalog::open(&out)?;
+    assert_eq!(cat.photos_of(&[PhotoId(40)])?[0].sidecars, ["JPG", "WAV"]);
+    assert_eq!(
+        cat.photos_of(&[PhotoId(43)])?[0].sidecars,
+        ["THM"],
+        "second same-stem master gets only unclaimed THM, never duplicate JPG/WAV"
+    );
+    Ok(())
+}

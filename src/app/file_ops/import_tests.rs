@@ -2658,3 +2658,47 @@ fn open_paths_with_catalog_while_busy_does_not_defer_photos() -> anyhow::Result<
     );
     Ok(())
 }
+
+/// On case-sensitive volumes, opening an unrelated lowercase sibling `a.jpg`
+/// beside cataloged `a.RAF` + paired `a.JPG` must NOT jump to Develop on
+/// `a.RAF`, while opening paired `a.JPG` through a symlinked directory DOES
+/// jump to Develop on `a.RAF`.
+#[cfg(unix)]
+#[test]
+fn paired_jpeg_open_distinguishes_case_only_sibling_and_follows_symlink() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "a.JPG"])?;
+    let photos = d.path().join("photos");
+    let raw_id = ids[0];
+    let paired_upper = photos.join("a.JPG");
+    let distinct_lower = photos.join("a.jpg");
+    std::fs::write(&distinct_lower, b"distinct lowercase jpeg")?;
+    let is_case_sensitive =
+        rawmakase_fs::entry(&paired_upper)?.id != rawmakase_fs::entry(&distinct_lower)?.id;
+
+    if is_case_sensitive {
+        e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+        e.open(distinct_lower);
+        frame(&mut e, Vec::new());
+        settle(&mut e);
+        assert!(
+            e.file_ops.import_open(),
+            "distinct lowercase a.jpg must open Import Photos, not jump to a.RAF"
+        );
+        assert_eq!(e.core.module, crate::app::Module::Library);
+        e.file_ops.state = super::State::Idle;
+    }
+
+    let link_dir = d.path().join("photos_link");
+    std::os::unix::fs::symlink(&photos, &link_dir)?;
+    e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+    e.open(link_dir.join("a.JPG"));
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(
+        !e.file_ops.import_open(),
+        "opening paired a.JPG via symlink must close Import Photos and open Develop"
+    );
+    assert_eq!(e.core.module, crate::app::Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(raw_id));
+    Ok(())
+}

@@ -1201,12 +1201,44 @@ impl<'a> Originals<'a> {
         let file = std::fs::canonicalize(file)?;
         let resolved = self.resolved.get_or_init(|| {
             // A source or paired sidecar that can't be found isn't a file that
-            // could be replaced.
-            self.photos
-                .iter()
-                .flat_map(|p| std::iter::once(&p.source).chain(&p.sidecars))
-                .filter_map(|p| std::fs::canonicalize(p).ok())
-                .collect()
+            // could be replaced. On case-sensitive volumes, a paired sidecar
+            // may live under a different stem/extension case than
+            // `<master_stem>.<ext>` (e.g. `img_0001.CR3` + `IMG_0001.JPG`), and
+            // `spelled_otherwise` may target any case-folded sibling; protect
+            // every case-folded match in the sidecar's directory.
+            let mut set = HashSet::new();
+            let mut dir_entries: HashMap<PathBuf, Vec<(String, PathBuf)>> = HashMap::new();
+            for p in self.photos {
+                if let Ok(c) = std::fs::canonicalize(&p.source) {
+                    set.insert(c);
+                }
+                for sidecar in &p.sidecars {
+                    if let Ok(c) = std::fs::canonicalize(sidecar) {
+                        set.insert(c);
+                    }
+                    if let Some(name) = sidecar.file_name() {
+                        let dir = crate::storage::parent_dir(sidecar).to_path_buf();
+                        let folded = fold(name);
+                        let entries = dir_entries.entry(dir.clone()).or_insert_with(|| {
+                            std::fs::read_dir(&dir)
+                                .ok()
+                                .into_iter()
+                                .flatten()
+                                .flatten()
+                                .map(|e| (fold(&e.file_name()), e.path()))
+                                .collect()
+                        });
+                        for (entry_folded, entry_path) in entries {
+                            if *entry_folded == folded
+                                && let Ok(c) = std::fs::canonicalize(entry_path)
+                            {
+                                set.insert(c);
+                            }
+                        }
+                    }
+                }
+            }
+            set
         });
         Ok(resolved.contains(&file))
     }
