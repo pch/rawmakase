@@ -2613,5 +2613,78 @@ fn slider_drag_defers_library_thumbnail_until_gesture_settles() -> anyhow::Resul
             .contains_key(&photo),
         "navigating immediately after release before refresh lands still updates departed photo thumbnail"
     );
+
+    // Case 9: releasing a mask slider drag into `Overlay::Mask` on an HDR photo under
+    // `CameraRaw` must NOT enter an infinite render loop via `flush_deferred_library_thumbnail`.
+    let (mut e3, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    task::wait_for(
+        vec![e3.core.renderer.stop()],
+        std::time::Duration::from_secs(5),
+    );
+    let (taken3_tx, _taken3) = std::sync::mpsc::channel();
+    let (_release3, release3) = std::sync::mpsc::channel();
+    e3.core.renderer = worker::holding(taken3_tx, release3);
+    let library3 = library::Library::load(&path, ctx.clone())?;
+    e3.set_library(library3);
+    e3.core.document.catalog_photo = Some(photo);
+    e3.core.document.opened_at(photos.join("a.RAF"));
+    e3.view.viewport = Vec2::new(40., 40.);
+    e3.preview.library_thumbnail = Some(e3.core.document.edit.recipe().clone());
+    e3.core.session.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
+    e3.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e3.view.masking.overlay = true;
+    e3.change_edit(None, |r| {
+        r.hdr.enabled = true;
+        r.masks.push(crate::model::masks::MaskGroup::default());
+    });
+    e3.select_mask(Some(0), None);
+    assert!(matches!(
+        e3.overlay(),
+        crate::app::worker::Overlay::Mask { .. }
+    ));
+    let mask_land_id = e3.preview.task.id();
+    land(&mut e3, mask_land_id, false);
+    assert_eq!(
+        e3.preview.task.id(),
+        mask_land_id,
+        "landing an Overlay::Mask render with deferred thumbnail must not loop"
+    );
+    // Simulate dragging a mask slider (overlay temporarily suppressed) then releasing
+    // (overlay restored before `release_gesture` calls `flush_deferred_library_thumbnail`).
+    e3.view.masking.set_dragging_slider(true);
+    assert_eq!(e3.overlay(), crate::app::worker::Overlay::None);
+    e3.edit_gesture(g, HoldKind::Pointer, None, |r| {
+        r.masks[0].adjust.exposure = 0.5;
+    });
+    let mask_drag_id = e3.preview.task.id();
+    assert!(e3.preview.deferred_library_thumbnail);
+    land(&mut e3, mask_drag_id, false);
+    e3.view.masking.set_dragging_slider(false);
+    assert!(matches!(
+        e3.overlay(),
+        crate::app::worker::Overlay::Mask { .. }
+    ));
+    e3.release_gesture(g);
+    assert_eq!(
+        e3.preview.task.id(),
+        mask_drag_id,
+        "releasing a mask slider into Overlay::Mask must not schedule a render loop"
+    );
+    assert!(
+        e3.preview.deferred_library_thumbnail,
+        "deferred thumbnail debt stays armed while Overlay::Mask overrides HDR SDR rendition"
+    );
+    // Clearing the mask overlay flushes the deferred thumbnail refresh cleanly.
+    e3.view.masking.overlay = false;
+    e3.flush_deferred_library_thumbnail();
+    let cleared_id = e3.preview.task.id();
+    assert_ne!(cleared_id, mask_drag_id);
+    assert_eq!(e3.preview.thumbnail_requested, Some(cleared_id));
+    land(&mut e3, cleared_id, true);
+    assert!(!e3.preview.deferred_library_thumbnail);
     Ok(())
 }

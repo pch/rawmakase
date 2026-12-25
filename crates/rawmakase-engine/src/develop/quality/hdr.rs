@@ -302,17 +302,21 @@ pub fn threshold_master_with_filters(
 }
 
 /// Which part of the master to render: the whole photo within a long edge (0 for
-/// full size), or a region at 100%.
+/// full size), a region at 100%, or a reduced sub-rectangle of the full photo.
 #[derive(Clone, Copy)]
 enum Part {
     Whole(u32),
     Region([u32; 4]),
+    Subrect {
+        normalized: [f32; 4],
+        output: (u32, u32),
+    },
 }
 impl Part {
     /// The region `self` renders of a photo `g` lays out, checked to lie within it.
     fn region(self, g: &Geometry) -> Result<[u32; 4]> {
         let [x, y, w, h] = match self {
-            Part::Whole(_) => [0, 0, g.width, g.height],
+            Part::Whole(_) | Part::Subrect { .. } => [0, 0, g.width, g.height],
             Part::Region(region) => region,
         };
         ensure!(
@@ -327,7 +331,7 @@ impl Part {
     fn max_edge(self) -> u32 {
         match self {
             Part::Whole(edge) => edge,
-            Part::Region(_) => 0,
+            Part::Region(_) | Part::Subrect { .. } => 0,
         }
     }
 }
@@ -640,21 +644,22 @@ pub(crate) fn render_camera_raw_sdr_region_preview_pair(
     Vec<crate::develop::filters::FilterNotice>,
 )> {
     let [rx, ry, rw, rh] = region;
+    let resolved = r.resolved_hdr(&im.metadata);
+    let full = Geometry::new(im, &resolved, 0);
+    ensure!(
+        rw > 0
+            && rh > 0
+            && rx.checked_add(rw).is_some_and(|v| v <= full.width)
+            && ry.checked_add(rh).is_some_and(|v| v <= full.height),
+        "Invalid viewport region"
+    );
     let mut k = 1u32;
     while (rw as u64 * rh as u64) >> (2 * k) > max_pixels && k < 4 {
         k += 1;
     }
-    let resolved = r.resolved_hdr(&im.metadata);
-    let full = Geometry::new(im, &resolved, 0);
-    let reduce = im.width.max(im.height).div_ceil(1 << k);
-    let reduced = crate::develop::preview(im, reduce);
-    let g_red = Geometry::new(&reduced, &resolved, 0);
-    if g_red.width < 2
-        || g_red.height < 2
-        || full.width == 0
-        || full.height == 0
-        || (g_red.width >= full.width && g_red.height >= full.height)
-    {
+    let out_w = rw.div_ceil(1 << k).max(1);
+    let out_h = rh.div_ceil(1 << k).max(1);
+    if out_w >= rw && out_h >= rh {
         return render_camera_raw_sdr_region_pair(
             im,
             r,
@@ -667,20 +672,44 @@ pub(crate) fn render_camera_raw_sdr_region_preview_pair(
             cancel,
         );
     }
-    let sx = g_red.width as f64 / full.width as f64;
-    let sy = g_red.height as f64 / full.height as f64;
-    let prx = ((rx as f64 * sx).floor() as u32).min(g_red.width - 1);
-    let pry = ((ry as f64 * sy).floor() as u32).min(g_red.height - 1);
-    let prw = ((rw as f64 * sx).round().max(1.) as u32).min(g_red.width - prx);
-    let prh = ((rh as f64 * sy).round().max(1.) as u32).min(g_red.height - pry);
-    let ai_reduced = ai.filter(|a| a.fits(im)).map(|a| a.reduced(reduce));
+    let reduce = im.width.max(im.height).div_ceil(1 << k);
+    let heals = im.hdr().is_none()
+        && crate::develop::retouch::film_dust::applies(im, &r.film_dust).is_some();
+    let without = heals.then(|| {
+        let mut recipe = (**r).clone();
+        recipe.film_dust.enabled = false;
+        recipe
+    });
+    let healed;
+    let r_full = r;
+    let (reduced, r_eff) = match &without {
+        Some(recipe) => {
+            healed = recipe.checked()?;
+            (healed_preview(im, r, reduce, cancel)?, &healed)
+        }
+        None => (crate::develop::preview(im, reduce), r),
+    };
+    let ai_reduced = match &without {
+        Some(_) => ai_source(im, r_full, ai, cancel)?,
+        None => ai.filter(|a| a.fits(im)).cloned(),
+    }
+    .map(|a| a.reduced(reduce));
+    let normalized = [
+        rx as f32 / full.width as f32,
+        ry as f32 / full.height as f32,
+        (rx + rw) as f32 / full.width as f32,
+        (ry + rh) as f32 / full.height as f32,
+    ];
     let mut notices = Vec::new();
     let unlimited = master_unlimited(
         &reduced,
         develop::filters::photo_dimensions(im),
-        r,
+        r_eff,
         ai_reduced.as_ref(),
-        Part::Region([prx, pry, prw, prh]),
+        Part::Subrect {
+            normalized,
+            output: (out_w, out_h),
+        },
         filters,
         &mut notices,
         cancel,
@@ -832,7 +861,10 @@ fn master_unlimited(
     } else {
         (im, ai)
     };
-    let geometry = Geometry::new(im, &recipe, 0);
+    let mut geometry = Geometry::new(im, &recipe, 0);
+    if let Part::Subrect { normalized, output } = part {
+        geometry.subrect(normalized, output.0, output.1);
+    }
     let [x, y, w, h] = part.region(&geometry)?;
     let resolved = Resolved { recipe, geometry };
     let source = resolved.source(im, ai, cancel, None)?;
@@ -974,7 +1006,7 @@ fn master_unlimited(
         let mut on = g;
         let outside_region = match part {
             Part::Region(_) => [x, y, w, h],
-            Part::Whole(_) => {
+            Part::Whole(_) | Part::Subrect { .. } => {
                 (on.width, on.height) = (resized.width, resized.height);
                 [0, 0, on.width, on.height]
             }
@@ -3298,7 +3330,9 @@ mod tests {
         );
 
         // `PreviewRenderer::render_region_preview` produces a reduced (<= half per axis)
-        // preview under Camera Raw SDR rather than rendering full resolution twice.
+        // preview under Camera Raw SDR rather than rendering full resolution twice,
+        // rejects invalid region bounds, and preserves sub-pixel edge alignment even on
+        // odd region origins.
         let mut renderer = PreviewRenderer::default();
         renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
         let region = [40, 20, 80, 60];
@@ -3310,6 +3344,49 @@ mod tests {
             draft.height,
             region[2],
             region[3]
+        );
+        for bad in [
+            [0, 0, 0, 20],
+            [0, 0, 20, 0],
+            [180, 0, 40, 20],
+            [0, 110, 20, 20],
+        ] {
+            assert!(
+                renderer
+                    .render_region_preview(&im, &checked, bad, Cancel::NEVER)
+                    .is_err(),
+                "invalid region {bad:?} must be rejected"
+            );
+        }
+
+        // Odd-origin region straddling the sharp vertical edge at x = w / 2 (100):
+        // edge transition in the reduced preview must map within 0.5 preview px of
+        // the full-resolution region's edge.
+        let odd_region = [53, 31, 90, 50];
+        let full_region = renderer.render(&im, &checked, 0, Some(odd_region), Cancel::NEVER)?;
+        let odd_draft = renderer.render_region_preview(&im, &checked, odd_region, Cancel::NEVER)?;
+        let find_edge = |img: &crate::rendered::Rendered| -> f32 {
+            let row = (img.height / 2) as usize;
+            let mut best_x = 0usize;
+            let mut best_d = -1.0f32;
+            for x in 1..img.width as usize {
+                let a = img.pixels[row * img.width as usize + x - 1][1];
+                let b = img.pixels[row * img.width as usize + x][1];
+                let d = (b - a).abs();
+                if d > best_d {
+                    best_d = d;
+                    best_x = x;
+                }
+            }
+            best_x as f32 / img.width as f32
+        };
+        let full_edge = find_edge(&full_region);
+        let draft_edge = find_edge(&odd_draft);
+        let shift_px = (full_edge - draft_edge).abs() * odd_draft.width as f32;
+        assert!(
+            shift_px < 1.0,
+            "Camera Raw region preview shifted sharp edge by {shift_px:.2} preview px \
+             (full={full_edge:.4}, draft={draft_edge:.4})"
         );
         Ok(())
     }

@@ -511,6 +511,15 @@ impl PreviewRenderer {
     pub fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
         self.sdr_rendition = mode;
     }
+    /// Whether this renderer can present both the SDR base frame and the HDR master
+    /// for `image` and `recipe` on the GPU (respecting the currently configured
+    /// extension filters, SDR rendition sliders, profile support, and HDR master
+    /// checks). Callers that would otherwise run an HDR-off GPU pass alongside a
+    /// GPU HDR master should check this first so CPU fallbacks render in the
+    /// configured [`crate::model::hdr::SdrRenditionMode`].
+    pub fn gpu_supports_hdr(&self, image: &CameraImage, recipe: &Recipe) -> bool {
+        self.backend.has_gpu() && recipe_supports_gpu_hdr(image, recipe, &self.filters)
+    }
     /// Takes any runtime notices emitted by extension filters during the last render.
     pub fn take_filter_notices(&mut self) -> Vec<super::filters::FilterNotice> {
         std::mem::take(&mut self.last_filter_notices)
@@ -2074,6 +2083,36 @@ impl Backend {
     }
 }
 
+/// Whether the GPU port covers both the SDR base pass and the HDR master pass
+/// for `image` and `recipe` with `filters`.
+fn recipe_supports_gpu_hdr(
+    image: &CameraImage,
+    recipe: &Recipe,
+    filters: &super::filters::ResolvedFilters,
+) -> bool {
+    if filters.any_gpu_disabled() {
+        return false;
+    }
+    let shown = recipe.as_rendered();
+    let recipe = shown.as_ref();
+    let Ok(checked) = recipe.checked() else {
+        return false;
+    };
+    let sdr_resolved = quality::resolve(image, &checked);
+    if !super::pipeline::pixel_params::supported(&sdr_resolved.recipe) {
+        return false;
+    }
+    if image.metadata.hdr_source.is_some() {
+        let mut resolved = checked.resolved_hdr(&image.metadata);
+        let _ = quality::hdr_file_recipe(resolved.to_mut(), &image.metadata);
+        crate::model::hdr::check_for(&checked, &image.metadata).is_ok()
+            && super::pipeline::pixel_params::supported_hdr(&resolved, &image.metadata, filters)
+    } else {
+        let resolved = quality::resolve_hdr(image, &checked);
+        gpu_renders_hdr(image, &checked, &resolved.recipe, filters)
+    }
+}
+
 /// Whether the GPU renders the HDR master of `recipe` (resolved for it as `resolved`): the
 /// master renders (`model::hdr::check_for`, on the recipe as edited, as the CPU's master
 /// checks it), and the GPU port covers it (`supported_hdr`, on the resolved recipe,
@@ -2149,6 +2188,51 @@ mod tests {
         r.effects.clarity = -0.6;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
+    }
+
+    #[test]
+    fn recipe_supports_gpu_hdr_rejects_sdr_rendition_sliders() {
+        use crate::camera_profiles::CameraProfile;
+        let mut im = image(8, 8, 0.4);
+        im.metadata.cam_xyz = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let profile = Arc::new(CameraProfile::creative_for_test(&im.metadata));
+        let mut r = Recipe {
+            profile: Some(profile),
+            sharpening: 0.,
+            ..Default::default()
+        };
+        r.hdr.enabled = true;
+        r.hdr.limit = 4.;
+        let empty = crate::develop::filters::ResolvedFilters::none();
+        assert!(
+            recipe_supports_gpu_hdr(&im, &r, &empty),
+            "plain HDR edit should qualify for GPU HDR presentation"
+        );
+        // SDR rendition tone sliders force the SDR base pass onto CPU, so GPU HDR
+        // presentation must not be assumed (otherwise Camera Raw would fall back
+        // to CPU HDR-off).
+        let mut with_sdr = r.clone();
+        with_sdr.hdr.sdr.brightness = 0.25;
+        assert!(
+            !recipe_supports_gpu_hdr(&im, &with_sdr, &empty),
+            "SDR rendition tone sliders must disable GPU HDR fast path"
+        );
+        // `SDRBlend` alone does not affect the HDR-off GPU base or HDR master; the
+        // GPU HDR fast path stays eligible while Camera Raw thumbnails/scopes apply
+        // `SDRBlend` in the Camera Raw SDR pass.
+        let mut with_blend = r.clone();
+        with_blend.hdr.sdr.blend = 0.5;
+        assert!(
+            recipe_supports_gpu_hdr(&im, &with_blend, &empty),
+            "SDRBlend alone should keep GPU HDR fast path eligible"
+        );
+        // Refused HDR masters must also disable the GPU HDR fast path.
+        let mut refused = r;
+        refused.effects.clarity = -0.6;
+        assert!(
+            !recipe_supports_gpu_hdr(&im, &refused, &empty),
+            "refused HDR master must disable GPU HDR fast path"
+        );
     }
     /// [`super::super::check_hdr_master`] refuses what the master refuses, before
     /// anything renders, with the master's reason: a photo whose profile renders no

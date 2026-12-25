@@ -358,8 +358,9 @@ struct Shown {
     clipping: crate::rendered::ClipOverlay,
     monitor: Option<PathBuf>,
     navigator: bool,
-    /// Whether this render produced a library thumbnail (`job.thumbnail`).
-    thumbnail: bool,
+    /// The SDR rendition mode of the library thumbnail produced by this render,
+    /// or `None` when no thumbnail was emitted.
+    thumbnail_mode: Option<crate::model::hdr::SdrRenditionMode>,
     overlay: Overlay,
     /// Whether its pixels were judged ([`judged`]).
     judged: bool,
@@ -390,8 +391,9 @@ enum Shot {
         navigator: Option<CachedLease>,
         hdr: Option<CachedHdrLease>,
         histogram: Box<crate::rendered::Histogram>,
-        /// The vectorscope's copy, when the job that rendered it asked.
-        scope: Option<ScopeFrame>,
+        /// The vectorscope's copy and the SDR rendition mode that rendered it,
+        /// when the job that rendered it asked.
+        scope: Option<(crate::model::hdr::SdrRenditionMode, ScopeFrame)>,
     },
 }
 enum CachedHit {
@@ -421,11 +423,18 @@ impl Shown {
         out: Shot,
         filter_notices: Vec<develop::filters::FilterNotice>,
     ) -> Self {
-        Self::new_with_mode(job, job.sdr_rendition, out, filter_notices)
+        Self::new_with_mode(
+            job,
+            job.sdr_rendition,
+            job.thumbnail.then_some(job.sdr_rendition),
+            out,
+            filter_notices,
+        )
     }
     fn new_with_mode(
         job: &RenderJob,
         sdr_rendition: crate::model::hdr::SdrRenditionMode,
+        thumbnail_mode: Option<crate::model::hdr::SdrRenditionMode>,
         out: Shot,
         filter_notices: Vec<develop::filters::FilterNotice>,
     ) -> Self {
@@ -439,7 +448,7 @@ impl Shown {
             clipping: job.clipping,
             monitor: job.monitor.clone(),
             navigator: job.navigator,
-            thumbnail: job.thumbnail,
+            thumbnail_mode,
             overlay: job.overlay,
             judged: judged(job),
             filters_key: job.filters.cache_key(),
@@ -447,6 +456,32 @@ impl Shown {
             sdr_rendition,
             out,
         }
+    }
+    /// Whether a cached GPU [`Shot::Frame`] satisfies `job`'s display, thumbnail,
+    /// vectorscope, and HDR-master requirements.
+    fn frame_matches(
+        &self,
+        job: &RenderJob,
+        hdr_job: Option<HdrJob>,
+        scope_mode: Option<crate::model::hdr::SdrRenditionMode>,
+    ) -> bool {
+        // A cached frame kept no loupe samples, and cannot satisfy a thumbnail
+        // refresh when it was rendered without one or under another SDR
+        // rendition mode (e.g. toggling HDR-off <-> Camera Raw on an HDR display).
+        let scope_matches =
+            !job.scope || self.region.is_some() || scope_mode == Some(job.sdr_rendition);
+        !job.samples
+            && (!job.thumbnail || self.thumbnail_mode == Some(job.sdr_rendition))
+            // Its vectorscope copy, when one is asked for: none is read
+            // back from a kept frame. A region has none: the whole
+            // photo's comes with its histogram.
+            && scope_matches
+            && self.clipping == job.clipping
+            && self.monitor == job.monitor
+            && self.navigator == job.navigator
+            // The HDR master's preview at the headroom and marks asked for,
+            // or none.
+            && hdr_job == job.hdr
     }
     /// Returns the cached output if it still matches `job` and (for GPU frames)
     /// all pooled textures still hold their exact generations, minting fresh
@@ -481,21 +516,11 @@ impl Shown {
                 histogram,
                 scope,
             } => {
-                // A cached frame kept no loupe samples, and cannot satisfy a thumbnail
-                // refresh when it was rendered without one (e.g. during an active drag).
-                if job.samples
-                    || (job.thumbnail && !self.thumbnail)
-                    // Its vectorscope copy, when one is asked for: none is read
-                    // back from a kept frame. A region has none: the whole
-                    // photo's comes with its histogram.
-                    || !(scope.is_some() || !job.scope || self.region.is_some())
-                    || self.clipping != job.clipping
-                    || self.monitor != job.monitor
-                    || self.navigator != job.navigator
-                    // The HDR master's preview at the headroom and marks asked for,
-                    // or none.
-                    || hdr.as_ref().map(|h| h.job) != job.hdr
-                {
+                if !self.frame_matches(
+                    job,
+                    hdr.as_ref().map(|h| h.job),
+                    scope.as_ref().map(|(mode, _)| *mode),
+                ) {
                     return None;
                 }
                 let gpu = gpu?;
@@ -520,7 +545,7 @@ impl Shown {
                     },
                     has_hdr,
                     histogram: histogram.clone(),
-                    scope: scope.clone(),
+                    scope: scope.as_ref().map(|(_, frame)| frame.clone()),
                     filter_notices: self.filter_notices.clone(),
                 })
             }
@@ -803,12 +828,20 @@ fn render(
                 pixels: false,
             })
         };
-        let gpu_hdr_active =
-            job.hdr.is_some() && presents_leases && !overlay && processor.gpu().is_some();
+        // The AI Denoise source, negative measurement crop, and resolved extension
+        // filters this job captured. Configure filters before querying
+        // `gpu_supports_hdr` so GPU-disabled filters route straight to CPU.
+        processor.set_ai(job.ai.clone());
+        processor.set_measure_crop(job.measure_crop);
+        processor.set_filters(job.filters.clone());
+        let gpu_hdr_active = job.hdr.is_some()
+            && presents_leases
+            && !overlay
+            && processor.gpu_supports_hdr(&job.image, &job.recipe);
         let active_camera_raw = job.sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
             && job.recipe.as_rendered().hdr.is_active();
-        let gpu_camera_raw_sdr = gpu_hdr_active && active_camera_raw;
-        let effective_sdr_rendition = if gpu_hdr_active {
+        let mut gpu_camera_raw_sdr = gpu_hdr_active && active_camera_raw;
+        let mut effective_sdr_rendition = if gpu_hdr_active {
             crate::model::hdr::SdrRenditionMode::HdrOff
         } else {
             job.sdr_rendition
@@ -947,16 +980,13 @@ fn render(
                     filter_notices,
                 });
             };
-        // The AI Denoise source, negative measurement crop, resolved extension filters,
-        // and SDR rendition mode this job captured. When an HDR display is actively
-        // requesting a GPU HDR master (`job.hdr.is_some()`), keep the GPU HDR-off SDR
-        // pass so GPU HDR master presentation stays fast and unaffected; any Library
-        // thumbnail or Vectorscope frame requested alongside a GPU HDR frame is
-        // rendered with Camera Raw SDR below so stale HDR-off pixels are never stored
-        // under a Camera Raw key or shown in the Vectorscope.
-        processor.set_ai(job.ai.clone());
-        processor.set_measure_crop(job.measure_crop);
-        processor.set_filters(job.filters.clone());
+        // The SDR rendition mode this job captured. When an HDR display is actively
+        // requesting a GPU HDR master (`job.hdr.is_some()`) and the GPU supports
+        // both passes, keep the GPU HDR-off SDR pass so GPU HDR master presentation
+        // stays fast and unaffected; any Library thumbnail or Vectorscope frame
+        // requested alongside a GPU HDR frame is rendered with Camera Raw SDR below
+        // so stale HDR-off pixels are never stored under a Camera Raw key or shown
+        // in the Vectorscope.
         processor.set_sdr_rendition(effective_sdr_rendition);
         let (side, hdr) = match job.overlay {
             Overlay::Threshold(side, hdr) => (Some(side), hdr),
@@ -983,10 +1013,15 @@ fn render(
                  stage: RenderStage,
                  cache: bool,
                  gpu: bool,
+                 gpu_camera_raw_sdr: bool,
                  filter_notices: Vec<develop::filters::FilterNotice>| match out {
                     Output::Pixels(out, judged) => {
                         publish_pixels(out.clone(), judged.clone(), stage, gpu, filter_notices);
-                        Some(Shot::Pixels(out, judged))
+                        let thumbnail_mode = (!job.cancel.load(Ordering::Relaxed)
+                            && job.thumbnail
+                            && stage == RenderStage::Fit)
+                            .then_some(job.sdr_rendition);
+                        Some((Shot::Pixels(out, judged), thumbnail_mode))
                     }
                     Output::Frame(frame) => {
                         let hdr_lease = hdr.and_then(|h| {
@@ -995,23 +1030,60 @@ fn render(
                                 job: job.hdr?,
                             })
                         });
-                        let scope = if gpu_camera_raw_sdr {
-                            None
-                        } else {
-                            frame.scope.map(scope_bytes)
-                        };
-                        let cached = cache.then(|| Shot::Frame {
-                            sdr: CachedLease::of(&frame.texture),
-                            navigator: frame.navigator.as_ref().map(CachedLease::of),
-                            hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
-                                lease: CachedLease::of(&h.texture),
-                                job: h.job,
-                            }),
-                            histogram: frame.histogram.clone(),
-                            scope: scope.clone(),
-                        });
                         let has_hdr = hdr_lease.is_some();
-                        if !job.cancel.load(Ordering::Relaxed) {
+                        let frame_thumbnail = frame.thumbnail;
+                        let frame_scope = frame.scope;
+                        let (thumbnail, scope) = if job.cancel.load(Ordering::Relaxed) {
+                            (None, None)
+                        } else if gpu_camera_raw_sdr
+                            && stage == RenderStage::Fit
+                            && (job.thumbnail || job.scope)
+                        {
+                            let edge = if job.thumbnail { THUMBNAIL } else { SCOPE_EDGE };
+                            let rendered = job.recipe.checked().ok().and_then(|checked| {
+                                develop::render_camera_raw_sdr_preview_with_filters(
+                                    &job.image,
+                                    &checked,
+                                    job.ai.as_ref(),
+                                    edge,
+                                    &job.filters,
+                                    Cancel::new(&job.cancel),
+                                )
+                                .ok()
+                            });
+                            match rendered {
+                                Some((out, _)) => {
+                                    let scope =
+                                        job.scope.then(|| (job.sdr_rendition, scope_frame(&out)));
+                                    let thumb = job.thumbnail.then(|| {
+                                        image::RgbImage::from_raw(out.width, out.height, out.rgb8())
+                                    });
+                                    (thumb.flatten(), scope)
+                                }
+                                None => (None, None),
+                            }
+                        } else {
+                            (
+                                frame_thumbnail
+                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                frame_scope.map(|s| (job.sdr_rendition, scope_bytes(s))),
+                            )
+                        };
+                        let cached =
+                            (cache && !job.cancel.load(Ordering::Relaxed)).then(|| Shot::Frame {
+                                sdr: CachedLease::of(&frame.texture),
+                                navigator: frame.navigator.as_ref().map(CachedLease::of),
+                                hdr: hdr_lease.as_ref().map(|h| CachedHdrLease {
+                                    lease: CachedLease::of(&h.texture),
+                                    job: h.job,
+                                }),
+                                histogram: frame.histogram.clone(),
+                                scope: scope.clone(),
+                            });
+                        let emitted = !job.cancel.load(Ordering::Relaxed);
+                        let thumbnail_mode =
+                            (emitted && thumbnail.is_some()).then_some(job.sdr_rendition);
+                        if emitted {
                             let preview = if let Some((width, height, rgba)) = frame.pixels {
                                 PreviewSurface::ReadbackRgba8 {
                                     width,
@@ -1025,63 +1097,22 @@ fn render(
                                     hdr: hdr_lease,
                                 }
                             };
-                            let frame_thumbnail = frame.thumbnail;
-                            let (thumbnail, scope) = if gpu_camera_raw_sdr
-                                && stage == RenderStage::Fit
-                                && (job.thumbnail || job.scope)
-                            {
-                                let edge = if job.thumbnail { THUMBNAIL } else { SCOPE_EDGE };
-                                let rendered = job.recipe.checked().ok().and_then(|checked| {
-                                    develop::render_camera_raw_sdr_preview_with_filters(
-                                        &job.image,
-                                        &checked,
-                                        job.ai.as_ref(),
-                                        edge,
-                                        &job.filters,
-                                        Cancel::new(&job.cancel),
-                                    )
-                                    .ok()
-                                });
-                                match rendered {
-                                    Some((out, _)) => {
-                                        let scope = job.scope.then(|| scope_frame(&out));
-                                        let thumb = job.thumbnail.then(|| {
-                                            image::RgbImage::from_raw(
-                                                out.width,
-                                                out.height,
-                                                out.rgb8(),
-                                            )
-                                        });
-                                        (thumb.flatten(), scope)
-                                    }
-                                    None => (None, None),
-                                }
-                            } else {
-                                (
-                                    frame_thumbnail.and_then(|(w, h, rgb)| {
-                                        image::RgbImage::from_raw(w, h, rgb)
-                                    }),
-                                    scope,
-                                )
-                            };
-                            if !job.cancel.load(Ordering::Relaxed) {
-                                emit(RenderEvent::Rendered {
-                                    id: job.id,
-                                    pane: job.pane,
-                                    preview,
-                                    histogram: frame.histogram,
-                                    thumbnail,
-                                    samples: frame.samples.and_then(|(w, h, rgb)| {
-                                        image::RgbImage::from_raw(w, h, rgb)
-                                    }),
-                                    scope,
-                                    stage,
-                                    status: status(stage, gpu_label(has_hdr), &warning),
-                                    filter_notices,
-                                });
-                            }
+                            emit(RenderEvent::Rendered {
+                                id: job.id,
+                                pane: job.pane,
+                                preview,
+                                histogram: frame.histogram,
+                                thumbnail,
+                                samples: frame
+                                    .samples
+                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                scope: scope.map(|(_, frame)| frame),
+                                stage,
+                                status: status(stage, gpu_label(has_hdr), &warning),
+                                filter_notices,
+                            });
                         }
-                        cached
+                        cached.map(|shot| (shot, thumbnail_mode))
                     }
                 };
             // The HDR master's preview of a view an SDR frame was just presented for;
@@ -1160,14 +1191,13 @@ fn render(
                             || s.recipe.ai_denoise != job.recipe.ai_denoise
                     });
                     if drafts && region_drafts.wanted(editing) && !ai_changed {
-                        let out = processor.render_region_preview_to(
+                        let mut out = processor.render_region_preview_to(
                             &job.image,
                             &job.recipe,
                             region,
                             Cancel::new(&job.cancel),
                             zoomed_display.as_ref(),
                         )?;
-                        let gpu = processor.used_gpu();
                         let hdr = hdr_frame(
                             processor,
                             &out,
@@ -1183,14 +1213,38 @@ fn render(
                                 )
                             },
                         );
+                        if gpu_camera_raw_sdr
+                            && hdr.is_none()
+                            && !job.cancel.load(Ordering::Relaxed)
+                        {
+                            gpu_camera_raw_sdr = false;
+                            effective_sdr_rendition = job.sdr_rendition;
+                            processor.set_sdr_rendition(job.sdr_rendition);
+                            out = processor.render_region_preview_to(
+                                &job.image,
+                                &job.recipe,
+                                region,
+                                Cancel::new(&job.cancel),
+                                None,
+                            )?;
+                        }
+                        let gpu = processor.used_gpu();
                         let notices = merge_filter_notices(
                             &job.filters.notices,
                             processor.take_filter_notices(),
                         );
-                        publish(out, hdr, RenderStage::Draft, false, gpu, notices);
+                        publish(
+                            out,
+                            hdr,
+                            RenderStage::Draft,
+                            false,
+                            gpu,
+                            gpu_camera_raw_sdr,
+                            notices,
+                        );
                     }
                     let started = Instant::now();
-                    let out = processor.render_to(
+                    let mut out = processor.render_to(
                         &job.image,
                         &job.recipe,
                         0,
@@ -1198,6 +1252,35 @@ fn render(
                         Cancel::new(&job.cancel),
                         zoomed_display.as_ref(),
                     )?;
+                    let hdr = hdr_frame(
+                        processor,
+                        &out,
+                        zoomed_display.as_ref(),
+                        &|p, headroom, display| {
+                            p.render_hdr_to(
+                                &job.image,
+                                &job.recipe,
+                                0,
+                                Some(region),
+                                headroom,
+                                Cancel::new(&job.cancel),
+                                display,
+                            )
+                        },
+                    );
+                    if gpu_camera_raw_sdr && hdr.is_none() && !job.cancel.load(Ordering::Relaxed) {
+                        gpu_camera_raw_sdr = false;
+                        effective_sdr_rendition = job.sdr_rendition;
+                        processor.set_sdr_rendition(job.sdr_rendition);
+                        out = processor.render_to(
+                            &job.image,
+                            &job.recipe,
+                            0,
+                            Some(region),
+                            Cancel::new(&job.cancel),
+                            None,
+                        )?;
+                    }
                     // Only a frame presented on the GPU is finished when it returns.
                     if drafts {
                         let finished = matches!(out, Output::Frame(_));
@@ -1207,29 +1290,30 @@ fn render(
                             region_drafts.rendered_cold(started.elapsed(), finished);
                         }
                     }
-                    out
+                    (out, hdr)
                 };
+                let (out, hdr) = out;
                 let gpu = processor.used_gpu();
-                let hdr = hdr_frame(
-                    processor,
-                    &out,
-                    zoomed_display.as_ref(),
-                    &|p, headroom, display| {
-                        p.render_hdr_to(
-                            &job.image,
-                            &job.recipe,
-                            0,
-                            Some(region),
-                            headroom,
-                            Cancel::new(&job.cancel),
-                            display,
-                        )
-                    },
-                );
                 let notices =
                     merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
-                *zoomed = publish(out, hdr, RenderStage::Region, true, gpu, notices.clone())
-                    .map(|out| Shown::new_with_mode(&job, effective_sdr_rendition, out, notices));
+                *zoomed = publish(
+                    out,
+                    hdr,
+                    RenderStage::Region,
+                    true,
+                    gpu,
+                    gpu_camera_raw_sdr,
+                    notices.clone(),
+                )
+                .map(|(out, thumbnail_mode)| {
+                    Shown::new_with_mode(
+                        &job,
+                        effective_sdr_rendition,
+                        thumbnail_mode,
+                        out,
+                        notices,
+                    )
+                });
                 *showing_region = true;
                 // Only the edit's histogram is shown. Skip if a newer edit is already
                 // queued on lane 0 so rapid 100% slider drags are not stalled by a
@@ -1262,7 +1346,7 @@ fn render(
                 && fit_drafts.wanted(editing)
                 && let Some(edge) = draft()
             {
-                let out = processor.render_to(
+                let mut out = processor.render_to(
                     &job.image,
                     &job.recipe,
                     edge,
@@ -1270,7 +1354,6 @@ fn render(
                     Cancel::new(&job.cancel),
                     whole_draft.as_ref(),
                 )?;
-                let gpu = processor.used_gpu();
                 let hdr = hdr_frame(
                     processor,
                     &out,
@@ -1287,12 +1370,34 @@ fn render(
                         )
                     },
                 );
+                if gpu_camera_raw_sdr && hdr.is_none() && !job.cancel.load(Ordering::Relaxed) {
+                    gpu_camera_raw_sdr = false;
+                    effective_sdr_rendition = job.sdr_rendition;
+                    processor.set_sdr_rendition(job.sdr_rendition);
+                    out = processor.render_to(
+                        &job.image,
+                        &job.recipe,
+                        edge,
+                        None,
+                        Cancel::new(&job.cancel),
+                        None,
+                    )?;
+                }
+                let gpu = processor.used_gpu();
                 let notices =
                     merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
-                publish(out, hdr, RenderStage::Draft, false, gpu, notices);
+                publish(
+                    out,
+                    hdr,
+                    RenderStage::Draft,
+                    false,
+                    gpu,
+                    gpu_camera_raw_sdr,
+                    notices,
+                );
             }
             let started = Instant::now();
-            let out = processor.render_to(
+            let mut out = processor.render_to(
                 &job.image,
                 &job.recipe,
                 job.max_edge,
@@ -1300,15 +1405,6 @@ fn render(
                 Cancel::new(&job.cancel),
                 whole.as_ref(),
             )?;
-            if drafts {
-                let finished = matches!(out, Output::Frame(_));
-                if editing {
-                    fit_drafts.rendered(started.elapsed(), finished);
-                } else {
-                    fit_drafts.rendered_cold(started.elapsed(), finished);
-                }
-            }
-            let gpu = processor.used_gpu();
             let hdr = hdr_frame(processor, &out, whole.as_ref(), &|p, headroom, display| {
                 p.render_hdr_to(
                     &job.image,
@@ -1320,10 +1416,42 @@ fn render(
                     display,
                 )
             });
+            if gpu_camera_raw_sdr && hdr.is_none() && !job.cancel.load(Ordering::Relaxed) {
+                gpu_camera_raw_sdr = false;
+                effective_sdr_rendition = job.sdr_rendition;
+                processor.set_sdr_rendition(job.sdr_rendition);
+                out = processor.render_to(
+                    &job.image,
+                    &job.recipe,
+                    job.max_edge,
+                    None,
+                    Cancel::new(&job.cancel),
+                    None,
+                )?;
+            }
+            if drafts {
+                let finished = matches!(out, Output::Frame(_));
+                if editing {
+                    fit_drafts.rendered(started.elapsed(), finished);
+                } else {
+                    fit_drafts.rendered_cold(started.elapsed(), finished);
+                }
+            }
+            let gpu = processor.used_gpu();
             let notices =
                 merge_filter_notices(&job.filters.notices, processor.take_filter_notices());
-            *fit = publish(out, hdr, RenderStage::Fit, true, gpu, notices.clone())
-                .map(|out| Shown::new_with_mode(&job, effective_sdr_rendition, out, notices));
+            *fit = publish(
+                out,
+                hdr,
+                RenderStage::Fit,
+                true,
+                gpu,
+                gpu_camera_raw_sdr,
+                notices.clone(),
+            )
+            .map(|(out, thumbnail_mode)| {
+                Shown::new_with_mode(&job, effective_sdr_rendition, thumbnail_mode, out, notices)
+            });
             *showing_region = false;
             Ok(())
         })();
@@ -1409,20 +1537,21 @@ fn whole_histogram(
                 measure_crop: Option<develop::MeasureCrop>,
                 filters_key: [u8; 32],
                 sdr_rendition: crate::model::hdr::SdrRenditionMode,
+                expected_mode: crate::model::hdr::SdrRenditionMode,
                 max_edge: u32| {
         image.is(&job.image)
             && Origin::is_ai(ai, &job.ai)
             && *recipe == job.recipe
             && measure_crop == job.measure_crop
             && filters_key == job_filters_key
-            && sdr_rendition == effective_sdr_rendition
+            && sdr_rendition == expected_mode
             && max_edge == job.max_edge
     };
-    let wanted = |scope: &Option<ScopeFrame>| scope.is_some() || !job.scope || gpu_camera_raw_sdr;
     let kept = whole
         .as_ref()
         .filter(|(i, a, r, mc, fk, mode, edge, _, scope)| {
-            same(i, a, r, *mc, *fk, *mode, *edge) && wanted(scope)
+            same(i, a, r, *mc, *fk, *mode, job.sdr_rendition, *edge)
+                && (scope.is_some() || !job.scope)
         });
     // Only a Fit render that measures the edit ([`Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
@@ -1433,15 +1562,22 @@ fn whole_histogram(
             s.measure_crop,
             s.filters_key,
             s.sdr_rendition,
+            effective_sdr_rendition,
             s.max_edge,
         ) && s.overlay.measures()
             && match &s.out {
                 // A threshold view's pixels are the view's: no vectorscope of the photo.
                 Shot::Pixels(..) => !s.overlay.replaces_photo() || !job.scope,
-                Shot::Frame { scope, .. } => wanted(scope),
+                Shot::Frame { scope, .. } => {
+                    !job.scope
+                        || gpu_camera_raw_sdr
+                        || scope
+                            .as_ref()
+                            .is_some_and(|(mode, _)| *mode == job.sdr_rendition)
+                }
             }
     });
-    let (histogram, cached_scope) = if let Some((.., histogram, scope)) = kept {
+    let (histogram, scope) = if let Some((.., histogram, scope)) = kept {
         (histogram.clone(), scope.clone())
     } else if let Some(shown) = fitted {
         match &shown.out {
@@ -1451,7 +1587,13 @@ fn whole_histogram(
             ),
             Shot::Frame {
                 histogram, scope, ..
-            } => (histogram.clone(), scope.clone()),
+            } => (
+                histogram.clone(),
+                scope
+                    .as_ref()
+                    .filter(|(mode, _)| *mode == job.sdr_rendition)
+                    .map(|(_, frame)| frame.clone()),
+            ),
         }
     } else if !job.scope || gpu_camera_raw_sdr {
         // The histogram alone: the photo judged on the GPU (reading back 3 KB) or CPU,
@@ -1480,18 +1622,7 @@ fn whole_histogram(
         let _ = processor.take_filter_notices();
         (judged.histogram, job.scope.then(|| scope_frame(&out)))
     };
-    *whole = Some((
-        Origin::of(&job.image),
-        Origin::of_ai(&job.ai),
-        job.recipe.clone(),
-        job.measure_crop,
-        job_filters_key,
-        effective_sdr_rendition,
-        job.max_edge,
-        histogram.clone(),
-        cached_scope.clone(),
-    ));
-    let emit_scope = if job.scope && gpu_camera_raw_sdr {
+    let scope = if job.scope && gpu_camera_raw_sdr && scope.is_none() {
         job.recipe
             .checked()
             .ok()
@@ -1508,8 +1639,20 @@ fn whole_histogram(
             })
             .map(|(out, _)| scope_frame(&out))
     } else {
-        cached_scope.filter(|_| job.scope)
+        scope
     };
+    *whole = Some((
+        Origin::of(&job.image),
+        Origin::of_ai(&job.ai),
+        job.recipe.clone(),
+        job.measure_crop,
+        job_filters_key,
+        job.sdr_rendition,
+        job.max_edge,
+        histogram.clone(),
+        scope.clone(),
+    ));
+    let emit_scope = scope.filter(|_| job.scope);
     if !job.cancel.load(Ordering::Relaxed) {
         emit(RenderEvent::Histogram {
             id: job.id,
@@ -2275,6 +2418,7 @@ mod tests {
         let gpu_hdr_fallback = Shown::new_with_mode(
             &cr_job,
             crate::model::hdr::SdrRenditionMode::HdrOff,
+            None,
             pixels(),
             Vec::new(),
         );
@@ -2287,6 +2431,76 @@ mod tests {
                 )
                 .is_none(),
             "HdrOff-rendered cache entry must miss when effective_sdr_rendition is CameraRaw"
+        );
+
+        // On an HDR display (`gpu_hdr_active == true`), toggling `job.sdr_rendition`
+        // between `HdrOff` and `CameraRaw` leaves `effective_sdr_rendition == HdrOff`,
+        // yet a cached GPU `Shot::Frame` must miss when `thumbnail` or `scope` was
+        // requested under the other SDR rendition mode.
+        let hdr_job = |mode, thumbnail, scope| {
+            let mut j = job(None, Overlay::None, ClipOverlay::NONE);
+            j.sdr_rendition = mode;
+            j.thumbnail = thumbnail;
+            j.scope = scope;
+            j.hdr = Some(HdrJob {
+                headroom: 4.,
+                marks: None,
+            });
+            j
+        };
+        let hdr_off_job = hdr_job(crate::model::hdr::SdrRenditionMode::HdrOff, true, true);
+        let kept_hdr_off = Shown::new_with_mode(
+            &hdr_off_job,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Some(crate::model::hdr::SdrRenditionMode::HdrOff),
+            pixels(),
+            Vec::new(),
+        );
+        let camera_raw_job = hdr_job(crate::model::hdr::SdrRenditionMode::CameraRaw, true, true);
+        // Same mode hits.
+        assert!(kept_hdr_off.frame_matches(
+            &hdr_off_job,
+            hdr_off_job.hdr,
+            Some(crate::model::hdr::SdrRenditionMode::HdrOff),
+        ));
+        // Switching to CameraRaw misses for thumbnail AND for scope.
+        assert!(
+            !kept_hdr_off.frame_matches(
+                &camera_raw_job,
+                hdr_off_job.hdr,
+                Some(crate::model::hdr::SdrRenditionMode::HdrOff),
+            ),
+            "cached HDR-off GPU frame must miss when switching to CameraRaw"
+        );
+        let scope_only_cr = hdr_job(crate::model::hdr::SdrRenditionMode::CameraRaw, false, true);
+        assert!(
+            !kept_hdr_off.frame_matches(
+                &scope_only_cr,
+                hdr_off_job.hdr,
+                Some(crate::model::hdr::SdrRenditionMode::HdrOff),
+            ),
+            "cached HDR-off scope must not satisfy CameraRaw Vectorscope request"
+        );
+        // Cached CameraRaw GPU frame hits CameraRaw and misses when toggling back to HdrOff.
+        let kept_cr = Shown::new_with_mode(
+            &camera_raw_job,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Some(crate::model::hdr::SdrRenditionMode::CameraRaw),
+            pixels(),
+            Vec::new(),
+        );
+        assert!(kept_cr.frame_matches(
+            &camera_raw_job,
+            camera_raw_job.hdr,
+            Some(crate::model::hdr::SdrRenditionMode::CameraRaw),
+        ));
+        assert!(
+            !kept_cr.frame_matches(
+                &hdr_off_job,
+                camera_raw_job.hdr,
+                Some(crate::model::hdr::SdrRenditionMode::CameraRaw),
+            ),
+            "cached CameraRaw GPU frame must miss when toggling back to HdrOff"
         );
     }
     /// The whole photo's histogram a 100% region gets is measured at the region's
