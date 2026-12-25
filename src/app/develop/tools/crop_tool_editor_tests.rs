@@ -650,19 +650,27 @@ fn the_pointer_shows_the_crops_handle_it_would_take() {
     let hover = |editor: &mut Editor, p: egui::Pos2, m: egui::Modifiers| {
         viewport_frame_with(&ctx, editor, vec![egui::Event::PointerMoved(p)], m)
     };
-    let near = egui::vec2(10., 10.);
+    let near = egui::vec2(6., 6.);
     let none = egui::Modifiers::NONE;
     for (p, cursor) in [
         (at(0.2, 0.2) + near, CursorIcon::ResizeNwSe),
         (at(0.8, 0.8) - near, CursorIcon::ResizeNwSe),
-        (at(0.8, 0.2) + egui::vec2(-10., 10.), CursorIcon::ResizeNeSw),
-        (at(0.2, 0.8) + egui::vec2(10., -10.), CursorIcon::ResizeNeSw),
+        (at(0.8, 0.2) + egui::vec2(-6., 6.), CursorIcon::ResizeNeSw),
+        (at(0.2, 0.8) + egui::vec2(6., -6.), CursorIcon::ResizeNeSw),
         (
-            at(0.2, 0.5) + egui::vec2(-12., 0.),
+            at(0.2, 0.5) + egui::vec2(8., 0.),
             CursorIcon::ResizeHorizontal,
         ),
         (
-            at(0.5, 0.8) + egui::vec2(0., 12.),
+            at(0.2, 0.5) + egui::vec2(-4., 0.),
+            CursorIcon::ResizeHorizontal,
+        ),
+        (
+            at(0.5, 0.8) + egui::vec2(0., -8.),
+            CursorIcon::ResizeVertical,
+        ),
+        (
+            at(0.5, 0.8) + egui::vec2(0., 4.),
             CursorIcon::ResizeVertical,
         ),
         (at(0.5, 0.5), CursorIcon::Grab),
@@ -1252,17 +1260,19 @@ fn the_pointer_turns_outside_the_crop_and_resizes_along_its_sides() {
         (rect.center_top() - egui::vec2(0., 10.), CursorIcon::None),
         // Along the left side, far from its handle, just outside and inside it.
         (
-            at(0.2, 0.3) - egui::vec2(5., 0.),
+            at(0.2, 0.3) - egui::vec2(2.5, 0.),
             CursorIcon::ResizeHorizontal,
         ),
+        (at(0.2, 0.3) - egui::vec2(5., 0.), CursorIcon::None),
         (
             at(0.2, 0.7) + egui::vec2(5., 0.),
             CursorIcon::ResizeHorizontal,
         ),
         (
-            at(0.35, 0.8) + egui::vec2(0., 5.),
+            at(0.35, 0.8) + egui::vec2(0., 2.5),
             CursorIcon::ResizeVertical,
         ),
+        (at(0.35, 0.8) + egui::vec2(0., 5.), CursorIcon::None),
         (at(0.5, 0.5), CursorIcon::Grab),
     ] {
         assert_eq!(hover(&mut editor, p, none), cursor, "at {p:?}");
@@ -1440,6 +1450,58 @@ fn shots_of_the_crop_tool() {
         harness.run_steps(1);
     }
     save(&mut harness, "turning");
+    // Uncropped photo in the full Develop window (with side panels), hovering in the
+    // margin right outside the top-right corner to show the padding and turn cursor.
+    let window_shown = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let window_shown_ref = window_shown.clone();
+    let mut window = egui_kittest::Harness::builder()
+        .with_size(Vec2::new(1200., 760.))
+        .with_pixels_per_point(2.)
+        .wgpu()
+        .build_ui_state(
+            move |ui, editor: &mut Option<Editor>| {
+                let editor = editor.get_or_insert_with(|| {
+                    crate::app::install_fonts(ui.ctx(), &fastframe_text::detect());
+                    crate::app::ui::icons::install(ui.ctx());
+                    let mut e = editor_for_crop_drags(ui.ctx(), "free");
+                    e.core.module = crate::app::Module::Develop;
+                    e.onboarding.visible = false;
+                    let (w, h) = (300, 200);
+                    let pixels = (0..w * h)
+                        .map(|i| {
+                            let y = i / w;
+                            if y < 120 {
+                                Color32::from_gray(235 - (y / 6) as u8)
+                            } else {
+                                Color32::from_rgb(70, 85, 60)
+                            }
+                        })
+                        .collect();
+                    e.preview.texture = Some(
+                        ui.ctx()
+                            .load_texture(
+                                "photo",
+                                egui::ColorImage::new([w, h], pixels),
+                                egui::TextureOptions::LINEAR,
+                            )
+                            .into(),
+                    );
+                    e.core.document.edit.setup_mut().crop = [0., 0., 1., 1.];
+                    e.view.set_tool(crate::app::develop::state::Tool::Crop);
+                    e
+                });
+                editor.draw(ui);
+                if let Some(r) = editor.view.shown_rect {
+                    window_shown_ref.set(r);
+                }
+            },
+            None,
+        );
+    window.run_steps(6);
+    let r = window_shown.get();
+    window.hover_at(r.right_top() + Vec2::new(12., -12.));
+    window.run_steps(2);
+    save(&mut window, "uncropped-corner-turn");
 }
 
 /// Closing the Crop tool partway through a turn or a resize (Esc while the button is
@@ -2517,4 +2579,251 @@ fn a_double_click_inside_the_crop_applies_it_in_the_window() {
         frame(&mut editor, vec![button(pressed)], time);
     }
     assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
+}
+
+/// On an uncropped photo in the whole Develop window, every side and corner leaves
+/// interactive margin around the frame where hovering shows the turn cursor (starting
+/// just outside the handles and sides, and reaching right up to the surrounding panels)
+/// and dragging turns the photo.
+#[test]
+fn uncropped_photo_in_develop_window_can_rotate_around_every_side_and_corner() {
+    use egui::CursorIcon;
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "free");
+    editor.core.module = Module::Develop;
+    editor.onboarding.visible = false;
+    editor.core.document.edit.setup_mut().crop = [0., 0., 1., 1.];
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.draw(ui),
+        );
+        output.textures_delta.clear();
+        output.platform_output.cursor_icon
+    };
+    frame(&mut editor, vec![]);
+    frame(&mut editor, vec![]);
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let drop = editor.drop_area.expect("the photo stage is known");
+    let margin = crate::app::shell::workspace::PHOTO_MARGIN;
+    // The photo stays aligned to PHOTO_MARGIN (matching the toolbar below it)
+    // without shrinking when Crop opens.
+    assert!(
+        (rect.left() - (drop.left() + margin)).abs() <= 1.
+            && ((drop.right() - margin) - rect.right()).abs() <= 1.,
+        "photo {rect:?} should align with PHOTO_MARGIN ({margin}) inside stage {drop:?}"
+    );
+    // Just outside every corner and every side, and right near the stage's outer
+    // edge (inside PHOTO_MARGIN, just clear of the side panels' edge-resize rim),
+    // the pointer is the turn cursor.
+    for (label, pos) in [
+        (
+            "outside top-right corner",
+            rect.right_top() + egui::vec2(5., -5.),
+        ),
+        (
+            "outside bottom-left corner",
+            rect.left_bottom() + egui::vec2(-5., 5.),
+        ),
+        (
+            "just outside right side",
+            egui::pos2(rect.right() + 4., rect.center().y - 30.),
+        ),
+        (
+            "beside right midpoint handle",
+            egui::pos2(rect.right() + 6., rect.center().y),
+        ),
+        (
+            "near right panel edge",
+            egui::pos2(drop.right() - 6., rect.center().y),
+        ),
+        (
+            "near left edge",
+            egui::pos2(drop.left() + 6., rect.center().y),
+        ),
+        (
+            "near top edge",
+            egui::pos2(rect.center().x, drop.top() + 2.),
+        ),
+        (
+            "near bottom edge",
+            egui::pos2(rect.center().x, drop.bottom() - 2.),
+        ),
+    ] {
+        assert_eq!(
+            frame(&mut editor, vec![egui::Event::PointerMoved(pos)]),
+            CursorIcon::None,
+            "expected turn cursor {label} at {pos:?} (photo {rect:?}, stage {drop:?})"
+        );
+    }
+    // Dragging in the outer margin right beside the right panel turns the photo.
+    let start = egui::pos2(drop.right() - 6., rect.center().y);
+    let end = start + egui::vec2(0., 40.);
+    frame(
+        &mut editor,
+        vec![
+            egui::Event::PointerMoved(start),
+            egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: PLAIN,
+            },
+        ],
+    );
+    frame(&mut editor, vec![egui::Event::PointerMoved(end)]);
+    frame(
+        &mut editor,
+        vec![egui::Event::PointerButton {
+            pos: end,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: PLAIN,
+        }],
+    );
+    assert!(
+        editor.core.document.edit.recipe().straighten > 1.,
+        "drag in outer right margin should turn the photo, got {}",
+        editor.core.document.edit.recipe().straighten
+    );
+}
+
+/// While Crop is open on an uncropped photo in Develop, the photo-side boundary
+/// of neighboring side panels' resize grab strip (`edge.max.x` for the left
+/// sidebar, `edge.min.x` for the right adjustments panel) keeps `ResizeHorizontal`
+/// with no drawn turn cursor and drags resize the panel rather than turning the
+/// photo.
+#[test]
+fn side_panel_resize_edges_stay_clean_while_crop_is_open() {
+    use egui::CursorIcon;
+    fn has_turn_arc(shape: &egui::Shape) -> bool {
+        match shape {
+            egui::Shape::Path(p) => p.points.len() == 17,
+            egui::Shape::Vec(list) => list.iter().any(has_turn_arc),
+            _ => false,
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "free");
+    editor.core.module = Module::Develop;
+    editor.onboarding.visible = false;
+    editor.core.document.edit.setup_mut().crop = [0., 0., 1., 1.];
+    editor.view.toggle(crate::app::develop::state::Tool::Crop);
+    let run = |editor: &mut Editor, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200., 800.),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| editor.draw(ui),
+        );
+        output.textures_delta.clear();
+        let turn_drawn = output.shapes.iter().any(|s| has_turn_arc(&s.shape));
+        (output.platform_output.cursor_icon, turn_drawn)
+    };
+    for _ in 0..3 {
+        run(&mut editor, vec![]);
+    }
+    for (panel, photo_side_min, drag_dx) in
+        [("library-sidebar", false, -20.), ("adjustments", true, 20.)]
+    {
+        let edge_rect = ctx
+            .read_response(egui::Id::new(panel).with("__resize"))
+            .unwrap_or_else(|| panic!("{panel} resize edge"))
+            .rect;
+        let boundary_x = if photo_side_min {
+            edge_rect.min.x
+        } else {
+            edge_rect.max.x
+        };
+        let at = egui::pos2(boundary_x, 400.);
+        let (cursor, turn_drawn) = run(&mut editor, vec![egui::Event::PointerMoved(at)]);
+        assert_eq!(
+            cursor,
+            CursorIcon::ResizeHorizontal,
+            "{panel} at photo-side resize boundary {at:?}"
+        );
+        assert!(
+            !turn_drawn,
+            "{panel} at {at:?} must not draw a turn cursor over ResizeHorizontal"
+        );
+        let width_before = egui::containers::panel::PanelState::load(&ctx, egui::Id::new(panel))
+            .expect("panel state")
+            .outer_rect
+            .width();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: PLAIN,
+        };
+        run(&mut editor, vec![button(at, true)]);
+        let to = at + egui::vec2(drag_dx, 0.);
+        for _ in 0..2 {
+            run(&mut editor, vec![egui::Event::PointerMoved(to)]);
+        }
+        run(&mut editor, vec![button(to, false)]);
+        run(&mut editor, vec![]);
+        let width_after = egui::containers::panel::PanelState::load(&ctx, egui::Id::new(panel))
+            .expect("panel state")
+            .outer_rect
+            .width();
+        assert!(
+            (width_after - width_before).abs() > 5.,
+            "{panel} should resize from its photo-side boundary: before={width_before}, after={width_after}"
+        );
+        assert_eq!(
+            editor.core.document.edit.recipe().straighten,
+            0.,
+            "{panel} resize drag must not turn the photo"
+        );
+    }
+    // Hovering or dragging just inside the adjacent bottom toolbar (within
+    // egui's 5 pt interact_radius of the stage's bottom edge) must not show the
+    // turn cursor or start a turn drag.
+    let drop = editor.drop_area.expect("the photo stage is known");
+    let rect = editor.view.shown_rect.expect("the photo is drawn");
+    let in_toolbar = egui::pos2(rect.center().x, drop.bottom() + 3.);
+    let (cursor, turn_drawn) = run(&mut editor, vec![egui::Event::PointerMoved(in_toolbar)]);
+    assert_ne!(
+        cursor,
+        CursorIcon::None,
+        "toolbar padding at {in_toolbar:?} must not hide cursor for turn"
+    );
+    assert!(
+        !turn_drawn,
+        "toolbar padding at {in_toolbar:?} must not draw a turn cursor"
+    );
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: PLAIN,
+    };
+    run(&mut editor, vec![button(in_toolbar, true)]);
+    run(
+        &mut editor,
+        vec![egui::Event::PointerMoved(in_toolbar + egui::vec2(40., 0.))],
+    );
+    run(
+        &mut editor,
+        vec![button(in_toolbar + egui::vec2(40., 0.), false)],
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().straighten,
+        0.,
+        "drag starting in toolbar padding must not turn the photo"
+    );
 }

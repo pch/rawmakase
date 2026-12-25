@@ -6,7 +6,9 @@
 //! Compare, Survey and the grid keep the theme's color.
 use crate::app::ui::design::Tone;
 use crate::app::ui::theme::Palette;
-use crate::app::ui::widgets::{context_menu, menu_item, menu_separator, menu_width};
+use crate::app::ui::widgets::{
+    context_clicked, menu_at_pointer, menu_item, menu_separator, menu_width,
+};
 use eframe::egui::{self, Color32, Rect, Sense};
 
 pub(crate) use super::backdrop_choice::Backdrop;
@@ -30,8 +32,18 @@ pub(in crate::app) fn text(backdrop: Backdrop, palette: &Palette, tone: Tone) ->
 /// Opens the Background Color menu on a right click (or Control-click on
 /// macOS) on `response`, with `current` checked; returns the color chosen.
 pub(in crate::app) fn menu(response: &egui::Response, current: Backdrop) -> Option<Backdrop> {
+    menu_if(response, current, true)
+}
+
+/// Like [`menu`], but opens only when `allow_open` is true; any other click on
+/// `response` still closes an already-open menu.
+pub(in crate::app) fn menu_if(
+    response: &egui::Response,
+    current: Backdrop,
+    allow_open: bool,
+) -> Option<Backdrop> {
     let mut chosen = None;
-    context_menu(response, |ui| {
+    menu_at_pointer(response, allow_open && context_clicked(response), |ui| {
         menu_width(ui, 180.);
         ui.spacing_mut().item_spacing.y = 0.;
         // A heading, greyed out as Lightroom's is.
@@ -66,7 +78,12 @@ impl crate::app::Editor {
     }
     /// Opens the backdrop's menu from `response` and keeps the color chosen.
     pub(in crate::app) fn backdrop_menu(&mut self, response: &egui::Response) {
-        if let Some(chosen) = menu(response, self.view.backdrop) {
+        self.backdrop_menu_if(response, true);
+    }
+    /// Opens the backdrop's menu from `response` when `allow_open` is true, and
+    /// closes an open menu on any other click on `response`.
+    pub(in crate::app) fn backdrop_menu_if(&mut self, response: &egui::Response, allow_open: bool) {
+        if let Some(chosen) = menu_if(response, self.view.backdrop, allow_open) {
             self.set_backdrop(chosen);
             response.ctx.request_repaint();
         }

@@ -292,10 +292,11 @@ impl OverlayScene {
         self.circle_filled(at, r, Rgba::WHITE);
     }
 
-    /// The curved two-headed turn cursor at `at`, bending around `pivot`.
+    /// The curved two-headed turn cursor at `at`, bending around `pivot`, sized to
+    /// match standard pointer cursors (~16 pt across, as in Lightroom).
     pub fn push_turn_cursor(&mut self, at: [f32; 2], pivot: [f32; 2]) {
-        const RADIUS: f32 = 13.;
-        const SPAN: f32 = 0.75;
+        const RADIUS: f32 = 8.5;
+        const SPAN: f32 = 0.60;
         let dx = at[0] - pivot[0];
         let dy = at[1] - pivot[1];
         let len = dx.hypot(dy);
@@ -318,18 +319,18 @@ impl OverlayScene {
             let (as_, ac) = (a + way * std::f32::consts::FRAC_PI_2).sin_cos();
             let (ss, sc) = a.sin_cos();
             vec![
-                [tip[0] + ac * 6., tip[1] + as_ * 6.],
-                [tip[0] + sc * 4.5, tip[1] + ss * 4.5],
-                [tip[0] - sc * 4.5, tip[1] - ss * 4.5],
+                [tip[0] + ac * 4.2, tip[1] + as_ * 4.2],
+                [tip[0] + sc * 3.0, tip[1] + ss * 3.0],
+                [tip[0] - sc * 3.0, tip[1] - ss * 3.0],
             ]
         };
         let heads = [head(base + SPAN, 1.), head(base - SPAN, -1.)];
-        let dark = Rgba::black_alpha(160);
-        self.polyline(arc.clone(), false, StrokeStyle::new(4., dark));
+        let dark = Rgba::black_alpha(180);
+        self.polyline(arc.clone(), false, StrokeStyle::new(3.2, dark));
         for h in &heads {
-            self.polygon(h.clone(), dark, Some(StrokeStyle::new(1.5, dark)));
+            self.polygon(h.clone(), dark, Some(StrokeStyle::new(1.3, dark)));
         }
-        self.polyline(arc, false, StrokeStyle::new(2., Rgba::WHITE));
+        self.polyline(arc, false, StrokeStyle::new(1.6, Rgba::WHITE));
         for h in heads {
             self.polygon(h, Rgba::WHITE, None);
         }
@@ -455,6 +456,42 @@ mod tests {
             assert!((arc[8][0] - 100.).abs() < 1e-4);
             assert!((arc[8][1] - 50.).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn turn_cursor_stays_compact_at_cursor_scale() {
+        let mut scene = OverlayScene::new();
+        scene.push_turn_cursor([100., 50.], [100., 200.]);
+        let (mut min_x, mut max_x, mut min_y, mut max_y) = (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        );
+        for item in &scene.items {
+            let pts: &[[f32; 2]] = match item {
+                OverlayItem::Polyline { points, .. } | OverlayItem::Polygon { points, .. } => {
+                    points
+                }
+                _ => continue,
+            };
+            for &[x, y] in pts {
+                min_x = min_x.min(x);
+                max_x = max_x.max(x);
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        let width = max_x - min_x;
+        let height = max_y - min_y;
+        assert!(
+            (12. ..=18.).contains(&width),
+            "turn cursor width should match standard cursor scale (12..=18 pt), got {width:.1}"
+        );
+        assert!(
+            (4. ..=10.).contains(&height),
+            "turn cursor depth on a horizontal side should be compact (4..=10 pt), got {height:.1}"
+        );
     }
 
     #[test]

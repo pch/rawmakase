@@ -3561,7 +3561,11 @@ pub(in crate::app) fn context_menu(response: &egui::Response, add: impl FnOnce(&
 /// A menu at the pointer over `response`, opened when `open` and closed by any
 /// other click on it: [`context_menu`]'s, for a widget where some context
 /// clicks do something else.
-fn menu_at_pointer(response: &egui::Response, open: bool, add: impl FnOnce(&mut egui::Ui)) {
+pub(in crate::app) fn menu_at_pointer(
+    response: &egui::Response,
+    open: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
     let command = if open {
         Some(egui::SetOpenCommand::Bool(true))
     } else if response.clicked() || context_clicked(response) {

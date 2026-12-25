@@ -50,6 +50,12 @@ fn embedded_frame(
 /// How long, in seconds, a pinch rests before the level it reached renders.
 const PINCH_REST: f64 = 0.12;
 
+/// Insets `area` by `pad` on each side without ever collapsing it.
+fn inset_stage(area: Rect, pad: f32) -> Rect {
+    let pad = pad.clamp(0., (area.width().min(area.height()) - 1.).max(0.) / 2.);
+    area.shrink(pad)
+}
+
 /// A preview Develop draws while the open photo loads, before its first
 /// render ([`Editor::loading_placeholder`]) or before its full-size decode,
 /// for the parked loupe to enlarge in its place.
@@ -423,12 +429,48 @@ impl Editor {
         ))
     }
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        let (whole, response) =
-            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.viewport_ui_in(ui, 0.)
+    }
+    /// Draws Develop's photo viewport over the full available area, inset by
+    /// `margin` points around the photo stage while keeping the outer margin
+    /// (inside the panels' edge-resize rim) interactive for the backdrop menu
+    /// and Crop's turn drags.
+    pub(in crate::app) fn viewport_ui_in(
+        &mut self,
+        ui: &mut egui::Ui,
+        margin: f32,
+    ) -> egui::Response {
+        let (outer, rim) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let backdrop =
             crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
-        ui.painter().rect_filled(whole, 0., backdrop);
-        self.view.magnifier.note_backdrop(ui, whole, backdrop);
+        ui.painter().rect_filled(outer, 0., backdrop);
+        self.view.magnifier.note_backdrop(ui, outer, backdrop);
+        let whole = if margin > 0. {
+            inset_stage(outer, margin)
+        } else {
+            outer
+        };
+        // Keep the outer margin click-only for the backdrop menu so neighboring
+        // side panels keep their edge-resize drags and non-Crop tools never
+        // receive outer-margin clicks, drags, or hovers. While Crop is open,
+        // expand the interactive stage into that margin (strictly inside the
+        // side panels' horizontal resize-grab strip) so turn drags work around
+        // uncropped photos too.
+        if margin > 0. {
+            let rim_click = ui.interact(outer, rim.id.with("rim"), Sense::click());
+            self.backdrop_menu(&rim_click);
+        }
+        let interactive = if margin > 0. && self.view.is(Tool::Crop) {
+            let grab = ui.style().interaction.resize_grab_radius_side;
+            let px = 1. / ui.ctx().pixels_per_point().max(1.);
+            let pad = (grab + px)
+                .min(margin)
+                .clamp(0., (outer.width() - 1.).max(0.) / 2.);
+            outer.shrink2(Vec2::new(pad, 0.))
+        } else {
+            whole
+        };
+        let response = ui.interact(interactive, rim.id.with("stage"), Sense::click_and_drag());
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,
         // and the margin alone is a small target.
@@ -436,9 +478,7 @@ impl Editor {
             .interact_pointer_pos()
             .zip(self.view.shown_rect)
             .is_some_and(|(pos, photo)| photo.contains(pos));
-        if self.view.is(Tool::None) || !on_photo {
-            self.backdrop_menu(&response);
-        }
+        self.backdrop_menu_if(&response, self.view.is(Tool::None) || !on_photo);
         if self.core.module == Module::Develop
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
@@ -1144,9 +1184,13 @@ impl Editor {
                 None
             } else if held {
                 ui.input(|i| i.pointer.press_origin())
+                    .filter(|p| interactive.contains(*p))
                     .map(|p| grip_at(on_screen, p))
             } else {
-                response.hover_pos().map(|p| grip_at(on_screen, p))
+                response
+                    .hover_pos()
+                    .filter(|p| interactive.contains(*p))
+                    .map(|p| grip_at(on_screen, p))
             };
             let active = grip.and_then(Grip::handle);
             for h in Handle::ALL {
@@ -1167,6 +1211,7 @@ impl Editor {
                 && let Some(p) = ui
                     .input(|i| i.pointer.press_origin())
                     .or_else(|| response.interact_pointer_pos())
+                    .filter(|p| interactive.contains(*p))
             {
                 // What is under the press, not under the pointer once it has moved far
                 // enough to start a drag: a quick flick would otherwise miss a handle.
@@ -1227,7 +1272,7 @@ impl Editor {
                 && let Some(p) = pointer
             {
                 let angle = self.core.document.edit.recipe().straighten;
-                overlay::readout(ui.painter(), p, area, &format!("{angle:+.2}°"));
+                overlay::readout(ui.painter(), p, outer, &format!("{angle:+.2}°"));
             }
             if response.drag_stopped() {
                 self.view.crop_drag = None;

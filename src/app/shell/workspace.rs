@@ -2977,11 +2977,12 @@ impl Editor {
 
     fn develop_photo(&mut self, ui: &mut egui::Ui) {
         // The photo's backdrop reaches the panels around it, leaving the
-        // photo a margin of its own color.
+        // photo a margin of its own color while keeping that margin interactive
+        // for the backdrop menu and Crop's turn drags.
         let area = egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
-                let area = self.backdrop_stage(ui, ui.max_rect());
+                let area = ui.max_rect().shrink(PHOTO_MARGIN);
                 let palette_fits = Self::mask_palette_fits(area);
                 if self.view.masking.palette_fits != palette_fits {
                     self.view.masking.palette_fits = palette_fits;
@@ -2998,13 +2999,9 @@ impl Editor {
                         ui.ctx().request_repaint();
                     }
                 }
-                let response = ui
-                    .scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                        self.viewport_ui(ui)
-                    })
-                    .inner;
+                let response = self.viewport_ui_in(ui, PHOTO_MARGIN);
                 if self.core.document.opened_from_copy() {
-                    crate::app::develop::viewport::editable_preview_badge(ui, response.rect);
+                    crate::app::develop::viewport::editable_preview_badge(ui, area);
                 }
                 response
             })
