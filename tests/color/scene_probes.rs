@@ -637,6 +637,7 @@ fn xmp(case: &ProbeCase) -> String {
         curves: BTreeMap::new(),
         photos: false,
         look: None,
+        masks: Vec::new(),
     }
     .xmp(&base, &[]);
     if case.mask.is_empty() {

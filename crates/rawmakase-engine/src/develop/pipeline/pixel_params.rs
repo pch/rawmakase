@@ -128,10 +128,12 @@ pub(crate) mod slot {
         ADJUST: 1,
         DEFRINGE: 2,
         DEFRINGE_RANGES: 4,
-        // Masks (see `masks::local`): how many, weight words per pixel, their deltas.
+        // Masks (see `masks::local`): how many, weight words per pixel, their deltas,
+        // and an offset table of per-mask Color Grading gain curves (-1 when unused).
         MASKS: 1,
         MASK_WORDS: 1,
         MASK_DELTAS: 1,
+        MASK_GRADES: 1,
         EXPOSURE_EV: 1,
         LOCAL_WB: 6,
         LOCAL_TONE: 1,
@@ -198,7 +200,8 @@ pub(crate) fn wgsl_prelude() -> String {
     };
     fields
         + &format!(
-            "const POINT_CONSTANTS: i32 = {CONSTANT_PARAMS};\nconst POINT_SWATCH: i32 = {SWATCH_PARAMS};\n"
+            "const POINT_CONSTANTS: i32 = {CONSTANT_PARAMS};\nconst POINT_SWATCH: i32 = {SWATCH_PARAMS};\nconst GRADE_SAMPLES: u32 = {}u;\n",
+            crate::develop::color_grade_curves::SAMPLES
         )
         + &format!(
             "const SCENE_T: vec3<f32> = vec3({T_FIRST:?}, {T_STEP:?}, {T_SAMPLES}.0);\n\
@@ -419,6 +422,7 @@ impl PixelParams {
             vignette_sensor_white: 0.,
             vignette_print: false,
         };
+        p.set(slot::MASK_GRADES, &[-1.]);
         for (at, v) in values {
             p.set(at.clone(), v);
         }
@@ -952,6 +956,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
         None => [-1., 0.],
     };
     p.set(slot::GRADE, &grade);
+    p.set(slot::MASK_GRADES, &[-1.]);
     p.set(slot::ADJUST, &[lut.color_adjustments as u8 as f32]);
     p.set(slot::DEFRINGE, &e.defringe);
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
@@ -1071,6 +1076,20 @@ impl PixelParams {
         self.set(slot::MASK_WORDS, &[words as f32]);
         let deltas = self.push(w.deltas.iter().flatten().copied());
         self.set(slot::MASK_DELTAS, &[deltas]);
+        if w.has_grades() {
+            let mut offsets = Vec::with_capacity(n);
+            for curve in &w.grades {
+                let at = match curve {
+                    Some(c) => self.push(c.gain.iter().flatten().copied()),
+                    None => -1.,
+                };
+                offsets.push(at);
+            }
+            let table = self.push(offsets);
+            self.set(slot::MASK_GRADES, &[table]);
+        } else {
+            self.set(slot::MASK_GRADES, &[-1.]);
+        }
         let math = local::LocalMath::new(&im.metadata, r);
         self.set(slot::LOCAL_WB, math.white_balance.as_flattened());
         if w.deltas.iter().any(|d| local::uses(d, &local::SCENE_SLOTS)) {

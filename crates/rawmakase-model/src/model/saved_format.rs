@@ -57,12 +57,22 @@ pub const FILM_DUST_SCHEMA: u32 = 18;
 /// read up to [`FILM_DUST_SCHEMA`] and refuse it rather than render without the
 /// filters.
 pub const EXTENSION_FILTERS_SCHEMA: u32 = 19;
+/// The version a recipe holding non-default mask Color Grading is written as in
+/// saved envelopes (native presets, legacy sidecars, CLI `--recipe`): releases
+/// before mask Color Grading read up to [`EXTENSION_FILTERS_SCHEMA`] and refuse
+/// it rather than fail to read or silently drop the grading. Version-7 catalogs
+/// store masks in `local_edits` without an envelope, and [`LocalAdjust`](crate::model::masks::LocalAdjust)
+/// uses `#[serde(deny_unknown_fields)]`, so earlier v7 catalog readers fail
+/// closed and preserve the edit untouched rather than dropping `"grading"`.
+pub const MASK_COLOR_GRADING_SCHEMA: u32 = 20;
 /// The newest version this release reads.
-pub const NEWEST: u32 = EXTENSION_FILTERS_SCHEMA;
+pub const NEWEST: u32 = MASK_COLOR_GRADING_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_extension_filters() {
+    if recipe.uses_mask_color_grading() {
+        MASK_COLOR_GRADING_SCHEMA
+    } else if recipe.uses_extension_filters() {
         EXTENSION_FILTERS_SCHEMA
     } else if recipe.uses_film_dust() {
         FILM_DUST_SCHEMA
@@ -252,11 +262,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19] {
+        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 20, "pipeline": 20, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 21, "pipeline": 21, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -792,5 +802,66 @@ mod tests {
         assert_eq!(super::schema_for(&r_panel), super::SCHEMA);
 
         const { assert!(super::EXTENSION_FILTERS_SCHEMA > super::FILM_DUST_SCHEMA) };
+    }
+
+    #[test]
+    fn mask_color_grading_is_saved_as_schema_20() {
+        use crate::model::color_grading::ColorGrading;
+        use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+        use crate::model::recipe::Recipe;
+
+        let make_mask = |grading: ColorGrading| MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })],
+            adjust: LocalAdjust {
+                grading,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Default mask grading stays at schema 11 and omits "grading".
+        let mut r = Recipe::default();
+        r.masks.push(make_mask(ColorGrading::default()));
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        let default_json = serde_json::to_value(&r).unwrap();
+        assert!(default_json["masks"][0]["adjust"].get("grading").is_none());
+
+        // Active grading and non-default dormant values (blending, balance, hue)
+        // both serialize "grading" and require schema 20.
+        for grading in [
+            ColorGrading {
+                shadows: [210. / 360., 0.4, 0.],
+                ..Default::default()
+            },
+            ColorGrading {
+                blending: 0.75,
+                ..Default::default()
+            },
+            ColorGrading {
+                balance: -0.2,
+                ..Default::default()
+            },
+            ColorGrading {
+                midtones: [0.25, 0., 0.],
+                ..Default::default()
+            },
+        ] {
+            r.masks[0].adjust.grading = grading;
+            assert_eq!(super::schema_for(&r), super::MASK_COLOR_GRADING_SCHEMA);
+            let saved = serde_json::json!({
+                "schema": super::schema_for(&r),
+                "pipeline": super::schema_for(&r),
+                "recipe": &r,
+            });
+            assert!(!super::reads(&saved, super::EXTENSION_FILTERS_SCHEMA));
+            assert!(super::reads(&saved, super::NEWEST));
+            let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+            assert_eq!(back.masks, r.masks);
+        }
+
+        const { assert!(super::MASK_COLOR_GRADING_SCHEMA > super::EXTENSION_FILTERS_SCHEMA) };
     }
 }

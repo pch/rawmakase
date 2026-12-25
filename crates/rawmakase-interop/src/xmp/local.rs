@@ -689,6 +689,10 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
             bail!("local tone curves are not supported");
         }
     }
+    let grade_hue = |key: &str| (v(key) / 360.).rem_euclid(1.) + 0.;
+    let grade_sat = |key: &str| (v(key) / 100.).clamp(0., 1.) + 0.;
+    let grade_lum = |key: &str| (v(key) / 100.).clamp(-1., 1.) + 0.;
+    let grade = |h: &str, s: &str, l: &str| [grade_hue(h), grade_sat(s), grade_lum(l)];
     Ok(LocalAdjust {
         temperature: unit("LocalTemperature"),
         tint: unit("LocalTint"),
@@ -710,6 +714,31 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
             (v("LocalToningHue") / 360.).rem_euclid(1.),
             v("LocalToningSaturation").clamp(0., 1.),
         ],
+        grading: crate::model::color_grading::ColorGrading {
+            shadows: grade(
+                "LocalColorGradeShadowHue",
+                "LocalColorGradeShadowSat",
+                "LocalColorGradeShadowLum",
+            ),
+            midtones: grade(
+                "LocalColorGradeMidtoneHue",
+                "LocalColorGradeMidtoneSat",
+                "LocalColorGradeMidtoneLum",
+            ),
+            highlights: grade(
+                "LocalColorGradeHighlightHue",
+                "LocalColorGradeHighlightSat",
+                "LocalColorGradeHighlightLum",
+            ),
+            global: grade(
+                "LocalColorGradeGlobalHue",
+                "LocalColorGradeGlobalSat",
+                "LocalColorGradeGlobalLum",
+            ),
+            // Camera Raw 19.0.1 defaults omitted LocalColorGradeBlending to 50.
+            blending: (c.num("LocalColorGradeBlending").unwrap_or(50.) / 100.).clamp(0., 1.) + 0.,
+            balance: (v("LocalColorGradeBalance") / 100.).clamp(-1., 1.) + 0.,
+        },
     })
 }
 fn is_identity_curve(curve: &Node) -> bool {

@@ -215,12 +215,15 @@ model's; removing the sky model removes it.
   holding Slider Keys to move one) hides the overlay for the duration of the
   adjustment so the change shows, then restores your toggle choice when you let
   go. Hovering a mask's row or pin still previews its overlay.
-- Adjustments sit under **Amount** in four collapsible subsections—**Tone**
+- Adjustments sit under **Amount** in five collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
-  Tint, Hue, Saturation, Color Hue, Color Sat), **Presence** (Texture, Clarity,
-  Dehaze), and **Detail** (Sharpness, Noise)—following Develop's Solo Mode,
-  with an active indicator and per-group Reset on modified headers. History
-  names them like "Mask 2: Exposure" or "Mask 2: Reset Tone".
+  Tint, Hue, Saturation, Color Hue, Color Sat), **Color Grading** (Shadows,
+  Midtones, Highlights and Global wheels with Luminance, Blending and Balance;
+  collapsed by default when unedited), **Presence** (Texture, Clarity, Dehaze),
+  and **Detail** (Sharpness, Noise)—following Develop's Solo Mode, with an
+  active indicator and per-group Reset on modified headers. History names them
+  like "Mask 2: Exposure", "Mask 2: Shadow Hue & Saturation", or "Mask 2: Reset
+  Color Grading".
 - Clicks that no mask shape needs still zoom and pan; hold **Space** to pan while
   painting.
 
@@ -266,23 +269,31 @@ model's; removing the sky model removes it.
     ±50 mired or ±50 tint shift at ±100.
   - Texture and Clarity scale the samples by the local-contrast detail the global
     sliders use.
-  - Hue rotates and Saturation scales Oklab chroma after the color mixer.
+  - Hue rotates and Saturation scales Oklab chroma before toning.
+  - Mask Color Grading applies each graded mask's per-channel ProPhoto RGB gain
+    curves sequentially in mask order after global Color Grading and a look's
+    split toning (before SDR rendition), with `CorrectionAmount` blending or
+    extrapolating gains linearly (clamped at zero before the mask weight blend),
+    matching Camera Raw 19.0.1 in SDR (including on Black & White photos and
+    independent of the global Color Grading panel switch). Saved in schema 20.
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
 - **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) go to the
-  develop shader, which applies every slider except Texture, Clarity, Sharpness and
-  Noise; those run around it on the CPU. A hardware test checks the GPU against the
-  CPU (largest difference 2e-5). Masks with ranges, Texture, Clarity, Sharpness or
-  Noise sample the photo on the CPU instead of keeping it on the device.
+  develop shader, which applies every slider (including mask Color Grading) except
+  Texture, Clarity, Sharpness and Noise; those run around it on the CPU. A hardware
+  test checks the GPU against the CPU (largest difference 2e-5). Masks with ranges,
+  Texture, Clarity, Sharpness or Noise sample the photo on the CPU instead of
+  keeping it on the device.
 - Weights are cached per region by the masks' shapes, so dragging a slider reuses
   them; range masks also depend on the rest of the recipe.
 
 ## Not verified against Lightroom
 
-- None of the local sliders have been measured against Camera Raw. Contrast,
-  Highlights, Shadows, Whites, Blacks and Dehaze reuse the global measurements; Temp,
-  Tint, Hue, Saturation, Color, Texture, Clarity, Sharpness and Noise are our own
-  approximations of Lightroom's behaviour.
+- None of the local sliders other than Color Grading (SDR) have been measured
+  against Camera Raw. Contrast, Highlights, Shadows, Whites, Blacks and Dehaze
+  reuse the global measurements; Temp, Tint, Hue, Saturation, Color, Texture,
+  Clarity, Sharpness and Noise are our own approximations of Lightroom's behaviour.
+  HDR mask Color Grading is not calibrated yet and is guarded in `model::hdr`.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

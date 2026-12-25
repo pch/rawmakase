@@ -273,12 +273,35 @@ impl ChannelCurves {
         };
         Some(Self { gain })
     }
+    /// Curves for a mask's Color Grading at `amount` (`0..=2`), or `None` when
+    /// `amount <= 0` or the grading is neutral.
+    ///
+    /// Camera Raw 19.0.1 blends or extrapolates each channel's gain linearly
+    /// with `CorrectionAmount` in linear ProPhoto RGB and clamps negative gains
+    /// to zero before blending by the mask weight.
+    pub(crate) fn for_local(
+        grading: &crate::model::color_grading::ColorGrading,
+        amount: f32,
+    ) -> Option<Self> {
+        if amount <= 0. || grading.is_neutral() {
+            return None;
+        }
+        let mut gain = gains(grading.regions(), grading.blending, grading.balance)?;
+        if amount != 1. {
+            for sample in &mut gain {
+                for g in sample {
+                    *g = (1. + amount * (*g - 1.)).max(0.);
+                }
+            }
+        }
+        Some(Self { gain })
+    }
     /// `p` is linear ProPhoto RGB.
     pub(crate) fn apply(&self, p: [f32; 3]) -> [f32; 3] {
         std::array::from_fn(|c| self.channel(c, p[c]))
     }
     /// Channel `c` of linear ProPhoto RGB through its curve.
-    fn channel(&self, c: usize, v: f32) -> f32 {
+    pub(crate) fn channel(&self, c: usize, v: f32) -> f32 {
         let at = v.clamp(0., 1.).powf(1. / 2.2) * (SAMPLES - 1) as f32;
         let i = (at as usize).min(SAMPLES - 2);
         let t = at - i as f32;

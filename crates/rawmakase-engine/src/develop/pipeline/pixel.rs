@@ -7,6 +7,7 @@ use crate::develop::effects::EffectsRendering;
 pub(crate) struct Local<'a> {
     pub(crate) delta: &'a LocalDelta,
     pub(crate) math: &'a LocalMath,
+    pub(crate) grades: Option<(&'a MaskWeights, usize)>,
 }
 pub(super) fn process_pixel(
     p: [f32; 3],
@@ -46,7 +47,7 @@ pub(super) fn process_pixel_at(
         return profile_hsl_input(scene, r, lut);
     }
     let rgb = profile_stage(scene, r, lut, vignette_pos);
-    color_stage(rgb, r, lut, local.map(|l| l.delta))
+    color_stage(rgb, r, lut, local)
 }
 /// Point-wise per-pixel development for 3D `.cube` LUT baking: runs S1–S4 and the
 /// full color, curve, look, and grading stages without spatial neighborhoods (no
@@ -396,9 +397,10 @@ pub(super) fn color_stage(
     rgb: [f32; 3],
     r: &Recipe,
     lut: &CurveSet,
-    local: Option<&LocalDelta>,
+    local: Option<Local>,
 ) -> [f32; 3] {
-    let mixed = mixer_stage(rgb, r, lut, local);
+    let local_delta = local.map(|l| l.delta);
+    let mixed = mixer_stage(rgb, r, lut, local_delta);
     let rgb = mixed.color;
     match lut.output {
         PixelOutput::PointColor => return mul(crate::camera_profiles::RGB_TO_PRO, rgb),
@@ -414,11 +416,17 @@ pub(super) fn color_stage(
     if let Some(grid) = &lut.gray_grid {
         return black_white_stage(rgb, grid, r, lut, local, mixed.selection);
     }
-    let rgb = toning(rgb, lut);
+    // A look's RGB table runs after the color mixer and before local
+    // Hue/Saturation and color grading, matching Camera Raw (#1187, #1622).
+    let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply(rgb));
+    let rgb =
+        if let Some(d) = local_delta.filter(|d| d[slot::HUE] != 0. || d[slot::SATURATION] != 0.) {
+            lab_to_srgb(local::hue_saturation(d, srgb_to_lab(rgb)))
+        } else {
+            rgb
+        };
+    let rgb = finish_grading(rgb, lut, local);
     let mut lab = srgb_to_lab(rgb);
-    if let Some(d) = local {
-        lab = local::hue_saturation(d, lab);
-    }
     if lut.output == PixelOutput::ColorInput {
         return lab;
     }
@@ -438,13 +446,19 @@ pub(super) fn color_stage(
         .selection
         .map_or(out, |w| crate::develop::point_color::visualize(out, w))
 }
-/// What follows the color mixer on linear display RGB: a look's RGB table, color
-/// grading and an HDR edit's SDR rendition sliders.
-fn toning(rgb: [f32; 3], lut: &CurveSet) -> [f32; 3] {
-    // A look's RGB table: after the color mixer, before color grading, as Camera
-    // Raw 18.7 applies it (also after the user's tone curves and Saturation).
-    let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply(rgb));
+/// Per-mask Color Grading in mask order, immediately after global grading and
+/// look split toning, before SDR rendition.
+fn mask_grade(rgb: [f32; 3], local: Option<Local>) -> [f32; 3] {
+    match local.and_then(|l| l.grades) {
+        Some((weights, pixel)) => weights.apply_grades(pixel, rgb),
+        None => rgb,
+    }
+}
+/// Global color grading (including look split toning), per-mask Color Grading,
+/// and SDR rendition on linear display RGB.
+fn finish_grading(rgb: [f32; 3], lut: &CurveSet, local: Option<Local>) -> [f32; 3] {
     let rgb = lut.grade.as_ref().map_or(rgb, |g| g.apply(rgb));
+    let rgb = mask_grade(rgb, local);
     // The SDR rendition's sliders change the finished rendition's luminance.
     lut.sdr_rendition.as_ref().map_or(rgb, |t| t.apply(rgb))
 }
@@ -462,8 +476,8 @@ fn adjust_color(mut lab: [f32; 3], r: &Recipe) -> [f32; 3] {
     r.effects.defringe_color(lab, hue)
 }
 /// [`color_stage`]'s end for a black & white render. Camera Raw 18.7 converts the
-/// color to gray first and then applies a look's RGB table and color grading to the
-/// gray, so a color table or grading tones it (#1187;
+/// color to gray first and then applies a look's RGB table, global color grading
+/// and mask Color Grading to the gray, so a color table or grading tones it (#1187;
 /// docs/color-mixer.md#black--white). The color the gray is mixed from has a
 /// mask's Hue and Saturation and Defringe, as before.
 fn black_white_stage(
@@ -471,11 +485,11 @@ fn black_white_stage(
     grid: &[[f32; 3]],
     r: &Recipe,
     lut: &CurveSet,
-    local: Option<&LocalDelta>,
+    local: Option<Local>,
     selection: Option<f32>,
 ) -> [f32; 3] {
     let mut lab = srgb_to_lab(rgb);
-    if let Some(d) = local {
+    if let Some(d) = local.map(|l| l.delta) {
         lab = local::hue_saturation(d, lab);
     }
     if lut.output == PixelOutput::ColorInput {
@@ -484,10 +498,19 @@ fn black_white_stage(
     let lab = adjust_color(lab, r);
     // Linear sRGB, so the gray's Oklab lightness is the cube root of its luminance.
     let gray = crate::develop::black_white::gray(grid, lab_to_srgb(lab)).clamp(0., 1.);
-    let lab = if lut.rgb_table.is_none() && lut.grade.is_none() && lut.sdr_rendition.is_none() {
+    let has_local_grades = local.is_some_and(|l| l.grades.is_some());
+    let lab = if lut.rgb_table.is_none()
+        && lut.grade.is_none()
+        && lut.sdr_rendition.is_none()
+        && !has_local_grades
+    {
         [gray.cbrt(), 0., 0.]
     } else {
-        let mut lab = srgb_to_lab(toning([gray; 3], lut));
+        let rgb = lut
+            .rgb_table
+            .as_ref()
+            .map_or([gray; 3], |t| t.apply([gray; 3]));
+        let mut lab = srgb_to_lab(finish_grading(rgb, lut, local));
         lab[0] = lab[0].clamp(0., 1.);
         lab
     };

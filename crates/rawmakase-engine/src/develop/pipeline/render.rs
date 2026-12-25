@@ -885,10 +885,15 @@ fn develop_samples_to(
         }
         let pos = samples.positions[i];
         let delta = weights.and_then(|w| w.delta(i));
+        let grades = weights.filter(|w| w.has_grades()).map(|w| (w, i));
         let local = delta
             .as_ref()
             .zip(math.as_ref())
-            .map(|(delta, math)| Local { delta, math });
+            .map(|(delta, math)| Local {
+                delta,
+                math,
+                grades,
+            });
         *out = if pos[0].is_nan() {
             [1.; 3]
         } else {

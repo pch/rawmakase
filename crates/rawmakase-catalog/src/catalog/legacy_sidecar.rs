@@ -191,10 +191,14 @@ pub fn save(raw: &Path, recipe: &Recipe, export: &ExportOptions, store: &Path) -
     if backup.exists() {
         parse_sidecar(&backup, &source)?;
     }
+    // Compute the schema before splitting local edits out so mask- and
+    // retouch-dependent schemas (area samples, invert_after, mask Color Grading,
+    // generated spots, masked filters) are preserved in the sidecar envelope.
+    let schema = schema_for(recipe);
     let (saved, local) = recipe.split_local();
     let s = Sidecar {
-        schema: schema_for(&saved),
-        pipeline: schema_for(&saved),
+        schema,
+        pipeline: schema,
         source: source.clone(),
         recipe: saved,
         export: export.clone(),
