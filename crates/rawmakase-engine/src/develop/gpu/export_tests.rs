@@ -1913,10 +1913,17 @@ fn gpu_pyramid_matches_cpu_for_chroma_luma_texture_and_box_reduce() -> Result<()
     for row in partially_clipped.pixels.as_chunks_mut::<257>().0 {
         row[128..].fill([partially_clipped.metadata.wb[0], 0.07, 0.06]);
     }
+    let mut clipped_and_zero_channels = noisy_synthetic_photo(129, 97, 129, 97, false);
+    let wb = clipped_and_zero_channels.metadata.wb;
+    for (i, p) in clipped_and_zero_channels.pixels.iter_mut().enumerate() {
+        let green = if i.is_multiple_of(2) { 0.15 } else { 0.17 };
+        *p = [wb[0], green, 0.];
+    }
     let cases = [
         ("full_odd", noisy_synthetic_photo(257, 193, 257, 193, false)),
         ("signed_shadows", signed),
         ("partially_clipped", partially_clipped),
+        ("clipped_and_zero_channels", clipped_and_zero_channels),
         // Odd-sided half-size decode gives a fractional photo_scale (193 / 385 != 0.5).
         (
             "half_decode_fractional",

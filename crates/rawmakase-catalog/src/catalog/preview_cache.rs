@@ -74,7 +74,8 @@ const GENERATION: i64 = 23;
 // 6: Highlights, as `GENERATION` 6.
 // 7: a mask's Shadows and Highlights through Camera Raw's mask curve, as `GENERATION`
 //    21.
-const RASTER_GENERATION: i64 = 7;
+// 8: luminance noise estimation, as `GENERATION` 23.
+const RASTER_GENERATION: i64 = 8;
 /// A TIFF's thumbnails and previews: a generation ahead of the other rendered
 /// formats', since a scan SilverFast declares linear decodes as linear light rather
 /// than as sRGB (`raster::linear_scan`), which its thumbnails and edited previews show

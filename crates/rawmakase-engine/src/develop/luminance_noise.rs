@@ -17,6 +17,8 @@ use rayon::prelude::*;
 
 pub(crate) const LEVELS: usize = 5;
 
+const BLACK: f32 = 1e-5;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LuminanceDenoise {
     amount: f32,
@@ -40,7 +42,15 @@ impl LuminanceDenoise {
             data: im.pixels.par_iter().map(|p| luma(*p)).collect(),
         };
         let offset = photo_level_offset(im);
-        let filtered = self.filter(&plane, 0, offset, 0., Mask::of(im, None), cancel)?;
+        let filtered = self.filter(
+            &plane,
+            0,
+            offset,
+            None,
+            white_threshold(im.metadata.wb),
+            Mask::of(im, None),
+            cancel,
+        )?;
         let mut out = im.clone();
         out.recovered = Default::default();
         out.pixels
@@ -79,14 +89,16 @@ impl LuminanceDenoise {
         noise * 3.8 * self.amount.powf(1.3) * detail * contrast
     }
 
-    /// Filters `plane` as band `level`, recursing to the coarser ones; `offset` is the
-    /// photo's band that this image's finest shows.
+    /// Filters the current band and recurses to the coarser ones. The finest band
+    /// has no finer estimate, so it may fall back to the luminance-only white gate.
+    #[allow(clippy::too_many_arguments)]
     fn filter(
         &self,
         plane: &Plane,
         level: usize,
         offset: f32,
-        finer_noise: f32,
+        finer_noise: Option<f32>,
+        white: f32,
         measurable: Mask,
         cancel: Cancel<'_>,
     ) -> Result<Plane> {
@@ -110,10 +122,22 @@ impl LuminanceDenoise {
             .par_iter_mut()
             .zip(&plane.data)
             .for_each(|(b, p)| *b = p - *b);
-        let noise = chain_level_noise(level, band_noise(&band, &measurable, cancel)?, finer_noise);
+        let mut measured = band_noise(plane, &band, Some(&measurable), white, cancel)?;
+        if finer_noise.is_none() && measured.is_none() {
+            measured = band_noise(plane, &band, None, white, cancel)?;
+        }
+        let noise = chain_level_noise(measured, finer_noise);
         let next_mask = measurable.down();
         drop(measurable);
-        let coarse = self.filter(&coarse, level + 1, offset, noise, next_mask, cancel)?;
+        let coarse = self.filter(
+            &coarse,
+            level + 1,
+            offset,
+            Some(noise),
+            white,
+            next_mask,
+            cancel,
+        )?;
         let mut out = up(&coarse, plane.w, plane.h, cancel)?;
         let threshold = self.threshold_at(photo_level, noise);
         out.data
@@ -156,6 +180,12 @@ fn luma(p: [f32; 3]) -> f32 {
     let [r, g, b] = crate::develop::color_noise::clip_at_black(p).map(|v| v.max(0.).sqrt());
     (r + 2. * g + b) * 0.25
 }
+/// Near-clipped square-root luminance used when the finest band has too few
+/// blocks free of clipped camera channels.
+pub(crate) fn white_threshold(wb: [f32; 3]) -> f32 {
+    luma(wb.map(|v| v.max(0.001))) * 0.97
+}
+
 fn check(cancel: Cancel<'_>) -> Result<()> {
     cancel.check("Render superseded")?;
     Ok(())
@@ -179,7 +209,13 @@ fn up(plane: &Plane, w: usize, h: usize, cancel: Cancel<'_>) -> Result<Plane> {
 /// Fewer than sixteen measurable blocks fall back to the finer level's estimate.
 /// A scene without smooth regions can still overestimate noise; Detail protects
 /// structure but this estimator is not a substitute for a calibrated noise profile.
-fn band_noise(band: &Plane, measurable: &Mask, cancel: Cancel<'_>) -> Result<Option<f32>> {
+fn band_noise(
+    plane: &Plane,
+    band: &Plane,
+    measurable: Option<&Mask>,
+    white: f32,
+    cancel: Cancel<'_>,
+) -> Result<Option<f32>> {
     let (bw, bh) = (band.w / 8, band.h / 8);
     let mut energies: Vec<f32> = (0..bw * bh)
         .into_par_iter()
@@ -189,19 +225,19 @@ fn band_noise(band: &Plane, measurable: &Mask, cancel: Cancel<'_>) -> Result<Opt
             }
             let (x, y) = (i % bw * 8, i / bw * 8);
             let mut energy = 0.;
-            let mut black = 0.;
+            let mut valid = 0;
             for yy in y..y + 8 {
                 for xx in x..x + 8 {
                     let i = yy * band.w + xx;
-                    let pixel = measurable.data[i];
-                    if pixel < 0. {
+                    let lum = plane.data[i];
+                    if measurable.map_or(lum >= white, |mask| mask.data[i] < 0.) {
                         return None;
                     }
-                    black += pixel;
+                    valid += usize::from(lum > BLACK);
                     energy += band.data[i].powi(2);
                 }
             }
-            (black <= 56.).then_some(energy / 64.)
+            (valid >= 8).then_some(energy / 64.)
         })
         .collect();
     check(cancel)?;
@@ -210,10 +246,11 @@ fn band_noise(band: &Plane, measurable: &Mask, cancel: Cancel<'_>) -> Result<Opt
 
 /// Chains a band's measured `noise` with `finer_noise`, clamping coarser bands to the
 /// finer band's estimate and falling back to 0.6× when unmeasurable.
-pub(crate) fn chain_level_noise(level: usize, measured: Option<f32>, finer_noise: f32) -> f32 {
-    measured.map_or(finer_noise * 0.6, |n| {
-        if level == 0 { n } else { n.min(finer_noise) }
-    })
+pub(crate) fn chain_level_noise(measured: Option<f32>, finer_noise: Option<f32>) -> f32 {
+    match finer_noise {
+        Some(finer) => measured.map_or(finer * 0.6, |n| n.min(finer)),
+        None => measured.unwrap_or(0.),
+    }
 }
 
 /// Tenth-percentile RMS noise from valid 8×8 block mean-squared energies.
@@ -336,6 +373,22 @@ mod tests {
         };
         let retained = noise(&out) / noise(&im);
         assert!(retained < 0.4, "retained {retained}");
+    }
+
+    #[test]
+    fn luminance_noise_is_measurable_with_zero_or_clipped_channels() {
+        for red in [0., 1.] {
+            let im = image(128, 128, |x, y| {
+                [red, (0.4 + 0.06 * hash(x, y)).powi(2), 0.]
+            });
+            let out = LuminanceDenoise::new(0.5, 0.5, 0.)
+                .unwrap()
+                .apply(&im, Cancel::NEVER)
+                .unwrap();
+            let base = luma([red, 0.16, 0.]);
+            let retained = energy(&out, base) / energy(&im, base);
+            assert!(retained < 0.5, "red {red}: retained {retained}");
+        }
     }
 
     #[test]

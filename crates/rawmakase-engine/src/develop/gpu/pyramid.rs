@@ -128,6 +128,7 @@ impl GpuPyramid {
                 storage(0, true),
                 storage(1, true),
                 storage(2, false),
+                storage(4, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -220,6 +221,30 @@ impl GpuPyramid {
         dst: &wgpu::Buffer,
         uniform: PyramidParams,
     ) {
+        self.dispatch_with_guide(
+            device,
+            encoder,
+            pipeline,
+            src_a,
+            src_b,
+            dst,
+            uniform,
+            &self.dummy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_with_guide(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: usize,
+        src_a: &wgpu::Buffer,
+        src_b: &wgpu::Buffer,
+        dst: &wgpu::Buffer,
+        uniform: PyramidParams,
+        guide: &wgpu::Buffer,
+    ) {
         if uniform.dst_w == 0 || uniform.dst_h == 0 {
             return;
         }
@@ -247,6 +272,10 @@ impl GpuPyramid {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: u_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: guide.as_entire_binding(),
                 },
             ],
         });
@@ -901,7 +930,13 @@ impl GpuPyramid {
             let bw = lw / 8;
             let bh = lh / 8;
             stats_offsets.push((total_stat_floats, bw, bh));
-            total_stat_floats += (bw as usize) * (bh as usize);
+            let count = (bw as usize) * (bh as usize);
+            // The finest band also supplies the luminance-only fallback.
+            total_stat_floats += if stats_offsets.len() == 1 {
+                2 * count
+            } else {
+                count
+            };
         }
         let stats_buf = Self::alloc_storage(
             device,
@@ -1005,7 +1040,7 @@ impl GpuPyramid {
             };
             let mask_input = if l == 0 { photo } else { mask };
             if bw > 0 && bh > 0 {
-                self.dispatch(
+                self.dispatch_with_guide(
                     device,
                     &mut encoder,
                     P_LUMA_STATS,
@@ -1019,12 +1054,14 @@ impl GpuPyramid {
                         dst_h: bh,
                         aux0: stat_off as u32,
                         aux1: u32::from(l == 0),
+                        aux2: luminance_noise::white_threshold(wb_safe).to_bits(),
                         f0: wb_safe[0],
                         f1: wb_safe[1],
                         f2: wb_safe[2],
                         f3: color_noise::MEASURABLE_PEAK,
                         ..Default::default()
                     },
+                    cur,
                 );
             }
             if l + 1 < levels.len() {
@@ -1062,21 +1099,24 @@ impl GpuPyramid {
 
         // --- CPU exact quantile & per-level thresholds ---
         let mut thresholds = vec![0f32; levels.len()];
-        let mut finer_noise = 0f32;
+        let mut finer_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
-            let mut energies: Vec<f32> = raw_stats[off..off + count]
-                .iter()
-                .copied()
-                .filter(|&e| e >= 0.)
-                .collect();
-            let noise = luminance_noise::chain_level_noise(
-                l,
-                luminance_noise::band_noise_from_blocks(&mut energies),
-                finer_noise,
-            );
-            finer_noise = noise;
+            let estimate = |start| {
+                let mut energies: Vec<f32> = raw_stats[start..start + count]
+                    .iter()
+                    .copied()
+                    .filter(|&e| e >= 0.)
+                    .collect();
+                luminance_noise::band_noise_from_blocks(&mut energies)
+            };
+            let mut measured = estimate(off);
+            if l == 0 && measured.is_none() {
+                measured = estimate(off + count);
+            }
+            let noise = luminance_noise::chain_level_noise(measured, finer_noise);
+            finer_noise = Some(noise);
             thresholds[l] = denoise.threshold_at(photo_level, noise);
         }
 

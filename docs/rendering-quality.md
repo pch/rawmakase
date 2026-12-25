@@ -16,8 +16,10 @@ Luminance noise reduction (`develop/luminance_noise.rs`) runs on the full camera
 image after Color noise reduction, before retouching, the preview pyramid and tone
 mapping. A five-level Laplacian pyramid of square-root luminance separates fine
 grain from multi-pixel blotches. Each band estimates its noise from the tenth
-percentile of 8×8 block energies, excluding near-clipped and mostly black blocks;
-small levels fall back to the finer band's estimate. Amount raises a soft threshold,
+percentile of 8×8 block energies, excluding blocks with near-clipped camera channels
+or too few samples above luminance black. When too few blocks remain in the finest
+band, it falls back to screening for clipping by luminance. Unmeasurable coarser
+bands fall back to the finer band's estimate. Amount raises a soft threshold,
 Detail protects fine structure and Contrast protects coarser structure. A band's
 3×3 neighborhood energy distinguishes coherent detail from isolated noise specks. Color Detail
 does not control luminance reduction. The result preserves square-root chroma.
@@ -66,7 +68,9 @@ test allows 10%). The half-size decode of a photo with an odd side denoises with
 0.03% of what noise reduction changes of an even photo's. AI Denoise refuses reduced
 decodes.
 
-Luminance noise estimation excludes a block when any contributing camera channel nears sensor saturation. A clipped red, green or blue region can have moderate luminance while giving an artificially low noise estimate.
+A clipped red, green or blue region can have moderate luminance while giving an
+artificially low noise estimate. Screening for channel clipping keeps those
+regions out of the preferred estimate.
 
 ## AI Denoise
 
