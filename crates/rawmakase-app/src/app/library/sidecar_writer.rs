@@ -980,6 +980,7 @@ fn resolve_develop(
             profiles,
             cancel,
         );
+        cancel.check("Sidecar write cancelled")?;
         let (mut recipe, _) = crate::edits::lightroom_edit(lr_text, &metadata, &profiles)?;
         crate::edits::orient(&mut recipe, &metadata, edit.orientation);
         let crop = recipe
