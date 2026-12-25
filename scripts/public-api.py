@@ -85,10 +85,13 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # ai_upscale_loupe}`, `Document::{ai_upscale, ai_source_for}`,
 # `Session::copy_ai_upscale`, `ai_upscale_cache_for`, `user_ai_upscale_cache`,
 # `model_installer::UPSCALE`, `work_core::Kind::{AiUpscale, AiUpscaleLoupe}`,
-# and preview upscale cache plumbing), and Develop right-rail Edit categories
+# and preview upscale cache plumbing), Develop right-rail Edit categories
 # (`WorkspacePanels::edit_category` and 10 `registry::bindings::DEVELOP_*`
-# bindings), which the app reads across the crate boundary.
-APP_ITEM_BUDGET = 4458
+# bindings), and control/MCP crop reporting & commands
+# (`reply::{State::crop, Capabilities::crop, CropCapabilities}`,
+# `types::{Operation::Crop, CropCommand}`), which the app reads across the
+# crate boundary.
+APP_ITEM_BUDGET = 4472
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (
