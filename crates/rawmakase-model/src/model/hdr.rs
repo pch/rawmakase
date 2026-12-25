@@ -225,12 +225,9 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
     if let Some(name) = unmeasured(&r) {
         anyhow::bail!("{name} is not supported in HDR yet");
     }
-    if let Some(name) = r
-        .masks
-        .iter()
-        .filter(|g| g.is_active())
-        .find_map(|g| unrendered_mask_slider(&g.adjust))
-    {
+    if let Some(name) = r.masks.iter().filter(|g| g.is_active()).find_map(|g| {
+        unrendered_mask_slider(&g.adjust).or_else(|| (!g.curves.is_identity()).then_some("Curve"))
+    }) {
         anyhow::bail!("A mask's {name} is not supported in HDR yet");
     }
     if !masked_saturation_measured(&r) {
@@ -875,6 +872,32 @@ mod tests {
             check_recipe(&masked).is_ok(),
             "a hidden mask renders nothing"
         );
+        // A mask's Curve refuses the HDR master when active and non-identity,
+        // while non-default refine_saturation with identity curves is not blocked.
+        let mut mask_curve = r.clone();
+        mask_curve.masks = vec![crate::model::masks::MaskGroup {
+            components: vec![crate::model::masks::MaskComponent::new(
+                crate::model::masks::MaskShape::Linear {
+                    from: [0., 0.],
+                    to: [0., 1.],
+                },
+            )],
+            ..Default::default()
+        }];
+        mask_curve.masks[0].curves.refine_saturation = 0.5;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].adjust.exposure = 0.5;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        let error = check_recipe(&mask_curve).unwrap_err().to_string();
+        assert_eq!(error, "A mask's Curve is not supported in HDR yet");
+        mask_curve.masks[0].hidden = true;
+        assert!(check_recipe(&mask_curve).is_ok());
+        mask_curve.masks[0].hidden = false;
+        mask_curve.masks[0].curves.master = Default::default();
+        mask_curve.masks[0].curves.channels[0].points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
+        let error = check_recipe(&mask_curve).unwrap_err().to_string();
+        assert_eq!(error, "A mask's Curve is not supported in HDR yet");
         // Defringe renders, with Black & White too: the master skips it there, as
         // Camera Raw 18.7's HDR render changes nothing.
         let mut defringe = r.clone();

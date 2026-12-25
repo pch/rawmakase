@@ -85,7 +85,7 @@ These use RAWmakase's rendering algorithms. Adobe's proprietary operators are no
 
 ## Compatibility checks
 
-Spot removal (`RetouchAreas`, `RetouchInfo`) and brush, gradient, radial and luminance-range masks convert to RAWmakase's experimental spots and masks ([masking](masking.md)); AI and color-range masks are reported. Point Color swatches (`PointColors` with `ColorVariance`) import from presets, sidecars and catalogs, and presets with the Color group carry them ([color mixer](color-mixer.md#point-color)).
+Spot removal (`RetouchAreas`, `RetouchInfo`) and brush, gradient, radial and luminance-range masks convert to RAWmakase's experimental spots and masks ([masking](masking.md)), including per-mask point curves (`MainCurve`, `RedCurve`, `GreenCurve`, `BlueCurve`, SDR/identity `Extended*Curve` overrides, and `LocalCurveRefineSaturation`); AI and color-range masks are reported. Point Color swatches (`PointColors` with `ColorVariance`) import from presets, sidecars and catalogs, and presets with the Color group carry them ([color mixer](color-mixer.md#point-color)).
 
 A Lightroom Enhance filter (`FilterList`) with Raw Details, Super Resolution and Denoise off is neutral. Denoise alone in a photo's XMP sidecar or Lightroom Classic catalog turns [AI Denoise](rendering-quality.md#ai-denoise) on at the recorded Amount (`crs:DenoiseLumaAmount`, 0–100). Raw Details, Super Resolution, non-RAW Denoise (`UseNonRawDenoise="True"`), flattened AI settings (`UpstreamWasBaked="True"`), invalid amounts and missing or unreadable settings are reported. XMP presets neither read nor write AI Denoise. A preset with Lightroom's Denoise reports `Enhance (Denoise) is not carried by presets`.
 

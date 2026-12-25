@@ -388,6 +388,134 @@ pub fn curve_input_frame(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::Rendered> {
+    curve_input_frame_at(
+        im,
+        r,
+        ai,
+        max_edge,
+        develop::pipeline::PixelOutput::CurveInput,
+        cancel,
+    )
+}
+/// The whole photo within `max_edge` at [`PixelOutput::LocalCurveInput`], for a
+/// mask's point curve histogram and hover indicator: encoded ProPhoto RGB (`[0, 1]`)
+/// after global tone, global curves, color mixer, grading, B&W, local Hue/Saturation,
+/// and any active local mask curves kept on `r`.
+///
+/// [`PixelOutput::LocalCurveInput`]: develop::pipeline::PixelOutput::LocalCurveInput
+pub fn local_curve_input_frame(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&develop::AiSource>,
+    max_edge: u32,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::Rendered> {
+    curve_input_frame_at(
+        im,
+        r,
+        ai,
+        max_edge,
+        develop::pipeline::PixelOutput::LocalCurveInput,
+        cancel,
+    )
+}
+/// As [`local_curve_input_frame`], also returning 8-bit coverage weights (`0..=255`)
+/// for `mask_index` at the exact same pixel dimensions, for computing a mask's
+/// weighted curve histogram without risking a 1-pixel rounding mismatch between
+/// reduced and full-size geometries.
+///
+/// Range sub-masks evaluate on a pre-mask, pre-vignette `OutputSpace::Srgb` render
+/// (never on the post-mask ProPhoto `LocalCurveInput` buffer); non-range masks skip
+/// that render entirely. Returns `None` for weights when `mask_index` is absent or
+/// has no components (including when `Panel::Masks` is off).
+pub fn local_curve_input_with_weights(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&develop::AiSource>,
+    mask_index: usize,
+    max_edge: u32,
+    cancel: Cancel<'_>,
+) -> Result<(crate::rendered::Rendered, Option<Vec<u8>>)> {
+    let reduce = max_edge.saturating_mul(2);
+    let reduced = healed_preview(im, r, reduce, cancel)?;
+    let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));
+    let mut recipe_reduced = (**r).clone();
+    recipe_reduced.film_dust.enabled = false;
+    let valid_reduced = recipe_reduced.checked()?;
+    let resolved = resolve(&reduced, &valid_reduced);
+    let source = resolved.source(&reduced, ai.as_ref(), cancel, None)?;
+    let resolved_r = resolved.recipe.as_ref();
+    let g = Geometry::new(&source.image, resolved_r, max_edge);
+    let scale = reduced.photo_scale();
+    let (toned, tonal) = local_stage(
+        &source.image,
+        &source,
+        resolved_r,
+        scale,
+        cancel,
+        None,
+        None,
+    )?;
+    let frame = develop::pipeline::stage_samples(
+        &toned,
+        &tonal,
+        &g,
+        [0, 0, g.width, g.height],
+        develop::pipeline::PixelOutput::LocalCurveInput,
+        cancel,
+    )?;
+    let Some(mask) = resolved_r
+        .masks
+        .get(mask_index)
+        .filter(|m| !m.components.is_empty())
+    else {
+        return Ok((frame, None));
+    };
+    let range_frame = if mask.components.iter().any(|c| c.shape.is_range()) {
+        let mut plain = resolved_r.clone();
+        plain.masks.clear();
+        plain.filters.clear();
+        plain.sharpening = 0.;
+        plain.effects.vignette = 0.;
+        plain.effects.grain = 0.;
+        crate::model::point_color::without_visualization(&mut plain.point_colors);
+        plain.hdr.enabled = false;
+        plain.hdr.sdr = Default::default();
+        let (plain_toned, plain_tonal) =
+            local_stage(&source.image, &source, &plain, scale, cancel, None, None)?;
+        Some(develop::pipeline::stage_samples(
+            &plain_toned,
+            &plain_tonal,
+            &g,
+            [0, 0, g.width, g.height],
+            develop::pipeline::PixelOutput::Display,
+            cancel,
+        )?)
+    } else {
+        None
+    };
+    let weigher = develop::masks::Weigher::new(
+        &toned.image,
+        &resolved_r.masks,
+        develop::masks::Selection::One(mask_index),
+    );
+    let w = weigher.weights(
+        &toned.image,
+        resolved_r,
+        &g,
+        [0, 0, g.width, g.height],
+        range_frame.as_ref(),
+    );
+    Ok((frame, Some(std::sync::Arc::unwrap_or_clone(w.data))))
+}
+fn curve_input_frame_at(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&develop::AiSource>,
+    max_edge: u32,
+    output: develop::pipeline::PixelOutput,
+    cancel: Cancel<'_>,
+) -> Result<crate::rendered::Rendered> {
     let reduce = max_edge.saturating_mul(2);
     let reduced = healed_preview(im, r, reduce, cancel)?;
     let ai = ai_source(im, r, ai, cancel)?.map(|a| a.reduced(reduce));
@@ -408,7 +536,7 @@ pub fn curve_input_frame(
         &tonal,
         &g,
         [0, 0, g.width, g.height],
-        develop::pipeline::PixelOutput::CurveInput,
+        output,
         cancel,
     )
 }

@@ -12,8 +12,72 @@
 //! - Texture and Clarity scale the local-contrast detail of the camera image.
 //! - Hue and Saturation rotate and scale Oklab chroma after the color mixer.
 //! - Sharpness and Noise change the finishing sharpening and noise reduction.
-use crate::model::masks::LocalAdjust;
+use crate::color::curve::{CurveLut, ToneCurve};
+use crate::model::masks::{LocalAdjust, LocalCurves};
 use crate::{camera_data::Metadata, model::recipe::Recipe};
+
+/// Precomputed 4097-sample 1D LUTs for a mask's point curves scaled by its
+/// `CorrectionAmount`, plus its clamped Refine Saturation (`0..=1`).
+#[derive(Clone, Debug)]
+pub(crate) struct LocalCurveLut {
+    pub(crate) master: Option<CurveLut>,
+    pub(crate) channels: [Option<CurveLut>; 3],
+    pub(crate) refine: f32,
+}
+
+impl LocalCurveLut {
+    /// Builds scaled curve LUTs for `curves` at mask `amount` (`0..=2`), or
+    /// `None` when all four curves are identity or `amount <= 0`.
+    pub(crate) fn from_curves(curves: &LocalCurves, amount: f32) -> Option<Self> {
+        if amount <= 0. || curves.is_identity() {
+            return None;
+        }
+        let master =
+            (!curves.master.is_identity()).then(|| scale_curve_lut(&curves.master, amount));
+        let channels = curves
+            .channels
+            .each_ref()
+            .map(|c| (!c.is_identity()).then(|| scale_curve_lut(c, amount)));
+        Some(Self {
+            master,
+            channels,
+            refine: curves.refine_saturation.clamp(0., 1.),
+        })
+    }
+
+    /// Heap bytes held by the active 4097-sample LUTs.
+    pub(crate) fn bytes(&self) -> usize {
+        let count = usize::from(self.master.is_some())
+            + self.channels.iter().filter(|c| c.is_some()).count();
+        count * 4097 * std::mem::size_of::<f32>()
+    }
+}
+
+/// Scales a 1D curve by mask `CorrectionAmount` (`0..=2`) into a 4097-sample
+/// [`CurveLut`], matching Camera Raw 19.0.1:
+/// - `0 <= a <= 1`: `f_eff(x) = x + (f(x) - x) * a`
+/// - `1 < a <= 2`: `f_eff(x) = f(x) + (f(f(x)) - f(x)) * (a - 1)`
+pub(crate) fn scale_curve_lut(curve: &ToneCurve, amount: f32) -> CurveLut {
+    let base = CurveLut::new(curve);
+    let a = amount.clamp(0., 2.);
+    if (a - 1.).abs() < 1e-6 {
+        return base;
+    }
+    let samples = base.values();
+    if a <= 1. {
+        CurveLut::from_fn(|i| {
+            let x = i as f32 / 4096.;
+            (x + (samples[i] - x) * a).clamp(0., 1.)
+        })
+    } else {
+        let t = a - 1.;
+        CurveLut::from_fn(|i| {
+            let fx = samples[i];
+            let ffx = base.evaluate(fx);
+            (fx + (ffx - fx) * t).clamp(0., 1.)
+        })
+    }
+}
 
 /// Temp and Tint as log2 channel gains per slider unit (±1 = ±100) where the profile
 /// has no white balance model: a plain warm/cool and green/magenta shift of similar
@@ -415,5 +479,45 @@ mod tests {
         d[slot::HUE] = 90.;
         let lab = hue_saturation(&d, [0.5, 0.1, 0.]);
         assert!(lab[1].abs() < 1e-6 && (lab[2] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scale_curve_lut_interpolates_below_one_and_composes_above_one() {
+        let curve = ToneCurve {
+            points: vec![[0., 0.], [0.5, 0.7], [1., 1.]],
+            ..Default::default()
+        };
+        let base = CurveLut::new(&curve);
+
+        let zero = scale_curve_lut(&curve, 0.);
+        assert!(zero.is_identity());
+
+        let half = scale_curve_lut(&curve, 0.5);
+        for x in [0.1, 0.25, 0.5, 0.75, 0.9] {
+            let want = x + (base.evaluate(x) - x) * 0.5;
+            assert!((half.evaluate(x) - want).abs() < 1e-5, "{x}");
+        }
+
+        let one = scale_curve_lut(&curve, 1.);
+        assert_eq!(one, base);
+
+        let one_half = scale_curve_lut(&curve, 1.5);
+        let two = scale_curve_lut(&curve, 2.);
+        for x in [0.1, 0.25, 0.5, 0.75, 0.9] {
+            let fx = base.evaluate(x);
+            let ffx = base.evaluate(fx);
+            let want_15 = fx + (ffx - fx) * 0.5;
+            assert!((one_half.evaluate(x) - want_15).abs() < 2e-4, "{x}");
+            assert!((two.evaluate(x) - ffx).abs() < 2e-4, "{x}");
+        }
+
+        let mut lc = LocalCurves::default();
+        assert!(LocalCurveLut::from_curves(&lc, 1.).is_none());
+        lc.master = curve;
+        lc.refine_saturation = 1.5;
+        let built = LocalCurveLut::from_curves(&lc, 1.).unwrap();
+        assert_eq!(built.refine, 1.0);
+        assert_eq!(built.bytes(), 4097 * std::mem::size_of::<f32>());
+        assert!(LocalCurveLut::from_curves(&lc, 0.).is_none());
     }
 }

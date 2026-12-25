@@ -102,6 +102,31 @@ pub fn curve_input_value(curve_input: [f32; 3], mode: CurveMode, r: &Recipe) -> 
     }
 }
 
+/// The input coordinate (0–1) of a pixel on a mask's point curve `channel`
+/// (`0` = RGB, `1..=3` = Red, Green, Blue), given its encoded ProPhoto RGB
+/// entering `mask`'s local curve (`PixelOutput::LocalCurveInput`).
+pub fn local_curve_input_value(
+    enc_pro: [f32; 3],
+    channel: usize,
+    mask: &crate::model::masks::MaskGroup,
+) -> f32 {
+    let q = enc_pro.map(|v| v.clamp(0., 1.));
+    if channel == 0 {
+        return curve_luma(q);
+    }
+    let after_master = if mask.amount > 0. && !mask.curves.master.is_identity() {
+        let lut = super::masks::local::scale_curve_lut(&mask.curves.master, mask.amount);
+        crate::color::curve::apply_master(
+            q,
+            |x| lut.evaluate(x),
+            mask.curves.refine_saturation.clamp(0., 1.),
+        )
+    } else {
+        q
+    };
+    after_master[(channel - 1).min(2)].clamp(0., 1.)
+}
+
 /// How close (in 0–1 input units) a targeted click on a point curve must be to
 /// an existing control point to drag that point rather than add a new one.
 const POINT_SNAP_DISTANCE: f32 = 5. / 255.;
@@ -708,5 +733,34 @@ mod tests {
         assert!(rgb_x > param_x, "rgb_x={rgb_x} param_x={param_x}");
         // Red channel sees a higher input than Blue channel.
         assert!(red_x > blue_x, "red_x={red_x} blue_x={blue_x}");
+    }
+
+    #[test]
+    fn local_curve_input_value_reflects_mask_master_amount_and_refine_saturation() {
+        let mut mask = crate::model::masks::MaskGroup::default();
+        let enc = [0.6, 0.4, 0.2];
+        assert!((local_curve_input_value(enc, 0, &mask) - curve_luma(enc)).abs() < 1e-6);
+        assert!((local_curve_input_value(enc, 1, &mask) - 0.6).abs() < 1e-6);
+        assert!((local_curve_input_value(enc, 2, &mask) - 0.4).abs() < 1e-6);
+        assert!((local_curve_input_value(enc, 3, &mask) - 0.2).abs() < 1e-6);
+
+        // Lifting master curve increases Red/Green/Blue channel inputs, while RGB stays luma(enc).
+        mask.curves.master.points = vec![[0., 0.], [0.5, 0.75], [1., 1.]];
+        assert!((local_curve_input_value(enc, 0, &mask) - curve_luma(enc)).abs() < 1e-6);
+        let r_at_1 = local_curve_input_value(enc, 1, &mask);
+        assert!(r_at_1 > 0.6, "r_at_1={r_at_1}");
+
+        // Scaling amount to 0.5 halves the shift; amount 0 leaves it untouched.
+        mask.amount = 0.5;
+        let r_at_half = local_curve_input_value(enc, 1, &mask);
+        assert!(r_at_half > 0.6 && r_at_half < r_at_1);
+        mask.amount = 0.0;
+        assert!((local_curve_input_value(enc, 1, &mask) - 0.6).abs() < 1e-6);
+
+        // Refine Saturation = 0 produces a different channel input than 100 on saturated colors.
+        mask.amount = 1.0;
+        mask.curves.refine_saturation = 0.0;
+        let r_refine0 = local_curve_input_value(enc, 1, &mask);
+        assert!((r_refine0 - r_at_1).abs() > 1e-3);
     }
 }

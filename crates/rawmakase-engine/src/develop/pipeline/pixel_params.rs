@@ -129,11 +129,13 @@ pub(crate) mod slot {
         DEFRINGE: 2,
         DEFRINGE_RANGES: 4,
         // Masks (see `masks::local`): how many, weight words per pixel, their deltas,
-        // and an offset table of per-mask Color Grading gain curves (-1 when unused).
+        // per-mask Color Grading gain curve offsets (-1 when unused), and the local
+        // curve header offset (-1 when no active mask carries curves).
         MASKS: 1,
         MASK_WORDS: 1,
         MASK_DELTAS: 1,
         MASK_GRADES: 1,
+        MASK_CURVES: 1,
         EXPOSURE_EV: 1,
         LOCAL_WB: 6,
         LOCAL_TONE: 1,
@@ -423,6 +425,7 @@ impl PixelParams {
             vignette_print: false,
         };
         p.set(slot::MASK_GRADES, &[-1.]);
+        p.set(slot::MASK_CURVES, &[-1.]);
         for (at, v) in values {
             p.set(at.clone(), v);
         }
@@ -960,6 +963,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::ADJUST, &[lut.color_adjustments as u8 as f32]);
     p.set(slot::DEFRINGE, &e.defringe);
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
+    p.set(slot::MASK_CURVES, &[-1.]);
     p.set(slot::HDR, &[-1., -1.]);
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
     p.set(
@@ -1089,6 +1093,39 @@ impl PixelParams {
             self.set(slot::MASK_GRADES, &[table]);
         } else {
             self.set(slot::MASK_GRADES, &[-1.]);
+        }
+        if w.has_curves() {
+            let mut header = Vec::with_capacity(n * 5);
+            for curve in &w.curves {
+                match curve {
+                    Some(c) => {
+                        let m_off = match &c.master {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let r_off = match &c.channels[0] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let g_off = match &c.channels[1] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        let b_off = match &c.channels[2] {
+                            Some(lut) => self.push(lut.values().iter().copied()),
+                            None => -1.,
+                        };
+                        header.extend_from_slice(&[m_off, r_off, g_off, b_off, c.refine]);
+                    }
+                    None => {
+                        header.extend_from_slice(&[-1., -1., -1., -1., 1.]);
+                    }
+                }
+            }
+            let curves_off = self.push(header);
+            self.set(slot::MASK_CURVES, &[curves_off]);
+        } else {
+            self.set(slot::MASK_CURVES, &[-1.]);
         }
         let math = local::LocalMath::new(&im.metadata, r);
         self.set(slot::LOCAL_WB, math.white_balance.as_flattened());

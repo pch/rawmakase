@@ -1360,11 +1360,12 @@ fn mask_color_grading_amount_extrapolates_and_clamps_before_weight() {
     let weights = MaskWeights::with_groups(
         vec![[0.; 18]],
         vec![Some(c2.clone())],
+        vec![None],
         vec![0],
         Arc::new(vec![128]),
     );
     let rgb = [0.05, 0.05, 0.05];
-    let got = weights.apply_grades(0, rgb);
+    let got = weights.apply_curves_and_grades(0, rgb);
     let pro_in = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, rgb);
     let w = 128. / 255.;
     let pro_expected: [f32; 3] =
@@ -1528,6 +1529,7 @@ fn stage_cache_reuses_mask_weights_on_color_grading_edits() {
         signed_measured: None,
         measures: None,
         measure_crop: None,
+        ca_applied: false,
     };
     let filters = crate::develop::filters::ResolvedFilters::none();
     let g = Geometry::new(&im, &r, 0);

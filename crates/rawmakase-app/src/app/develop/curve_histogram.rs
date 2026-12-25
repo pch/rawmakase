@@ -24,18 +24,28 @@ use std::sync::{Arc, Mutex, Weak};
 /// renders it again.
 pub const EDGE: u32 = 512;
 
+/// Which curve the histogram and hover frame are measured for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// The Tone Curve panel's global curves.
+    Global,
+    /// A mask's local point curves (index in `Recipe::masks` and optional session `MaskId`).
+    Mask(usize, Option<crate::model::masks::MaskId>),
+}
+
 /// What a histogram was measured for: the decoded photo, by its allocation (held
-/// weakly, as [`super::hdr_histogram::Key`] holds it), the edit without its tone
-/// curves, and the AI Denoise source it blends in.
+/// weakly, as [`super::hdr_histogram::Key`] holds it), the edit without the
+/// measured curve itself, the target curve, and the AI Denoise source it blends in.
 #[derive(Clone, Debug)]
 pub struct Key {
     image: Weak<CameraImage>,
     recipe: Recipe,
     ai: Option<crate::develop::AiSource>,
+    target: Target,
 }
 impl Key {
-    /// The key of `recipe`'s histogram: `recipe` with the Tone Curve panel's curves
-    /// at their defaults (its switch's bypass), which change nothing the curves
+    /// The key of `recipe`'s global histogram: `recipe` with the Tone Curve panel's
+    /// curves at their defaults (its switch's bypass), which change nothing the curves
     /// take in. Levels are not among them, and stay.
     pub fn new(
         image: &Arc<CameraImage>,
@@ -49,6 +59,33 @@ impl Key {
             image: Arc::downgrade(image),
             recipe,
             ai: ai.cloned(),
+            target: Target::Global,
+        }
+    }
+    /// The key of a mask's local point curve histogram and hover frame: keeps the
+    /// global Tone Curve panel enabled (local curves run after it) and clears local
+    /// curves and local Color Grading on `mask_index` and every mask after it so
+    /// earlier masks `0..mask_index` (whose Point Curves and Color Grading run before
+    /// `mask_index`) still feed into `mask_index`'s curve input.
+    pub fn for_mask(
+        image: &Arc<CameraImage>,
+        recipe: &Recipe,
+        ai: Option<&crate::develop::AiSource>,
+        mask_index: usize,
+    ) -> Self {
+        let mask_id = recipe.masks.get(mask_index).and_then(|m| m.id);
+        let mut recipe = recipe.as_rendered().into_owned();
+        if let Some(tail) = recipe.masks.get_mut(mask_index..) {
+            for m in tail {
+                m.curves = crate::model::masks::LocalCurves::default();
+                m.adjust.grading = crate::model::color_grading::ColorGrading::default();
+            }
+        }
+        Self {
+            image: Arc::downgrade(image),
+            recipe,
+            ai: ai.cloned(),
+            target: Target::Mask(mask_index, mask_id),
         }
     }
     fn same_photo(&self, other: &Self) -> bool {
@@ -57,7 +94,10 @@ impl Key {
 }
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
-        self.same_photo(other) && self.recipe == other.recipe && self.ai == other.ai
+        self.same_photo(other)
+            && self.target == other.target
+            && self.recipe == other.recipe
+            && self.ai == other.ai
     }
 }
 
@@ -183,11 +223,12 @@ impl CurveHistograms {
         image: Arc<CameraImage>,
     ) -> Option<(&Histogram, Option<&Rendered>)> {
         self.collect();
-        // Another photo's is never shown, so it isn't kept either.
+        // Another photo's or another curve target's histogram is never shown,
+        // so it isn't kept either.
         if self
             .measured
             .as_ref()
-            .is_some_and(|m| !m.key.same_photo(&key))
+            .is_some_and(|m| !m.key.same_photo(&key) || m.key.target != key.target)
         {
             self.measured = None;
         }
@@ -236,13 +277,50 @@ fn publish(done: &Mutex<Option<Outcome>>, job: &Job, result: Result<Measured, St
     }
 }
 
+/// Accumulates 8-bit coverage weights (`0..=255` as `u32`) per bin so small or
+/// feathered masks keep non-zero histogram bins.
+fn weighted_histogram(frame: &Rendered, weights: Option<&[u8]>) -> Histogram {
+    let mut bins = [[0u32; 256]; 3];
+    if let Some(w) = weights
+        && w.len() == frame.pixels.len()
+    {
+        for (p, &weight) in frame.pixels.iter().zip(w) {
+            if weight == 0 {
+                continue;
+            }
+            let weight = u32::from(weight);
+            for c in 0..3 {
+                let b = crate::rendered::unit_to_u8(p[c]) as usize;
+                bins[c][b] = bins[c][b].saturating_add(weight);
+            }
+        }
+    }
+    Histogram {
+        bins,
+        ..Histogram::EMPTY
+    }
+}
+
 /// The histogram and frame of what the curves take in, of the photo and edit `job` names.
 fn render(job: &Job) -> anyhow::Result<Measured> {
     let recipe = job.key.recipe.checked()?;
     let cancel = rawmakase_cancel::Cancel::new(&job.cancel);
     let ai = job.key.ai.as_ref();
-    let frame = crate::develop::quality::curve_input_frame(&job.image, &recipe, ai, EDGE, cancel)?;
-    let histogram = frame.histogram();
+    let (frame, histogram) = match job.key.target {
+        Target::Global => {
+            let frame =
+                crate::develop::quality::curve_input_frame(&job.image, &recipe, ai, EDGE, cancel)?;
+            let histogram = frame.histogram();
+            (frame, histogram)
+        }
+        Target::Mask(mask_index, _) => {
+            let (frame, weights) = crate::develop::quality::local_curve_input_with_weights(
+                &job.image, &recipe, ai, mask_index, EDGE, cancel,
+            )?;
+            let histogram = weighted_histogram(&frame, weights.as_deref());
+            (frame, histogram)
+        }
+    };
     Ok(Measured {
         key: job.key.clone(),
         input: CurveInput { histogram, frame },
@@ -484,5 +562,156 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(true)),
         };
         assert!(render(&job).is_err());
+    }
+
+    #[test]
+    fn mask_curve_histogram_key_clears_selected_and_later_masks_and_handles_panel_off() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskId, MaskShape};
+        let image = photo();
+        let line = || {
+            MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })
+        };
+        let r = Recipe {
+            masks: vec![
+                MaskGroup {
+                    id: Some(MaskId::new(1, std::num::NonZeroU64::new(1).unwrap())),
+                    components: vec![line()],
+                    ..Default::default()
+                },
+                MaskGroup {
+                    id: Some(MaskId::new(1, std::num::NonZeroU64::new(2).unwrap())),
+                    components: vec![line()],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // Editing mask 1's own curve or Color Grading leaves Key::for_mask(1) unchanged
+        // (mask 1's curve runs before mask 1's Color Grading).
+        let k1 = Key::for_mask(&image, &r, None, 1);
+        let mut edited_self = r.clone();
+        edited_self.masks[1].curves.master.points = vec![[0., 0.], [0.5, 0.8], [1., 1.]];
+        edited_self.masks[1].adjust.grading.highlights = [0.1, 0.7, 0.3];
+        assert_eq!(Key::for_mask(&image, &edited_self, None, 1), k1);
+
+        // Editing mask 0's curve or Color Grading DOES change Key::for_mask(1),
+        // because mask 0's curve and Color Grading run before mask 1.
+        let mut edited_earlier = r.clone();
+        edited_earlier.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.8], [1., 1.]];
+        assert_ne!(Key::for_mask(&image, &edited_earlier, None, 1), k1);
+        let mut graded_earlier = r.clone();
+        graded_earlier.masks[0].adjust.grading.shadows = [0.6, 0.5, -0.2];
+        assert_ne!(Key::for_mask(&image, &graded_earlier, None, 1), k1);
+
+        // Global Tone Curve stays in Key::for_mask (unlike Key::new).
+        let mut global_curve = r.clone();
+        global_curve.curve.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        assert_ne!(Key::for_mask(&image, &global_curve, None, 1), k1);
+
+        // Panel::Masks == Off must not panic when building Key::for_mask.
+        let mut masks_off = r.clone();
+        masks_off.panels.set(Panel::Masks, PanelState::Off);
+        let k_off = Key::for_mask(&image, &masks_off, None, 1);
+        assert!(k_off.recipe.masks.is_empty());
+
+        // Switching target clears `measured` immediately.
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
+        let _ = h.worker.stop();
+        let k0 = Key::for_mask(&image, &r, None, 0);
+        h.shown(k0.clone(), image.clone());
+        *h.done.lock().unwrap() = Some((1, Ok(measured(&k0, 10))));
+        assert!(h.shown(k0, image.clone()).is_some());
+        assert!(h.shown(k1, image.clone()).is_none());
+
+        // Weighted histogram preserves feathered coverage (e.g. weight=1) without dropping to zero.
+        let small = Rendered {
+            width: 2,
+            height: 1,
+            pixels: vec![[0.5, 0.5, 0.5], [0.2, 0.2, 0.2]],
+        };
+        let hist = weighted_histogram(&small, Some(&[1, 0]));
+        assert_eq!(hist.bins[0][crate::rendered::unit_to_u8(0.5) as usize], 1);
+        assert_eq!(hist.bins[0][crate::rendered::unit_to_u8(0.2) as usize], 0);
+
+        // End-to-end mask histogram render succeeds (including with a LuminanceRange sub-mask).
+        let mut range_r = r;
+        range_r.masks[0]
+            .components
+            .push(MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.0,
+                high: 1.0,
+                falloff: [0.1, 0.1],
+            }));
+        let job = Job {
+            key: Key::for_mask(&image, &range_r, None, 0),
+            attempt: 1,
+            image,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        let m = render(&job).unwrap();
+        assert!(m.input.histogram.bins.iter().flatten().any(|&v| v > 0));
+    }
+
+    #[test]
+    fn mask_curve_histogram_handles_cropped_and_straightened_range_masks() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let (width, height) = (1024, 683);
+        let image = Arc::new(CameraImage {
+            recovered: Default::default(),
+            width,
+            height,
+            pixels: vec![[0.2, 0.35, 0.5]; (width * height) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width,
+                height,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let range_mask = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.0,
+                high: 1.0,
+                falloff: [0.1, 0.1],
+            })],
+            ..Default::default()
+        };
+        // Previously triggered OOB panic (crop [0.1, 0.1, 0.9, 0.9], straighten 0.2°)
+        // and 1 px width shear (portrait crop [0.0, 0.0, 0.4, 0.75]).
+        for (crop, straighten) in [
+            ([0.1, 0.1, 0.9, 0.9], 0.0),
+            ([0.0, 0.0, 0.4, 0.75], 0.0),
+            ([0.0, 0.0, 1.0, 1.0], 0.2),
+        ] {
+            let r = Recipe {
+                crop,
+                straighten,
+                masks: vec![range_mask.clone()],
+                ..Default::default()
+            };
+            let job = Job {
+                key: Key::for_mask(&image, &r, None, 0),
+                attempt: 1,
+                image: image.clone(),
+                cancel: Arc::new(AtomicBool::new(false)),
+            };
+            let m = render(&job).unwrap();
+            assert!(
+                m.input.histogram.bins.iter().flatten().any(|&v| v > 0),
+                "expected non-empty histogram for crop={crop:?} straighten={straighten}"
+            );
+        }
     }
 }

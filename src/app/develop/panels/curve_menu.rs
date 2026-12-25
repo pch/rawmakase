@@ -16,18 +16,36 @@ pub(in crate::app) struct CurveMenu {
     saving: Option<CurveSave>,
 }
 
+impl CurveMenu {
+    /// Clears any in-flight Save Point Curve modal when switching or closing photos,
+    /// keeping the cached list of saved curve presets.
+    pub(in crate::app) fn clear_document(&mut self) {
+        self.saving = None;
+    }
+}
+
+/// Which point curve the Point Curve menu acts on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum CurveTarget {
+    /// The Tone Curve panel's global point curve.
+    Global,
+    /// A mask's local point curve, resolved by its session [`MaskId`](crate::model::masks::MaskId).
+    Mask(crate::model::masks::MaskId),
+}
+
 /// The Save Point Curve window's name field, which takes the keyboard once.
 struct CurveSave {
     name: String,
     focused: bool,
+    target: CurveTarget,
 }
 
 /// What was chosen in the menu.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum CurveChoice {
-    Builtin(BuiltinCurve),
-    Saved(SavedCurve),
-    Save,
+    Builtin(CurveTarget, BuiltinCurve),
+    Saved(CurveTarget, SavedCurve),
+    Save(CurveTarget),
 }
 
 /// What the Save Point Curve window asked for.
@@ -57,29 +75,51 @@ impl Editor {
     /// Carries out a choice from the Point Curve menu as one History step.
     pub(in crate::app) fn choose_point_curve(&mut self, choice: CurveChoice) {
         let mut draft = self.core.document.edit.recipe().clone();
-        let name = match choice {
-            CurveChoice::Builtin(curve) => {
+        let (step_name, value) = match choice {
+            CurveChoice::Builtin(CurveTarget::Global, curve) => {
                 curve.apply(&mut draft);
-                curve.name().to_string()
+                draft.panels.set(Panel::ToneCurve, PanelState::On);
+                ("Point Curve".to_string(), curve.name().to_string())
             }
-            CurveChoice::Saved(saved) => {
+            CurveChoice::Saved(CurveTarget::Global, saved) => {
                 saved.curve.apply(&mut draft);
-                saved.name
+                draft.panels.set(Panel::ToneCurve, PanelState::On);
+                ("Point Curve".to_string(), saved.name)
             }
-            CurveChoice::Save => {
+            CurveChoice::Builtin(CurveTarget::Mask(id), curve) => {
+                let Some(index) = self.core.document.edit.mask_index(id) else {
+                    return;
+                };
+                draft.masks[index].curves.master = curve.curve();
+                draft.panels.set(Panel::Masks, PanelState::On);
+                let mask_name = crate::model::masks::display_name(&draft.masks, index);
+                (
+                    format!("{mask_name}: Point Curve"),
+                    curve.name().to_string(),
+                )
+            }
+            CurveChoice::Saved(CurveTarget::Mask(id), saved) => {
+                let Some(index) = self.core.document.edit.mask_index(id) else {
+                    return;
+                };
+                draft.masks[index].curves.master = saved.curve.rgb;
+                draft.masks[index].curves.channels = saved.curve.channels;
+                draft.panels.set(Panel::Masks, PanelState::On);
+                let mask_name = crate::model::masks::display_name(&draft.masks, index);
+                (format!("{mask_name}: Point Curve"), saved.name)
+            }
+            CurveChoice::Save(target) => {
                 self.curves.saving = Some(CurveSave {
                     name: String::new(),
                     focused: false,
+                    target,
                 });
                 return;
             }
         };
-        // On, as any change to the panel turns it on, even when the curve was already
-        // this one.
-        draft.panels.set(Panel::ToneCurve, PanelState::On);
         if draft != *self.core.document.edit.recipe() {
             self.change_edit(
-                Some(crate::app::history::Step::new("Point Curve", name)),
+                Some(crate::app::history::Step::new(step_name, value)),
                 |r| *r = draft,
             );
         }
@@ -156,12 +196,28 @@ impl Editor {
             self.save_point_curve(
                 &SavedCurves::in_data_dir(&crate::environment::data_dir()),
                 &saving.name,
+                saving.target,
             );
         }
     }
-    /// Saves the photo's point curve as `name` in `store`, and lists it.
-    fn save_point_curve(&mut self, store: &SavedCurves, name: &str) {
-        let curve = PointCurve::of(self.core.document.edit.recipe());
+    /// Saves the target's point curve as `name` in `store`, and lists it.
+    fn save_point_curve(&mut self, store: &SavedCurves, name: &str, target: CurveTarget) {
+        let curve = match target {
+            CurveTarget::Global => PointCurve::of(self.core.document.edit.recipe()),
+            CurveTarget::Mask(id) => {
+                let Some(index) = self.core.document.edit.mask_index(id) else {
+                    self.core
+                        .messages
+                        .fail("Point curve not saved: mask no longer exists");
+                    return;
+                };
+                let mask = &self.core.document.edit.recipe().masks[index];
+                PointCurve {
+                    rgb: mask.curves.master.clone(),
+                    channels: mask.curves.channels.clone(),
+                }
+            }
+        };
         match store.save(name, &curve) {
             Ok(_) => {
                 let saved = format!("Point curve {} saved", name.trim());
@@ -204,7 +260,10 @@ mod tests {
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
         let before = e.core.document.edit.recipe().clone();
-        e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
+        e.choose_point_curve(CurveChoice::Builtin(
+            CurveTarget::Global,
+            BuiltinCurve::MediumContrast,
+        ));
         let r = e.core.document.edit.recipe();
         assert_eq!(r.curve, BuiltinCurve::MediumContrast.curve());
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
@@ -225,14 +284,20 @@ mod tests {
             .setup_mut()
             .panels
             .set(Panel::ToneCurve, PanelState::Off);
-        e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
+        e.choose_point_curve(CurveChoice::Builtin(
+            CurveTarget::Global,
+            BuiltinCurve::MediumContrast,
+        ));
         let r = e.core.document.edit.recipe();
         assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::On);
         let (steps, applied) = e.core.document.edit.history().steps();
         assert_eq!((applied, steps[0].name.as_str()), (1, "Point Curve"));
         // Once more, with nothing to change: no step, and the next edit keeps its
         // own name.
-        e.choose_point_curve(CurveChoice::Builtin(BuiltinCurve::MediumContrast));
+        e.choose_point_curve(CurveChoice::Builtin(
+            CurveTarget::Global,
+            BuiltinCurve::MediumContrast,
+        ));
         assert_eq!(e.core.document.edit.history().steps().1, 1);
         e.change_edit(None, |r| r.exposure = 0.5);
         let (steps, applied) = e.core.document.edit.history().steps();
@@ -259,14 +324,14 @@ mod tests {
         e.core.document.edit.setup_mut().effects.channels[1].points =
             vec![[0., 0.], [128. / 255., 153. / 255.], [1., 1.]];
         let saved_recipe = e.core.document.edit.recipe().clone();
-        e.save_point_curve(&store, "Green Lift");
+        e.save_point_curve(&store, "Green Lift", CurveTarget::Global);
         assert_eq!(e.core.messages.line(), "Point curve Green Lift saved");
         let saved = e.saved_curves();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "Green Lift");
         // A curve file that can't be read is still said after a save.
         std::fs::write(store.dir.join("Broken.xmp"), "<not xmp").unwrap();
-        e.save_point_curve(&store, "Other");
+        e.save_point_curve(&store, "Other", CurveTarget::Global);
         assert!(
             e.core
                 .messages
@@ -282,7 +347,7 @@ mod tests {
         );
         std::fs::remove_file(store.dir.join("Broken.xmp")).unwrap();
         // Saving again under the same name keeps the first.
-        e.save_point_curve(&store, "Green Lift");
+        e.save_point_curve(&store, "Green Lift", CurveTarget::Global);
         assert!(
             e.core.messages.line().contains("already saved"),
             "{}",
@@ -293,7 +358,7 @@ mod tests {
             .document
             .edit
             .replace(crate::model::recipe::Recipe::default());
-        e.choose_point_curve(CurveChoice::Saved(saved[0].clone()));
+        e.choose_point_curve(CurveChoice::Saved(CurveTarget::Global, saved[0].clone()));
         let r = e.core.document.edit.recipe();
         assert_eq!(r.curve, saved_recipe.curve);
         assert_eq!(r.effects.channels, saved_recipe.effects.channels);
@@ -301,5 +366,65 @@ mod tests {
         assert_eq!(applied, 1);
         assert_eq!(steps[0].value, "Green Lift");
         assert_eq!(crate::presets::curves::shown_name(r, &saved), "Green Lift");
+    }
+
+    #[test]
+    fn mask_point_curve_menu_turns_on_masks_not_tone_curve_and_preserves_refine_saturation() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::ToneCurve, PanelState::Off);
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::Masks, PanelState::Off);
+        let mut mask = MaskGroup {
+            name: "Sky".into(),
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })],
+            ..Default::default()
+        };
+        mask.curves.refine_saturation = 0.4;
+        e.core.document.edit.setup_mut().masks.push(mask);
+        let id = e.core.document.edit.mask_id(0).unwrap();
+
+        e.choose_point_curve(CurveChoice::Builtin(
+            CurveTarget::Mask(id),
+            BuiltinCurve::MediumContrast,
+        ));
+        let r = e.core.document.edit.recipe();
+        assert_eq!(r.panels.state(Panel::Masks), PanelState::On);
+        assert_eq!(r.panels.state(Panel::ToneCurve), PanelState::Off);
+        assert_eq!(
+            r.masks[0].curves.master,
+            BuiltinCurve::MediumContrast.curve()
+        );
+        assert_eq!(r.masks[0].curves.refine_saturation, 0.4);
+        let (steps, applied) = e.core.document.edit.history().steps();
+        assert_eq!(applied, 1);
+        assert_eq!(
+            (steps[0].name.as_str(), steps[0].value.as_str()),
+            ("Sky: Point Curve", "Medium Contrast")
+        );
+
+        // Save dialog closes on close_document.
+        e.choose_point_curve(CurveChoice::Save(CurveTarget::Mask(id)));
+        assert!(e.curve_save_open());
+        e.close_document();
+        assert!(!e.curve_save_open());
     }
 }

@@ -65,12 +65,19 @@ pub const EXTENSION_FILTERS_SCHEMA: u32 = 19;
 /// uses `#[serde(deny_unknown_fields)]`, so earlier v7 catalog readers fail
 /// closed and preserve the edit untouched rather than dropping `"grading"`.
 pub const MASK_COLOR_GRADING_SCHEMA: u32 = 20;
+/// The version a recipe holding non-default mask point curves or local Refine
+/// Saturation is written as: releases before mask curves read up to
+/// [`MASK_COLOR_GRADING_SCHEMA`] and refuse it rather than failing on the
+/// unknown `curves` field in `MaskGroup` (`deny_unknown_fields`).
+pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// The newest version this release reads.
-pub const NEWEST: u32 = MASK_COLOR_GRADING_SCHEMA;
+pub const NEWEST: u32 = LOCAL_CURVES_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_mask_color_grading() {
+    if recipe.uses_local_curves() {
+        LOCAL_CURVES_SCHEMA
+    } else if recipe.uses_mask_color_grading() {
         MASK_COLOR_GRADING_SCHEMA
     } else if recipe.uses_extension_filters() {
         EXTENSION_FILTERS_SCHEMA
@@ -262,11 +269,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20] {
+        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 21, "pipeline": 21, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 22, "pipeline": 22, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -863,5 +870,38 @@ mod tests {
         }
 
         const { assert!(super::MASK_COLOR_GRADING_SCHEMA > super::EXTENSION_FILTERS_SCHEMA) };
+    }
+
+    #[test]
+    fn local_curves_are_saved_as_schema_21() {
+        use crate::model::masks::{LocalCurves, MaskGroup};
+        use crate::model::recipe::Recipe;
+
+        let mut r = Recipe::default();
+        r.masks.push(MaskGroup::default());
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+
+        // Non-default refine_saturation alone requires schema 21 because `curves` is serialized.
+        r.masks[0].curves.refine_saturation = 0.5;
+        assert_eq!(super::schema_for(&r), super::LOCAL_CURVES_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": r,
+        });
+        assert!(!super::reads(&saved, super::MASK_COLOR_GRADING_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(back.masks, r.masks);
+
+        // Resetting back to default drops back to schema 11.
+        r.masks[0].curves = LocalCurves::default();
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+
+        // Non-identity channel curve requires schema 21.
+        r.masks[0].curves.channels[2].points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
+        assert_eq!(super::schema_for(&r), super::LOCAL_CURVES_SCHEMA);
+
+        const { assert!(super::LOCAL_CURVES_SCHEMA > super::MASK_COLOR_GRADING_SCHEMA) };
     }
 }

@@ -1890,8 +1890,8 @@ fn level(v: f32) -> f32 {
 // curve::apply_master's Refine Saturation below 100 keeps the color's channel
 // differences from before the point curve, with Photoshop luma (`0.30 R + 0.59 G + 0.11 B`)
 // from the per-channel curved color.
-fn refine_saturation(input: vec3<f32>, curved: vec3<f32>, per_channel: vec3<f32>) -> vec3<f32> {
-    let amount = clamp(p(P_REFINE_SATURATION), 0.0, 1.0);
+fn refine_saturation(input: vec3<f32>, curved: vec3<f32>, per_channel: vec3<f32>, amount_in: f32) -> vec3<f32> {
+    let amount = clamp(amount_in, 0.0, 1.0);
     if amount >= 1.0 {
         return curved;
     }
@@ -2007,7 +2007,7 @@ fn reference_curves(rgb: vec3<f32>) -> vec3<f32> {
                     clamp(lut(master, 4096u, q.y), 0.0, 1.0),
                     clamp(lut(master, 4096u, q.z), 0.0, 1.0),
                 );
-                m = refine_saturation(q, m, per);
+                m = refine_saturation(q, m, per, p(P_REFINE_SATURATION));
             }
         }
         var c0 = m.x;
@@ -2335,37 +2335,93 @@ fn grade(rgb: vec3<f32>) -> vec3<f32> {
     );
     return PRO_TO_RGB * out;
 }
-// MaskWeights::apply_grades: sequential per-mask Color Grading in linear ProPhoto RGB.
-fn mask_grade(rgb: vec3<f32>, i: u32) -> vec3<f32> {
+// MaskWeights::apply_curves_and_grades: sequential per-mask Point Curves then
+// Color Grading in linear ProPhoto RGB, blended once per mask by spatial weight.
+fn local_curves_and_grades(rgb: vec3<f32>, i: u32) -> vec3<f32> {
     let n = u32(p(P_MASKS));
     let words = u32(p(P_MASK_WORDS));
-    let offsets = offset(P_MASK_GRADES);
-    var any_grade = false;
+    let curves_hdr = select(-1, offset(P_MASK_CURVES), V_LOCAL_CURVES);
+    let grades_hdr = offset(P_MASK_GRADES);
+    var pro = vec3(0.0);
+    var changed = false;
     for (var g = 0u; g < n; g++) {
         let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
-        if byte > 0u && i32(table(offsets + i32(g))) >= 0 {
-            any_grade = true;
-            break;
+        if byte == 0u {
+            continue;
         }
-    }
-    if !any_grade {
-        return rgb;
-    }
-    var q = RGB_TO_PRO * rgb;
-    for (var g = 0u; g < n; g++) {
-        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
-        if byte > 0u {
-            let curve_base = i32(table(offsets + i32(g)));
-            if curve_base >= 0 {
-                let w = f32(byte) / 255.0;
-                for (var c = 0; c < 3; c++) {
-                    let v = q[c];
-                    q[c] = v + w * (grade_channel_at(curve_base, c, v) - v);
+        var m_off = -1;
+        var r_off = -1;
+        var g_off = -1;
+        var b_off = -1;
+        var refine = 1.0;
+        var has_c = false;
+        if V_LOCAL_CURVES && curves_hdr >= 0 {
+            let entry = curves_hdr + i32(g * 5u);
+            m_off = i32(table(entry));
+            r_off = i32(table(entry + 1));
+            g_off = i32(table(entry + 2));
+            b_off = i32(table(entry + 3));
+            refine = table(entry + 4);
+            has_c = m_off >= 0 || r_off >= 0 || g_off >= 0 || b_off >= 0;
+        }
+        var grade_base = -1;
+        if grades_hdr >= 0 {
+            grade_base = i32(table(grades_hdr + i32(g)));
+        }
+        if !has_c && grade_base < 0 {
+            continue;
+        }
+        if !changed {
+            pro = RGB_TO_PRO * rgb;
+            changed = true;
+        }
+        var out = pro;
+        if V_LOCAL_CURVES && has_c {
+            let q = vec3(
+                srgb_encode(clamp(out.x, 0.0, 1.0)),
+                srgb_encode(clamp(out.y, 0.0, 1.0)),
+                srgb_encode(clamp(out.z, 0.0, 1.0)),
+            );
+            var m = q;
+            if m_off >= 0 {
+                m = smooth_curve_sdr(q, m_off, 4096u);
+                if refine < 1.0 {
+                    let per = vec3(
+                        clamp(lut(m_off, 4096u, q.x), 0.0, 1.0),
+                        clamp(lut(m_off, 4096u, q.y), 0.0, 1.0),
+                        clamp(lut(m_off, 4096u, q.z), 0.0, 1.0),
+                    );
+                    m = refine_saturation(q, m, per, refine);
                 }
             }
+            var c0 = m.x;
+            if r_off >= 0 {
+                c0 = lut(r_off, 4096u, m.x);
+            }
+            var c1 = m.y;
+            if g_off >= 0 {
+                c1 = lut(g_off, 4096u, m.y);
+            }
+            var c2 = m.z;
+            if b_off >= 0 {
+                c2 = lut(b_off, 4096u, m.z);
+            }
+            out = vec3(srgb_decode(c0), srgb_decode(c1), srgb_decode(c2));
         }
+        if grade_base >= 0 {
+            out = vec3(
+                grade_channel_at(grade_base, 0, out.x),
+                grade_channel_at(grade_base, 1, out.y),
+                grade_channel_at(grade_base, 2, out.z),
+            );
+        }
+        let w = f32(byte) / 255.0;
+        pro = pro + (out - pro) * w;
     }
-    return PRO_TO_RGB * q;
+    if !changed {
+        return rgb;
+    }
+    return PRO_TO_RGB * pro;
 }
 fn srgb_to_lab(q: vec3<f32>) -> vec3<f32> {
     let a = vec3(
@@ -2692,8 +2748,8 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
         if V_COLOR && offset(P_GRADE) >= 0 {
             rgb = grade(rgb);
         }
-        if V_MASKS && masked && offset(P_MASK_GRADES) >= 0 {
-            rgb = mask_grade(rgb, i);
+        if V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0) {
+            rgb = local_curves_and_grades(rgb, i);
         }
     }
     let needs_lab = (V_COLOR && p(P_ADJUST) != 0.0) || black_white;
@@ -2719,11 +2775,11 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
         if black_white
             && (offset(P_GRADE) >= 0
                 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)
-                || (V_MASKS && masked && offset(P_MASK_GRADES) >= 0))
+                || (V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0)))
         {
             rgb = toning(rgb);
-            if V_MASKS && masked && offset(P_MASK_GRADES) >= 0 {
-                rgb = mask_grade(rgb, i);
+            if V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0) {
+                rgb = local_curves_and_grades(rgb, i);
             }
             lab = srgb_to_lab(rgb);
             lab.x = clamp(lab.x, 0.0, 1.0);

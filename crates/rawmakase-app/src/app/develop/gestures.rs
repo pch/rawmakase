@@ -43,6 +43,8 @@ pub mod id {
     pub const MASK_COMPONENT_SLIDERS: GestureId = GestureId::reserved(12);
     /// Masking local-adjustment slider section.
     pub const MASK_ADJUST_SLIDERS: GestureId = GestureId::reserved(13);
+    /// Masking local point-curve graph and Refine Saturation controls.
+    pub const MASK_CURVE: GestureId = GestureId::reserved(14);
 }
 
 /// How a live gesture hold expires when not explicitly ended by its source.
