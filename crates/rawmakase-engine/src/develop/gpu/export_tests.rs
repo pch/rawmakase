@@ -3527,9 +3527,7 @@ fn bayer_pre_denoise_ca_gpu_export_matches_cpu_full_and_strip() -> anyhow::Resul
             assert!(
                 matches!(
                     status.fallback_kind,
-                    Some(
-                        ExportFallbackKind::NoHardwareAdapter | ExportFallbackKind::ConfiguredCpu
-                    )
+                    Some(ExportFallbackKind::NoHardwareAdapter | ExportFallbackKind::ConfiguredCpu)
                 ),
                 "Bayer pre-denoise CA ({mode}): GPU export failed unexpectedly: {status:?}"
             );

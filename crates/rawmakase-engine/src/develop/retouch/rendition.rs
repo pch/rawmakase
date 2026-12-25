@@ -409,6 +409,54 @@ pub fn patch_samples(
     Ok(out)
 }
 
+/// Bit-exact fingerprint of any pre-denoise Bayer lateral CA remap that [`render`]
+/// applies inside Color noise reduction for `(im, r)`, independent of whether Auto CA
+/// has been primed yet on `im`. Returns `None` when no pre-denoise CA applies (for
+/// example on X-Trans, when Color NR is off, or on distortion-only lens corrections
+/// with Auto CA off).
+pub fn pre_denoise_ca_guard(im: &CameraImage, r: &Recipe) -> Option<Vec<u32>> {
+    use crate::develop::color_noise::{ChromaDenoise, PreDenoiseCa};
+    let r = r.resolved(&im.metadata);
+    ChromaDenoise::new(
+        r.noise_chroma,
+        r.effects.chroma_detail,
+        r.effects.chroma_smoothness,
+    )?;
+    if !PreDenoiseCa::eligible(im) {
+        return None;
+    }
+    let profile = PreDenoiseCa::for_image_without_auto_ca(im, &r);
+    let auto_center = r
+        .lens_ca
+        .then(|| crate::develop::image_space::LensMap::centre(im, &r));
+    if profile.is_none() && auto_center.is_none() {
+        return None;
+    }
+    let mut out = Vec::new();
+    match auto_center {
+        Some([cx, cy]) => {
+            out.push(1);
+            out.push(cx.to_bits());
+            out.push(cy.to_bits());
+        }
+        None => out.push(0),
+    }
+    if let Some(ca) = profile {
+        out.push(1);
+        out.push(ca.center[0].to_bits());
+        out.push(ca.center[1].to_bits());
+        out.push(ca.half.to_bits());
+        for radial in &ca.chromatic {
+            out.push(radial.knots.len() as u32);
+            out.extend(radial.knots.iter().map(|v| v.to_bits()));
+            out.extend(radial.values.iter().map(|v| v.to_bits()));
+        }
+    } else {
+        out.push(0);
+    }
+    Some(out)
+}
+
 fn bilinear(im: &CameraImage, x: f32, y: f32) -> [f32; 3] {
     let x = x.clamp(0., (im.width - 1) as f32);
     let y = y.clamp(0., (im.height - 1) as f32);

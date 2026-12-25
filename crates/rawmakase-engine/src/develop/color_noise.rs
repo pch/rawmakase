@@ -121,19 +121,42 @@ pub(crate) struct PreDenoiseCa {
     pub(crate) chromatic: [crate::optics::Radial; 2],
 }
 impl PreDenoiseCa {
+    /// Whether `im` is eligible for pre-denoise Bayer lateral CA (non-X-Trans, at least
+    /// 4×4 pixels, and a non-empty Color NR pyramid at `im`'s decode scale).
+    pub(crate) fn eligible(im: &CameraImage) -> bool {
+        if im.metadata.xtrans || im.width < 4 || im.height < 4 {
+            return false;
+        }
+        let offset = super::laplacian::photo_level_offset(im);
+        super::laplacian::filtered_share(offset, LEVELS + 1) > 0.
+    }
+
     /// Lateral CA for `im` under `r` when [`ChromaDenoise`] will actually run on a
     /// non-X-Trans photo. Returns `None` for X-Trans (which keeps its dedicated
     /// `stripe_ca_sample` guard in `LensWarp`), for tiny or deeply reduced images where
     /// the chroma pyramid is a no-op, or when no lateral CA applies.
     pub(crate) fn for_image(im: &CameraImage, r: &crate::model::recipe::Recipe) -> Option<Self> {
-        if im.metadata.xtrans || im.width < 4 || im.height < 4 {
-            return None;
-        }
-        let offset = super::laplacian::photo_level_offset(im);
-        if super::laplacian::filtered_share(offset, LEVELS + 1) <= 0. {
+        if !Self::eligible(im) {
             return None;
         }
         let map = crate::develop::image_space::LensMap::new(im, r)?;
+        Self::from_map(im, map)
+    }
+
+    /// As [`Self::for_image`], considering only profile/built-in lens corrections and
+    /// ignoring any measured Auto CA on `im`.
+    pub(crate) fn for_image_without_auto_ca(
+        im: &CameraImage,
+        r: &crate::model::recipe::Recipe,
+    ) -> Option<Self> {
+        if !Self::eligible(im) {
+            return None;
+        }
+        let map = crate::develop::image_space::LensMap::without_auto_ca(im, r)?;
+        Self::from_map(im, map)
+    }
+
+    fn from_map(im: &CameraImage, map: crate::develop::image_space::LensMap<'_>) -> Option<Self> {
         let [red, blue] = map.chromatic.or(map.lens.chromatic.as_ref())?;
         let chromatic = if let Some(d) = map.lens.distortion.as_ref().filter(|_| {
             map.chromatic.is_none() && !map.lens.chromatic_at_source && map.amount != 0.

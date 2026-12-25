@@ -5252,6 +5252,7 @@ fn vignette_pipeline_crop_region_fit_and_range_mask_invariance() {
     let empty = crate::develop::filters::ResolvedFilters::none();
     let toned = Toned {
         image: std::sync::Arc::new(im),
+        ca_applied: false,
         scale: 1.,
         untextured: None,
         measured: None,
