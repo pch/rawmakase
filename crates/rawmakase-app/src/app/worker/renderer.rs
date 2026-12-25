@@ -382,8 +382,14 @@ fn judged(job: &RenderJob) -> bool {
             || (job.clipping.any() && !job.overlay.replaces_photo()))
 }
 enum Shot {
-    /// Pixels, and the photo judged in Melissa RGB.
-    Pixels(crate::rendered::Rendered, crate::rendered::Judged),
+    /// Pixels, the photo judged in Melissa RGB, and the `job.hdr` request under
+    /// which this CPU render was produced (so a CPU fallback under `gpu_hdr_active`
+    /// is distinguished from an SDR-display CPU render).
+    Pixels(
+        crate::rendered::Rendered,
+        crate::rendered::Judged,
+        Option<HdrJob>,
+    ),
     /// A presented frame, valid while its pooled texture leases still hold their
     /// generations.
     Frame {
@@ -490,6 +496,7 @@ impl Shown {
         &self,
         job: &RenderJob,
         effective_sdr_rendition: crate::model::hdr::SdrRenditionMode,
+        gpu_hdr_active: bool,
         gpu: Option<&gpu::Processor>,
     ) -> Option<CachedHit> {
         let same = self.image.is(&job.image)
@@ -499,16 +506,20 @@ impl Shown {
             && self.recipe == job.recipe
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay
-            && self.filters_key == job.filters.cache_key()
-            && self.sdr_rendition == effective_sdr_rendition;
+            && self.filters_key == job.filters.cache_key();
         if !same {
             return None;
         }
         match &self.out {
+            // Pixels must always match the requested SDR rendition (never serving an
+            // HDR-off CPU fallback to a Camera Raw job), and under `gpu_hdr_active`
+            // must also match `job.hdr` so an SDR-display CPU render misses when
+            // moving back to an HDR display while a repeated dynamic fallback hits.
             // Pixels rendered unjudged serve only a job that judges nothing either.
-            Shot::Pixels(out, judged_) => (self.judged || !judged(job)).then(|| {
-                CachedHit::Pixels(out.clone(), judged_.clone(), self.filter_notices.clone())
-            }),
+            Shot::Pixels(out, judged_, pixels_hdr) => (self.sdr_rendition == job.sdr_rendition
+                && (!gpu_hdr_active || *pixels_hdr == job.hdr)
+                && (self.judged || !judged(job)))
+            .then(|| CachedHit::Pixels(out.clone(), judged_.clone(), self.filter_notices.clone())),
             Shot::Frame {
                 sdr,
                 navigator,
@@ -516,11 +527,13 @@ impl Shown {
                 histogram,
                 scope,
             } => {
-                if !self.frame_matches(
-                    job,
-                    hdr.as_ref().map(|h| h.job),
-                    scope.as_ref().map(|(mode, _)| *mode),
-                ) {
+                if self.sdr_rendition != effective_sdr_rendition
+                    || !self.frame_matches(
+                        job,
+                        hdr.as_ref().map(|h| h.job),
+                        scope.as_ref().map(|(mode, _)| *mode),
+                    )
+                {
                     return None;
                 }
                 let gpu = gpu?;
@@ -1017,11 +1030,12 @@ fn render(
                  filter_notices: Vec<develop::filters::FilterNotice>| match out {
                     Output::Pixels(out, judged) => {
                         publish_pixels(out.clone(), judged.clone(), stage, gpu, filter_notices);
-                        let thumbnail_mode = (!job.cancel.load(Ordering::Relaxed)
-                            && job.thumbnail
-                            && stage == RenderStage::Fit)
-                            .then_some(job.sdr_rendition);
-                        Some((Shot::Pixels(out, judged), thumbnail_mode))
+                        let emitted = !job.cancel.load(Ordering::Relaxed);
+                        let thumbnail_mode =
+                            (emitted && job.thumbnail && stage == RenderStage::Fit)
+                                .then_some(job.sdr_rendition);
+                        (cache && emitted)
+                            .then_some((Shot::Pixels(out, judged, job.hdr), thumbnail_mode))
                     }
                     Output::Frame(frame) => {
                         let hdr_lease = hdr.and_then(|h| {
@@ -1134,10 +1148,14 @@ fn render(
             } else {
                 &*fit
             };
-            if let Some(hit) = cached
-                .as_ref()
-                .and_then(|s| s.cached_hit(&job, effective_sdr_rendition, processor.gpu()))
-            {
+            if let Some(hit) = cached.as_ref().and_then(|s| {
+                s.cached_hit(
+                    &job,
+                    effective_sdr_rendition,
+                    gpu_hdr_active,
+                    processor.gpu(),
+                )
+            }) {
                 match hit {
                     CachedHit::Pixels(out, judged, filter_notices) => {
                         publish_pixels(out, judged, stage, false, filter_notices)
@@ -1498,9 +1516,9 @@ fn merge_filter_notices(
 }
 
 type Histogram = Box<crate::rendered::Histogram>;
-/// A whole photo's histogram, its frame for the vectorscope if one was made, and
-/// what they were rendered from: the image, its AI Denoise source, the edit,
-/// any negative measurement crop override, and the SDR rendition mode.
+/// A whole photo's histogram (keyed by the effective SDR rendition mode that
+/// judged it), its frame for the vectorscope tagged with the requested SDR
+/// rendition mode that rendered it, and what they were rendered from.
 type WholeHistogram = (
     Origin,
     Option<Origin>,
@@ -1508,13 +1526,36 @@ type WholeHistogram = (
     Option<develop::MeasureCrop>,
     // The resolved extension filters cache key.
     [u8; 32],
-    // The SDR rendition mode.
+    // The effective SDR rendition mode that judged `Histogram`.
     crate::model::hdr::SdrRenditionMode,
     // The Fit size it was measured at.
     u32,
     Histogram,
-    Option<ScopeFrame>,
+    Option<(crate::model::hdr::SdrRenditionMode, ScopeFrame)>,
 );
+
+/// Whether a cached [`WholeHistogram`] entry satisfies `job` at
+/// `effective_sdr_rendition`: the histogram must have been judged under
+/// `effective_sdr_rendition`, and if `job.scope` is requested, the cached scope
+/// must have been rendered under `job.sdr_rendition`.
+fn whole_histogram_matches(
+    entry: &WholeHistogram,
+    job: &RenderJob,
+    effective_sdr_rendition: crate::model::hdr::SdrRenditionMode,
+) -> bool {
+    let (image, ai, recipe, measure_crop, filters_key, hist_mode, max_edge, _, scope) = entry;
+    image.is(&job.image)
+        && Origin::is_ai(ai, &job.ai)
+        && *recipe == job.recipe
+        && *measure_crop == job.measure_crop
+        && *filters_key == job.filters.cache_key()
+        && *hist_mode == effective_sdr_rendition
+        && *max_edge == job.max_edge
+        && (!job.scope
+            || scope
+                .as_ref()
+                .is_some_and(|(scope_mode, _)| *scope_mode == job.sdr_rendition))
+}
 
 /// At 100% the view shows a region, but the histogram and the vectorscope
 /// describe the whole photo, as Lightroom's do: from the Fit render of the same
@@ -1530,41 +1571,19 @@ fn whole_histogram(
     emit: &impl Fn(RenderEvent),
 ) -> anyhow::Result<()> {
     let job_filters_key = job.filters.cache_key();
-    // The same edit, measured at the same Fit size.
-    let same = |image: &Origin,
-                ai: &Option<Origin>,
-                recipe: &Recipe,
-                measure_crop: Option<develop::MeasureCrop>,
-                filters_key: [u8; 32],
-                sdr_rendition: crate::model::hdr::SdrRenditionMode,
-                expected_mode: crate::model::hdr::SdrRenditionMode,
-                max_edge: u32| {
-        image.is(&job.image)
-            && Origin::is_ai(ai, &job.ai)
-            && *recipe == job.recipe
-            && measure_crop == job.measure_crop
-            && filters_key == job_filters_key
-            && sdr_rendition == expected_mode
-            && max_edge == job.max_edge
-    };
     let kept = whole
         .as_ref()
-        .filter(|(i, a, r, mc, fk, mode, edge, _, scope)| {
-            same(i, a, r, *mc, *fk, *mode, job.sdr_rendition, *edge)
-                && (scope.is_some() || !job.scope)
-        });
+        .filter(|entry| whole_histogram_matches(entry, job, effective_sdr_rendition));
     // Only a Fit render that measures the edit ([`Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
-        same(
-            &s.image,
-            &s.ai,
-            &s.recipe,
-            s.measure_crop,
-            s.filters_key,
-            s.sdr_rendition,
-            effective_sdr_rendition,
-            s.max_edge,
-        ) && s.overlay.measures()
+        s.image.is(&job.image)
+            && Origin::is_ai(&s.ai, &job.ai)
+            && s.recipe == job.recipe
+            && s.measure_crop == job.measure_crop
+            && s.filters_key == job_filters_key
+            && s.sdr_rendition == effective_sdr_rendition
+            && s.max_edge == job.max_edge
+            && s.overlay.measures()
             && match &s.out {
                 // A threshold view's pixels are the view's: no vectorscope of the photo.
                 Shot::Pixels(..) => !s.overlay.replaces_photo() || !job.scope,
@@ -1581,9 +1600,9 @@ fn whole_histogram(
         (histogram.clone(), scope.clone())
     } else if let Some(shown) = fitted {
         match &shown.out {
-            Shot::Pixels(out, judged) => (
+            Shot::Pixels(out, judged, _) => (
                 judged.histogram.clone(),
-                (job.scope && !gpu_camera_raw_sdr).then(|| scope_frame(out)),
+                (job.scope && !gpu_camera_raw_sdr).then(|| (job.sdr_rendition, scope_frame(out))),
             ),
             Shot::Frame {
                 histogram, scope, ..
@@ -1592,7 +1611,7 @@ fn whole_histogram(
                 scope
                     .as_ref()
                     .filter(|(mode, _)| *mode == job.sdr_rendition)
-                    .map(|(_, frame)| frame.clone()),
+                    .cloned(),
             ),
         }
     } else if !job.scope || gpu_camera_raw_sdr {
@@ -1620,7 +1639,10 @@ fn whole_histogram(
             anyhow::bail!("A render without a display gave a frame");
         };
         let _ = processor.take_filter_notices();
-        (judged.histogram, job.scope.then(|| scope_frame(&out)))
+        (
+            judged.histogram,
+            job.scope.then(|| (job.sdr_rendition, scope_frame(&out))),
+        )
     };
     let scope = if job.scope && gpu_camera_raw_sdr && scope.is_none() {
         job.recipe
@@ -1637,7 +1659,7 @@ fn whole_histogram(
                 )
                 .ok()
             })
-            .map(|(out, _)| scope_frame(&out))
+            .map(|(out, _)| (job.sdr_rendition, scope_frame(&out)))
     } else {
         scope
     };
@@ -1647,12 +1669,12 @@ fn whole_histogram(
         job.recipe.clone(),
         job.measure_crop,
         job_filters_key,
-        job.sdr_rendition,
+        effective_sdr_rendition,
         job.max_edge,
         histogram.clone(),
         scope.clone(),
     ));
-    let emit_scope = scope.filter(|_| job.scope);
+    let emit_scope = scope.filter(|_| job.scope).map(|(_, frame)| frame);
     if !job.cancel.load(Ordering::Relaxed) {
         emit(RenderEvent::Histogram {
             id: job.id,
@@ -2352,10 +2374,11 @@ mod tests {
     fn a_kept_render_serves_its_job_unless_it_lacks_warnings_shown() {
         use crate::develop::sharpening::SharpeningPreview;
         use crate::rendered::{ClipOverlay, ClipSide};
+        let shared_image = image();
         let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
             id: 1,
             pane: Pane::After,
-            image: image(),
+            image: Arc::clone(&shared_image),
             max_edge: 60,
             cancel: Arc::new(AtomicBool::new(false)),
             recipe: Recipe::default(),
@@ -2377,7 +2400,7 @@ mod tests {
             highlights: true,
             ..ClipOverlay::NONE
         };
-        let pixels = || {
+        let pixels_for = |hdr: Option<HdrJob>| {
             Shot::Pixels(
                 crate::rendered::Rendered {
                     width: 1,
@@ -2385,8 +2408,10 @@ mod tests {
                     pixels: vec![[0.5; 3]],
                 },
                 Default::default(),
+                hdr,
             )
         };
+        let pixels = || pixels_for(None);
         let region = Some([10, 10, 80, 60]);
         for (region, overlay) in [
             (None, Overlay::Sharpening(SharpeningPreview::Radius)),
@@ -2396,7 +2421,8 @@ mod tests {
             let asked = job(region, overlay, warned);
             let kept = Shown::new(&asked, pixels(), Vec::new());
             assert!(
-                kept.cached_hit(&asked, asked.sdr_rendition, None).is_some(),
+                kept.cached_hit(&asked, asked.sdr_rendition, false, None)
+                    .is_some(),
                 "{region:?} {overlay:?}"
             );
         }
@@ -2408,11 +2434,12 @@ mod tests {
         let warned_job = job(region, Overlay::None, warned);
         assert!(
             unjudged
-                .cached_hit(&warned_job, warned_job.sdr_rendition, None)
+                .cached_hit(&warned_job, warned_job.sdr_rendition, false, None)
                 .is_none()
         );
-        // A frame rendered with effective mode `HdrOff` (e.g. under `gpu_hdr_active`)
-        // must never satisfy a subsequent `CameraRaw` lookup when switching to SDR display.
+        // A cached CPU `Shot::Pixels` entry rendered in `HdrOff` must never serve a
+        // `CameraRaw` job, even when `effective_sdr_rendition == HdrOff` under
+        // `gpu_hdr_active`.
         let mut cr_job = job(None, Overlay::None, ClipOverlay::NONE);
         cr_job.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
         let gpu_hdr_fallback = Shown::new_with_mode(
@@ -2427,10 +2454,119 @@ mod tests {
                 .cached_hit(
                     &cr_job,
                     crate::model::hdr::SdrRenditionMode::CameraRaw,
+                    false,
                     None
                 )
                 .is_none(),
             "HdrOff-rendered cache entry must miss when effective_sdr_rendition is CameraRaw"
+        );
+        assert!(
+            gpu_hdr_fallback
+                .cached_hit(
+                    &cr_job,
+                    crate::model::hdr::SdrRenditionMode::HdrOff,
+                    true,
+                    None
+                )
+                .is_none(),
+            "HdrOff Shot::Pixels must never satisfy a CameraRaw job under gpu_hdr_active"
+        );
+
+        // Switching from an SDR display (`hdr: None`, CPU CameraRaw) back to an HDR
+        // display (`gpu_hdr_active == true`, `hdr: Some(..)`) must miss `Shot::Pixels`
+        // so the GPU HDR master renders; conversely, a dynamic CPU fallback recorded
+        // with `hdr: Some(..)` hits on an identical retry without double-rendering.
+        let hdr_req = Some(HdrJob {
+            headroom: 4.,
+            marks: None,
+        });
+        let sdr_display_cr = Shown::new_with_mode(
+            &cr_job,
+            crate::model::hdr::SdrRenditionMode::CameraRaw,
+            None,
+            pixels_for(None),
+            Vec::new(),
+        );
+        let mut hdr_display_cr_job = job(None, Overlay::None, ClipOverlay::NONE);
+        hdr_display_cr_job.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
+        hdr_display_cr_job.hdr = hdr_req;
+        assert!(
+            sdr_display_cr
+                .cached_hit(
+                    &hdr_display_cr_job,
+                    crate::model::hdr::SdrRenditionMode::HdrOff,
+                    true,
+                    None,
+                )
+                .is_none(),
+            "SDR-display CameraRaw Pixels must miss when moving to GPU HDR display"
+        );
+        let dynamic_fallback_cr = Shown::new_with_mode(
+            &hdr_display_cr_job,
+            crate::model::hdr::SdrRenditionMode::CameraRaw,
+            None,
+            pixels_for(hdr_req),
+            Vec::new(),
+        );
+        assert!(
+            dynamic_fallback_cr
+                .cached_hit(
+                    &hdr_display_cr_job,
+                    crate::model::hdr::SdrRenditionMode::HdrOff,
+                    true,
+                    None,
+                )
+                .is_some(),
+            "dynamic CPU fallback Pixels under CameraRaw should hit identical retry"
+        );
+
+        // `whole_histogram_matches` keys the histogram on `effective_sdr_rendition`
+        // and the scope on `job.sdr_rendition` separately: enabling Preview for SDR
+        // display (effective HdrOff -> CameraRaw while job.sdr_rendition stays CameraRaw)
+        // must miss so the Camera Raw histogram is computed.
+        let dummy_scope: ScopeFrame = Arc::new(crate::rendered::Rendered {
+            width: 1,
+            height: 1,
+            pixels: vec![[0.5; 3]],
+        });
+        let hdr_display_entry: WholeHistogram = (
+            Origin::of(&hdr_display_cr_job.image),
+            Origin::of_ai(&hdr_display_cr_job.ai),
+            hdr_display_cr_job.recipe.clone(),
+            hdr_display_cr_job.measure_crop,
+            hdr_display_cr_job.filters.cache_key(),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            hdr_display_cr_job.max_edge,
+            Box::new(crate::rendered::Histogram::EMPTY),
+            Some((crate::model::hdr::SdrRenditionMode::CameraRaw, dummy_scope)),
+        );
+        let mut scope_job = job(None, Overlay::None, ClipOverlay::NONE);
+        scope_job.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
+        scope_job.scope = true;
+        // Same HDR display (effective = HdrOff, scope = CameraRaw): hits.
+        assert!(whole_histogram_matches(
+            &hdr_display_entry,
+            &scope_job,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        ));
+        // Preview for SDR display / SDR monitor (effective = CameraRaw): MUST miss!
+        assert!(
+            !whole_histogram_matches(
+                &hdr_display_entry,
+                &scope_job,
+                crate::model::hdr::SdrRenditionMode::CameraRaw,
+            ),
+            "WholeHistogram judged in HdrOff must miss when effective mode becomes CameraRaw"
+        );
+        // Switching preference to HdrOff with Vectorscope open: scope mode mismatches!
+        scope_job.sdr_rendition = crate::model::hdr::SdrRenditionMode::HdrOff;
+        assert!(
+            !whole_histogram_matches(
+                &hdr_display_entry,
+                &scope_job,
+                crate::model::hdr::SdrRenditionMode::HdrOff,
+            ),
+            "WholeHistogram with CameraRaw scope must miss when job requests HdrOff scope"
         );
 
         // On an HDR display (`gpu_hdr_active == true`), toggling `job.sdr_rendition`
