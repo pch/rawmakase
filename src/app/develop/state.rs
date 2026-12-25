@@ -645,6 +645,7 @@ impl PreviewState {
         } else {
             self.pending = pending;
             self.overtaken.clear();
+            self.sdr_renditions.clear();
             self.task.start()
         }
     }

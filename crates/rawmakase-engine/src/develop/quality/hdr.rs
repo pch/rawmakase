@@ -3485,12 +3485,43 @@ mod tests {
         let mut swatch = crate::model::point_color::PointColor::sampled([1.0, 0.5, 0.4]);
         swatch.view = crate::model::point_color::SwatchView::VisualizeRange;
         vis_r.point_colors.push(swatch);
-        let plain_hist = renderer.judge_histogram(&im, &r, 64, Cancel::NEVER)?;
-        let vis_hist = renderer.judge_histogram(&im, &vis_r, 64, Cancel::NEVER)?;
+        let plain_hist = renderer.judge_histogram(&im, &r, 50, Cancel::NEVER)?;
+        let vis_hist = renderer.judge_histogram(&im, &vis_r, 50, Cancel::NEVER)?;
         assert_eq!(
             plain_hist, vis_hist,
             "Visualize Range must not change Camera Raw histogram"
         );
+        // `render_to` must also judge in Camera Raw under `Visualize Range` so Fit
+        // histograms and clipping warnings agree with `judge` / `judge_histogram`
+        // (and differ from HDR-off), while aligning `Judged` to `srgb` dimensions
+        // even on aspect-ratio rounding boundaries (`max_edge = 64`: 64×38 vs 64×39).
+        let vis_judged = renderer.judge(&im, &vis_r, 50, Cancel::NEVER)?;
+        let crate::develop::quality::Output::Pixels(vis_srgb, render_to_judged) =
+            renderer.render_to(&im, &vis_r, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("CPU Visualize Range render should return Pixels");
+        };
+        assert_eq!(render_to_judged.histogram, vis_judged.histogram);
+        renderer.set_sdr_rendition(SdrRenditionMode::HdrOff);
+        let hdr_off_judged = renderer.judge(&im, &vis_r, 50, Cancel::NEVER)?;
+        assert_ne!(
+            render_to_judged.histogram, hdr_off_judged.histogram,
+            "Visualize Range render_to must judge in Camera Raw rather than HDR-off"
+        );
+        renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        let crate::develop::quality::Output::Pixels(round_srgb, round_judged) =
+            renderer.render_to(&im, &vis_r, 64, None, Cancel::NEVER, None)?
+        else {
+            panic!("CPU Visualize Range render should return Pixels");
+        };
+        let mut painted = round_srgb.rgb8();
+        crate::rendered::ClipOverlay {
+            highlights: true,
+            shadows: true,
+        }
+        .paint(&mut painted, &round_judged);
+        assert_eq!(painted.len(), round_srgb.pixels.len() * 3);
+        let _ = vis_srgb;
         Ok(())
     }
 }

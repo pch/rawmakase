@@ -708,7 +708,12 @@ impl PreviewTextures {
     pub(crate) fn tracked_edit_ids(&self, include_unedited: bool) -> Vec<PhotoId> {
         let mut ids: HashSet<PhotoId> = HashSet::new();
         ids.extend(self.edited.keys().copied());
-        ids.extend(self.edited_requested.keys().copied());
+        ids.extend(
+            self.edited_requested
+                .keys()
+                .copied()
+                .filter(|id| include_unedited || !self.unedited.contains(id)),
+        );
         ids.extend(self.kept.iter().copied());
         if include_unedited {
             ids.extend(self.unedited.iter().copied());
@@ -2000,5 +2005,32 @@ mod demand_slot_tests {
         cache.poll();
         assert!(!cache.has_pending_visible_edits());
         assert_eq!(cache.edits_pending, 0);
+    }
+
+    #[test]
+    fn tracked_edit_ids_excludes_confirmed_unedited_unless_requested() {
+        let (_dir, mut cache) = test_textures();
+        let unedited = photo(1, "unedited.RAF");
+        let edited = photo(2, "edited.RAF");
+        cache.begin_slot(PreviewSlot::Grid);
+        cache.request_edited_in(PreviewSlot::Grid, &unedited, || None);
+        cache.request_edited_in(PreviewSlot::Grid, &edited, || {
+            Some(EditSource::saved(crate::model::recipe::Recipe::default()))
+        });
+        cache.commit_slot(PreviewSlot::Grid, 2);
+
+        let without_unedited = cache.tracked_edit_ids(false);
+        assert!(
+            !without_unedited.contains(&unedited.id),
+            "confirmed-unedited photo must be skipped when include_unedited is false"
+        );
+        assert!(without_unedited.contains(&edited.id));
+
+        let with_unedited = cache.tracked_edit_ids(true);
+        assert!(
+            with_unedited.contains(&unedited.id),
+            "confirmed-unedited photo must be included when raw defaults may enable HDR"
+        );
+        assert!(with_unedited.contains(&edited.id));
     }
 }

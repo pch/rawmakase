@@ -918,6 +918,24 @@ impl PreviewRenderer {
             {
                 return Ok(self.camera_raw_sdr_output(srgb, pro));
             }
+            if need_srgb
+                && need_pro
+                && recipe
+                    .point_colors
+                    .iter()
+                    .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+                && let Some((_, Some(pro))) = self
+                    .judging(|p| p.try_camera_raw_sdr(image, recipe, part, false, true, cancel))?
+            {
+                let srgb = self
+                    .render_in(image, recipe, max_edge, region, cancel, None, None)?
+                    .into_pixels()?;
+                let pro = match_dimensions(pro, srgb.width, srgb.height);
+                return Ok(Output::Pixels(
+                    srgb,
+                    crate::rendered::Judged::of(&pro.pixels),
+                ));
+            }
         }
         let out = self.render_in(image, recipe, max_edge, region, cancel, display, None)?;
         self.output(out, recipe.hdr.peak(), |p| {
@@ -1446,6 +1464,32 @@ impl PreviewRenderer {
                 cancel,
             )? {
                 return Ok(self.camera_raw_sdr_output(srgb, pro));
+            }
+            if need_srgb
+                && need_pro
+                && recipe
+                    .point_colors
+                    .iter()
+                    .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+                && let Some((_, Some(pro))) = self.judging(|p| {
+                    p.try_camera_raw_sdr(
+                        image,
+                        recipe,
+                        CameraRawSdrPart::RegionPreview(region),
+                        false,
+                        true,
+                        cancel,
+                    )
+                })?
+            {
+                let srgb = self
+                    .region_preview_in(image, recipe, region, cancel, None, None)?
+                    .into_pixels()?;
+                let pro = match_dimensions(pro, srgb.width, srgb.height);
+                return Ok(Output::Pixels(
+                    srgb,
+                    crate::rendered::Judged::of(&pro.pixels),
+                ));
             }
         }
         let out = self.region_preview_in(image, recipe, region, cancel, display, None)?;
@@ -2089,6 +2133,30 @@ impl Backend {
                 cancel,
             )
         })
+    }
+}
+
+/// Resamples `src` to `(width, height)` when a reduced Camera Raw judging pass
+/// differs by a rounding pixel from an sRGB `Visualize Range` render, keeping
+/// `Judged::clipped` aligned 1:1 with the sRGB buffer.
+fn match_dimensions(src: Rendered, width: u32, height: u32) -> Rendered {
+    if (src.width, src.height) == (width, height) || width == 0 || height == 0 {
+        return src;
+    }
+    let mut pixels = Vec::with_capacity((width * height) as usize);
+    let sw = src.width.max(1);
+    let sh = src.height.max(1);
+    for y in 0..height {
+        let sy = ((y as u64 * sh as u64) / height as u64).min((sh - 1) as u64) as usize;
+        for x in 0..width {
+            let sx = ((x as u64 * sw as u64) / width as u64).min((sw - 1) as u64) as usize;
+            pixels.push(src.pixels[sy * sw as usize + sx]);
+        }
+    }
+    Rendered {
+        width,
+        height,
+        pixels,
     }
 }
 
