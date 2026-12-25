@@ -163,11 +163,15 @@ enum Command {
     Get {
         /// exposure, temperature, tint, contrast, highlights, shadows, whites,
         /// blacks, texture, clarity, dehaze, vibrance, saturation, straighten,
-        /// or band1..band8 with .hue .sat .lum .gray
+        /// sharpening_amount, sharpening_radius, sharpening_detail,
+        /// sharpening_masking, luminance_noise, luminance_detail,
+        /// luminance_contrast, color_noise, color_noise_detail,
+        /// color_noise_smoothness, or band1..band8 with .hue .sat .lum .gray
         slider: String,
     },
     /// Set a slider: EV for exposure, kelvin for temperature, degrees for
-    /// straighten, else -100..100
+    /// straighten, pixels for sharpening_radius, 0..150 for sharpening_amount,
+    /// else percent
     Set {
         slider: String,
         #[arg(allow_negative_numbers = true)]
@@ -767,6 +771,24 @@ mod tests {
         assert_eq!(
             requests(&cli.command).unwrap(),
             vec![json!({"cmd":"set","param":"temperature","value":35.})]
+        );
+        let detail_set =
+            Cli::try_parse_from(["rawmakase-ctl", "set", "luminance_noise", "20"]).unwrap();
+        assert_eq!(
+            requests(&detail_set.command).unwrap(),
+            vec![json!({"cmd":"set","param":"luminance_noise","value":20.})]
+        );
+        let detail_turn =
+            Cli::try_parse_from(["rawmakase-ctl", "turn", "sharpening_radius", "2"]).unwrap();
+        assert_eq!(
+            requests(&detail_turn.command).unwrap(),
+            vec![json!({"cmd":"turn","param":"sharpening_radius","ticks":2})]
+        );
+        let detail_get =
+            Cli::try_parse_from(["rawmakase-ctl", "get", "sharpening_masking"]).unwrap();
+        assert_eq!(
+            requests(&detail_get.command).unwrap(),
+            vec![json!({"cmd":"state"})]
         );
         assert!(
             Cli::try_parse_from(["rawmakase-ctl", "--mask", "0", "set", "exposure", "1"]).is_err()

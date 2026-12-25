@@ -104,7 +104,7 @@ pub enum Param {
 impl Param {
     /// The sliders with a name of their own, as `midi.json` and the control
     /// socket spell them: the model's names ([`ParameterId::name`]).
-    pub const NAMED: [(&'static str, Self); 14] = [
+    pub const NAMED: [(&'static str, Self); 24] = [
         Self::named(Exposure),
         Self::named(Contrast),
         Self::named(Highlights),
@@ -119,6 +119,16 @@ impl Param {
         Self::named(Temperature),
         Self::named(Tint),
         Self::named(Straighten),
+        Self::named(SharpeningAmount),
+        Self::named(SharpeningRadius),
+        Self::named(SharpeningDetail),
+        Self::named(SharpeningMasking),
+        Self::named(LuminanceNoise),
+        Self::named(LuminanceDetail),
+        Self::named(LuminanceContrast),
+        Self::named(ColorNoise),
+        Self::named(ColorNoiseDetail),
+        Self::named(ColorNoiseSmoothness),
     ];
 
     const fn named(id: ParameterId) -> (&'static str, Self) {
@@ -171,14 +181,20 @@ impl Param {
     /// The name the slider and its History step carry.
     pub fn label(self, channel: usize) -> String {
         match self {
-            Self::Band(i) => return format!("{} {}", BANDS[i], MIXER_CHANNELS[channel]),
-            Self::Hsl(i, c) => return format!("{} {}", BANDS[i], MIXER_CHANNELS[c]),
-            Self::Gray(i) => return format!("{} Gray", BANDS[i]),
-            _ => {}
-        }
-        match self {
+            Self::Band(i) => format!("{} {}", BANDS[i], MIXER_CHANNELS[channel]),
+            Self::Hsl(i, c) => format!("{} {}", BANDS[i], MIXER_CHANNELS[c]),
+            Self::Gray(i) => format!("{} Gray", BANDS[i]),
+            Self::Setting(SharpeningAmount) => "Sharpening Amount".into(),
+            Self::Setting(SharpeningRadius) => "Sharpening Radius".into(),
+            Self::Setting(SharpeningDetail) => "Sharpening Detail".into(),
+            Self::Setting(SharpeningMasking) => "Sharpening Masking".into(),
+            Self::Setting(LuminanceNoise) => "Luminance Noise Reduction".into(),
+            Self::Setting(LuminanceDetail) => "Luminance Detail".into(),
+            Self::Setting(LuminanceContrast) => "Luminance Contrast".into(),
+            Self::Setting(ColorNoise) => "Color Noise Reduction".into(),
+            Self::Setting(ColorNoiseDetail) => "Color Noise Detail".into(),
+            Self::Setting(ColorNoiseSmoothness) => "Color Noise Smoothness".into(),
             Self::Setting(id) => id.descriptor().label.to_string(),
-            Self::Band(_) | Self::Hsl(..) | Self::Gray(_) => unreachable!("named above"),
         }
     }
 

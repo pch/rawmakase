@@ -14,6 +14,8 @@ pub fn capabilities() -> Vec<super::reply::Parameter> {
                 Param::Setting(Temperature) => "kelvin",
                 Param::Setting(Tint) => "tint",
                 Param::Setting(Straighten) => "degrees",
+                Param::Setting(SharpeningAmount) => "amount",
+                Param::Setting(SharpeningRadius) => "pixels",
                 _ => "percent",
             };
             let local = param.local_shown(&LocalAdjust::default()).is_some();

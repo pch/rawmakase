@@ -73,8 +73,13 @@ changes the Library search itself.
 
 `set` uses displayed units: Exposure in EV, global Temperature in kelvin, global
 Tint in tint units, `straighten` (alias `angle`, the Crop panel's Angle) in
-degrees from −45 to 45, other basic and mixer parameters in percent. `turn`
-moves Straighten 0.1° per tick and has no mask scope. Values are
+degrees from −45 to 45, `sharpening_amount` in Lightroom's 0 to 150 scale,
+`sharpening_radius` in pixels from 0.5 to 3, and the other basic, Detail
+(`sharpening_detail`, `sharpening_masking`, `luminance_noise`,
+`luminance_detail`, `luminance_contrast`, `color_noise`, `color_noise_detail`,
+`color_noise_smoothness`) and mixer parameters in percent. `turn` moves
+Straighten 0.1° per tick and `sharpening_radius` 0.1 px per tick; Straighten
+and Detail parameters have no mask scope. Values are
 clamped to their supported ranges. `capabilities` lists these ranges and whether
 a parameter supports masks. Global Exposure is the exception: `set` accepts
 ±8 EV, the most a saved edit may hold, while its listed range is the slider's
