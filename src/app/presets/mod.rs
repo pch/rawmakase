@@ -506,9 +506,26 @@ impl Editor {
                         });
                 });
             });
-        let jump_to_edit = show_card && fingerprint::draw_card(ui, fp.as_ref(), panel_w);
-        if jump_to_edit {
-            self.show_develop_edit();
+        let can_open_masks =
+            self.core.document.full().is_some() && !self.view.compare.before_only();
+        if let Some(jump) = show_card
+            .then(|| fingerprint::draw_card(ui, fp.as_ref(), panel_w, can_open_masks))
+            .flatten()
+        {
+            match jump {
+                fingerprint::FingerprintJump::Edit => self.show_develop_edit(),
+                fingerprint::FingerprintJump::Category(category) => {
+                    self.show_develop_edit_category(category);
+                }
+                fingerprint::FingerprintJump::Mask => {
+                    if can_open_masks {
+                        self.fold_develop_tabs();
+                        if !self.view.is(crate::app::develop::state::Tool::Mask) {
+                            self.view.toggle(crate::app::develop::state::Tool::Mask);
+                        }
+                    }
+                }
+            }
         }
         if manage {
             self.modal = Some(crate::app::Modal::ManagePresets(Default::default()));

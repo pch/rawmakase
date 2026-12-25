@@ -78,16 +78,17 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # `RenderJob::sdr_rendition`, `PreviewDefaults::sdr_rendition`,
 # `EditSource::with_sdr_rendition`, `preview_build_worker::{Item::sdr_rendition,
 # identity_with_options}`, `LibraryCore::{sdr_rendition, set_sdr_rendition}`,
-# `vectorscope::Key::with_sdr_rendition`), and non-destructive 2× AI Upscale
+# `vectorscope::Key::with_sdr_rendition`), non-destructive 2× AI Upscale
 # (`ai_upscale`, `ai_upscale_cache`, `ai_upscale_state`,
 # `Event::{AiUpscale, AiUpscaleStored, UpscaleModelInstalled,
 # UpscaleModelRemoved}`, `AppCore::{ai_upscale, ai_upscale_model,
 # ai_upscale_loupe}`, `Document::{ai_upscale, ai_source_for}`,
 # `Session::copy_ai_upscale`, `ai_upscale_cache_for`, `user_ai_upscale_cache`,
 # `model_installer::UPSCALE`, `work_core::Kind::{AiUpscale, AiUpscaleLoupe}`,
-# and preview upscale cache plumbing), which the app reads across the crate
-# boundary.
-APP_ITEM_BUDGET = 4447
+# and preview upscale cache plumbing), and Develop right-rail Edit categories
+# (`WorkspacePanels::edit_category` and 10 `registry::bindings::DEVELOP_*`
+# bindings), which the app reads across the crate boundary.
+APP_ITEM_BUDGET = 4458
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

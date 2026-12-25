@@ -5,6 +5,7 @@
 use crate::app::Editor;
 use crate::app::Module;
 use crate::app::ui::design::{Tone, radius};
+pub(crate) use crate::model::panels::EditCategory;
 pub(crate) use crate::session::{DevelopTab, PanelChange, WorkspacePanel};
 use eframe::egui;
 
@@ -84,6 +85,15 @@ impl Editor {
             DevelopTab::History => self.commit_snapshot_rename(),
         }
         self.core.panels.develop_tab = tab;
+        self.save_panels();
+    }
+    /// Switches Develop's active edit category on the right rail to `category`
+    /// and saves the choice to the session.
+    pub(in crate::app) fn set_edit_category(&mut self, category: EditCategory) {
+        if self.core.panels.edit_category == category {
+            return;
+        }
+        self.core.panels.edit_category = category;
         self.save_panels();
     }
     fn save_panels(&mut self) {

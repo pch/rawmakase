@@ -24,6 +24,7 @@ fn lensfun_row_stays_inside_a_narrow_panel() -> anyhow::Result<()> {
     editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.core.document.metadata = Some(crate::lens::lensfun::fixture::photo());
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Optics;
     let frame = |editor: &mut Editor| {
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -121,6 +122,7 @@ fn lensfun_is_offered_downloaded_and_used_in_one_step() -> anyhow::Result<()> {
     editor.core.lensfun =
         crate::app::develop::lensfun::Lensfun::in_folder(dir.path().to_path_buf(), archive.clone());
     editor.core.document.metadata = Some(crate::lens::lensfun::fixture::photo());
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Optics;
     // Tall and wide enough for the whole panel, Lens Corrections being far down.
     let frame = |editor: &mut Editor, events: Vec<egui::Event>| {
         let mut output = ctx.run_ui(

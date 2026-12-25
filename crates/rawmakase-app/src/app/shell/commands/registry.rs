@@ -272,6 +272,16 @@ pub static COMMANDS: &[Command] = &[
         "basic:decrease",
         "Lower the selected Basic slider (Shift: more, Option: less)",
     ),
+    command("develop:category:basic", "Edit: Basic"),
+    command("develop:category:color", "Edit: Color"),
+    command("develop:category:detail", "Edit: Detail"),
+    command("develop:category:optics", "Edit: Optics"),
+    command("develop:category:effects", "Edit: Effects"),
+    command("develop:category:prev", "Previous Edit category"),
+    command("develop:category:next", "Next Edit category"),
+    command("develop:presets", "Open Presets"),
+    command("develop:looks", "Open Looks"),
+    command("develop:history", "Open History"),
 ];
 
 /// The built-in command `id` names. An extension's command is looked up in the
@@ -834,6 +844,33 @@ pub mod bindings {
         NEW_SUBJECT_MASK = b("mask:new_subject", Develop, &[]);
         NEW_SKY_MASK = b("mask:new_sky", Develop, &[]);
         NEW_BACKGROUND_MASK = b("mask:new_background", Develop, &[]);
+        // Develop right-rail Edit categories (Option+1..5 by place so non-US
+        // layouts stay consistent, Option+Up/Down to step; Presets/Looks/History
+        // are unbound by default to avoid German macOS Option+7 = `|`).
+        DEVELOP_CATEGORY_BASIC = b("develop:category:basic", Develop, &[
+            d(&[Key::Num1], ALT).placed().once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_COLOR = b("develop:category:color", Develop, &[
+            d(&[Key::Num2], ALT).placed().once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_DETAIL = b("develop:category:detail", Develop, &[
+            d(&[Key::Num3], ALT).placed().once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_OPTICS = b("develop:category:optics", Develop, &[
+            d(&[Key::Num4], ALT).placed().once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_EFFECTS = b("develop:category:effects", Develop, &[
+            d(&[Key::Num5], ALT).placed().once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_PREV = b("develop:category:prev", Develop, &[
+            d(&[Key::ArrowUp], ALT).once_per_press(),
+        ]);
+        DEVELOP_CATEGORY_NEXT = b("develop:category:next", Develop, &[
+            d(&[Key::ArrowDown], ALT).once_per_press(),
+        ]);
+        DEVELOP_PRESETS = b("develop:presets", Develop, &[]);
+        DEVELOP_LOOKS = b("develop:looks", Develop, &[]);
+        DEVELOP_HISTORY = b("develop:history", Develop, &[]);
         // Develop's commands with no key by default, which run as automation
         // runs them once the user gives them one.
         AUTO_WHITE_BALANCE = b("auto_white_balance", Develop, &[]);
@@ -984,6 +1021,9 @@ pub mod bindings {
             || std::ptr::eq(binding, &HISTOGRAM)
             || std::ptr::eq(binding, &VECTORSCOPE)
             || std::ptr::eq(binding, &VECTORSCOPE_SAMPLE_POINTS)
+            || std::ptr::eq(binding, &DEVELOP_PRESETS)
+            || std::ptr::eq(binding, &DEVELOP_LOOKS)
+            || std::ptr::eq(binding, &DEVELOP_HISTORY)
             || std::ptr::eq(binding, &MERGE_PANO)
             || METADATA
                 .iter()

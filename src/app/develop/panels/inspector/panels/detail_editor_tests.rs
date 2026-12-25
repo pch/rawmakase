@@ -69,6 +69,7 @@ pub(in crate::app) fn button(
 fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let alt = egui::Modifiers::ALT;
     let none = egui::Modifiers::NONE;
     let tree = frame(&ctx, &mut e, none, vec![]);
@@ -140,6 +141,7 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
 fn a_sharpening_view_ends_on_focus_loss_and_ignores_other_buttons() {
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let alt = egui::Modifiers::ALT;
     let none = egui::Modifiers::NONE;
     let tree = frame(&ctx, &mut e, none, vec![]);
@@ -344,6 +346,7 @@ fn ai_upscale_mutual_exclusion_and_alignment_in_accesskit() {
 
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     // 1. Default: both switches enabled and aligned on their left edge.
     let tree = frame(&ctx, &mut e, egui::Modifiers::NONE, vec![]);
     let find_checkbox = |t: &egui::accesskit::TreeUpdate, name: &str| {

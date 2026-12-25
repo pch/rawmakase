@@ -8,6 +8,7 @@
 //! read-only helpers CLI subcommands use to honor Preferences.
 use crate::environment::data_dir;
 use crate::ids::PhotoId;
+use crate::model::panels::EditCategory;
 use crate::storage::read_json_or_default;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
@@ -244,6 +245,9 @@ pub struct WorkspacePanels {
     pub develop: PanelLayout,
     pub library: PanelLayout,
     pub develop_tab: DevelopTab,
+    /// Which adjustment category Develop's right rail shows when Edit is open.
+    #[serde(default)]
+    pub edit_category: EditCategory,
     /// Marks sessions written after Presets / Looks / History moved into the
     /// single right panel so legacy `session.json` files (which saved
     /// `"presets": "shown"` for the old side-by-side column) migrate once to
@@ -258,6 +262,7 @@ impl Default for WorkspacePanels {
             develop: PanelLayout::default(),
             library: PanelLayout::default(),
             develop_tab: DevelopTab::default(),
+            edit_category: EditCategory::default(),
             single_right_panel: true,
         }
     }
@@ -1264,22 +1269,25 @@ mod panel_tests {
             develop: layout(HIDDEN, SHOWN, HIDDEN),
             library: PanelLayout::default(),
             develop_tab: DevelopTab::History,
+            edit_category: EditCategory::Color,
             single_right_panel: true,
         };
         let json = serde_json::to_value(panels).unwrap();
         assert_eq!(json["develop"]["left"], "hidden");
         assert_eq!(json["develop_tab"], "history");
+        assert_eq!(json["edit_category"], "color");
         assert_eq!(
             serde_json::from_value::<WorkspacePanels>(json).unwrap(),
             panels
         );
         let odd: WorkspacePanels = serde_json::from_str(
-            r#"{"develop":{"left":"folded","right":"hidden","extra":1},"future":{},"develop_tab":"ai"}"#,
+            r#"{"develop":{"left":"folded","right":"hidden","extra":1},"future":{},"develop_tab":"ai","edit_category":"future"}"#,
         )
         .unwrap();
         assert_eq!(odd.develop, layout(SHOWN, HIDDEN, SHOWN));
         assert_eq!(odd.library, PanelLayout::default());
         assert_eq!(odd.develop_tab, DevelopTab::Presets);
+        assert_eq!(odd.edit_category, EditCategory::Basic);
         // Missing presets field defaults to hidden so Develop opens on Edit sliders.
         assert!(!odd.develop.shown(WorkspacePanel::Presets));
 

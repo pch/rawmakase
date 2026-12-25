@@ -9,12 +9,14 @@ use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::targeted_tool::CurveGrab;
 use crate::app::develop::tools::targeted_tool::target_button;
-use crate::app::ui::design::space;
+use crate::app::ui::design::{Tone, size, space, text};
+use crate::app::ui::icons::{self, Icon};
+use crate::app::ui::theme;
 use crate::app::ui::widgets::PhotoMarks;
 use crate::app::ui::widgets::{
     CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
-    parametric_curve_ui, segmented, segments_fit, setting_slider, slider, switched_section,
-    tone_curve_ui,
+    parametric_curve_ui, segmented, segments_fit, set_edit_context, setting_slider, slider,
+    switched_section, tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
 use crate::develop::targeted::{CurveMode, Target, curve_input_value};
@@ -22,7 +24,7 @@ use crate::model::panels::Panel;
 use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use crate::presets::curves::SavedCurve;
-use eframe::egui::{self, Sense, Vec2};
+use eframe::egui::{self, Pos2, Sense, Stroke, Vec2};
 
 /// What the Tone Curve panel draws behind its curve: the input histogram and,
 /// while the pointer hovers over the photo, the encoded RGB entering the curves
@@ -240,24 +242,33 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 r.curve_saturation = shown;
             }
         }
-        subheading(ui, "Levels");
-        slider(
+        let levels_modified = r.black_point != 0. || r.white_point != 1. || r.midtone != 1.;
+        let levels_open = collapsible_subheading(
             ui,
-            step,
-            "Black point",
-            &mut r.black_point,
-            0. ..=r.white_point - 0.01,
-            0.,
+            "Levels",
+            &mut view.levels_open,
+            &mut view.levels_was_modified,
+            levels_modified,
         );
-        slider(
-            ui,
-            step,
-            "White point",
-            &mut r.white_point,
-            r.black_point + 0.01..=1.,
-            1.,
-        );
-        setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
+        if levels_open {
+            slider(
+                ui,
+                step,
+                "Black point",
+                &mut r.black_point,
+                0. ..=r.white_point - 0.01,
+                0.,
+            );
+            slider(
+                ui,
+                step,
+                "White point",
+                &mut r.white_point,
+                r.black_point + 0.01..=1.,
+                1.,
+            );
+            setting_slider(ui, step, ParameterId::Midtone, &mut r.midtone, 1.);
+        }
     }) {
         r.black_point = 0.;
         r.white_point = 1.;
@@ -275,6 +286,106 @@ pub(in crate::app::develop::panels::inspector) fn show(
 fn point_curves(r: &mut Recipe) -> [&mut ToneCurve; 4] {
     let [red, green, blue] = &mut r.effects.channels;
     [&mut r.curve, red, green, blue]
+}
+
+/// A collapsible subheading on the `12 / 10 / 12 pt` rhythm of [`subheading`].
+/// Defaults closed per photo unless `modified` is true, auto-opens when an
+/// external edit makes `modified` transition from `false` to `true`, and never
+/// collapses mid-drag when a slider crosses its default detent.
+fn collapsible_subheading(
+    ui: &mut egui::Ui,
+    title: &str,
+    open_slot: &mut Option<bool>,
+    was_modified: &mut bool,
+    modified: bool,
+) -> bool {
+    set_edit_context(ui, title);
+    let palette = theme::palette(ui.ctx());
+    let item_y = ui.spacing().item_spacing.y;
+    let above = (space::L - item_y).max(0.);
+    if above > 0. {
+        ui.add_space(above);
+    }
+    let (line, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), space::HAIR), Sense::hover());
+    ui.painter().line_segment(
+        [line.left_center(), line.right_center()],
+        Stroke::new(space::HAIR, palette.tone(Tone::CARD)),
+    );
+    let below = (space::M + space::XXS - item_y).max(0.);
+    if below > 0. {
+        ui.add_space(below);
+    }
+    let mut open = match *open_slot {
+        None => {
+            *open_slot = Some(modified);
+            modified
+        }
+        Some(prev) => {
+            if !*was_modified && modified {
+                *open_slot = Some(true);
+                true
+            } else {
+                prev
+            }
+        }
+    };
+    *was_modified = modified;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), size::ROW), Sense::click());
+    let response = crate::app::ui::widgets::named(response, title)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let title_color = palette.tone(if response.hovered() {
+        Tone::TEXT
+    } else {
+        Tone::STRONG
+    });
+    let galley = ui.painter().layout_no_wrap(
+        title.to_owned(),
+        egui::FontId::proportional(text::BODY),
+        title_color,
+    );
+    let title_width = galley.size().x;
+    ui.painter().galley(
+        Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        title_color,
+    );
+    if modified && !open {
+        ui.painter().circle_filled(
+            Pos2::new(rect.left() + title_width + space::S, rect.center().y),
+            2.25,
+            palette.edited_dot(),
+        );
+    }
+    let chevron = if open {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let chevron_tint = palette.tone(if response.hovered() {
+        Tone::SOFT
+    } else {
+        Tone::DISABLED
+    });
+    icons::paint_at(
+        ui.painter(),
+        chevron,
+        Pos2::new(rect.right() - 6., rect.center().y),
+        12.,
+        chevron_tint,
+    );
+    if response.clicked() {
+        open = !open;
+        *open_slot = Some(open);
+    }
+    if open {
+        let after = (space::L - item_y - crate::app::ui::widgets::SLIDER_GAP).max(0.);
+        if after > 0. {
+            ui.add_space(after);
+        }
+    }
+    open
 }
 
 /// Carries out a choice from the point curve's right-click menu on the channel

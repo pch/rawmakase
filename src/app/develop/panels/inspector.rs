@@ -847,6 +847,25 @@ impl Editor {
         let mut step = crate::app::develop::step_name::StepName::default();
         let mut curve_histogram_drawn = false;
         crate::app::ui::widgets::take_peeked(ui);
+        let edited_sections = self
+            .core
+            .document
+            .defaults
+            .as_ref()
+            .map(|d| {
+                crate::model::panels::edited_section_keys(
+                    self.core.document.edit.recipe(),
+                    &d.recipe,
+                )
+            })
+            .unwrap_or_default();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                crate::app::ui::widgets::edited_sections_id(),
+                edited_sections,
+            );
+        });
+        let category = self.core.panels.edit_category;
         {
             let view = &mut self.view;
             view.alt_view = None;
@@ -855,74 +874,88 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
-            requests.add(panels::basic::show(ui, step, r, view, &basic_view));
-            requests.add(panels::tone_curve::show(
-                ui,
-                step,
-                r,
-                view,
-                || {
-                    let shown = curve_histogram_due.and_then(|(key, image)| {
-                        curve_histogram_drawn = true;
-                        curve_histograms.shown(key, image)
-                    });
-                    panels::tone_curve::CurveBackdrop {
-                        histogram: shown.map_or(output_histogram, |(histogram, _)| histogram.bins),
-                        hover_rgb: shown.and_then(|(_, frame)| {
-                            crate::app::develop::sample_points::color_at(frame?, hover_at?)
-                        }),
+            match category {
+                crate::model::panels::EditCategory::Basic => {
+                    requests.add(panels::basic::show(ui, step, r, view, &basic_view));
+                    requests.add(panels::tone_curve::show(
+                        ui,
+                        step,
+                        r,
+                        view,
+                        || {
+                            let shown = curve_histogram_due.and_then(|(key, image)| {
+                                curve_histogram_drawn = true;
+                                curve_histograms.shown(key, image)
+                            });
+                            panels::tone_curve::CurveBackdrop {
+                                histogram: shown
+                                    .map_or(output_histogram, |(histogram, _)| histogram.bins),
+                                hover_rgb: shown.and_then(|(_, frame)| {
+                                    crate::app::develop::sample_points::color_at(frame?, hover_at?)
+                                }),
+                            }
+                        },
+                        curve_grab,
+                        &saved_curves,
+                    ));
+                    // Kept at the bottom of Basic (collapsed by default) so tone
+                    // sliders stay first for regular photos.
+                    requests.add(panels::negative::show(
+                        ui,
+                        step,
+                        r,
+                        view,
+                        metadata,
+                        &negative_view,
+                        &palette,
+                    ));
+                }
+                crate::model::panels::EditCategory::Color => {
+                    requests.add(panels::mixer::show(
+                        ui, step, r, view, &photo, targeted, &palette,
+                    ));
+                    panels::color_grading::show(ui, step, r, view, grading_document);
+                    panels::calibration::show(ui, step, r, metadata);
+                }
+                crate::model::panels::EditCategory::Detail => {
+                    requests.add(panels::detail::show(
+                        ui,
+                        step,
+                        r,
+                        view,
+                        &ai_view,
+                        &upscale_view,
+                    ));
+                }
+                crate::model::panels::EditCategory::Optics => {
+                    requests.add(panels::lens_corrections::show(
+                        ui,
+                        step,
+                        r,
+                        view,
+                        metadata,
+                        &lensfun_view,
+                        &palette,
+                    ));
+                    requests.add(panels::transform::show(
+                        ui,
+                        step,
+                        r,
+                        view,
+                        metadata,
+                        upright_ready,
+                        &palette,
+                    ));
+                }
+                crate::model::panels::EditCategory::Effects => {
+                    panels::effects::show(ui, step, r, metadata);
+                    if let Some(panels::filters::FilterUiAction::EnableExtension(ext_id)) =
+                        panels::filters::show(ui, step, r, &filter_host, &filter_notices, &palette)
+                    {
+                        requests.enable_filter_extension = Some(ext_id);
                     }
-                },
-                curve_grab,
-                &saved_curves,
-            ));
-            requests.add(panels::mixer::show(
-                ui, step, r, view, &photo, targeted, &palette,
-            ));
-            panels::color_grading::show(ui, step, r, view, grading_document);
-            requests.add(panels::detail::show(
-                ui,
-                step,
-                r,
-                view,
-                &ai_view,
-                &upscale_view,
-            ));
-            requests.add(panels::lens_corrections::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &lensfun_view,
-                &palette,
-            ));
-            requests.add(panels::transform::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                upright_ready,
-                &palette,
-            ));
-            panels::effects::show(ui, step, r, metadata);
-            panels::calibration::show(ui, step, r, metadata);
-            if let Some(panels::filters::FilterUiAction::EnableExtension(ext_id)) =
-                panels::filters::show(ui, step, r, &filter_host, &filter_notices, &palette)
-            {
-                requests.enable_filter_extension = Some(ext_id);
+                }
             }
-            // Kept at the bottom (collapsed by default) so Basic stays first for regular photos.
-            requests.add(panels::negative::show(
-                ui,
-                step,
-                r,
-                view,
-                metadata,
-                &negative_view,
-                &palette,
-            ));
         }
         self.egui_views.detail = true;
         self.egui_views.curve_histogram |= curve_histogram_drawn;
@@ -1274,10 +1307,17 @@ fn targeted_shortcut(key: &str) -> String {
 /// and 10 pt below; at the top of a section the hairline is omitted. Leaves
 /// 12 pt clear space between the heading row and the first slider's label.
 fn subheading(ui: &mut egui::Ui, text: &str) -> Rect {
+    subheading_with(ui, text, !crate::app::ui::widgets::at_section_top(ui))
+}
+/// [`subheading`] without a top hairline, for the first heading inside a
+/// segmented sub-tab (such as Lens Corrections › Manual › Distortion).
+fn subheading_plain(ui: &mut egui::Ui, text: &str) -> Rect {
+    subheading_with(ui, text, false)
+}
+fn subheading_with(ui: &mut egui::Ui, text: &str, hairline: bool) -> Rect {
     crate::app::ui::widgets::set_edit_context(ui, text);
-    let at_top = crate::app::ui::widgets::at_section_top(ui);
     let item_y = ui.spacing().item_spacing.y;
-    if !at_top {
+    if hairline {
         let above = (space::L - item_y).max(0.);
         if above > 0. {
             ui.add_space(above);
@@ -1353,15 +1393,16 @@ const SWITCH_TRACK_INSET: f32 = 3.;
 
 /// An on/off option as a caption with a switch at the row's end. In a narrow
 /// panel a long caption ends in an ellipsis short of the switch, the whole of
-/// it in the row's hover text.
-fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
+/// it in the row's hover text. Returns `true` when toggled.
+fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) -> bool {
     let (row, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::click());
     let slot = Rect::from_center_size(
         row.right_center() - Vec2::new(SWITCH.x / 2. - SWITCH_TRACK_INSET, 0.),
         SWITCH,
     );
-    let color = theme::palette(ui.ctx()).tone(Tone::SOFT);
+    let enabled = ui.is_enabled();
+    let color = theme::palette(ui.ctx()).tone(if enabled { Tone::SOFT } else { Tone::DISABLED });
     let mut job = egui::text::LayoutJob::single_section(
         label.to_owned(),
         egui::TextFormat::simple(
@@ -1384,9 +1425,19 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) {
         tip.to_owned()
     };
     let switch =
-        crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label);
-    if response.on_hover_text(tip).clicked() || switch.clicked() {
+        crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label)
+            .on_hover_text(&tip);
+    let response = response.on_hover_text(&tip).on_disabled_hover_text(tip);
+    let response = if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    if response.clicked() || switch.clicked() {
         *on = !*on;
+        true
+    } else {
+        false
     }
 }
 

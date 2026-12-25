@@ -224,6 +224,12 @@ pub(in crate::app) fn expanded_sections_id() -> egui::Id {
 fn default_collapsed_sections_id() -> egui::Id {
     egui::Id::new("rawmakase-default-collapsed-sections")
 }
+/// Section keys in [`SectionGroup::DevelopRight`] whose current recipe values
+/// differ from the open photo's defaults, used to paint an edited dot and tune
+/// the Reset icon's resting contrast.
+pub(in crate::app) fn edited_sections_id() -> egui::Id {
+    egui::Id::new("rawmakase-edited-sections")
+}
 /// The panel or sub-panel being drawn ("Detail", then "Sharpening"), so a
 /// slider's step reads "Sharpening Amount" rather than "Amount".
 pub(in crate::app) fn set_edit_context(ui: &egui::Ui, title: &str) {
@@ -325,7 +331,13 @@ pub(in crate::app) fn solo_sections_id() -> egui::Id {
 fn section_group_id() -> egui::Id {
     egui::Id::new("rawmakase-section-group")
 }
-/// Every section title drawn so far on each side, so Solo Mode can close the others.
+/// Optional sub-scope (such as Develop's active Edit category) so Solo Mode's
+/// `close_others` only collapses siblings within the active category while
+/// keeping Solo Mode's on/off toggle shared on [`SectionGroup::key`].
+fn section_scope_id() -> egui::Id {
+    egui::Id::new("rawmakase-section-scope")
+}
+/// Every section title drawn so far in each scope, so Solo Mode can close the others.
 fn section_titles_id() -> egui::Id {
     egui::Id::new("rawmakase-section-titles")
 }
@@ -336,8 +348,35 @@ pub(in crate::app) struct SectionSide {
 }
 impl SectionSide {
     pub(in crate::app) fn enter(ui: &egui::Ui, group: SectionGroup) -> Self {
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(section_group_id(), Some(group.key())));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(section_group_id(), Some(group.key()));
+            d.insert_temp::<Option<String>>(section_scope_id(), None);
+        });
+        Self {
+            ctx: ui.ctx().clone(),
+        }
+    }
+    /// Enters `group` with a narrower sibling `scope` (e.g. an Edit category)
+    /// pre-populated with `siblings`, so Solo Mode toggles on `group` while
+    /// closing only the siblings inside `scope`.
+    pub(in crate::app) fn enter_scoped(
+        ui: &egui::Ui,
+        group: SectionGroup,
+        scope: &str,
+        siblings: &[&str],
+    ) -> Self {
+        let bucket = format!("{}:{scope}", group.key());
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(section_group_id(), Some(group.key()));
+            d.insert_temp(section_scope_id(), Some(bucket.clone()));
+            let entry = d
+                .get_temp_mut_or_default::<SectionTitles>(section_titles_id())
+                .entry(bucket)
+                .or_default();
+            for s in siblings {
+                entry.insert((*s).to_string());
+            }
+        });
         Self {
             ctx: ui.ctx().clone(),
         }
@@ -345,13 +384,20 @@ impl SectionSide {
 }
 impl Drop for SectionSide {
     fn drop(&mut self) {
-        self.ctx
-            .data_mut(|d| d.insert_temp::<Option<&'static str>>(section_group_id(), None));
+        self.ctx.data_mut(|d| {
+            d.insert_temp::<Option<&'static str>>(section_group_id(), None);
+            d.insert_temp::<Option<String>>(section_scope_id(), None);
+        });
     }
 }
 fn current_group(ui: &egui::Ui) -> Option<&'static str> {
     ui.ctx()
         .data(|d| d.get_temp::<Option<&'static str>>(section_group_id()))
+        .flatten()
+}
+fn current_scope(ui: &egui::Ui) -> Option<String> {
+    ui.ctx()
+        .data(|d| d.get_temp::<Option<String>>(section_scope_id()))
         .flatten()
 }
 fn solo(ui: &egui::Ui, group: &str) -> bool {
@@ -510,19 +556,20 @@ pub(in crate::app) fn set_solo_mode(ui: &egui::Ui, on: bool) {
     });
 }
 /// Opens the section `title`, as a click on its header does: in Solo Mode the
-/// others on its side close.
+/// others in its scope close.
 pub(in crate::app) fn open_section(ui: &egui::Ui, title: &str) {
     let key = section_key(title);
     set_open(ui, key, true);
     if let Some(group) = current_group(ui).filter(|g| solo(ui, g)) {
-        close_others(ui, group, key);
+        let scope = current_scope(ui);
+        close_others(ui, scope.as_deref().unwrap_or(group), key);
     }
 }
-/// Closes every other section on `group`'s side, as opening one in Solo Mode does.
-fn close_others(ui: &egui::Ui, group: &str, title: &str) {
+/// Closes every other section in `scope`, as opening one in Solo Mode does.
+fn close_others(ui: &egui::Ui, scope: &str, title: &str) {
     let others: Vec<String> = ui.ctx().data(|d| {
         d.get_temp::<SectionTitles>(section_titles_id())
-            .and_then(|titles| titles.get(group).cloned())
+            .and_then(|titles| titles.get(scope).cloned())
             .unwrap_or_default()
             .into_iter()
             .filter(|other| other != title)
@@ -532,9 +579,9 @@ fn close_others(ui: &egui::Ui, group: &str, title: &str) {
         set_open(ui, &other, false);
     }
 }
-/// Turns Solo Mode on or off for `group`; turning it on leaves only `title` open,
-/// if it is.
-fn toggle_solo(ui: &egui::Ui, group: &str, title: &str) {
+/// Turns Solo Mode on or off for `group`; turning it on leaves only `title`
+/// open inside `scope`.
+fn toggle_solo(ui: &egui::Ui, group: &str, scope: &str, title: &str) {
     let on = !solo(ui, group);
     ui.ctx().data_mut(|d| {
         let set =
@@ -546,7 +593,7 @@ fn toggle_solo(ui: &egui::Ui, group: &str, title: &str) {
         }
     });
     if on {
-        close_others(ui, group, title);
+        close_others(ui, scope, title);
     }
 }
 /// The name a section's open state and Solo Mode go by. B&W replaces the Color
@@ -572,6 +619,7 @@ fn section_header(
     let id = ui.make_persistent_id(("adjustment-section-v3", title));
     let key = section_key(title);
     let group = current_group(ui);
+    let scope = current_scope(ui);
     if !default_open {
         ui.ctx().data_mut(|d| {
             d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
@@ -581,9 +629,10 @@ fn section_header(
         });
     }
     if let Some(group) = group {
+        let bucket = scope.as_deref().unwrap_or(group);
         ui.ctx().data_mut(|d| {
             d.get_temp_mut_or_default::<SectionTitles>(section_titles_id())
-                .entry(group.to_string())
+                .entry(bucket.to_string())
                 .or_default()
                 .insert(key.to_string());
         });
@@ -680,23 +729,47 @@ fn section_header(
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     }
+    let develop_right = group == Some(SectionGroup::DevelopRight.key());
+    let edited = develop_right
+        && ui.ctx().data(|d| {
+            d.get_temp::<std::collections::BTreeSet<String>>(edited_sections_id())
+                .is_some_and(|set| set.contains(key))
+        });
     // Over the sidebar rows' text at their 10 px inset; elsewhere over the
     // contents' labels. In a narrow panel a long title ends in an ellipsis
     // short of the header's buttons rather than running under them.
     let title_left = rect.left() + if sidebar { 10. } else { content_inset };
     let title_color = palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED });
+    const EDITED_DOT_RADIUS: f32 = 2.25;
+    let dot_reserve = if edited {
+        space::XS + EDITED_DOT_RADIUS * 2.
+    } else {
+        0.
+    };
     let mut job = egui::text::LayoutJob::single_section(
         title.to_uppercase(),
         egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), title_color),
     );
-    job.wrap =
-        egui::text::TextWrapping::truncate_at_width((toggle_right - space::S - title_left).max(0.));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (toggle_right - space::S - dot_reserve - title_left).max(0.),
+    );
     let galley = ui.painter().layout_job(job);
+    let title_width = galley.size().x;
     ui.painter().galley(
         Pos2::new(title_left, rect.center().y - galley.size().y / 2.),
         galley,
         title_color,
     );
+    if edited {
+        let dot_x = title_left + title_width + space::XS + EDITED_DOT_RADIUS;
+        if dot_x + EDITED_DOT_RADIUS <= toggle_right - space::XS {
+            ui.painter().circle_filled(
+                Pos2::new(dot_x, rect.center().y),
+                EDITED_DOT_RADIUS,
+                palette.edited_dot(),
+            );
+        }
+    }
     if !sidebar || hovered || !open {
         let chevron = if open {
             Icon::ChevronDown
@@ -729,7 +802,13 @@ fn section_header(
             ui.painter()
                 .rect_filled(reset_rect, radius::CONTROL, palette.tone(Tone::RAISED));
         }
-        let color = palette.tone(if lit { Tone::STRONG } else { Tone::SECONDARY });
+        let color = palette.tone(if lit {
+            Tone::STRONG
+        } else if develop_right && matches!(button, HeaderButton::Reset) && !edited {
+            Tone::DISABLED
+        } else {
+            Tone::SECONDARY
+        });
         let icon = if matches!(button, HeaderButton::Add(_)) {
             Icon::Add
         } else {
@@ -759,12 +838,13 @@ fn section_header(
         }
     }
     if let Some(group) = group {
+        let scope_bucket = scope.clone().unwrap_or_else(|| group.to_string());
         context_menu(&toggle, |ui| {
             // Menu rows fill the width they are given, and an unsized popup gives
             // them all it can.
             menu_width(ui, 160.);
             if menu_item(ui, "Solo Mode", "", true, solo(ui, group)) {
-                toggle_solo(ui, group, key);
+                toggle_solo(ui, group, &scope_bucket, key);
                 ui.close();
             }
         });
@@ -775,7 +855,7 @@ fn section_header(
         open = !open;
         set_open(ui, key, open);
         if open && let Some(group) = group.filter(|g| solo(ui, g)) {
-            close_others(ui, group, key);
+            close_others(ui, scope.as_deref().unwrap_or(group), key);
         }
     }
     if button == HeaderButton::Reset && reset.clicked() {
@@ -3063,12 +3143,29 @@ fn hovered_nudge(ui: &egui::Ui, row: Rect) -> Option<f32> {
     }
     let nudge = ui.input_mut(|i| {
         let mut nudge = 0.;
-        // Shift first: the plain pattern would also take Shift's presses.
-        for (modifiers, size) in [(egui::Modifiers::SHIFT, 10.), (egui::Modifiers::NONE, 1.)] {
-            nudge += size
-                * (i.count_and_consume_key(modifiers, egui::Key::ArrowUp) as f32
-                    - i.count_and_consume_key(modifiers, egui::Key::ArrowDown) as f32);
-        }
+        // Only plain and Shift+Up/Down nudge a hovered slider; Alt+Up/Down is
+        // reserved for switching Develop's Edit categories.
+        i.events.retain(|event| {
+            if let egui::Event::Key {
+                key: key @ (egui::Key::ArrowUp | egui::Key::ArrowDown),
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && !modifiers.alt
+                && !modifiers.command
+                && !modifiers.ctrl
+            {
+                let size = if modifiers.shift { 10. } else { 1. };
+                nudge += if *key == egui::Key::ArrowUp {
+                    size
+                } else {
+                    -size
+                };
+                return false;
+            }
+            true
+        });
         nudge
     });
     (nudge != 0.).then_some(nudge)

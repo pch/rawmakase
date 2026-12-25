@@ -64,14 +64,13 @@ const FIXED: &[(&str, &str, usize)] = &[
     // from before it opened, and a held slider label not peeking in a frame with a
     // key, which may edit the photo: it takes none.
     ("ui/widgets.rs", "key_pressed(", 3),
-    ("ui/widgets.rs", "count_and_consume_key(", 2),
     // A slider drag's Escape, taken before the frame's keys so it cancels the
     // drag without also closing a tool, when it came before the button's release.
     ("ui/widgets.rs", "consume_key(", 1),
     // The same Escape, read where a mask or Object box drag stops, from the
-    // frame's input as egui got it: egui stopped the drag for it, so the
-    // box is not applied, whatever took the key since.
-    ("ui/widgets.rs", "Event::Key {", 4),
+    // frame's input as egui got it, plus the hovered slider's plain/Shift Up
+    // and Down nudge (which leaves Alt+Up/Down free for Develop categories).
+    ("ui/widgets.rs", "Event::Key {", 5),
     // RangeBar: focused graph's Backspace/Delete reset and Left/Right nudging.
     ("ui/range_bar.rs", "consume_key(", 4),
     // Any key stops the grid's glide or cancels a pending wheel or rail click.

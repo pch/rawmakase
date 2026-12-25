@@ -195,6 +195,19 @@ impl Palette {
     pub(in crate::app) fn accent_hover(&self) -> Color32 {
         self.accent_hover
     }
+    /// Accent dot color for modified Develop categories and sections, brightened
+    /// slightly on dark palettes so small dots stay legible.
+    pub(in crate::app) fn edited_dot(&self) -> Color32 {
+        if self.light {
+            self.accent
+        } else {
+            Color32::from_rgb(
+                self.accent.r().saturating_add(45),
+                self.accent.g().saturating_add(65),
+                self.accent.b().saturating_add(86),
+            )
+        }
+    }
     /// Text on a selected row or hovered menu item, which the accent fills.
     pub(in crate::app) fn on_accent_text(&self, tone: Tone) -> Color32 {
         if *self == Palette::DEFAULT {

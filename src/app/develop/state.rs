@@ -521,6 +521,13 @@ pub(in crate::app) struct ViewState {
     /// part of an edit.
     pub(in crate::app) copied_curve: Option<(usize, crate::color::curve::ToneCurve)>,
     pub(in crate::app) parametric_curve: bool,
+    /// Per-photo state of Tone Curve's `Levels` disclosure (`None` until first
+    /// drawn for the open photo, then auto-opened when `levels_was_modified`
+    /// transitions from `false` to `true`, without collapsing mid-drag).
+    pub(in crate::app) levels_open: Option<bool>,
+    pub(in crate::app) levels_was_modified: bool,
+    /// Lens Corrections sub-tab: `false` = Profile, `true` = Manual.
+    pub(in crate::app) lens_manual: bool,
     pub(in crate::app) mixer_color: bool,
     pub(in crate::app) mixer_adjust: usize,
     /// The Color Mixer's tab: the mixer or Point Color.
@@ -605,6 +612,9 @@ impl Default for ViewState {
             selected_curve: 0,
             copied_curve: None,
             parametric_curve: false,
+            levels_open: None,
+            levels_was_modified: false,
+            lens_manual: false,
             mixer_color: true,
             mixer_adjust: 0,
             mixer_tab: MixerTab::Mixer,
@@ -988,6 +998,8 @@ impl ViewState {
         self.ruler = Default::default();
         // Ends a histogram drag: the next photo starts from its own values.
         self.tone_drag = None;
+        self.levels_open = None;
+        self.levels_was_modified = false;
         self.alt_view = None;
         self.retouch.clear_document();
         self.red_eye.clear_document();

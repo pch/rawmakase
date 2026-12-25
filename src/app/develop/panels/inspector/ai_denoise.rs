@@ -3,7 +3,7 @@
 //! install (credit shown first, nothing fetched until the user accepts), the result
 //! being computed, ready, or why there is none. The result arriving is not an edit.
 use super::lensfun::{accent_button, band, note, progress, small, title, warning};
-use super::{checkbox_row, control_row, subheading};
+use super::{control_row, subheading, switch_row};
 use crate::ai_denoise::State;
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::text;
@@ -48,22 +48,16 @@ pub(super) fn controls(
         // The setting stays as saved, and renders once the photo opens from its
         // original; nothing about it changes meanwhile.
         ui.add_enabled_ui(false, |ui| {
-            checkbox_row(ui, |ui| {
-                let mut on = r.ai_denoise.enabled;
-                ui.checkbox(&mut on, "AI Denoise")
-                    .on_disabled_hover_text(why);
-            });
+            let mut on = r.ai_denoise.enabled;
+            switch_row(ui, &mut on, "AI Denoise", why);
         });
         status(ui, why);
         return None;
     }
     if r.ai_upscale.enabled {
         ui.add_enabled_ui(false, |ui| {
-            checkbox_row(ui, |ui| {
-                let mut on = r.ai_denoise.enabled;
-                ui.checkbox(&mut on, "AI Denoise")
-                    .on_disabled_hover_text(DISABLED_BY_AI_UPSCALE);
-            });
+            let mut on = r.ai_denoise.enabled;
+            switch_row(ui, &mut on, "AI Denoise", DISABLED_BY_AI_UPSCALE);
             crate::app::ui::widgets::setting_slider(
                 ui,
                 step,
@@ -75,20 +69,17 @@ pub(super) fn controls(
         status(ui, DISABLED_BY_AI_UPSCALE);
         return None;
     }
-    checkbox_row(ui, |ui| {
-        let mut on = r.ai_denoise.enabled;
-        if ui
-            .checkbox(&mut on, "AI Denoise")
-            .on_hover_text(
-                "Denoise and demosaic the RAW with a neural network (RawNIND). Computed \
-                 once per photo, on this computer. Switching it on sets manual noise \
-                 reduction to 0.",
-            )
-            .changed()
-        {
-            r.switch_ai_denoise(on);
-        }
-    });
+    let mut on = r.ai_denoise.enabled;
+    if switch_row(
+        ui,
+        &mut on,
+        "AI Denoise",
+        "Denoise and demosaic the RAW with a neural network (RawNIND). Computed \
+         once per photo, on this computer. Switching it on sets manual noise \
+         reduction to 0.",
+    ) {
+        r.switch_ai_denoise(on);
+    }
     ui.add_enabled_ui(r.ai_denoise.enabled, |ui| {
         crate::app::ui::widgets::setting_slider(
             ui,

@@ -4,7 +4,7 @@
 //! result being computed, ready, or why there is none. The result arriving is
 //! not an edit.
 use super::lensfun::{accent_button, band, note, progress, small, title, warning};
-use super::{checkbox_row, control_row, subheading};
+use super::{control_row, subheading, switch_row};
 use crate::ai_upscale::State;
 use crate::app::ui::design::text;
 use crate::model::recipe::Recipe;
@@ -44,24 +44,15 @@ pub(super) fn controls(ui: &mut egui::Ui, r: &mut Recipe, view: &View) -> Option
     credit_button(ui, heading);
     if let Some(why) = view.unavailable.as_deref() {
         if r.ai_upscale.enabled && view.allow_disable {
-            checkbox_row(ui, |ui| {
-                let mut on = r.ai_upscale.enabled;
-                if ui
-                    .checkbox(&mut on, "AI Upscale")
-                    .on_hover_text(why)
-                    .changed()
-                {
-                    r.switch_ai_upscale(on);
-                }
-            });
+            let mut on = r.ai_upscale.enabled;
+            if switch_row(ui, &mut on, "AI Upscale", why) {
+                r.switch_ai_upscale(on);
+            }
         } else {
             // The setting stays as saved; nothing about it changes while unavailable.
             ui.add_enabled_ui(false, |ui| {
-                checkbox_row(ui, |ui| {
-                    let mut on = r.ai_upscale.enabled;
-                    ui.checkbox(&mut on, "AI Upscale")
-                        .on_disabled_hover_text(why);
-                });
+                let mut on = r.ai_upscale.enabled;
+                switch_row(ui, &mut on, "AI Upscale", why);
             });
         }
         status(ui, why);
@@ -69,29 +60,23 @@ pub(super) fn controls(ui: &mut egui::Ui, r: &mut Recipe, view: &View) -> Option
     }
     if r.ai_denoise.enabled {
         ui.add_enabled_ui(false, |ui| {
-            checkbox_row(ui, |ui| {
-                let mut on = r.ai_upscale.enabled;
-                ui.checkbox(&mut on, "AI Upscale")
-                    .on_disabled_hover_text(DISABLED_BY_AI_DENOISE);
-            });
+            let mut on = r.ai_upscale.enabled;
+            switch_row(ui, &mut on, "AI Upscale", DISABLED_BY_AI_DENOISE);
         });
         status(ui, DISABLED_BY_AI_DENOISE);
         return None;
     }
-    checkbox_row(ui, |ui| {
-        let mut on = r.ai_upscale.enabled;
-        if ui
-            .checkbox(&mut on, "AI Upscale")
-            .on_hover_text(
-                "Double the photo's width and height (2×) with a local neural network \
-                 (SPAN). Computed once per photo on this computer; manual Sharpening \
-                 and Noise Reduction stay as set.",
-            )
-            .changed()
-        {
-            r.switch_ai_upscale(on);
-        }
-    });
+    let mut on = r.ai_upscale.enabled;
+    if switch_row(
+        ui,
+        &mut on,
+        "AI Upscale",
+        "Double the photo's width and height (2×) with a local neural network \
+         (SPAN). Computed once per photo on this computer; manual Sharpening \
+         and Noise Reduction stay as set.",
+    ) {
+        r.switch_ai_upscale(on);
+    }
     if !r.ai_upscale.enabled {
         return None;
     }

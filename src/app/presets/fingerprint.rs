@@ -3,12 +3,47 @@
 //! a live mini Tone Curve plot evaluated from the preset's actual curves, tiny
 //! tags for additional modified modules, and a quick `Edit →` jump back to the
 //! sliders.
+use crate::app::shell::panels::EditCategory;
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::named;
 use crate::color::curve::ToneCurve;
 use crate::xmp::Preset;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+
+/// Where clicking the Visual Fingerprint card's `Edit →` pill or a module chip
+/// jumps inside Develop's right panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum FingerprintJump {
+    /// Return to the active Edit category.
+    Edit,
+    /// Jump straight to a specific Edit category.
+    Category(EditCategory),
+    /// Open the Masking tool drawer.
+    Mask,
+}
+
+/// Maps a named module chip label to its destination in Develop's right rail.
+/// Overflow badges such as `+3 more` return `None`.
+pub(in crate::app) fn chip_jump(label: &str) -> Option<FingerprintJump> {
+    match label {
+        "Profile" | "B&W" | "White Balance" | "Tone Curve" | "Auto Tone" => {
+            Some(FingerprintJump::Category(EditCategory::Basic))
+        }
+        "Color Mixer" | "Color Grading" | "Calibration" => {
+            Some(FingerprintJump::Category(EditCategory::Color))
+        }
+        "Noise Reduction" => Some(FingerprintJump::Category(EditCategory::Detail)),
+        "Lens" | "Transform" => Some(FingerprintJump::Category(EditCategory::Optics)),
+        "Masks" => Some(FingerprintJump::Mask),
+        _ => None,
+    }
+}
+
+/// Fixed id of a clickable extra-module chip, for tests.
+pub(in crate::app) fn chip_id(label: &str) -> egui::Id {
+    egui::Id::new(("preset-fingerprint-chip", label))
+}
 
 /// Fixed id of the card's `Edit →` button, for tests.
 pub(in crate::app) fn edit_button_id() -> egui::Id {
@@ -426,14 +461,18 @@ pub(in crate::app) fn slot_height(panel_width: f32) -> f32 {
 
 /// Draws the fixed-height Visual Fingerprint card at the foot of the Presets
 /// panel (`None` shows a quiet idle prompt while keeping `Edit →` reachable).
-/// Returns `true` if the user clicked `Edit →` to jump to the Edit sliders.
+/// `can_open_masks` controls whether the `Masks` chip is interactive (requires
+/// a decoded photo outside Before-only view).
+/// Returns where the user asked to jump, if they clicked `Edit →` or a module
+/// chip.
 pub(in crate::app) fn draw_card(
     ui: &mut egui::Ui,
     fp: Option<&PresetFingerprint>,
     panel_width: f32,
-) -> bool {
+    can_open_masks: bool,
+) -> Option<FingerprintJump> {
     let palette = theme::palette(ui.ctx());
-    let mut jump_to_edit = false;
+    let mut jump = None;
     let card_inner_w = card_inner_width(panel_width);
     let body_h = fixed_body_height(card_inner_w);
     egui::Frame::new()
@@ -512,7 +551,7 @@ pub(in crate::app) fn draw_card(
                 edit_text_color,
             );
             if edit_resp.clicked() {
-                jump_to_edit = true;
+                jump = Some(FingerprintJump::Edit);
             }
 
             if let Some(fp) = fp {
@@ -706,12 +745,36 @@ pub(in crate::app) fn draw_card(
                 });
                 let mut x = row.left();
                 for tag in chips {
-                    let galley = ui.painter().layout_no_wrap(tag, font.clone(), text_color);
-                    let cw = galley.size().x + space::S * 2.;
+                    let target = chip_jump(&tag)
+                        .filter(|dest| can_open_masks || *dest != FingerprintJump::Mask);
+                    let probe = ui
+                        .painter()
+                        .layout_no_wrap(tag.clone(), font.clone(), text_color);
+                    let cw = probe.size().x + space::S * 2.;
                     let chip =
                         Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(cw, row.height()));
-                    ui.painter()
-                        .rect_filled(chip, radius::SMALL, palette.tone(Tone::CARD));
+                    let hovered = if let Some(dest) = target {
+                        let tip = match dest {
+                            FingerprintJump::Category(cat) => {
+                                format!("Jump to {} sliders", cat.label())
+                            }
+                            FingerprintJump::Mask => "Open Masking".to_owned(),
+                            FingerprintJump::Edit => "Switch to Edit sliders".to_owned(),
+                        };
+                        let resp = named(ui.interact(chip, chip_id(&tag), Sense::click()), &tag)
+                            .on_hover_text(tip)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            jump = Some(dest);
+                        }
+                        resp.hovered()
+                    } else {
+                        false
+                    };
+                    let fill = palette.tone(if hovered { Tone::RAISED } else { Tone::CARD });
+                    let fg = palette.tone(if hovered { Tone::TEXT } else { Tone::SECONDARY });
+                    ui.painter().rect_filled(chip, radius::SMALL, fill);
+                    let galley = ui.painter().layout_no_wrap(tag, font.clone(), fg);
                     ui.painter().galley(
                         Pos2::new(
                             chip.center().x - galley.size().x * 0.5,
@@ -724,7 +787,7 @@ pub(in crate::app) fn draw_card(
                 }
             }
         });
-    jump_to_edit
+    jump
 }
 
 /// Copy shown in the card body when a preset has no scalar spark-bars or point
