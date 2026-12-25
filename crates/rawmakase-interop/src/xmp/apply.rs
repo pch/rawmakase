@@ -970,6 +970,16 @@ impl Preset {
         Ok(boolean(v, "AutoTone")? == Some(true)
             && (!v.contains_key("Exposure2012") || unmeasured(v, "Exposure2012")?))
     }
+    /// Whether this preset requests an unmeasured Auto Tone pass whose measured
+    /// values replace every key in [`Self::is_auto_tone_key`] upon application.
+    pub fn is_auto_tone_pending(&self) -> bool {
+        self.auto_tone_pending().unwrap_or(false)
+    }
+    /// Whether `key` is one of the eight tone/color sliders overwritten by
+    /// Lightroom's Auto Settings pass.
+    pub fn is_auto_tone_key(key: &str) -> bool {
+        AUTO_TONE_KEYS.contains(&key)
+    }
     /// Whether a pre-2012 photo sidecar asks for an Auto Settings measurement
     /// once legacy tone normalization replaces any dormant `Exposure2012`.
     fn legacy_auto_tone_pending(&self) -> Result<bool> {

@@ -1465,12 +1465,12 @@ fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
     for _ in 0..3 {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
-    let card_before = ctx
+    let rect_before = ctx
         .read_response(card_id())
         .expect("fixed-height fingerprint card in idle state")
         .rect;
     // Place the pointer on a preset row just above the Visual Fingerprint card.
-    let probe = Pos2::new(card_before.center().x, card_before.top() - 22.);
+    let probe = Pos2::new(rect_before.center().x, rect_before.top() - 22.);
     let mut stable_hover = None;
     for frame_idx in 0..6 {
         panel_frame(
@@ -1478,14 +1478,14 @@ fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
             vec![egui::Event::PointerMoved(probe)],
             FocusedButton::No,
         );
-        let card_now = ctx
+        let rect_now = ctx
             .read_response(card_id())
             .expect("fixed-height fingerprint card while hovering")
             .rect;
         assert!(
-            (card_now.top() - card_before.top()).abs() <= 0.5
-                && (card_now.height() - card_before.height()).abs() <= 0.5,
-            "card shifted on frame {frame_idx}: before={card_before:?} now={card_now:?}"
+            (rect_now.top() - rect_before.top()).abs() <= 0.5
+                && (rect_now.height() - rect_before.height()).abs() <= 0.5,
+            "preview shifted on frame {frame_idx}: before={rect_before:?} now={rect_now:?}"
         );
         let hovered = e.core.presets.hover.as_ref().map(|(i, _)| *i);
         assert!(

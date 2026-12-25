@@ -45,8 +45,9 @@ pub(in crate::app) struct PresetFingerprint {
     pub(in crate::app) name: String,
     pub(in crate::app) total_edits: usize,
     pub(in crate::app) bars: Vec<ScalarBar>,
+    pub(in crate::app) hidden_bars: usize,
     pub(in crate::app) curve: Option<MiniCurve>,
-    pub(in crate::app) extras: Vec<String>,
+    pub(in crate::app) extras: Vec<&'static str>,
 }
 
 /// Maximum number of scalar spark-bars shown in the card so vertical height
@@ -65,39 +66,55 @@ const BARS_MIN_WIDTH: f32 = 120.;
 /// very short windows (e.g. when a tall Vectorscope is open).
 pub(in crate::app) const MIN_LIST_HEIGHT: f32 = 96.;
 
-/// Lightroom's sentinel for an unmeasured AutoTone tone slider (`-999999`).
-const AUTOTONE_SENTINEL: f32 = -999_999.;
-
 impl PresetFingerprint {
     /// Builds a visual fingerprint from `preset`. Returns `None` when the
     /// preset makes no non-zero edits.
     pub(in crate::app) fn from_preset(preset: &Preset) -> Option<Self> {
-        let auto_tone = preset
-            .settings
-            .get("AutoTone")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+        let auto_tone_pending = preset.is_auto_tone_pending();
         let mut all_bars = Vec::new();
-        // PV2012+ keys that `Preset::apply` actually applies (legacy PV2003/2010
-        // `Exposure`, `Contrast`, and `Clarity` are ignored under PV2012+),
-        // ordered by photographer relevance so the top 5 are the clearest signal.
-        let scalar_specs: &[(&str, &'static str, f32, bool, bool)] = &[
-            ("Exposure2012", "Exposure", 2.0, true, true),
-            ("Contrast2012", "Contrast", 60.0, true, false),
-            ("Highlights2012", "Highlights", 75.0, true, false),
-            ("Shadows2012", "Shadows", 75.0, true, false),
-            ("Whites2012", "Whites", 75.0, true, false),
-            ("Blacks2012", "Blacks", 75.0, true, false),
-            ("Vibrance", "Vibrance", 60.0, true, false),
-            ("Saturation", "Saturation", 60.0, true, false),
-            ("Clarity2012", "Clarity", 60.0, true, false),
-            ("Dehaze", "Dehaze", 60.0, true, false),
-            ("Texture", "Texture", 60.0, true, false),
-            ("GrainAmount", "Grain", 65.0, false, false),
-            ("PostCropVignetteAmount", "Vignette", 65.0, true, false),
-            ("Sharpness", "Sharpen", 100.0, false, false),
+        // PV2012+ keys that `Preset::apply` actually applies, paired with the
+        // exact supported bounds from `xmp/apply.rs` so out-of-range values
+        // rejected at application time are omitted rather than clamped.
+        let scalar_specs: &[(&str, &'static str, f32, f32, f32, bool, bool)] = &[
+            ("Exposure2012", "Exposure", -8., 8., 2.0, true, true),
+            ("Contrast2012", "Contrast", -100., 100., 60.0, true, false),
+            (
+                "Highlights2012",
+                "Highlights",
+                -100.,
+                100.,
+                75.0,
+                true,
+                false,
+            ),
+            ("Shadows2012", "Shadows", -100., 100., 75.0, true, false),
+            ("Whites2012", "Whites", -100., 100., 75.0, true, false),
+            ("Blacks2012", "Blacks", -100., 100., 75.0, true, false),
+            ("Vibrance", "Vibrance", -100., 100., 60.0, true, false),
+            ("Saturation", "Saturation", -100., 100., 60.0, true, false),
+            ("Clarity2012", "Clarity", -100., 100., 60.0, true, false),
+            ("Dehaze", "Dehaze", -100., 100., 60.0, true, false),
+            ("Texture", "Texture", -100., 100., 60.0, true, false),
+            ("GrainAmount", "Grain", 0., 100., 65.0, false, false),
+            (
+                "PostCropVignetteAmount",
+                "Vignette",
+                -100.,
+                100.,
+                65.0,
+                true,
+                false,
+            ),
+            ("Sharpness", "Sharpen", 0., 150., 100.0, false, false),
         ];
 
-        for &(key, label, scale, bipolar, is_stops) in scalar_specs {
+        for &(key, label, lo, hi, scale, bipolar, is_stops) in scalar_specs {
+            // When Auto Tone is pending, `Preset::apply` overwrites all eight
+            // Auto Tone keys with measured photo values; show an "Auto Tone"
+            // indicator instead of misleading raw slider numbers.
+            if auto_tone_pending && Preset::is_auto_tone_key(key) {
+                continue;
+            }
             let Some(raw) = preset
                 .settings
                 .get(key)
@@ -105,16 +122,10 @@ impl PresetFingerprint {
             else {
                 continue;
             };
-            if !raw.is_finite() || (auto_tone && (raw - AUTOTONE_SENTINEL).abs() < 1.) {
+            if !raw.is_finite() || !(lo..=hi).contains(&raw) {
                 continue;
             }
-            let val = if is_stops {
-                raw.clamp(-10., 10.)
-            } else if bipolar {
-                raw.clamp(-200., 200.)
-            } else {
-                raw.clamp(0., 200.)
-            };
+            let val = raw;
             // Filter after display rounding so sub-rounding noise never displays `+0` / `+0.00`.
             if is_stops {
                 if (val * 100.).round() == 0. {
@@ -142,12 +153,15 @@ impl PresetFingerprint {
         }
 
         let curve = extract_curve(preset);
-        let mut extras: Vec<String> = Vec::new();
-        let mut push_extra = |label: &str| {
-            if !extras.iter().any(|e| e == label) {
-                extras.push(label.to_owned());
+        let mut extras: Vec<&'static str> = Vec::new();
+        let mut push_extra = |label: &'static str| {
+            if !extras.contains(&label) {
+                extras.push(label);
             }
         };
+        if auto_tone_pending {
+            push_extra("Auto Tone");
+        }
 
         let parse_num = |key: &str| {
             preset
@@ -292,30 +306,87 @@ impl PresetFingerprint {
         if total_edits == 0 {
             return None;
         }
-        let bar_overflow = all_bars.len().saturating_sub(MAX_BARS);
+        let hidden_bars = all_bars.len().saturating_sub(MAX_BARS);
         let bars: Vec<ScalarBar> = all_bars.into_iter().take(MAX_BARS).collect();
-        // Keep the extras strip to at most 4 chips while accurately summing
-        // every omitted scalar bar and extra module into a single `+N more`.
-        let max_named_extras = if bar_overflow > 0 || extras.len() > 4 {
-            3
-        } else {
-            4
-        };
-        let extra_overflow = extras.len().saturating_sub(max_named_extras);
-        extras.truncate(max_named_extras);
-        let hidden_total = bar_overflow + extra_overflow;
-        if hidden_total > 0 {
-            extras.push(format!("+{hidden_total} more"));
-        }
 
         Some(Self {
             name: crate::presets::display_name(&preset.name),
             total_edits,
             bars,
+            hidden_bars,
             curve,
             extras,
         })
     }
+}
+
+/// Content width inside the card frame for a panel of `panel_width`,
+/// accounting for outer margin, inner margin, and egui's 1pt frame stroke on
+/// both sides.
+fn card_inner_width(panel_width: f32) -> f32 {
+    (panel_width - 2. * inset::ADJUSTMENT_CONTENT - 20. - 2. * space::HAIR).max(0.)
+}
+
+/// Selects the named module chips and optional `+N more` overflow chip that fit
+/// within `max_width` (with `space::XS` gaps), always accounting for both
+/// omitted scalar bars (`hidden_bars`) and width-omitted module chips.
+fn fit_extra_chips(
+    extras: &[&'static str],
+    hidden_bars: usize,
+    max_width: f32,
+    measure: impl Fn(&str) -> f32,
+) -> Vec<String> {
+    if extras.is_empty() && hidden_bars == 0 {
+        return Vec::new();
+    }
+    // If there are no hidden bars and at most 4 extras, try showing them all.
+    if hidden_bars == 0 && extras.len() <= 4 {
+        let mut total_w = 0.;
+        let mut all_fit = true;
+        for (idx, tag) in extras.iter().enumerate() {
+            let cw = measure(tag);
+            let need = if idx == 0 { cw } else { space::XS + cw };
+            if total_w + need > max_width + 0.5 {
+                all_fit = false;
+                break;
+            }
+            total_w += need;
+        }
+        if all_fit {
+            return extras.iter().map(|s| (*s).to_owned()).collect();
+        }
+    }
+    // Otherwise keep as many named chips (up to 3) as fit alongside `+N more`.
+    let max_named = extras.len().min(3);
+    for k in (0..=max_named).rev() {
+        let omitted = hidden_bars + (extras.len() - k);
+        if omitted == 0 {
+            continue;
+        }
+        let more = format!("+{omitted} more");
+        let mut total_w = 0.;
+        let mut fits = true;
+        for (idx, tag) in extras[..k].iter().enumerate() {
+            let cw = measure(tag);
+            total_w += if idx == 0 { cw } else { space::XS + cw };
+            if total_w > max_width + 0.5 {
+                fits = false;
+                break;
+            }
+        }
+        if !fits {
+            continue;
+        }
+        let more_w = measure(&more);
+        let need = if k == 0 { more_w } else { space::XS + more_w };
+        if total_w + need <= max_width + 0.5 {
+            let mut out: Vec<String> = extras[..k].iter().map(|s| (*s).to_owned()).collect();
+            out.push(more);
+            return out;
+        }
+    }
+    // Fallback on ultra-narrow widths: show the overflow badge alone.
+    vec![format!("+{} more", hidden_bars + extras.len())]
 }
 
 /// Whether the card's inner width fits the mini Tone Curve beside the
@@ -342,9 +413,9 @@ const FIXED_EXTRAS_HEIGHT: f32 = space::S + 1. + space::S + EXTRA_CHIP_HEIGHT;
 /// given `panel_width`. Depends only on `panel_width` (never on which preset is
 /// hovered or selected) so the scroll viewport above it never oscillates.
 pub(in crate::app) fn slot_height(panel_width: f32) -> f32 {
-    let card_inner_w = (panel_width - 2. * inset::ADJUSTMENT_CONTENT - 20.).max(0.);
+    let card_inner_w = card_inner_width(panel_width);
     let inner_v = 18.;
-    let outer_v = space::S + space::M;
+    let outer_v = space::S + space::M + 2. * space::HAIR;
     outer_v
         + inner_v
         + HEADER_HEIGHT
@@ -363,7 +434,7 @@ pub(in crate::app) fn draw_card(
 ) -> bool {
     let palette = theme::palette(ui.ctx());
     let mut jump_to_edit = false;
-    let card_inner_w = (panel_width - 2. * inset::ADJUSTMENT_CONTENT - 20.).max(0.);
+    let card_inner_w = card_inner_width(panel_width);
     let body_h = fixed_body_height(card_inner_w);
     egui::Frame::new()
         .fill(palette.tone(Tone::WELL))
@@ -524,12 +595,18 @@ pub(in crate::app) fn draw_card(
                     );
                 }
                 Some(fp) if fp.bars.is_empty() && fp.curve.is_none() => {
-                    ui.painter().text(
-                        body.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "No tone sliders changed",
+                    let mut job = egui::text::LayoutJob::simple(
+                        empty_body_message(fp).to_owned(),
                         egui::FontId::proportional(text::SMALL),
                         palette.tone(Tone::MUTED),
+                        body.width(),
+                    );
+                    job.halign = egui::Align::Center;
+                    let galley = ui.painter().layout_job(job);
+                    ui.painter().galley(
+                        Pos2::new(body.center().x, body.center().y - galley.size().y * 0.5),
+                        galley,
+                        Color32::TRANSPARENT,
                     );
                 }
                 Some(fp) => {
@@ -539,7 +616,8 @@ pub(in crate::app) fn draw_card(
                         fp.bars.len() as f32 * ROW_HEIGHT
                             + (fp.bars.len().saturating_sub(1)) as f32 * ROW_GAP
                     };
-                    if curve_beside_bars(w) && !fp.bars.is_empty() && fp.curve.is_some() {
+                    if curve_beside_bars(card_inner_w) && !fp.bars.is_empty() && fp.curve.is_some()
+                    {
                         let ch = bars_h.max(CURVE_MIN_HEIGHT).min(body.height());
                         let curve_top = body.center().y - ch * 0.5;
                         let curve_rect = Rect::from_min_max(
@@ -600,7 +678,7 @@ pub(in crate::app) fn draw_card(
             let (extras_area, _) =
                 ui.allocate_exact_size(Vec2::new(w, FIXED_EXTRAS_HEIGHT), Sense::hover());
             if let Some(fp) = fp
-                && !fp.extras.is_empty()
+                && (!fp.extras.is_empty() || fp.hidden_bars > 0)
             {
                 let line_y = extras_area.top() + space::S + 0.5;
                 ui.painter().line_segment(
@@ -618,17 +696,18 @@ pub(in crate::app) fn draw_card(
                     Vec2::new(w, EXTRA_CHIP_HEIGHT),
                 );
                 let font = egui::FontId::proportional(text::MICRO);
+                let text_color = palette.tone(Tone::SECONDARY);
+                let chips = fit_extra_chips(&fp.extras, fp.hidden_bars, row.width(), |label| {
+                    ui.painter()
+                        .layout_no_wrap(label.to_owned(), font.clone(), text_color)
+                        .size()
+                        .x
+                        + space::S * 2.
+                });
                 let mut x = row.left();
-                for tag in &fp.extras {
-                    let galley = ui.painter().layout_no_wrap(
-                        tag.clone(),
-                        font.clone(),
-                        palette.tone(Tone::SECONDARY),
-                    );
+                for tag in chips {
+                    let galley = ui.painter().layout_no_wrap(tag, font.clone(), text_color);
                     let cw = galley.size().x + space::S * 2.;
-                    if x + cw > row.right() + 0.5 {
-                        break;
-                    }
                     let chip =
                         Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(cw, row.height()));
                     ui.painter()
@@ -646,6 +725,16 @@ pub(in crate::app) fn draw_card(
             }
         });
     jump_to_edit
+}
+
+/// Copy shown in the card body when a preset has no scalar spark-bars or point
+/// curve (for example, a Profile-only or pending Auto Tone preset).
+fn empty_body_message(fp: &PresetFingerprint) -> &'static str {
+    if fp.extras.contains(&"Auto Tone") {
+        "Auto Tone (measured per photo)"
+    } else {
+        "No tone sliders changed"
+    }
 }
 
 fn paint_spark_bars(
@@ -822,24 +911,30 @@ fn paint_mini_curve(
 
 fn extract_curve(preset: &Preset) -> Option<MiniCurve> {
     let keys = preset.point_curve_keys();
-    // Pick the first *present* prefix (matching `Preset::apply` so an explicit
-    // identity PV2012 curve does not fall through to an ignored legacy curve).
-    let active_prefix = keys
+    // Pick the first *present* prefix for master, and independently the first
+    // prefix with both a master and a complete RGB set (matching
+    // `Preset::apply` in `xmp/apply.rs`).
+    let master = keys
         .iter()
         .copied()
-        .find(|p| preset.curves.contains_key(*p));
-    let master = active_prefix
-        .and_then(|p| preset.curves.get(p))
+        .find_map(|p| preset.curves.get(p))
         .filter(|c| !c.is_identity() && c.validate().is_ok())
         .cloned();
-    let channels = active_prefix.and_then(|prefix| {
-        let r = preset.curves.get(&format!("{prefix}Red"))?;
-        let g = preset.curves.get(&format!("{prefix}Green"))?;
-        let b = preset.curves.get(&format!("{prefix}Blue"))?;
-        let valid = r.validate().is_ok() && g.validate().is_ok() && b.validate().is_ok();
-        let any = !r.is_identity() || !g.is_identity() || !b.is_identity();
-        (valid && any).then(|| [r.clone(), g.clone(), b.clone()])
-    });
+    let channels = keys
+        .iter()
+        .copied()
+        .find_map(|prefix| {
+            preset.curves.get(prefix)?;
+            let r = preset.curves.get(&format!("{prefix}Red"))?;
+            let g = preset.curves.get(&format!("{prefix}Green"))?;
+            let b = preset.curves.get(&format!("{prefix}Blue"))?;
+            Some([r, g, b])
+        })
+        .and_then(|[r, g, b]| {
+            let valid = r.validate().is_ok() && g.validate().is_ok() && b.validate().is_ok();
+            let any = !r.is_identity() || !g.is_identity() || !b.is_identity();
+            (valid && any).then(|| [r.clone(), g.clone(), b.clone()])
+        });
     if master.is_none() && channels.is_none() {
         return None;
     }
@@ -941,21 +1036,60 @@ mod tests {
     fn invalid_extreme_and_sentinel_numbers_do_not_panic_or_render() {
         let p = preset_with(
             &[
-                ("AutoTone", "True"),
-                ("Exposure2012", "-999999"),
                 ("Contrast2012", "NaN"),
                 ("Highlights2012", "-inf"),
                 ("Shadows2012", "-3000000000"),
+                ("Exposure2012", "+12.0"),
                 ("Whites2012", "0.2"),
+                ("Blacks2012", "+150"),
             ],
             &[],
         );
-        // Only Shadows2012 (-3e9 clamped to -200) survives safely; NaN, -inf,
-        // AutoTone sentinel, and sub-rounding 0.2 are ignored without panicking.
-        let fp = PresetFingerprint::from_preset(&p).expect("clamped shadows survives");
+        // NaN, -inf, out-of-range values (-3e9, +12 stops, +150), and
+        // sub-rounding 0.2 are all omitted safely without panicking.
+        assert!(PresetFingerprint::from_preset(&p).is_none());
+    }
+
+    #[test]
+    fn pending_auto_tone_shows_auto_chip_instead_of_overwritten_bars() {
+        let p = preset_with(
+            &[
+                ("AutoTone", "True"),
+                ("Exposure2012", "-999999"),
+                ("Contrast2012", "+77"),
+                ("Highlights2012", "-24"),
+                ("GrainAmount", "18"),
+            ],
+            &[],
+        );
+        let fp = PresetFingerprint::from_preset(&p).expect("pending auto tone fingerprint");
         assert_eq!(fp.bars.len(), 1);
-        assert_eq!(fp.bars[0].label, "Shadows");
-        assert_eq!(fp.bars[0].display, "\u{2212}200");
+        assert_eq!(fp.bars[0].label, "Grain");
+        assert!(fp.extras.contains(&"Auto Tone"));
+
+        // Resolved Auto Tone (measured Exposure2012) keeps the measured bars.
+        let resolved = preset_with(
+            &[
+                ("AutoTone", "True"),
+                ("Exposure2012", "+0.40"),
+                ("Contrast2012", "+12"),
+            ],
+            &[],
+        );
+        let fp = PresetFingerprint::from_preset(&resolved).expect("resolved auto tone");
+        assert_eq!(fp.bars.len(), 2);
+        assert!(!fp.extras.contains(&"Auto Tone"));
+
+        // An Auto-Tone-only preset (no other scalar bars or curve) does not
+        // claim "No tone sliders changed".
+        let auto_only = preset_with(&[("AutoTone", "True")], &[]);
+        let fp = PresetFingerprint::from_preset(&auto_only).expect("auto-only fingerprint");
+        assert!(fp.bars.is_empty() && fp.curve.is_none());
+        assert_eq!(empty_body_message(&fp), "Auto Tone (measured per photo)");
+
+        let profile_only = preset_with(&[("CameraProfile", "Film")], &[]);
+        let fp = PresetFingerprint::from_preset(&profile_only).expect("profile-only fingerprint");
+        assert_eq!(empty_body_message(&fp), "No tone sliders changed");
     }
 
     #[test]
@@ -1005,11 +1139,64 @@ mod tests {
             ],
             &[],
         );
-        // 8 scalar bars (3 hidden) + 4 extra modules (1 hidden) = 4 hidden total.
+        // 8 scalar bars (3 hidden) + 4 extra modules.
         let fp = PresetFingerprint::from_preset(&p).expect("fingerprint");
         assert_eq!(fp.bars.len(), MAX_BARS);
+        assert_eq!(fp.hidden_bars, 3);
         assert_eq!(fp.extras.len(), 4);
-        assert_eq!(fp.extras.last().map(String::as_str), Some("+4 more"));
+        // On a wide row, 3 named chips + `+4 more` (3 hidden bars + 1 hidden extra) fit.
+        let wide = fit_extra_chips(&fp.extras, fp.hidden_bars, 400., |s| {
+            s.len() as f32 * 6. + 12.
+        });
+        assert_eq!(wide.len(), 4);
+        assert_eq!(wide.last().map(String::as_str), Some("+4 more"));
+        // On a narrow row where only 1 named chip fits beside the overflow chip,
+        // width-omitted chips are folded into `+6 more` (3 hidden bars + 3 hidden extras).
+        let narrow = fit_extra_chips(&fp.extras, fp.hidden_bars, 120., |s| {
+            s.len() as f32 * 6. + 12.
+        });
+        assert_eq!(narrow, vec!["Profile", "+6 more"]);
+    }
+
+    #[test]
+    fn identity_extended_master_does_not_hide_complete_pv2012_rgb_curves() {
+        let p = preset_with(
+            &[("ProcessVersion", "15.4")],
+            &[
+                ("ExtendedToneCurvePV2012", vec![[0., 0.], [1., 1.]]),
+                ("ToneCurvePV2012", vec![[0., 0.], [1., 1.]]),
+                (
+                    "ToneCurvePV2012Red",
+                    vec![[0., 0.05], [0.5, 0.56], [1., 1.]],
+                ),
+                ("ToneCurvePV2012Green", vec![[0., 0.], [1., 1.]]),
+                (
+                    "ToneCurvePV2012Blue",
+                    vec![[0., 0.], [0.5, 0.44], [1., 0.95]],
+                ),
+            ],
+        );
+        let fp = PresetFingerprint::from_preset(&p).expect("PV2012 RGB curves apply");
+        let curve = fp.curve.expect("RGB mini curve");
+        assert!(curve.master.is_none());
+        assert!(curve.channels.is_some());
+        assert_eq!(curve.label, "RGB Curves");
+    }
+
+    #[test]
+    fn stroke_threshold_width_keeps_slot_height_and_layout_in_sync() {
+        // Exactly at the side-by-side boundary after subtracting outer/inner
+        // margins and 2 * space::HAIR frame stroke.
+        let threshold = 2. * inset::ADJUSTMENT_CONTENT
+            + 20.
+            + 2. * space::HAIR
+            + BARS_MIN_WIDTH
+            + space::M
+            + CURVE_WIDTH;
+        let below = threshold - 0.5;
+        assert!(!curve_beside_bars(card_inner_width(below)));
+        assert!(curve_beside_bars(card_inner_width(threshold)));
+        assert!(slot_height(below) > slot_height(threshold));
     }
 
     #[test]
@@ -1067,7 +1254,7 @@ mod tests {
         let preset = crate::xmp::parse(std::path::Path::new("Concrete Haze.xmp"), text).unwrap();
         let fp = PresetFingerprint::from_preset(&preset).expect("Concrete Haze fingerprint");
         assert!(
-            !fp.extras.iter().any(|e| e == "Color Grading"),
+            !fp.extras.contains(&"Color Grading"),
             "ColorGradeBlending=50 alone is neutral: {:?}",
             fp.extras
         );
