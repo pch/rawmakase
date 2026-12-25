@@ -215,6 +215,7 @@ impl Editor {
         crate::app::library::PreviewDefaults {
             develop: self.core.raw_defaults().clone(),
             profiles: self.core.profile_library().into(),
+            sdr_rendition: self.core.session.sdr_rendition,
         }
     }
     /// Renders the Library's previews of photos without an edit again, e.g. as

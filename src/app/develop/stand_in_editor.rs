@@ -38,6 +38,7 @@ impl Editor {
             self.core.profile_library(),
             self.core.session.demosaic,
             &self.core.extensions.filters,
+            self.core.session.sdr_rendition,
         );
         Some((path, record, identity))
     }

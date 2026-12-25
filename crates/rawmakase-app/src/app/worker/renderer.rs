@@ -193,6 +193,8 @@ pub struct RenderJob {
     pub measure_crop: Option<crate::develop::MeasureCrop>,
     /// Captured resolved extension filters for this job.
     pub filters: Arc<develop::filters::ResolvedFilters>,
+    /// How HDR edits render SDR previews.
+    pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 
 /// Output emitted by the preview render worker, independent of the app's outer
@@ -365,6 +367,8 @@ struct Shown {
     filters_key: [u8; 32],
     /// Non-fatal extension filter notices emitted during this render.
     filter_notices: Vec<develop::filters::FilterNotice>,
+    /// How HDR edits rendered SDR previews for this cached shot.
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
     out: Shot,
 }
 /// Whether a job's pixels are judged in Melissa RGB: for the edit's whole photo,
@@ -431,6 +435,7 @@ impl Shown {
             judged: judged(job),
             filters_key: job.filters.cache_key(),
             filter_notices,
+            sdr_rendition: job.sdr_rendition,
             out,
         }
     }
@@ -445,7 +450,8 @@ impl Shown {
             && self.recipe == job.recipe
             && self.measure_crop == job.measure_crop
             && self.overlay == job.overlay
-            && self.filters_key == job.filters.cache_key();
+            && self.filters_key == job.filters.cache_key()
+            && self.sdr_rendition == job.sdr_rendition;
         if !same {
             return None;
         }
@@ -912,10 +918,24 @@ fn render(
                     filter_notices,
                 });
             };
-        // The AI Denoise source, negative measurement crop, and resolved extension filters this job captured.
+        // The AI Denoise source, negative measurement crop, resolved extension filters,
+        // and SDR rendition mode this job captured. When an HDR display is actively
+        // requesting a GPU HDR master (`job.hdr.is_some()`), keep the GPU HDR-off SDR
+        // pass so GPU HDR master presentation stays fast and unaffected; any Library
+        // thumbnail requested alongside a GPU HDR frame is rendered with Camera Raw SDR
+        // below so stale HDR-off thumbnails are never stored under a Camera Raw key.
         processor.set_ai(job.ai.clone());
         processor.set_measure_crop(job.measure_crop);
         processor.set_filters(job.filters.clone());
+        let gpu_hdr_active =
+            job.hdr.is_some() && presents_leases && !overlay && processor.gpu().is_some();
+        let active_camera_raw = job.sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+            && job.recipe.as_rendered().hdr.is_active();
+        processor.set_sdr_rendition(if gpu_hdr_active {
+            crate::model::hdr::SdrRenditionMode::HdrOff
+        } else {
+            job.sdr_rendition
+        });
         let (side, hdr) = match job.overlay {
             Overlay::Threshold(side, hdr) => (Some(side), hdr),
             _ => (None, None),
@@ -979,14 +999,44 @@ fn render(
                                     hdr: hdr_lease,
                                 }
                             };
+                            let frame_thumbnail = frame.thumbnail;
+                            let thumbnail = if job.thumbnail
+                                && stage == RenderStage::Fit
+                                && gpu_hdr_active
+                                && active_camera_raw
+                            {
+                                job.recipe
+                                    .checked()
+                                    .ok()
+                                    .and_then(|checked| {
+                                        develop::render_camera_raw_sdr_preview_with_filters(
+                                            &job.image,
+                                            &checked,
+                                            job.ai.as_ref(),
+                                            THUMBNAIL,
+                                            &job.filters,
+                                            Cancel::new(&job.cancel),
+                                        )
+                                        .ok()
+                                    })
+                                    .and_then(|(out, _)| {
+                                        image::RgbImage::from_raw(out.width, out.height, out.rgb8())
+                                    })
+                                    .or_else(|| {
+                                        frame_thumbnail.and_then(|(w, h, rgb)| {
+                                            image::RgbImage::from_raw(w, h, rgb)
+                                        })
+                                    })
+                            } else {
+                                frame_thumbnail
+                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb))
+                            };
                             emit(RenderEvent::Rendered {
                                 id: job.id,
                                 pane: job.pane,
                                 preview,
                                 histogram: frame.histogram,
-                                thumbnail: frame
-                                    .thumbnail
-                                    .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
+                                thumbnail,
                                 samples: frame
                                     .samples
                                     .and_then(|(w, h, rgb)| image::RgbImage::from_raw(w, h, rgb)),
@@ -1270,8 +1320,8 @@ fn merge_filter_notices(
 
 type Histogram = Box<crate::rendered::Histogram>;
 /// A whole photo's histogram, its frame for the vectorscope if one was made, and
-/// what they were rendered from: the image, its AI Denoise source, the edit, and
-/// any negative measurement crop override.
+/// what they were rendered from: the image, its AI Denoise source, the edit,
+/// any negative measurement crop override, and the SDR rendition mode.
 type WholeHistogram = (
     Origin,
     Option<Origin>,
@@ -1279,6 +1329,8 @@ type WholeHistogram = (
     Option<develop::MeasureCrop>,
     // The resolved extension filters cache key.
     [u8; 32],
+    // The SDR rendition mode.
+    crate::model::hdr::SdrRenditionMode,
     // The Fit size it was measured at.
     u32,
     Histogram,
@@ -1303,18 +1355,22 @@ fn whole_histogram(
                 recipe: &Recipe,
                 measure_crop: Option<develop::MeasureCrop>,
                 filters_key: [u8; 32],
+                sdr_rendition: crate::model::hdr::SdrRenditionMode,
                 max_edge: u32| {
         image.is(&job.image)
             && Origin::is_ai(ai, &job.ai)
             && *recipe == job.recipe
             && measure_crop == job.measure_crop
             && filters_key == job_filters_key
+            && sdr_rendition == job.sdr_rendition
             && max_edge == job.max_edge
     };
     let wanted = |scope: &Option<ScopeFrame>| scope.is_some() || !job.scope;
-    let kept = whole.as_ref().filter(|(i, a, r, mc, fk, edge, _, scope)| {
-        same(i, a, r, *mc, *fk, *edge) && wanted(scope)
-    });
+    let kept = whole
+        .as_ref()
+        .filter(|(i, a, r, mc, fk, mode, edge, _, scope)| {
+            same(i, a, r, *mc, *fk, *mode, *edge) && wanted(scope)
+        });
     // Only a Fit render that measures the edit ([`Overlay::measures`]).
     let fitted = fit.as_ref().filter(|s| {
         same(
@@ -1323,6 +1379,7 @@ fn whole_histogram(
             &s.recipe,
             s.measure_crop,
             s.filters_key,
+            s.sdr_rendition,
             s.max_edge,
         ) && s.overlay.measures()
             && match &s.out {
@@ -1376,6 +1433,7 @@ fn whole_histogram(
         job.recipe.clone(),
         job.measure_crop,
         job_filters_key,
+        job.sdr_rendition,
         job.max_edge,
         histogram.clone(),
         scope.clone(),
@@ -1517,6 +1575,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         });
         let mut stages = Vec::new();
         loop {
@@ -1764,6 +1823,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         };
         // The edit's job holds the thread, so the others wait in their lanes.
         assert_eq!(worker.submit(job(Pane::After, 1)), None);
@@ -1802,6 +1862,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         });
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -1842,6 +1903,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -1925,6 +1987,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         });
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -1984,6 +2047,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2048,6 +2112,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         });
         loop {
             match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2091,6 +2156,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         };
         let warned = ClipOverlay {
             highlights: true,
@@ -2171,6 +2237,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2241,6 +2308,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2316,6 +2384,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2368,6 +2437,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2426,6 +2496,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             let mut stages = Vec::new();
             loop {
@@ -2522,6 +2593,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
         };
         // Fit: none of navigator, thumbnail, samples or scope is produced.
@@ -2627,6 +2699,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
         };
         let mut engine = develop::PreviewRenderer::default();
@@ -2741,6 +2814,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
         };
         let photo = develop::PreviewRenderer::default()
@@ -2836,6 +2910,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             loop {
                 match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
@@ -2879,6 +2954,7 @@ mod tests {
             hdr: None,
             measure_crop: None,
             filters: Arc::new(develop::filters::ResolvedFilters::none()),
+            sdr_rendition: Default::default(),
         });
         match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
             RenderEvent::Failed { id: 1, error, .. } => {
@@ -2925,6 +3001,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
             });
             let mut seen = Vec::new();
             loop {
@@ -3081,6 +3158,7 @@ mod tests {
                 hdr: None,
                 measure_crop: None,
                 filters,
+                sdr_rendition: Default::default(),
             });
             let mut pixels = None;
             loop {
@@ -3132,5 +3210,132 @@ mod tests {
             rhist_b, rhist_c,
             "whole_histogram must miss on filters_key change"
         );
+    }
+
+    #[test]
+    fn sdr_rendition_cache_key_invalidates_fit_region_histogram_and_reference() {
+        use rawmakase_model::model::hdr::SdrRenditionMode;
+
+        // Build a synthetic raw image (0..=1 sensor values) pushed +3 EV so HDR master
+        // has strong highlight headroom and HDR-off vs Camera Raw SDR diverge clearly.
+        let (w, h) = (64u32, 48u32);
+        let mut pixels = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if x < w / 2 { 0.05 } else { 0.85 };
+                let v = v * (0.85 + 0.15 * (y as f32 / h as f32));
+                pixels.push([v, v * 0.95, v * 0.9]);
+            }
+        }
+        let image = Arc::new(CameraImage {
+            width: w,
+            height: h,
+            recovered: Default::default(),
+            pixels: pixels.into(),
+            metadata: Metadata {
+                width: w,
+                height: h,
+                raw_width: w,
+                raw_height: h,
+                wb: [1., 1., 1.],
+                daylight_wb: [1., 1., 1.],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        let mut recipe = Recipe::default();
+        recipe.hdr.enabled = true;
+        recipe.exposure = 3.0;
+
+        let (worker, rx) = cpu_renderer();
+        let submit = |id: u64, pane: Pane, region: Option<[u32; 4]>, mode: SdrRenditionMode| {
+            worker.submit(RenderJob {
+                id,
+                pane,
+                image: image.clone(),
+                max_edge: 64,
+                cancel: Arc::new(AtomicBool::new(false)),
+                recipe: recipe.clone(),
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: Overlay::None,
+                ai: None,
+                hdr: None,
+                measure_crop: None,
+                filters: Default::default(),
+                sdr_rendition: mode,
+            });
+            let mut pixels = None;
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap() {
+                    RenderEvent::Rendered {
+                        id: i,
+                        preview: PreviewSurface::CpuRgb8 { image, .. },
+                        histogram,
+                        stage,
+                        ..
+                    } if i == id && stage != RenderStage::Draft => {
+                        pixels = Some(image.pixels);
+                        if region.is_none() || pane == Pane::Reference {
+                            return (pixels.unwrap(), *histogram);
+                        }
+                    }
+                    RenderEvent::Histogram {
+                        id: i, histogram, ..
+                    } if i == id => {
+                        return (pixels.unwrap(), *histogram);
+                    }
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+
+        let (fit_off, hist_off) = submit(1, Pane::After, None, SdrRenditionMode::HdrOff);
+        let (fit_cr, hist_cr) = submit(2, Pane::After, None, SdrRenditionMode::CameraRaw);
+        assert_ne!(
+            fit_off, fit_cr,
+            "Fit must miss cache when sdr_rendition changes"
+        );
+        assert_ne!(
+            hist_off, hist_cr,
+            "Fit histogram must update with sdr_rendition"
+        );
+
+        let (reg_off, rhist_off) = submit(
+            3,
+            Pane::After,
+            Some([0, 0, 32, 32]),
+            SdrRenditionMode::HdrOff,
+        );
+        let (reg_cr, rhist_cr) = submit(
+            4,
+            Pane::After,
+            Some([0, 0, 32, 32]),
+            SdrRenditionMode::CameraRaw,
+        );
+        assert_ne!(
+            reg_off, reg_cr,
+            "100% region must miss cache on sdr_rendition change"
+        );
+        assert_ne!(
+            rhist_off, rhist_cr,
+            "WholeHistogram must miss cache on sdr_rendition change"
+        );
+
+        let (ref_off, _) = submit(5, Pane::Reference, None, SdrRenditionMode::HdrOff);
+        let (ref_cr, _) = submit(6, Pane::Reference, None, SdrRenditionMode::CameraRaw);
+        assert_ne!(ref_off, ref_cr, "Reference View must honor sdr_rendition");
     }
 }

@@ -54,8 +54,9 @@ impl Editor {
         if !std::ptr::eq(frame.image().as_ptr(), Arc::as_ptr(image)) {
             return None;
         }
-        let whole =
-            Key::of_frame(frame).with_filters(self.core.extensions.filters.resolve(frame.recipe()));
+        let whole = Key::of_frame(frame)
+            .with_filters(self.core.extensions.filters.resolve(frame.recipe()))
+            .with_sdr_rendition(self.core.session.sdr_rendition);
         let wanted = self.scope_mask();
         // With the Masks panel off, the frames render none.
         let shown = self.settings_on_screen();
@@ -144,7 +145,9 @@ impl Editor {
         let side = self.reference_side()?;
         let filters = self.core.extensions.filters.resolve(&side.recipe);
         Some((
-            Key::new(&side.image, &side.recipe, None).with_filters(filters),
+            Key::new(&side.image, &side.recipe, None)
+                .with_filters(filters)
+                .with_sdr_rendition(self.core.session.sdr_rendition),
             side.image,
         ))
     }

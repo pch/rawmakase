@@ -681,6 +681,14 @@ impl Editor {
             };
             self.preview.submitted_filters =
                 Some((id, self.core.filters_render_gen, filters.clone()));
+            // A mask's overlay is read from the rendered pixels, and range masks select
+            // from the HDR-off rendition without the SDR rendition's sliders: while it
+            // shows, render HDR-off so the overlay shows what the mask selects.
+            let sdr_rendition = if matches!(overlay, crate::app::worker::Overlay::Mask { .. }) {
+                crate::model::hdr::SdrRenditionMode::HdrOff
+            } else {
+                self.core.session.sdr_rendition
+            };
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,
@@ -700,6 +708,7 @@ impl Editor {
                 hdr,
                 measure_crop,
                 filters,
+                sdr_rendition,
             });
             if let Some(replaced) = replaced {
                 self.preview.replaced(replaced);

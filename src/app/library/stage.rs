@@ -130,13 +130,15 @@ impl<
         let stamp = self.edit_stamp(ctx, photo.id);
         let core = &mut *self.core;
         let ui = &mut *self.ui;
-        let (catalog, defaults, extension_filters) = (
+        let (catalog, defaults, extension_filters, sdr_rendition) = (
             core.session.catalog(),
             &core.defaults,
             &core.extension_filters,
+            core.sdr_rendition(),
         );
         let edit = || {
             super::core::edit_source_with_filters(catalog, photo.id, Some(extension_filters))
+                .map(|s| s.with_sdr_rendition(sdr_rendition))
                 .or_else(|| Some(EditSource::Defaults(defaults.clone(), photo.orientation)))
         };
         match core.screen.get_in(screen_slot, photo, view, stamp, edit) {

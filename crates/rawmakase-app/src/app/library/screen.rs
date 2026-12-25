@@ -638,7 +638,11 @@ mod tests {
         let target = crate::lr_develop::orientation("DA");
         for source in [
             EditSource::Defaults(Default::default(), target),
-            EditSource::Lightroom("s = { Exposure2012 = 0.1 }".into(), target),
+            EditSource::Lightroom(
+                "s = { Exposure2012 = 0.1 }".into(),
+                target,
+                crate::model::hdr::SdrRenditionMode::HdrOff,
+            ),
         ] {
             let image = render(&path, &libraries, [64, 64], Some(&source), Cancel::NEVER)?;
             assert_eq!(image.dimensions(), (48, 64));
