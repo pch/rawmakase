@@ -6310,3 +6310,859 @@ fn escape_cancels_mask_color_grading_wheel_drag_without_exiting_masking() {
         "cancelled wheel drag must leave no History step"
     );
 }
+
+#[test]
+fn mask_curve_section_toggles_auto_expands_respects_solo_mode_and_resets() {
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{LocalCurves, MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let grad = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.],
+            to: [0., 1.],
+        })
+    };
+    let mut curved = MaskGroup {
+        name: "Sky".into(),
+        components: vec![grad()],
+        ..Default::default()
+    };
+    curved.curves.master = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.72], [1., 1.]],
+        ..Default::default()
+    };
+    curved.curves.refine_saturation = 0.6;
+    let plain = MaskGroup {
+        name: "Plain".into(),
+        components: vec![grad()],
+        ..Default::default()
+    };
+
+    let mut h = mask_palette_harness(vec![plain, curved]);
+    h.set_size(egui::vec2(1600., 1150.));
+    // Collapse Tone and Color so Curve sits cleanly in view.
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 1, true);
+    h.run_steps(4);
+
+    fn mask_curve_hdr<'a>(
+        h: &'a egui_kittest::Harness<'_, Option<Editor>>,
+    ) -> egui_kittest::Node<'a> {
+        h.query_all_by_label("Curve")
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .expect("Masking Curve subsection header must be visible")
+    }
+
+    // 1. Plain mask starts with Curve collapsed (no Point curve canvas visible, no histogram requested).
+    assert!(mask_curve_hdr(&h).rect().left() > 800.);
+    assert!(h.query_by_label("Point curve").is_none());
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .curve_histogram
+            .is_released()
+    );
+
+    // 2. Clicking Curve header toggles it open (using set_section_open_explicit) and keeps curve_histogram active.
+    mask_curve_hdr(&h).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Point curve").is_some());
+    assert!(
+        !h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .curve_histogram
+            .is_released(),
+        "open Mask: Curve must keep curve_histogram active across frames"
+    );
+
+    // 3. Clicking Curve header again collapses it and clears curve_histogram.
+    mask_curve_hdr(&h).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Point curve").is_none());
+    assert!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .curve_histogram
+            .is_released()
+    );
+
+    // 4. Switching to curved Mask 2 auto-expands Curve because curves are non-default,
+    //    and Reset Curve resets both curve and refine_saturation in one History step.
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .select_mask(Some(1), Some(0));
+    h.run_steps(4);
+    assert!(h.query_by_label("Point curve").is_some());
+    assert!(h.query_by_label("Reset Curve").is_some());
+
+    // Verify Point Curve stacked control aligns with curve canvas edges, plus Channel label alignment.
+    let curve_rect = h.get_by_label("Point curve").rect();
+    let preset_label_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::Label, "Point Curve")
+        .rect();
+    let dropdown_rect = h
+        .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Point Curve")
+        .rect();
+    assert!(
+        (preset_label_rect.left() - curve_rect.left()).abs() <= 2.0
+            && (dropdown_rect.left() - curve_rect.left()).abs() <= 2.0
+            && (dropdown_rect.right() - curve_rect.right()).abs() <= 2.0
+            && preset_label_rect.bottom() <= dropdown_rect.top() + 1.0,
+        "Point Curve stacked control must align with curve canvas edges: label={preset_label_rect:?} dropdown={dropdown_rect:?} curve={curve_rect:?}"
+    );
+    let channel_label_rect = h.get_by_label("Channel").rect();
+    let rgb_dot_rect = h.get_by_label("RGB").rect();
+    assert!(
+        (channel_label_rect.center().y - rgb_dot_rect.center().y).abs() <= 2.0,
+        "Channel label must sit on the vertical middle of the channel dots: {channel_label_rect:?} vs {rgb_dot_rect:?}"
+    );
+
+    // Click Reset Curve header button.
+    h.get_by_label("Reset Curve").click();
+    h.run_steps(4);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert_eq!(
+            e.core.document.edit.recipe().masks[1].curves,
+            LocalCurves::default()
+        );
+        let (steps, applied) = e.core.document.edit.history().steps();
+        assert_eq!(applied, 2);
+        assert_eq!(steps[1].name, "Sky: Reset Curve");
+    }
+
+    // 5. Undo brings back the curve; Solo Mode from Curve collapses Tone.
+    h.state_mut().as_mut().unwrap().undo();
+    h.run_steps(4);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 0, false);
+    h.run_steps(4);
+    assert!(h.query_by_label("Exposure").is_some());
+    let curve_hdr = mask_curve_hdr(&h).rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: curve_hdr,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: curve_hdr,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Point curve").is_some());
+    assert!(
+        h.query_by_label("Exposure").is_none(),
+        "Solo Mode from Curve must collapse Tone"
+    );
+}
+
+#[test]
+fn mask_curve_delete_key_removes_point_not_mask_and_escape_cancels_drag() {
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let mut mask = MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.],
+            to: [0., 1.],
+        })],
+        ..Default::default()
+    };
+    mask.curves.master = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+        ..Default::default()
+    };
+    let mut h = mask_palette_harness(vec![mask]);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 1, true);
+    h.run_steps(4);
+
+    // 1. Click middle point on the curve canvas to focus & select it.
+    let rect = h.get_by_label("Point curve").rect().shrink(5.);
+    let mid = rect.center();
+    h.input_mut().events.push(egui::Event::PointerMoved(mid));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert!(
+        crate::app::ui::widgets::tone_curve_has_focus(&h.ctx),
+        "clicking curve canvas must focus it"
+    );
+
+    // Pressing Delete removes the selected curve point and does NOT delete the mask.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Delete,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert_eq!(
+            e.core.document.edit.recipe().masks.len(),
+            1,
+            "mask must not be deleted"
+        );
+        assert_eq!(
+            e.core.document.edit.recipe().masks[0]
+                .curves
+                .master
+                .points
+                .len(),
+            2,
+            "Delete key must remove the selected middle point"
+        );
+    }
+
+    // 2. Start dragging a new point on the curve, verify overlay hides during drag,
+    //    then press Escape mid-drag: curve reverts and Masking stays open!
+    let before_drag = h
+        .state()
+        .as_ref()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .recipe()
+        .masks[0]
+        .curves
+        .master
+        .clone();
+    let start = rect.center();
+    let dragged_to = Pos2::new(start.x, start.y - 40.);
+    h.input_mut().events.push(egui::Event::PointerMoved(start));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(dragged_to));
+    h.run_steps(2);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert!(
+            e.core.document.edit.recipe().masks[0].curves.master != before_drag,
+            "dragging must modify the curve live"
+        );
+        assert!(
+            matches!(e.overlay(), crate::app::worker::Overlay::None),
+            "mask red overlay must hide while dragging a curve point"
+        );
+    }
+
+    // Press Escape while holding pointer down: cancels drag, restores curve, keeps Mask tool open.
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: dragged_to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert!(
+            e.view.is(crate::app::develop::state::Tool::Mask),
+            "Escape mid-curve-drag must not close Masking"
+        );
+        assert_eq!(
+            e.core.document.edit.recipe().masks[0].curves.master,
+            before_drag,
+            "Escape mid-curve-drag must revert curve to pre-drag state"
+        );
+    }
+}
+
+#[test]
+fn mask_curve_preset_menu_and_refine_saturation_do_not_touch_global_tone_curve() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::panels::{Panel, PanelState};
+    use egui_kittest::kittest::Queryable;
+
+    let mut mask = MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.],
+            to: [0., 1.],
+        })],
+        ..Default::default()
+    };
+    mask.curves.refine_saturation = 0.75;
+    let mut h = mask_palette_harness(vec![mask]);
+    h.set_size(egui::vec2(1600., 1150.));
+    {
+        let e = h.state_mut().as_mut().unwrap();
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::ToneCurve, PanelState::Off);
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::Masks, PanelState::Off);
+    }
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 1, true);
+    h.run_steps(4);
+
+    // Choose Medium Contrast from the mask's Point Curve dropdown.
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Point Curve")
+        .click();
+    h.run_steps(4);
+    h.get_by_label("Medium Contrast").click();
+    h.run_steps(4);
+    {
+        let e = h.state().as_ref().unwrap();
+        let r = e.core.document.edit.recipe();
+        assert_eq!(r.panels.state(Panel::Masks), PanelState::On);
+        assert_eq!(
+            r.panels.state(Panel::ToneCurve),
+            PanelState::Off,
+            "mask Point Curve preset must never turn on global ToneCurve panel"
+        );
+        assert_eq!(
+            r.masks[0].curves.master,
+            crate::presets::curves::BuiltinCurve::MediumContrast.curve()
+        );
+        assert_eq!(
+            r.masks[0].curves.refine_saturation, 0.75,
+            "mask Point Curve preset must preserve local refine_saturation"
+        );
+        assert_eq!(
+            r.curve_saturation, 1.0,
+            "global curve_saturation must stay untouched"
+        );
+    }
+
+    // Switching to Red channel disables Refine Saturation and shows the inline reason.
+    h.get_by_label("Red").click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Applies to the RGB curve.").is_some(),
+        "disabled Refine Saturation must explain why in the window"
+    );
+
+    // Selecting "Linear" from Point Curve when Curve auto-expanded keeps Curve open.
+    h.get_by_label("RGB").click();
+    h.run_steps(4);
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .setup_mut()
+        .masks[0]
+        .curves
+        .refine_saturation = 1.0;
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Point Curve")
+        .click();
+    h.run_steps(4);
+    h.get_by_label("Linear").click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Point curve").is_some(),
+        "picking Linear from the mask Point Curve menu must keep Curve open"
+    );
+}
+
+#[test]
+fn mask_curve_single_frame_click_delete_and_escape_edge_cases() {
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use crate::model::panels::{Panel, PanelState};
+    use egui_kittest::kittest::Queryable;
+
+    let mut mask = MaskGroup {
+        name: "Sky".into(),
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.],
+            to: [0., 1.],
+        })],
+        ..Default::default()
+    };
+    mask.curves.master = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+        ..Default::default()
+    };
+    let mut h = mask_palette_harness(vec![mask]);
+    h.set_size(egui::vec2(1600., 1150.));
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+    crate::app::develop::tools::mask_tool::MaskTool::set_group_collapsed(&h.ctx, 1, true);
+    h.run_steps(4);
+
+    // 1. Single-frame tap-to-click (press + release in one step) immediately followed
+    //    by Delete on the very next frame must delete the curve point, NOT the mask.
+    let rect = h.get_by_label("Point curve").rect().shrink(5.);
+    let mid = rect.center();
+    h.input_mut().events.push(egui::Event::PointerMoved(mid));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Delete,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert_eq!(
+            e.core.document.edit.recipe().masks.len(),
+            1,
+            "single-frame click + immediate Delete must not delete the mask"
+        );
+        assert_eq!(
+            e.core.document.edit.recipe().masks[0]
+                .curves
+                .master
+                .points
+                .len(),
+            2,
+            "single-frame click + immediate Delete must remove the curve point"
+        );
+    }
+
+    // 2. Dragging Output DragValue and pressing Escape cancels the drag and keeps Masking open.
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .setup_mut()
+        .masks[0]
+        .curves
+        .master = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+        ..Default::default()
+    };
+    h.run_steps(4);
+    // Select middle point so Input/Output fields are enabled.
+    h.input_mut().events.push(egui::Event::PointerMoved(mid));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let before_field = h
+        .state()
+        .as_ref()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .recipe()
+        .masks[0]
+        .curves
+        .master
+        .clone();
+    let out_pos = h
+        .get_by_role_and_label(egui::accesskit::Role::SpinButton, "Output")
+        .rect()
+        .center();
+    let out_dragged = Pos2::new(out_pos.x + 25., out_pos.y);
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(out_pos));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: out_pos,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut()
+        .events
+        .push(egui::Event::PointerMoved(out_dragged));
+    h.run_steps(2);
+    assert_ne!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks[0]
+            .curves
+            .master,
+        before_field,
+        "dragging Output DragValue must update the curve live"
+    );
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: out_dragged,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    {
+        let e = h.state().as_ref().unwrap();
+        assert!(
+            e.view.is(crate::app::develop::state::Tool::Mask),
+            "Escape mid-Output-DragValue-drag must not close Masking"
+        );
+        assert_eq!(
+            e.core.document.edit.recipe().masks[0].curves.master,
+            before_field,
+            "Escape mid-Output-DragValue-drag must revert the curve"
+        );
+    }
+
+    // 3. Starting with Panel::Masks == Off, dragging curve away and back to origin then pressing
+    //    Escape must cancel MASK_CURVE cleanly so Panel::Masks returns to Off.
+    h.state_mut()
+        .as_mut()
+        .unwrap()
+        .core
+        .document
+        .edit
+        .setup_mut()
+        .panels
+        .set(Panel::Masks, PanelState::Off);
+    h.run_steps(2);
+    let moved = Pos2::new(mid.x, mid.y - 30.);
+    h.input_mut().events.push(egui::Event::PointerMoved(mid));
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::PointerMoved(moved));
+    h.run_steps(2);
+    assert_eq!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .panels
+            .state(Panel::Masks),
+        PanelState::On,
+        "dragging mask curve turns Panel::Masks On during the drag"
+    );
+    // Drag back to start before pressing Escape.
+    h.input_mut().events.push(egui::Event::PointerMoved(mid));
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    assert_eq!(
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .panels
+            .state(Panel::Masks),
+        PanelState::Off,
+        "Escape after dragging back to origin must cancel MASK_CURVE and restore Panel::Masks Off"
+    );
+}
+
+#[test]
+fn mask_curve_solo_mode_with_color_grading_and_hidden_panel_mid_drag() {
+    use crate::app::ui::widgets::{SectionGroup, SectionSide};
+    use crate::color::curve::ToneCurve;
+    use crate::model::color_grading::ColorGrading;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    use egui_kittest::kittest::Queryable;
+
+    let grad = || {
+        MaskComponent::new(MaskShape::Linear {
+            from: [0., 0.],
+            to: [0., 1.],
+        })
+    };
+    let mut both = MaskGroup {
+        name: "Both".into(),
+        components: vec![grad()],
+        adjust: LocalAdjust {
+            grading: ColorGrading {
+                shadows: [210. / 360., 0.6, -0.2],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    both.curves.master = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.72], [1., 1.]],
+        ..Default::default()
+    };
+
+    // --- 1. Solo Mode with BOTH Color Grading and Curve edited ---
+    let mut h = mask_palette_harness(vec![both]);
+    h.set_size(egui::vec2(1600., 1200.));
+    for i in 0..4 {
+        super::MaskTool::set_group_collapsed(&h.ctx, i, true);
+    }
+    h.run_steps(4);
+    // Solo Mode off: both edited sections auto-expand.
+    assert!(h.query_by_label("Blending").is_some());
+    assert!(h.query_by_label("Point curve").is_some());
+
+    fn mask_curve_hdr<'a>(
+        h: &'a egui_kittest::Harness<'_, Option<Editor>>,
+    ) -> egui_kittest::Node<'a> {
+        h.query_all_by_label("Curve")
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .expect("Masking Curve header must be visible")
+    }
+    fn mask_grading_hdr<'a>(
+        h: &'a egui_kittest::Harness<'_, Option<Editor>>,
+    ) -> egui_kittest::Node<'a> {
+        h.query_all_by_label("Color Grading")
+            .max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+            .expect("Masking Color Grading header must be visible")
+    }
+
+    // Right-click Curve -> Solo Mode: Curve stays open, Color Grading collapses.
+    let curve_pos = mask_curve_hdr(&h).rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: curve_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: curve_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Point curve").is_some(),
+        "Enabling Solo Mode from Curve must keep Curve open"
+    );
+    assert!(
+        h.query_by_label("Blending").is_none(),
+        "Enabling Solo Mode from Curve must close Color Grading"
+    );
+
+    // Click Color Grading in Solo Mode: Color Grading opens, Curve collapses.
+    mask_grading_hdr(&h).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Blending").is_some());
+    assert!(h.query_by_label("Point curve").is_none());
+
+    // Click Curve again in Solo Mode: Curve MUST open and stay open (not snap back to Color Grading).
+    mask_curve_hdr(&h).click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Point curve").is_some(),
+        "Clicking edited Curve in Solo Mode must open Curve instead of snapping back to Color Grading"
+    );
+    assert!(h.query_by_label("Blending").is_none());
+
+    // Switch back to Color Grading, then turn Solo Mode OFF: Curve must auto-expand again
+    // (Solo Mode must not have polluted `collapsed`).
+    mask_grading_hdr(&h).click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Point curve").is_none());
+    let grading_pos = mask_grading_hdr(&h).rect().center();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: grading_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: grading_pos,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(4);
+    h.get_by_label("Solo Mode").click();
+    h.run_steps(4);
+    assert!(
+        h.query_by_label("Point curve").is_some(),
+        "Turning Solo Mode off must restore edited Curve's auto-open default"
+    );
+
+    // --- 2. Hiding the panel mid-curve-canvas-drag must not stick dragging_slider true ---
+    let mut h_drag = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(340., 900.))
+        .with_step_dt(0.05)
+        .build_ui_state(
+            move |ui, state: &mut (Option<Editor>, bool)| {
+                let (slot, show_panel) = state;
+                let e = slot.get_or_insert_with(|| {
+                    let mut e = Editor::with_context(ui.ctx(), None, Default::default(), None);
+                    e.core.module = crate::app::Module::Develop;
+                    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+                    let mut mask = MaskGroup {
+                        name: "Mask 1".into(),
+                        components: vec![grad()],
+                        ..Default::default()
+                    };
+                    mask.curves.master = ToneCurve {
+                        points: vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+                        ..Default::default()
+                    };
+                    e.core.document.edit.setup_mut().masks = vec![mask];
+                    e.select_mask(Some(0), Some(0));
+                    e
+                });
+                if *show_panel {
+                    let _peek = crate::app::ui::widgets::PeekScope::allow(ui);
+                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                    e.mask_panel(ui);
+                    e.reconcile_view();
+                }
+            },
+            (None, true),
+        );
+    for i in 0..4 {
+        super::MaskTool::set_group_collapsed(&h_drag.ctx, i, true);
+    }
+    h_drag.run_steps(3);
+    let curve_rect = h_drag.get_by_label("Point curve").rect();
+    let mid = curve_rect.center();
+    let moved = mid + egui::vec2(0., -30.);
+    h_drag
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(mid));
+    h_drag.input_mut().events.push(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h_drag.run_steps(2);
+    h_drag
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(moved));
+    h_drag.run_steps(2);
+    assert!(
+        h_drag
+            .state()
+            .0
+            .as_ref()
+            .unwrap()
+            .view
+            .masking
+            .dragging_slider(),
+        "dragging mask curve point must suppress overlay"
+    );
+
+    // Hide panel while pointer is held, release pointer while hidden, then show panel again.
+    h_drag.state_mut().1 = false;
+    h_drag.run_steps(2);
+    h_drag.input_mut().events.push(egui::Event::PointerButton {
+        pos: moved,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h_drag.run_steps(2);
+    h_drag.state_mut().1 = true;
+    h_drag.run_steps(3);
+    assert!(
+        !h_drag
+            .state()
+            .0
+            .as_ref()
+            .unwrap()
+            .view
+            .masking
+            .dragging_slider(),
+        "reopening mask panel after releasing curve drag while hidden must clear dragging_slider"
+    );
+}

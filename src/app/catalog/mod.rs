@@ -1363,6 +1363,7 @@ impl Editor {
         self.pending_step = None;
         self.selection.clear_document();
         self.ai_remove.clear_document();
+        self.curves.clear_document();
         self.core.close_document_core();
         self.preview.clear_document();
         self.core

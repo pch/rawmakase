@@ -1922,6 +1922,7 @@ fn shaders_are_valid_wgsl() {
     // Every develop variant: each leaves out different code.
     let lean = super::develop::Variant {
         masks: false,
+        local_curves: false,
         color: false,
         local: false,
         dehaze: false,
@@ -7997,5 +7998,213 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
         max_export < 2e-5,
         "GPU banded export drifted from CPU for mask Color Grading (max={max_export})"
     );
+    Ok(())
+}
+
+/// GPU parity for local mask curves across master S-curve, Refine Saturation 0/50/100,
+/// RGB channel curves, Amount 0.5/1.5/2.0, B&W + local RedCurve, feathered gradient
+/// blending, uncurved pixels, and overlapping masks.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_local_mask_curves_match_cpu() -> Result<()> {
+    use crate::camera_data::{CameraImage, Metadata};
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{LocalCurves, MaskComponent, MaskGroup, MaskShape};
+
+    let (w, h) = (48u32, 32u32);
+    let mut pixels = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let v = (y as f32 + 0.5) / h as f32;
+            pixels.push([
+                0.04 + 0.48 * u,
+                0.03 + 0.36 * v,
+                0.02 + 0.30 * (1. - u * 0.6),
+            ]);
+        }
+    }
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let im = CameraImage {
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let profile = std::sync::Arc::new(crate::camera_profiles::CameraProfile::embedded(&metadata));
+    let base = Recipe {
+        profile: Some(profile),
+        sharpening: 0.,
+        ..Default::default()
+    };
+    let s_curve = ToneCurve {
+        points: vec![[0., 0.], [0.25, 0.14], [0.75, 0.86], [1., 1.]],
+        ..Default::default()
+    };
+    let lift_red = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.72], [1., 1.]],
+        ..Default::default()
+    };
+    let drop_blue = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.32], [1., 1.]],
+        ..Default::default()
+    };
+    let grad = |from, to| MaskComponent::new(MaskShape::Linear { from, to });
+
+    let mut cases: Vec<(&str, Recipe)> = Vec::new();
+    for (name, refine) in [("refine0", 0.0f32), ("refine50", 0.5), ("refine100", 1.0)] {
+        let mut r = base.clone();
+        let lc = LocalCurves {
+            master: s_curve.clone(),
+            refine_saturation: refine,
+            ..Default::default()
+        };
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+            curves: lc,
+            ..Default::default()
+        });
+        cases.push((name, r));
+    }
+    for (name, amount) in [("amount05", 0.5f32), ("amount15", 1.5), ("amount20", 2.0)] {
+        let mut r = base.clone();
+        let lc = LocalCurves {
+            master: s_curve.clone(),
+            channels: [lift_red.clone(), ToneCurve::default(), drop_blue.clone()],
+            ..Default::default()
+        };
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.15, 0.5], [0.7, 0.5])],
+            amount,
+            curves: lc,
+            ..Default::default()
+        });
+        cases.push((name, r));
+    }
+    // B&W + local RedCurve
+    {
+        let mut r = base.clone();
+        r.effects.monochrome = true;
+        let lc = LocalCurves {
+            channels: [lift_red.clone(), ToneCurve::default(), ToneCurve::default()],
+            ..Default::default()
+        };
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.0, 0.5], [0.8, 0.5])],
+            curves: lc,
+            ..Default::default()
+        });
+        cases.push(("bw_red_curve", r));
+    }
+    // Overlapping masks with both uncurved and double-curved pixels
+    {
+        let mut r = base.clone();
+        let lc1 = LocalCurves {
+            master: s_curve.clone(),
+            refine_saturation: 0.25,
+            ..Default::default()
+        };
+        let lc2 = LocalCurves {
+            channels: [lift_red.clone(), drop_blue, ToneCurve::default()],
+            ..Default::default()
+        };
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.0, 0.5], [0.6, 0.5])],
+            curves: lc1,
+            ..Default::default()
+        });
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.3, 0.5], [0.85, 0.5])],
+            amount: 1.4,
+            curves: lc2,
+            ..Default::default()
+        });
+        cases.push(("overlapping_curves", r));
+    }
+    // Single feathered mask combining Point Curves + Color Grading (color & B&W)
+    // and interleaved two-mask curve + grade composition.
+    let mask_grade = crate::model::color_grading::ColorGrading {
+        shadows: [210. / 360., 0.8, -0.4],
+        highlights: [40. / 360., 0.8, 0.4],
+        ..Default::default()
+    };
+    for (name, monochrome) in [
+        ("combined_curve_and_grade", false),
+        ("bw_combined_curve_and_grade", true),
+    ] {
+        let mut r = base.clone();
+        r.effects.monochrome = monochrome;
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+            adjust: crate::model::masks::LocalAdjust {
+                grading: mask_grade,
+                ..Default::default()
+            },
+            curves: LocalCurves {
+                master: s_curve.clone(),
+                channels: [lift_red.clone(), ToneCurve::default(), ToneCurve::default()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        cases.push((name, r));
+    }
+    {
+        let mut r = base;
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.0, 0.5], [0.7, 0.5])],
+            curves: LocalCurves {
+                master: s_curve,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.2, 0.5], [0.9, 0.5])],
+            adjust: crate::model::masks::LocalAdjust {
+                grading: mask_grade,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        cases.push(("interleaved_curve_then_grade", r));
+    }
+
+    let mut gpu = crate::develop::PreviewRenderer::with_gpu(&Default::default());
+    assert!(gpu.gpu().is_some(), "expected hardware GPU adapter");
+    let mut cpu = crate::develop::PreviewRenderer::default();
+    for (name, r) in cases {
+        let out_cpu = cpu.render(&im, &r, 0, None, Cancel::NEVER)?;
+        let out_gpu = gpu.render(&im, &r, 0, None, Cancel::NEVER)?;
+        assert!(
+            gpu.fallback_reason().is_none(),
+            "{name}: GPU fell back to CPU: {:?}",
+            gpu.fallback_reason()
+        );
+        let max_diff = out_cpu
+            .pixels
+            .iter()
+            .zip(&out_gpu.pixels)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 2e-4,
+            "{name}: GPU/CPU local curve parity exceeded tolerance: max_diff={max_diff}"
+        );
+    }
     Ok(())
 }

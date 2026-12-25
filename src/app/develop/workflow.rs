@@ -137,6 +137,7 @@ impl Editor {
         self.view.next_document();
         self.selection.clear_document();
         self.ai_remove.clear_document();
+        self.curves.clear_document();
         if let Some(photo) = photo {
             self.request_stand_ins(id, photo, neighbour);
         }

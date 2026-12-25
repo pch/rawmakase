@@ -5476,3 +5476,265 @@ fn vignette_edge_cases_dehaze_center_auto_basis_and_negative_print() {
         );
     }
 }
+
+#[test]
+fn local_mask_curves_render_order_amount_refine_bw_blend_and_overlap() {
+    use crate::color::curve::ToneCurve;
+    use crate::model::masks::{LocalCurves, MaskComponent, MaskGroup, MaskShape};
+
+    let im = vignette_test_image(32, 16, |x, y| {
+        let u = (x as f32 + 0.5) / 32.;
+        let v = (y as f32 + 0.5) / 16.;
+        [
+            0.05 + 0.45 * u,
+            0.04 + 0.30 * v,
+            0.03 + 0.25 * (1. - u * 0.5),
+        ]
+    });
+    let base = Recipe {
+        profile: Some(std::sync::Arc::new(
+            crate::camera_profiles::open::color(&im.metadata)
+                .unwrap_or_else(|| crate::camera_profiles::CameraProfile::embedded(&im.metadata)),
+        )),
+        sharpening: 0.,
+        ..Default::default()
+    };
+    let full_mask = |curves: LocalCurves, amount: f32| MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [-1., 0.5],
+            to: [-0.5, 0.5],
+        })],
+        invert: true, // outside gradient (every pixel w = 1)
+        amount,
+        curves,
+        ..Default::default()
+    };
+    let s_curve = ToneCurve {
+        points: vec![[0., 0.], [0.25, 0.15], [0.75, 0.85], [1., 1.]],
+        ..Default::default()
+    };
+    let lift_curve = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.72], [1., 1.]],
+        ..Default::default()
+    };
+    let red_boost = ToneCurve {
+        points: vec![[0., 0.], [0.5, 0.75], [1., 1.]],
+        ..Default::default()
+    };
+
+    // 1. Full-coverage mask with master S-curve matches global point curve at refine 0, 50, 100, and 150 == 100.
+    for refine in [0.0f32, 0.5, 1.0] {
+        let mut r_global = base.clone();
+        r_global.curve = s_curve.clone();
+        r_global.curve_saturation = refine;
+
+        let mut r_local = base.clone();
+        let lc = LocalCurves {
+            master: s_curve.clone(),
+            refine_saturation: refine,
+            ..Default::default()
+        };
+        r_local.masks.push(full_mask(lc, 1.0));
+
+        let out_g = render(&im, &r_global.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let out_l = render(&im, &r_local.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let max_diff = out_g
+            .pixels
+            .iter()
+            .zip(&out_l.pixels)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "full-coverage local master curve drifted from global at refine={refine}: {max_diff}"
+        );
+    }
+    // Refine Saturation 150 renders identically to 100.
+    let mut r100 = base.clone();
+    let lc100 = LocalCurves {
+        master: s_curve,
+        refine_saturation: 1.0,
+        ..Default::default()
+    };
+    r100.masks.push(full_mask(lc100, 1.0));
+    let mut r150 = r100.clone();
+    r150.masks[0].curves.refine_saturation = 1.5;
+    let o100 = render(&im, &r100.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let o150 = render(&im, &r150.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    assert_eq!(o100.pixels, o150.pixels);
+
+    // 2. B&W + local RedCurve tints grayscale output (proving local curves run after B&W).
+    let mut r_bw = base.clone();
+    r_bw.effects.monochrome = true;
+    let lc_red = LocalCurves {
+        channels: [red_boost, ToneCurve::default(), ToneCurve::default()],
+        ..Default::default()
+    };
+    r_bw.masks.push(full_mask(lc_red, 1.0));
+    let out_bw = render(&im, &r_bw.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    assert!(
+        out_bw.pixels.iter().any(|p| p[0] > p[1] + 0.05),
+        "local RedCurve must tint B&W grayscale output"
+    );
+
+    // 3. Uncurved pixels (w = 0) stay bit-identical to unmasked render (no matrix round-trip drift).
+    let mut r_half = base.clone();
+    let lc_half = LocalCurves {
+        master: lift_curve.clone(),
+        ..Default::default()
+    };
+    r_half.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.0, 0.5],
+            to: [0.4, 0.5],
+        })],
+        curves: lc_half,
+        ..Default::default()
+    });
+    let out_plain = render(&im, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let out_half = render(&im, &r_half.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    // Right half (x >= 20 -> u > 0.6) has w = 0.
+    for y in 0..16 {
+        for x in 20..32 {
+            let i = y * 32 + x;
+            assert_eq!(
+                out_half.pixels[i], out_plain.pixels[i],
+                "uncurved pixel ({x},{y}) must stay bit-identical"
+            );
+        }
+    }
+
+    // 4. Amount scaling 0.5 < 1.0 < 1.5 < 2.0 monotonically increases lift.
+    let mid_luma = |amount: f32| {
+        let mut r = base.clone();
+        let lc = LocalCurves {
+            master: lift_curve.clone(),
+            ..Default::default()
+        };
+        r.masks.push(full_mask(lc, amount));
+        let out = render(&im, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        out.pixels[8 * 32 + 16][1]
+    };
+    let (y0, y05, y1, y15, y2) = (
+        mid_luma(0.0),
+        mid_luma(0.5),
+        mid_luma(1.0),
+        mid_luma(1.5),
+        mid_luma(2.0),
+    );
+    assert!(
+        y0 < y05 && y05 < y1 && y1 < y15 && y15 < y2,
+        "Amount scaling must increase lift monotonically: {y0} {y05} {y1} {y15} {y2}"
+    );
+
+    // 5. Overlapping masks compose sequentially in mask-list order (order matters for non-commuting curves).
+    let lc_a = LocalCurves {
+        master: ToneCurve {
+            points: vec![[0., 0.], [0.5, 0.8], [1., 1.]],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let lc_b = LocalCurves {
+        channels: [
+            ToneCurve {
+                points: vec![[0., 0.], [0.5, 0.25], [1., 1.]],
+                ..Default::default()
+            },
+            ToneCurve::default(),
+            ToneCurve::default(),
+        ],
+        ..Default::default()
+    };
+    let mut r_ab = base.clone();
+    r_ab.masks.push(full_mask(lc_a.clone(), 1.0));
+    r_ab.masks.push(full_mask(lc_b.clone(), 1.0));
+    let mut r_ba = base.clone();
+    r_ba.masks.push(full_mask(lc_b, 1.0));
+    r_ba.masks.push(full_mask(lc_a, 1.0));
+    let o_ab = render(&im, &r_ab.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let o_ba = render(&im, &r_ba.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let diff = o_ab
+        .pixels
+        .iter()
+        .zip(&o_ba.pixels)
+        .map(|(a, b)| (a[0] - b[0]).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        diff > 0.02,
+        "overlapping mask curves must compose in order: {diff}"
+    );
+
+    // 6. Camera Raw 19.0.1 parity: inside a single mask, Point Curve runs before
+    // Color Grading (`M1(curve+grade) == M1(curve) -> M2(grade)`), distinct from
+    // `M1(grade) -> M2(curve)`, in both color and B&W.
+    let grading = crate::model::color_grading::ColorGrading {
+        shadows: [210. / 360., 0.8, -0.4],
+        highlights: [40. / 360., 0.8, 0.4],
+        ..Default::default()
+    };
+    let curve_both = LocalCurves {
+        master: ToneCurve {
+            points: vec![
+                [0., 0.],
+                [64. / 255., 25. / 255.],
+                [192. / 255., 235. / 255.],
+                [1., 1.],
+            ],
+            ..Default::default()
+        },
+        channels: [
+            ToneCurve {
+                points: vec![[0., 0.], [128. / 255., 190. / 255.], [1., 1.]],
+                ..Default::default()
+            },
+            ToneCurve::default(),
+            ToneCurve::default(),
+        ],
+        ..Default::default()
+    };
+    for monochrome in [false, true] {
+        let mut r_single = base.clone();
+        r_single.effects.monochrome = monochrome;
+        let mut m_single = full_mask(curve_both.clone(), 1.0);
+        m_single.adjust.grading = grading;
+        r_single.masks.push(m_single);
+
+        let mut r_cg = base.clone();
+        r_cg.effects.monochrome = monochrome;
+        r_cg.masks.push(full_mask(curve_both.clone(), 1.0));
+        let mut m_g = full_mask(LocalCurves::default(), 1.0);
+        m_g.adjust.grading = grading;
+        r_cg.masks.push(m_g.clone());
+
+        let mut r_gc = base.clone();
+        r_gc.effects.monochrome = monochrome;
+        r_gc.masks.push(m_g);
+        r_gc.masks.push(full_mask(curve_both.clone(), 1.0));
+
+        let o_single = render(&im, &r_single.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o_cg = render(&im, &r_cg.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o_gc = render(&im, &r_gc.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+
+        let single_vs_cg = o_single
+            .pixels
+            .iter()
+            .zip(&o_cg.pixels)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0f32, f32::max);
+        let cg_vs_gc = o_cg
+            .pixels
+            .iter()
+            .zip(&o_gc.pixels)
+            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0f32, f32::max);
+        assert!(
+            single_vs_cg < 1e-6,
+            "monochrome={monochrome}: single mask (curve+grade) must match M1(curve)->M2(grade) (max={single_vs_cg})"
+        );
+        assert!(
+            cg_vs_gc > 0.02,
+            "monochrome={monochrome}: M1(curve)->M2(grade) must differ from M1(grade)->M2(curve) (max={cg_vs_gc})"
+        );
+    }
+}

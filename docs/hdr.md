@@ -709,8 +709,8 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   before the curve and a partial weight after it
   ([record](records/hdr-stage1-results.md#mask-highlights)).
 
-Blacks and Hue in an active mask refuse the master by name ("A mask's
-Blacks …"), and so does Saturation above +50. Camera Raw's HDR mask Blacks
+Blacks, Hue, and Curve in an active mask refuse the master by name ("A mask's
+Blacks …", "A mask's Curve …"), and so does Saturation above +50. Camera Raw's HDR mask Blacks
 −50 brightens light above white (+0.39 stop at 16 times) and crushes the shadows harder
 than its SDR one. SDR's mask Saturation brightens saturated colors (×1.11 in value at
 +50, Camera Raw's ×1.004), which white's clip hides in SDR; the master's own operator
@@ -735,7 +735,7 @@ print, [negative conversion](negative-conversion.md#limits)), Whites above
 +50, Refine Saturation below 50%, a point curve (the master's or a
 channel's) whose last point is left of white and which, continued from it, passes 1.06
 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), Clarity beyond ±50, Dehaze below −50, a darkening vignette's Highlights,
-a mask's Blacks or Hue, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
+a mask's Blacks, Hue, or Curve, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
 Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
 its SDR rendition renders all of it, and the reason is shown where the master is
 asked for.

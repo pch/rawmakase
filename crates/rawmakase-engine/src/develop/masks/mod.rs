@@ -13,21 +13,23 @@ mod range;
 
 pub use brush::LiveStroke;
 pub(crate) use eval::{MaskWeights, RasterCache, Selection, Weigher};
-pub(crate) use local::{LocalDelta, LocalMath};
+pub(crate) use local::{LocalCurveLut, LocalDelta, LocalMath};
 pub use range::{area_luminance, area_sample, oklab};
 
 /// Single authoritative selector for masks that contribute to a render: visible,
-/// non-empty, positive amount, and either non-neutral built-in adjustments or at
-/// least one runnable extension filter attached to that mask.
+/// non-empty, positive amount, and either non-neutral built-in adjustments,
+/// non-identity local curves, or at least one runnable extension filter attached
+/// to that mask.
 pub(crate) fn active_masks<'a>(
     masks: &'a [crate::model::masks::MaskGroup],
     filters: &'a crate::develop::filters::ResolvedFilters,
 ) -> impl Iterator<Item = (usize, &'a crate::model::masks::MaskGroup)> {
     masks.iter().enumerate().filter(|(idx, m)| {
-        !m.hidden
-            && !m.components.is_empty()
-            && m.amount > 0.
-            && (!m.adjust.is_neutral() || filters.has_runnable_for_mask(*idx))
+        m.is_active()
+            || (!m.hidden
+                && !m.components.is_empty()
+                && m.amount > 0.
+                && filters.has_runnable_for_mask(*idx))
     })
 }
 

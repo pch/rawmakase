@@ -4,7 +4,7 @@ use super::super::{
     PanelSwitch, highlight_targeted, stacked_control, subheading, targeted_shortcut,
 };
 use super::Action;
-use crate::app::develop::panels::curve_menu::CurveChoice;
+use crate::app::develop::panels::curve_menu::{CurveChoice, CurveTarget};
 use crate::app::develop::state::{Tool, ViewState};
 use crate::app::develop::step_name::StepName;
 use crate::app::develop::tools::targeted_tool::CurveGrab;
@@ -189,7 +189,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
                                     )
                                     .clicked()
                                 {
-                                    actions.push(Action::Curve(CurveChoice::Builtin(curve)));
+                                    actions.push(Action::Curve(CurveChoice::Builtin(
+                                        CurveTarget::Global,
+                                        curve,
+                                    )));
                                 }
                             }
                             if !saved_curves.is_empty() {
@@ -200,7 +203,10 @@ pub(in crate::app::develop::panels::inspector) fn show(
                                     .selectable_label(chosen == ShownCurve::Saved(i), &saved.name)
                                     .clicked()
                                 {
-                                    actions.push(Action::Curve(CurveChoice::Saved(saved.clone())));
+                                    actions.push(Action::Curve(CurveChoice::Saved(
+                                        CurveTarget::Global,
+                                        saved.clone(),
+                                    )));
                                 }
                             }
                             ui.separator();
@@ -211,7 +217,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                                 )
                                 .clicked()
                             {
-                                actions.push(Action::Curve(CurveChoice::Save));
+                                actions.push(Action::Curve(CurveChoice::Save(CurveTarget::Global)));
                             }
                         }),
                     "Point Curve",
