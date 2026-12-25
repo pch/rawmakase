@@ -200,6 +200,9 @@ impl Editor {
         if self.core.chrome.hidden(self.core.module) {
             let view = self.core.chrome.show();
             self.chrome_view(view);
+            // The top bar and left sidebar were laid out before this command;
+            // repaint immediately so whole-window chrome returns in full.
+            self.core.wake_now();
         }
         if has_drawer(self.view.tool()) {
             self.view.toggle(self.view.tool());
@@ -246,6 +249,9 @@ impl Editor {
         if self.core.chrome.hidden(self.core.module) {
             let view = self.core.chrome.show();
             self.chrome_view(view);
+            // Repaint immediately so the top bar and left sidebar skipped
+            // earlier in this frame return together with the right panel.
+            self.core.wake_now();
         }
         if has_drawer(self.view.tool()) {
             self.view.toggle(self.view.tool());

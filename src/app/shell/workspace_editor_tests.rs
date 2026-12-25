@@ -1936,6 +1936,14 @@ fn defringe_picker_clears_when_leaving_optics_manual() {
     e.set_edit_category(EditCategory::Basic);
     e.reconcile_view();
     assert_eq!(e.view.tool(), Tool::None);
+
+    // Switching the right panel to Presets also puts away Defringe and PointColor.
+    e.set_edit_category(EditCategory::Optics);
+    e.view.lens_manual = true;
+    e.view.set_tool(Tool::Defringe);
+    assert!(e.open_develop_tabs());
+    e.reconcile_view();
+    assert_eq!(e.view.tool(), Tool::None);
 }
 
 /// Tone Curve's Levels disclosure starts collapsed when untouched, expands on

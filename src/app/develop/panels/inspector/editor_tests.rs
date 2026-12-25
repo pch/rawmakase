@@ -3355,6 +3355,7 @@ fn shots_of_develop_basic_redesign() {
         "develop-subheadings-detail",
         Vec2::new(ADJUSTMENTS_DEFAULT, 760.),
         |e, _| {
+            e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
             let r = e.core.document.edit.setup_mut();
             r.noise_luma = 0.25;
         },
@@ -3395,6 +3396,7 @@ fn shots_of_develop_basic_redesign() {
         "develop-color-mixer-color",
         Vec2::new(ADJUSTMENTS_DEFAULT, 420.),
         |e, _| {
+            e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
             e.view.selected_band = 1; // Orange
             let r = e.core.document.edit.setup_mut();
             r.hsl[1] = [-0.08, 0.14, 0.10];

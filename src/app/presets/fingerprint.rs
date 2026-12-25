@@ -747,7 +747,9 @@ pub(in crate::app) fn draw_card(
                 for tag in chips {
                     let target = chip_jump(&tag)
                         .filter(|dest| can_open_masks || *dest != FingerprintJump::Mask);
-                    let probe = ui.painter().layout_no_wrap(tag.clone(), font.clone(), text_color);
+                    let probe = ui
+                        .painter()
+                        .layout_no_wrap(tag.clone(), font.clone(), text_color);
                     let cw = probe.size().x + space::S * 2.;
                     let chip =
                         Rect::from_min_size(Pos2::new(x, row.top()), Vec2::new(cw, row.height()));

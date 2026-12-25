@@ -17,12 +17,18 @@ use rawmakase_cancel::Cancel;
 
 impl crate::app::Editor {
     /// Whether Point Color's tab is where the photo is edited: Develop (not Before),
-    /// the Color edit category active, a color photo with the current process, and
-    /// the Color Mixer on its Point Color tab.
+    /// Edit sliders showing (not Presets / Looks / History) on the Color edit
+    /// category, a color photo with the current process, and the Color Mixer on
+    /// its Point Color tab.
     pub(in crate::app) fn point_color_tab_shown(&self) -> bool {
         let r = self.core.document.edit.recipe();
         self.core.module == Module::Develop
             && !self.view.compare.before_only()
+            && !self
+                .core
+                .panels
+                .of(Module::Develop)
+                .shown(crate::app::shell::panels::WorkspacePanel::Presets)
             && self.core.panels.edit_category == crate::model::panels::EditCategory::Color
             && self.view.mixer_tab == crate::app::develop::state::MixerTab::PointColor
             && r.treatment() == crate::model::recipe::Treatment::Color
