@@ -11,6 +11,7 @@ pub use rawmakase_core::Include
 pub use rawmakase_core::Inserted
 pub use rawmakase_core::OutputSpace
 pub use rawmakase_core::Scale
+pub use rawmakase_core::SdrRenditionMode
 pub use rawmakase_core::ToneCurve
 pub use rawmakase_core::wgpu
 pub enum rawmakase_core::Decode
@@ -158,6 +159,8 @@ pub rawmakase_core::Notice::GuidedUpright(rawmakase_core::UprightIssue)
 pub rawmakase_core::Notice::OverSizeLimit
 pub rawmakase_core::Notice::OverSizeLimit::limit: u64
 pub rawmakase_core::Notice::OverSizeLimit::written: u64
+pub rawmakase_core::Notice::SdrRenditionFallback
+pub rawmakase_core::Notice::SdrRenditionFallback::reason: alloc::string::String
 impl core::clone::Clone for rawmakase_core::Notice
 pub fn rawmakase_core::Notice::clone(&self) -> Self
 impl core::cmp::Eq for rawmakase_core::Notice
@@ -167,7 +170,6 @@ impl core::fmt::Debug for rawmakase_core::Notice
 pub fn rawmakase_core::Notice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::Display for rawmakase_core::Notice
 pub fn rawmakase_core::Notice::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for rawmakase_core::Notice
 impl core::marker::StructuralPartialEq for rawmakase_core::Notice
 #[non_exhaustive] pub enum rawmakase_core::Parameter
 pub rawmakase_core::Parameter::AiDenoiseAmount
@@ -492,6 +494,7 @@ pub rawmakase_core::ExportSettings::long_edge: core::option::Option<u32>
 pub rawmakase_core::ExportSettings::ppi: u32
 pub rawmakase_core::ExportSettings::quality: u8
 pub rawmakase_core::ExportSettings::remove_location: bool
+pub rawmakase_core::ExportSettings::sdr_rendition: rawmakase_model::model::hdr::SdrRenditionMode
 pub rawmakase_core::ExportSettings::size_limit: core::option::Option<u32>
 impl core::clone::Clone for rawmakase_core::ExportSettings
 pub fn rawmakase_core::ExportSettings::clone(&self) -> Self

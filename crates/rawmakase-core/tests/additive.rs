@@ -130,6 +130,7 @@ fn an_export_request_is_written_the_same_with_every_feature() {
     let ExportSettings {
         color_space: _,
         hdr: _,
+        sdr_rendition: _,
         quality,
         jxl_lossy: _,
         size_limit: _,

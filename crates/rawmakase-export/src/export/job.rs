@@ -83,17 +83,27 @@ pub struct Noted {
     pub hdr_peak: Option<f32>,
     /// Extension filter notices (missing, incompatible, HDR-skipped, or runtime faults).
     pub filters: Vec<crate::develop::filters::FilterNotice>,
+    /// Refusal reason when Camera Raw SDR rendition was requested on an HDR edit whose
+    /// HDR master could not render and the export fell back to HDR-off.
+    pub sdr_fallback: Option<String>,
 }
 
 impl Noted {
-    /// All notes as the export reports them: watermark, size limit, then filter notices.
+    /// All notes as the export reports them: watermark, size limit, SDR rendition
+    /// fallback, then filter notices.
     pub fn text(&self) -> Option<String> {
         let notes: Vec<String> = (self.watermark.iter().cloned())
             .chain(self.over_limit.map(|n| n.to_string()))
+            .chain(self.sdr_fallback.as_deref().map(sdr_fallback_note))
             .chain(self.filters.iter().map(|n| n.message.clone()))
             .collect();
         (!notes.is_empty()).then(|| notes.join("; "))
     }
+}
+
+/// Formats a [`Noted::sdr_fallback`] refusal reason in the export report's wording.
+pub fn sdr_fallback_note(reason: &str) -> String {
+    format!("Camera Raw SDR rendition unavailable ({reason}); fell back to HDR-off")
 }
 
 /// Exports `photo` to `target` on the CPU reference backend, reporting progress from
@@ -209,6 +219,7 @@ fn run_inner(
         size: prepared.rendered.size(),
         hdr_peak: prepared.hdr_peak,
         filters: prepared.filter_notices,
+        sdr_fallback: prepared.sdr_fallback,
     })
 }
 
@@ -268,6 +279,8 @@ pub struct Prepared {
     pub hdr_peak: Option<f32>,
     /// Extension filter notices captured at resolution time or raised during rendering.
     pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
+    /// Refusal reason when Camera Raw SDR rendition fell back to HDR-off.
+    pub sdr_fallback: Option<String>,
 }
 
 /// Renders `photo` for an export with `settings` on the CPU reference backend in
@@ -397,6 +410,12 @@ fn prepare_inner(
     let (width, height) = crate::develop::quality::rendered_size(&image, &photo.recipe, 0)?;
     let max_edge = settings.checked_max_edge_for(width, height)?;
     let mut hdr_peak = None;
+    let mut sdr_fallback = None;
+    let sdr_rendition = if hdr.is_none_or(|h| h.gain_map) {
+        settings.sdr_rendition_mode()?
+    } else {
+        crate::model::hdr::SdrRenditionMode::HdrOff
+    };
     let mut filter_notices: Vec<_> = photo
         .filters
         .notices
@@ -407,17 +426,29 @@ fn prepare_inner(
     let rendered = match hdr {
         Some(output) => {
             if output.gain_map {
-                // Render the HDR master and sRGB base together so the GPU shares photo
-                // upload, noise reduction, and Texture between both renditions, then
+                // Render the HDR master and sRGB base together so both renditions share
+                // one pass (and on Camera Raw SDR, one pre-limit HDR master pass), then
                 // watermark both before computing the ISO 21496-1 gain map.
-                let (mut master, mut base, rt_notices) = backend.render_hdr_and_sdr_with_filters(
-                    &image,
-                    &recipe,
-                    ai.as_ref(),
-                    max_edge,
-                    &photo.filters,
-                    cancel,
-                )?;
+                let (mut master, mut base, rt_notices) =
+                    if sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw {
+                        crate::develop::render_hdr_and_camera_raw_sdr_with_filters(
+                            &image,
+                            &recipe,
+                            ai.as_ref(),
+                            max_edge,
+                            &photo.filters,
+                            cancel,
+                        )?
+                    } else {
+                        backend.render_hdr_and_sdr_with_filters(
+                            &image,
+                            &recipe,
+                            ai.as_ref(),
+                            max_edge,
+                            &photo.filters,
+                            cancel,
+                        )?
+                    };
                 filter_notices.extend(rt_notices);
                 hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark {
@@ -453,17 +484,52 @@ fn prepare_inner(
                 Some(fmt) => pixel_format_for(fmt, watermark.is_some()),
                 None => crate::develop::ExportFormat::F32,
             };
-            let (mut rendered, rt_notices) = backend.render_export_with_sharpening(
-                &image,
-                &recipe,
-                ai.as_ref(),
-                max_edge,
-                settings.output_space()?,
-                pixel_format,
-                &photo.filters,
-                options.output_sharpening,
-                cancel,
-            )?;
+            let space = settings.output_space()?;
+            let use_camera_raw = sdr_rendition == crate::model::hdr::SdrRenditionMode::CameraRaw
+                && recipe.hdr.is_active();
+            let (mut rendered, rt_notices) = if use_camera_raw {
+                match crate::develop::check_hdr_master(&image, &recipe) {
+                    Ok(()) => {
+                        let out = crate::develop::render_camera_raw_sdr_with_sharpening(
+                            &image,
+                            &recipe,
+                            ai.as_ref(),
+                            max_edge,
+                            space,
+                            &photo.filters,
+                            options.output_sharpening,
+                            cancel,
+                        )?;
+                        (out.image.into_format(pixel_format), out.notices)
+                    }
+                    Err(why) => {
+                        sdr_fallback = Some(why.to_string());
+                        backend.render_export_with_sharpening(
+                            &image,
+                            &recipe,
+                            ai.as_ref(),
+                            max_edge,
+                            space,
+                            pixel_format,
+                            &photo.filters,
+                            options.output_sharpening,
+                            cancel,
+                        )?
+                    }
+                }
+            } else {
+                backend.render_export_with_sharpening(
+                    &image,
+                    &recipe,
+                    ai.as_ref(),
+                    max_edge,
+                    space,
+                    pixel_format,
+                    &photo.filters,
+                    options.output_sharpening,
+                    cancel,
+                )?
+            };
             filter_notices.extend(rt_notices);
             if let Some(w) = &watermark
                 && !w.apply(&mut rendered)
@@ -502,6 +568,7 @@ fn prepare_inner(
         notice,
         hdr_peak,
         filter_notices,
+        sdr_fallback,
     })
 }
 

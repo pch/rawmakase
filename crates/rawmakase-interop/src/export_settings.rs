@@ -50,6 +50,10 @@ pub struct ExportOptions {
     /// Never saved with an edit or written to XMP.
     #[serde(skip)]
     pub output_sharpening: Option<OutputSharpenParams>,
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases).
+    /// Never saved with an edit or written to XMP.
+    #[serde(skip)]
+    pub sdr_rendition: rawmakase_model::model::hdr::SdrRenditionMode,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -59,6 +63,7 @@ impl Default for ExportOptions {
             jxl_lossy: false,
             max_bytes: None,
             output_sharpening: None,
+            sdr_rendition: rawmakase_model::model::hdr::SdrRenditionMode::HdrOff,
         }
     }
 }
@@ -693,6 +698,20 @@ pub struct ExportSettings {
     pub hdr: Option<crate::color::hdr_output::HdrOutput>,
     #[serde(skip)]
     pub later_hdr: LaterHdr,
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases).
+    /// `None` (default, omitted when saved) follows the application preference
+    /// ([`SdrRenditionMode::HdrOff`](rawmakase_model::model::hdr::SdrRenditionMode::HdrOff)
+    /// when no preference is applied); `Some(mode)` overrides it for this export or
+    /// preset. One only a later release knows reads as `None` here and is kept in
+    /// [`LaterSdrRendition`], refused rather than silently exported as HDR-off.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_or_default"
+    )]
+    pub sdr_rendition: Option<rawmakase_model::model::hdr::SdrRenditionMode>,
+    #[serde(skip)]
+    pub later_sdr_rendition: LaterSdrRendition,
     pub quality: u8,
     /// A JPEG XL export is lossy, at `quality`, rather than lossless. New settings
     /// start lossy; settings saved before JPEG XL could be lossy lack it and read as
@@ -795,6 +814,8 @@ impl Default for ExportSettings {
             later_color_space: LaterColorSpace::default(),
             hdr: None,
             later_hdr: LaterHdr::default(),
+            sdr_rendition: None,
+            later_sdr_rendition: LaterSdrRendition::default(),
             quality: 92,
             jxl_lossy: true,
             limit_size: false,
@@ -854,6 +875,12 @@ pub struct LaterColorSpace(Option<serde_json::Value>);
 /// exported as SDR: [`ExportSettings::hdr_output`] refuses it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LaterHdr(Option<serde_json::Value>);
+
+/// The saved HDR-to-SDR rendition mode when only a later release knows it. Kept and
+/// saved back until a mode is chosen here, and refused by
+/// [`ExportSettings::sdr_rendition_mode`] rather than silently exported as HDR-off.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaterSdrRendition(Option<serde_json::Value>);
 
 /// The saved Rename To when only a later release knows it, as
 /// [`LaterFormat`] is for the format.
@@ -935,6 +962,29 @@ impl ExportSettings {
     pub fn choose_hdr(&mut self, hdr: Option<crate::color::hdr_output::HdrOutput>) {
         self.hdr = hdr;
         self.later_hdr = LaterHdr::default();
+    }
+    /// The HDR-to-SDR rendition override the user picks (`None` to follow the
+    /// application preference), which replaces one from a later release.
+    pub fn choose_sdr_rendition(
+        &mut self,
+        mode: Option<rawmakase_model::model::hdr::SdrRenditionMode>,
+    ) {
+        self.sdr_rendition = mode;
+        self.later_sdr_rendition = LaterSdrRendition::default();
+    }
+    /// The saved SDR rendition mode only a later release knows, as saved.
+    pub fn later_sdr_rendition(&self) -> Option<&serde_json::Value> {
+        self.later_sdr_rendition.0.as_ref()
+    }
+    /// The HDR-to-SDR rendition mode these settings export with (`HdrOff` when
+    /// `sdr_rendition` is `None`). Refuses a choice from a later release.
+    pub fn sdr_rendition_mode(&self) -> Result<rawmakase_model::model::hdr::SdrRenditionMode> {
+        if let LaterSdrRendition(Some(later)) = &self.later_sdr_rendition {
+            refuse!(
+                "The SDR rendition mode {later} is from a later version of RAWmakase; choose another in the Export dialog"
+            );
+        }
+        Ok(self.sdr_rendition.unwrap_or_default())
     }
     /// Clears any preserved future-release output sharpening value once the user
     /// edits output sharpening in this release, while keeping any unknown nested
@@ -1033,6 +1083,12 @@ impl ExportSettings {
             .get("hdr")
             .filter(|hdr| Option::<crate::color::hdr_output::HdrOutput>::deserialize(*hdr).is_err())
             .cloned();
+        let later_sdr_rendition = saved
+            .get("sdr_rendition")
+            .filter(|mode| {
+                Option::<rawmakase_model::model::hdr::SdrRenditionMode>::deserialize(*mode).is_err()
+            })
+            .cloned();
         let later_output_sharpening = match saved.get("output_sharpening") {
             Some(v) => {
                 const KNOWN: [&str; 6] = [
@@ -1062,6 +1118,7 @@ impl ExportSettings {
         settings.fit = fit;
         settings.later_fit = later_fit;
         settings.later_hdr = LaterHdr(later_hdr);
+        settings.later_sdr_rendition = LaterSdrRendition(later_sdr_rendition);
         settings.later_format = LaterFormat(later_format);
         settings.later_color_space = LaterColorSpace(later_color_space);
         settings.later_naming = LaterNaming(later_naming);
@@ -1095,6 +1152,11 @@ impl ExportSettings {
             && self.hdr.is_none()
         {
             saved["hdr"] = later.clone();
+        }
+        if let LaterSdrRendition(Some(later)) = &self.later_sdr_rendition
+            && self.sdr_rendition.is_none()
+        {
+            saved["sdr_rendition"] = later.clone();
         }
         if let Some(later) = &self.later_output_sharpening.whole
             && self.output_sharpening.is_default()
@@ -1244,8 +1306,12 @@ impl ExportSettings {
     /// format ([`Self::output_space`]). An HDR export never uses the SDR color
     /// space, so that is not checked then.
     pub fn check_encoding(&self) -> Result<()> {
-        if self.hdr_output()?.is_none() {
+        let hdr = self.hdr_output()?;
+        if hdr.is_none() {
             self.output_space()?;
+        }
+        if hdr.is_none_or(|h| h.gain_map) {
+            self.sdr_rendition_mode()?;
         }
         Ok(())
     }
@@ -1318,6 +1384,7 @@ impl ExportSettings {
             } else {
                 self.output_sharpening.resolve(self.ppi)
             },
+            sdr_rendition: self.sdr_rendition.unwrap_or_default(),
         }
     }
     pub fn mime_type(&self) -> &'static str {
@@ -2110,6 +2177,54 @@ mod tests {
         let saved_future = loaded_future.to_value()?;
         assert_eq!(saved_future["output_sharpening"]["media"], "Screen");
         assert_eq!(saved_future["output_sharpening"]["future_parameter"], 42);
+        Ok(())
+    }
+
+    #[test]
+    fn sdr_rendition_defaults_roundtrips_and_preserves_later() -> anyhow::Result<()> {
+        use rawmakase_model::model::hdr::SdrRenditionMode;
+
+        let default = ExportSettings::default();
+        assert_eq!(default.sdr_rendition, None);
+        assert_eq!(default.sdr_rendition_mode()?, SdrRenditionMode::HdrOff);
+        assert!(default.to_value()?.get("sdr_rendition").is_none());
+
+        // ExportOptions must never serialize sdr_rendition into edit recipes.
+        let mut custom = ExportSettings::default();
+        custom.choose_sdr_rendition(Some(SdrRenditionMode::CameraRaw));
+        assert_eq!(custom.options().sdr_rendition, SdrRenditionMode::CameraRaw);
+        assert!(
+            serde_json::to_value(custom.options())?
+                .get("sdr_rendition")
+                .is_none()
+        );
+
+        let encoded = custom.to_value()?;
+        assert_eq!(encoded["sdr_rendition"], "CameraRaw");
+        let decoded = ExportSettings::from_value(encoded)?;
+        assert_eq!(decoded.sdr_rendition, Some(SdrRenditionMode::CameraRaw));
+        assert_eq!(decoded.sdr_rendition_mode()?, SdrRenditionMode::CameraRaw);
+
+        // An unknown future value is preserved on round-trip and refused until replaced.
+        let future = serde_json::json!({
+            "quality": 90,
+            "sdr_rendition": "future-tonemap"
+        });
+        let mut loaded = ExportSettings::from_value(future.clone())?;
+        assert_eq!(loaded.sdr_rendition, None);
+        assert_eq!(
+            loaded.later_sdr_rendition(),
+            Some(&serde_json::json!("future-tonemap"))
+        );
+        assert!(loaded.sdr_rendition_mode().is_err());
+        assert!(loaded.check_output().is_err());
+        assert_eq!(loaded.to_value()?["sdr_rendition"], future["sdr_rendition"]);
+
+        // Once the user picks a known option (or Use Preference), the future value clears.
+        loaded.choose_sdr_rendition(None);
+        assert!(loaded.later_sdr_rendition().is_none());
+        assert_eq!(loaded.sdr_rendition_mode()?, SdrRenditionMode::HdrOff);
+        assert!(loaded.to_value()?.get("sdr_rendition").is_none());
         Ok(())
     }
 }

@@ -8,6 +8,7 @@ use rawmakase_export::export::{Replace, job};
 use rawmakase_interop::export_settings::{Format, Include};
 use rawmakase_model::color::OutputSpace;
 use rawmakase_model::color::hdr_output::HdrOutput;
+use rawmakase_model::model::hdr::SdrRenditionMode;
 use std::path::PathBuf;
 
 /// How a file is encoded: its color space or HDR encoding, quality, size and
@@ -27,6 +28,9 @@ pub struct ExportSettings {
     /// `color_space`: a TIFF, a JPEG XL, or a JPEG with a gain map. The edit
     /// must have HDR on.
     pub hdr: Option<HdrOutput>,
+    /// How an HDR edit renders SDR outputs (plain SDR exports and gain-map bases):
+    /// [`SdrRenditionMode::HdrOff`] (default) or [`SdrRenditionMode::CameraRaw`].
+    pub sdr_rendition: SdrRenditionMode,
     /// A JPEG's quality, and a lossy JPEG XL's, from 1 to 100.
     pub quality: u8,
     /// A JPEG XL is lossy, at `quality`, rather than lossless.
@@ -61,6 +65,7 @@ impl Default for ExportSettings {
         Self {
             color_space: d.color_space,
             hdr: d.hdr,
+            sdr_rendition: d.sdr_rendition.unwrap_or_default(),
             quality: d.quality,
             jxl_lossy: d.jxl_lossy,
             size_limit: d.limit_size.then_some(d.size_limit),
@@ -125,6 +130,9 @@ impl ExportSettings {
         s.choose_format(format);
         s.choose_color_space(self.color_space);
         s.choose_hdr(self.hdr);
+        s.choose_sdr_rendition(
+            (self.sdr_rendition != SdrRenditionMode::HdrOff).then_some(self.sdr_rendition),
+        );
         s
     }
 }
@@ -221,7 +229,7 @@ pub enum Existing {
 }
 
 /// What an export has to say about a file it wrote.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Notice {
     /// No JPEG quality made the file fit [`ExportSettings::size_limit`]: the
@@ -236,17 +244,27 @@ pub enum Notice {
     /// exported, and its guides could not be solved as drawn: why, which
     /// prints in Develop's words. What it could correct was corrected.
     GuidedUpright(UprightIssue),
+    /// Camera Raw SDR rendition was requested on an HDR edit whose HDR master
+    /// could not render, so the export fell back to HDR-off.
+    SdrRenditionFallback {
+        /// Why the HDR master could not render.
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for Notice {
     /// The desktop's wording, as its Export reports it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match *self {
+        match self {
             Notice::OverSizeLimit { limit, written } => {
-                let note = rawmakase_export::export::OverLimit { limit, written };
+                let note = rawmakase_export::export::OverLimit {
+                    limit: *limit,
+                    written: *written,
+                };
                 write!(f, "{note}")
             }
             Notice::GuidedUpright(why) => why.fmt(f),
+            Notice::SdrRenditionFallback { reason } => f.write_str(&job::sdr_fallback_note(reason)),
         }
     }
 }
@@ -430,6 +448,11 @@ impl Photo {
             limit: n.limit,
             written: n.written,
         }));
+        notices.extend(
+            noted
+                .sdr_fallback
+                .map(|reason| Notice::SdrRenditionFallback { reason }),
+        );
         Ok(Exported {
             width: noted.size.0,
             height: noted.size.1,

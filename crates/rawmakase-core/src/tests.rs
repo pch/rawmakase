@@ -1537,11 +1537,11 @@ mod export {
             .unwrap();
         let written = std::fs::metadata(&out).unwrap().len();
         assert!(written > 1000);
-        let [notice] = notice.notices[..] else {
+        let [ref notice] = notice.notices[..] else {
             panic!("one notice")
         };
         assert_eq!(
-            notice,
+            *notice,
             Notice::OverSizeLimit {
                 limit: 1000,
                 written
@@ -1705,6 +1705,95 @@ mod export {
         );
         recipe.set_hdr(false);
         assert!(!recipe.hdr());
+    }
+
+    #[test]
+    fn camera_raw_sdr_export_and_fallback_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = context();
+        let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+        let mut recipe = photo.starting_recipe(&adobe()).unwrap().recipe;
+        recipe.set_hdr(true);
+        photo.set(&mut recipe, Parameter::Exposure, 2.5).unwrap();
+
+        let off_path = dir.path().join("off.png");
+        let cr_path = dir.path().join("cr.png");
+        let off_settings = ExportSettings {
+            long_edge: Some(128),
+            ..ExportSettings::default()
+        };
+        let cr_settings = ExportSettings {
+            sdr_rendition: SdrRenditionMode::CameraRaw,
+            ..off_settings
+        };
+        let off_res = photo
+            .export(
+                &recipe,
+                &request(&off_path, &off_settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert!(off_res.notices.is_empty());
+        let cr_res = photo
+            .export(
+                &recipe,
+                &request(&cr_path, &cr_settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert!(cr_res.notices.is_empty());
+        assert_ne!(
+            ::image::open(&off_path).unwrap().to_rgb8().into_raw(),
+            ::image::open(&cr_path).unwrap().to_rgb8().into_raw(),
+            "Camera Raw SDR export must differ from HDR-off"
+        );
+
+        // Pre-decode destination refusal still works under Camera Raw SDR.
+        let exists_err = photo
+            .export(
+                &recipe,
+                &request(&cr_path, &cr_settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(exists_err.kind(), ErrorKind::Exists, "{exists_err:#}");
+
+        // Master-refused HDR edit falls back cleanly and emits Notice::SdrRenditionFallback.
+        let mut refused = recipe.clone();
+        photo.set(&mut refused, Parameter::Whites, 0.9).unwrap();
+        let ref_off = dir.path().join("ref-off.png");
+        let ref_cr = dir.path().join("ref-cr.png");
+        photo
+            .export(
+                &refused,
+                &request(&ref_off, &off_settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        let ref_res = photo
+            .export(
+                &refused,
+                &request(&ref_cr, &cr_settings, false),
+                Cancel::NEVER,
+                |_| {},
+            )
+            .unwrap();
+        assert!(
+            ref_res.notices.iter().any(|n| matches!(
+                n,
+                Notice::SdrRenditionFallback { reason } if reason.contains("Whites")
+            )),
+            "expected SdrRenditionFallback notice, got {:?}",
+            ref_res.notices
+        );
+        assert_eq!(
+            ::image::open(&ref_off).unwrap().to_rgb8().into_raw(),
+            ::image::open(&ref_cr).unwrap().to_rgb8().into_raw(),
+        );
     }
 
     #[test]
