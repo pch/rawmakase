@@ -106,16 +106,18 @@ fn warp_sample(x: f32, y: f32) -> LensSample {
         g = 1.0 + (table_eval(S_DISTORTION, r) - 1.0) * s(S_AMOUNT);
     }
     var scale = vec3(g);
+    let ca_applied = s(S_LENS) > 3.5;
     if has(S_RED) {
-        // `lens_gpu_params`: a measured aberration (S_LENS 2) is evaluated at the
+        // `lens_gpu_params`: a measured aberration (S_LENS 2 or 6) is evaluated at the
         // distorted radius.
-        let rc = select(r, r * g, s(S_LENS) > 1.5);
+        let lens_mode = s(S_LENS) - select(0.0, 4.0, ca_applied);
+        let rc = select(r, r * g, lens_mode > 1.5);
         scale = vec3(g * table_eval(S_RED, rc), g, g * table_eval(S_BLUE, rc));
     }
     let gx = cx + dx * scale.y - 0.5;
     let gy = cy + dy * scale.y - 0.5;
     var p: vec3<f32>;
-    if scale.x == scale.y && scale.z == scale.y {
+    if ca_applied || (scale.x == scale.y && scale.z == scale.y) {
         p = footprint_sample(gx, gy);
     } else {
         let red = footprint_sample(cx + dx * scale.x - 0.5, cy + dy * scale.x - 0.5);

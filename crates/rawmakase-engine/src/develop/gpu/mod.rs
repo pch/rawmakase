@@ -1022,6 +1022,7 @@ impl Processor {
         label: &str,
         base: &crate::camera_data::CameraImage,
         chroma: Option<super::color_noise::ChromaDenoise>,
+        chromatic: Option<&super::color_noise::PreDenoiseCa>,
         luminance: Option<super::luminance_noise::LuminanceDenoise>,
         cancel: Cancel<'_>,
     ) -> Result<wgpu::Buffer> {
@@ -1050,6 +1051,7 @@ impl Processor {
                 base.metadata.wb,
                 photo_scale,
                 d,
+                chromatic,
                 cancel,
             )?;
         }
@@ -1074,14 +1076,21 @@ impl Processor {
         &mut self,
         base: &crate::camera_data::CameraImage,
         chroma: Option<super::color_noise::ChromaDenoise>,
+        chromatic: Option<&super::color_noise::PreDenoiseCa>,
         luminance: Option<super::luminance_noise::LuminanceDenoise>,
         cancel: Cancel<'_>,
     ) -> Result<crate::camera_data::CameraImage> {
         cancel.check("Render superseded")?;
         ensure!(self.fits_pyramid(base), "Photo exceeds GPU pyramid limits");
         let result = self.scoped_pyramid(|gpu| {
-            let photo =
-                gpu.run_denoise_buffer("Preview pyramid photo", base, chroma, luminance, cancel)?;
+            let photo = gpu.run_denoise_buffer(
+                "Preview pyramid photo",
+                base,
+                chroma,
+                chromatic,
+                luminance,
+                cancel,
+            )?;
             let host = ProcessorHost {
                 device: &gpu.device,
                 queue: &gpu.queue,
@@ -1209,6 +1218,7 @@ impl Processor {
                     wb,
                     photo_scale,
                     d,
+                    denoise.chromatic.as_ref(),
                     cancel,
                 )?;
             }

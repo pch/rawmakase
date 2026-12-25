@@ -106,6 +106,176 @@ fn at_level(table: &[f32; LEVELS + 1], level: f32, mix: fn(f32, f32, f32) -> f32
     mix(table[i], table[i + 1], f)
 }
 
+/// Lateral chromatic aberration remapped onto green's sensor grid as the input to
+/// [`ChromaDenoise`], so Color noise reduction runs after lateral CA (matching Camera
+/// Raw) without moving green coordinates or allocating an extra full-size buffer.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PreDenoiseCa {
+    /// Optical centre in pixels (`[cx * w, cy * h]`), matching
+    /// [`crate::develop::image_space::LensMap::center`].
+    pub(crate) center: [f32; 2],
+    /// Half-diagonal in pixels, matching [`crate::develop::image_space::LensMap::half`].
+    pub(crate) half: f32,
+    /// Red and blue source-radius scales relative to green, evaluated at green's sensor
+    /// radius `r_g = dist(pos, center) / half`.
+    pub(crate) chromatic: [crate::optics::Radial; 2],
+}
+impl PreDenoiseCa {
+    /// Lateral CA for `im` under `r` when [`ChromaDenoise`] will actually run on a
+    /// non-X-Trans photo. Returns `None` for X-Trans (which keeps its dedicated
+    /// `stripe_ca_sample` guard in `LensWarp`), for tiny or deeply reduced images where
+    /// the chroma pyramid is a no-op, or when no lateral CA applies.
+    pub(crate) fn for_image(im: &CameraImage, r: &crate::model::recipe::Recipe) -> Option<Self> {
+        if im.metadata.xtrans || im.width < 4 || im.height < 4 {
+            return None;
+        }
+        let offset = super::laplacian::photo_level_offset(im);
+        if super::laplacian::filtered_share(offset, LEVELS + 1) <= 0. {
+            return None;
+        }
+        let map = crate::develop::image_space::LensMap::new(im, r)?;
+        let [red, blue] = map.chromatic.or(map.lens.chromatic.as_ref())?;
+        let chromatic = if let Some(d) = map.lens.distortion.as_ref().filter(|_| {
+            map.chromatic.is_none() && !map.lens.chromatic_at_source && map.amount != 0.
+        }) {
+            // `red` and `blue` are tabulated against output radius `r`, whereas pre-denoise
+            // pixels live on green's distorted sensor radius `r_g = r * g(r)`. Re-tabulate
+            // against `r_g` once per recipe by inverting `r * g(r)` out to the farthest corner.
+            let centre_frac = [
+                map.center[0] / im.width as f32,
+                map.center[1] / im.height as f32,
+            ];
+            let reach = crate::optics::reach(centre_frac, [im.width as f32, im.height as f32]);
+            let amount = map.amount;
+            let active_end = reach * map.fill.max(1.);
+            // If `r * g(r)` folds inside the active rendered frame, two output radii map to
+            // the same sensor radius with conflicting CA scales; fall back to `LensWarp`.
+            if d.rising_until(amount, active_end) < active_end {
+                return None;
+            }
+            let g_at = |r: f32| r * (1. + (d.eval(r) - 1.) * amount);
+            let mut upper = active_end.max(reach * crate::optics::LensCorrection::ADOBE_MAX_FILL);
+            while g_at(upper) < reach && upper < reach * 8. {
+                let next = upper * 1.5;
+                if d.rising_until(amount, next) < next {
+                    break;
+                }
+                upper = next;
+            }
+            let rising = d.rising_until(amount, upper);
+            let g_max = g_at(rising);
+            const N: usize = 64;
+            let mut knots = Vec::with_capacity(N + 1);
+            let mut r_vals = Vec::with_capacity(N + 1);
+            let mut b_vals = Vec::with_capacity(N + 1);
+            for i in 0..=N {
+                let rg = reach * (i as f32 / N as f32);
+                let out_r = if rg <= 0. {
+                    0.
+                } else if rg >= g_max {
+                    rising
+                } else {
+                    // `g_at` is strictly increasing on `[0, rising]`, so bisection finds the
+                    // unique root without Newton overshoot or cycles near a fold.
+                    let (mut lo, mut hi) = (0f32, rising);
+                    for _ in 0..24 {
+                        let mid = 0.5 * (lo + hi);
+                        if g_at(mid) < rg {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    0.5 * (lo + hi)
+                };
+                knots.push(rg);
+                r_vals.push(red.eval(out_r));
+                b_vals.push(blue.eval(out_r));
+            }
+            [
+                crate::optics::Radial::new(knots.clone(), r_vals)?,
+                crate::optics::Radial::new(knots, b_vals)?,
+            ]
+        } else {
+            [red.clone(), blue.clone()]
+        };
+        if chromatic.iter().all(|t| t.values.iter().all(|&v| v == 1.)) {
+            return None;
+        }
+        Some(Self {
+            center: map.center,
+            half: map.half,
+            chromatic,
+        })
+    }
+
+    /// Bilinearly samples red and blue at their lateral-CA source coordinates for sensor
+    /// pixel `(x, y)` while keeping green untouched in place.
+    #[inline]
+    pub(crate) fn sample_pixel(&self, im: &CameraImage, x: usize, y: usize) -> [f32; 3] {
+        let dx = x as f32 + 0.5 - self.center[0];
+        let dy = y as f32 + 0.5 - self.center[1];
+        let r = (dx * dx + dy * dy).sqrt() / self.half;
+        let rs = self.chromatic[0].eval(r);
+        let bs = self.chromatic[1].eval(r);
+        let rx = self.center[0] + dx * rs - 0.5;
+        let ry = self.center[1] + dy * rs - 0.5;
+        let bx = self.center[0] + dx * bs - 0.5;
+        let by = self.center[1] + dy * bs - 0.5;
+        [
+            sample_channel(im, rx, ry, 0),
+            im.pixels[y * im.width as usize + x][1],
+            sample_channel(im, bx, by, 2),
+        ]
+    }
+
+    /// Packs the parameters and radial tables for `pyramid.wgsl`'s CA-enabled Color NR
+    /// passes: `[cx, cy, half, red_len, blue_len, wb0, wb1, wb2, peak, red_knots, red_vals,
+    /// blue_knots, blue_vals]`.
+    pub(crate) fn gpu_params(&self, wb: [f32; 3]) -> Vec<f32> {
+        let [red, blue] = &self.chromatic;
+        let wb_safe = wb.map(|v| v.max(0.001));
+        let mut out = Vec::with_capacity(9 + 2 * (red.knots.len() + blue.knots.len()));
+        out.extend_from_slice(&[
+            self.center[0],
+            self.center[1],
+            self.half,
+            red.knots.len() as f32,
+            blue.knots.len() as f32,
+            wb_safe[0],
+            wb_safe[1],
+            wb_safe[2],
+            MEASURABLE_PEAK,
+        ]);
+        out.extend_from_slice(&red.knots);
+        out.extend_from_slice(&red.values);
+        out.extend_from_slice(&blue.knots);
+        out.extend_from_slice(&blue.values);
+        out
+    }
+}
+
+/// Bilinear single-channel sample matching `pipeline::sampling::sample` and `local.wgsl`.
+#[inline]
+fn sample_channel(im: &CameraImage, x: f32, y: f32, c: usize) -> f32 {
+    let w = im.width;
+    let h = im.height;
+    let x = x.clamp(0., (w - 1) as f32);
+    let y = y.clamp(0., (h - 1) as f32);
+    let ix = x as u32;
+    let iy = y as u32;
+    let fx = x - ix as f32;
+    let fy = y - iy as f32;
+    let x1 = (ix + 1).min(w - 1);
+    let y1 = (iy + 1).min(h - 1);
+    let at = |xx: u32, yy: u32| im.pixels[(yy * w + xx) as usize][c];
+    let a = at(ix, iy);
+    let b = at(x1, iy);
+    let cc = at(ix, y1);
+    let d = at(x1, y1);
+    (a * (1. - fx) + b * fx) * (1. - fy) + (cc * (1. - fx) + d * fx) * fy
+}
+
 /// The color noise reduction for a recipe's sliders.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ChromaDenoise {
@@ -138,10 +308,21 @@ impl ChromaDenoise {
             * (finest_noise / REFERENCE_NOISE).powf(at_level(&NOISE_EXPONENT, photo_level, linear))
     }
     /// `im` with its color noise reduced; stops with an error when `cancel` is set.
+    #[cfg(test)]
     pub(crate) fn apply(&self, im: &CameraImage, cancel: Cancel<'_>) -> Result<CameraImage> {
+        self.apply_with_ca(im, None, cancel)
+    }
+    /// `im` with optional pre-denoise lateral CA and color noise reduction applied in one
+    /// pass (sampling R/B on the fly into the pyramid without an extra full-size buffer).
+    pub(crate) fn apply_with_ca(
+        &self,
+        im: &CameraImage,
+        ca: Option<&PreDenoiseCa>,
+        cancel: Cancel<'_>,
+    ) -> Result<CameraImage> {
         let offset = super::laplacian::photo_level_offset(im);
-        let (luma, chroma) = planes(im);
-        let chroma = self.filter(chroma, Measurable::Photo(im), 0., 0., 0, offset, cancel)?;
+        let (luma, chroma) = planes(im, ca);
+        let chroma = self.filter(chroma, Measurable::Photo(im, ca), 0., 0., 0, offset, cancel)?;
         let mut out = im.clone();
         out.recovered = Default::default();
         out.pixels
@@ -162,7 +343,7 @@ impl ChromaDenoise {
     /// are alive at once: the level's detail is written over `plane`, its blur is
     /// freed before the mask of where noise can be measured is made, the mask
     /// before the coarser levels are filtered, and the result is written over
-    /// the detail. With the luminance [`Self::apply`] keeps beside them, that is
+    /// the detail. With the luminance [`Self::apply_with_ca`] keeps beside them, that is
     /// 26 bytes a pixel at most (1.5 GB of a 61-megapixel photo): two planes of
     /// the image's size, the blur's half-wide pass and the next level. With the
     /// plane, its mask, its blur, the coarser levels' result and the output side
@@ -267,17 +448,20 @@ pub fn clip_at_black(p: [f32; 3]) -> [f32; 3] {
 }
 
 /// `im` in square-root values: its luminance, and its chroma as the plane the
-/// filter works on.
-fn planes(im: &CameraImage) -> (Vec<f32>, Plane) {
-    let (luma, data): (Vec<f32>, Vec<[f32; 2]>) = im
-        .pixels
-        .par_iter()
-        .map(|p| {
-            let [r, g, b] = clip_at_black(*p).map(|v| v.max(0.).sqrt());
-            ((r + 2. * g + b) * 0.25, [r - g, b - g])
-        })
-        .unzip();
+/// filter works on, sampling R and B at their lateral-CA coordinates when `ca` is set.
+fn planes(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> (Vec<f32>, Plane) {
     let (w, h) = (im.width as usize, im.height as usize);
+    let to_lc = |p: [f32; 3]| {
+        let [r, g, b] = clip_at_black(p).map(|v| v.max(0.).sqrt());
+        ((r + 2. * g + b) * 0.25, [r - g, b - g])
+    };
+    let (luma, data): (Vec<f32>, Vec<[f32; 2]>) = match ca {
+        Some(ca) => (0..w * h)
+            .into_par_iter()
+            .map(|i| to_lc(ca.sample_pixel(im, i % w, i / w)))
+            .unzip(),
+        None => im.pixels.par_iter().map(|p| to_lc(*p)).unzip(),
+    };
     (luma, Plane { w, h, data })
 }
 /// Above this share of the sensor's range a channel may clip, and clipped pixels have
@@ -365,13 +549,13 @@ struct Mask {
 /// filter comes to measure its noise: made up front, it would lie beside the
 /// planes of the level's blur, each as large as the image.
 enum Measurable<'a> {
-    Photo(&'a CameraImage),
+    Photo(&'a CameraImage, Option<&'a PreDenoiseCa>),
     Level(Mask),
 }
 impl Measurable<'_> {
     fn mask(self) -> Mask {
         match self {
-            Self::Photo(im) => Mask::of(im),
+            Self::Photo(im, ca) => Mask::of(im, ca),
             Self::Level(mask) => mask,
         }
     }
@@ -386,25 +570,26 @@ struct MaskPixel {
 impl Mask {
     /// Where `im`'s noise can be measured: below the sensor's clipping, and above
     /// black (see [`noise`]).
-    fn of(im: &CameraImage) -> Self {
+    fn of(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> Self {
         let wb = im.metadata.wb.map(|v| v.max(0.001));
-        Self {
-            w: im.width as usize,
-            h: im.height as usize,
-            data: im
-                .pixels
-                .par_iter()
-                .map(|p| {
-                    // Match the clipped pixels `planes()` filters so Bayer Color
-                    // NR measures identical noise blocks and thresholds (#802).
-                    let q = clip_at_black(*p);
-                    MaskPixel {
-                        unclipped: (0..3).all(|c| p[c] / wb[c] < MEASURABLE_PEAK),
-                        black: if q.iter().any(|v| *v <= 0.) { 1. } else { 0. },
-                    }
-                })
+        let (w, h) = (im.width as usize, im.height as usize);
+        let classify = |p: [f32; 3]| {
+            // Match the clipped pixels `planes()` filters so Bayer Color
+            // NR measures identical noise blocks and thresholds (#802).
+            let q = clip_at_black(p);
+            MaskPixel {
+                unclipped: (0..3).all(|c| p[c] / wb[c] < MEASURABLE_PEAK),
+                black: if q.iter().any(|v| *v <= 0.) { 1. } else { 0. },
+            }
+        };
+        let data = match ca {
+            Some(ca) => (0..w * h)
+                .into_par_iter()
+                .map(|i| classify(ca.sample_pixel(im, i % w, i / w)))
                 .collect(),
-        }
+            None => im.pixels.par_iter().map(|p| classify(*p)).collect(),
+        };
+        Self { w, h, data }
     }
     /// Halved as [`Plane::down`] halves: unclipped where every pixel its filter reads
     /// is, with their share of black.
@@ -881,11 +1066,11 @@ mod tests {
             });
             for (amount, detail, smoothness) in [(0.25, 0.5, 0.5), (1., 0., 1.), (0.1, 1., 0.)] {
                 let d = ChromaDenoise::new(amount, detail, smoothness).unwrap();
-                let (_, plane) = planes(&im);
+                let (_, plane) = planes(&im, None);
                 let in_place = d
                     .filter(
                         plane,
-                        Measurable::Photo(&im),
+                        Measurable::Photo(&im, None),
                         0.,
                         0.,
                         0,
@@ -893,8 +1078,9 @@ mod tests {
                         Cancel::NEVER,
                     )
                     .unwrap();
-                let (_, plane) = planes(&im);
-                let side_by_side = filter_side_by_side(&d, plane, Mask::of(&im), 0., 0., 0, offset);
+                let (_, plane) = planes(&im, None);
+                let side_by_side =
+                    filter_side_by_side(&d, plane, Mask::of(&im, None), 0., 0., 0, offset);
                 let bits = |p: &Plane| -> Vec<[u32; 2]> {
                     p.data.iter().map(|v| v.map(f32::to_bits)).collect()
                 };

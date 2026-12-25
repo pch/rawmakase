@@ -71,8 +71,19 @@ pub(in crate::app) struct Guard {
     photo: Option<(String, crate::ids::PhotoId)>,
 }
 
-/// The noise reduction settings, as a value to compare.
-fn denoise(r: &Recipe) -> String {
+/// The noise reduction settings (plus pre-denoise Bayer lateral CA inputs when Color NR
+/// is active), as a value to compare.
+fn denoise(r: &Recipe, metadata: &crate::camera_data::Metadata) -> String {
+    let pre_denoise_ca = (r.noise_chroma > 0. && !metadata.xtrans).then(|| {
+        (
+            r.lens_builtin,
+            r.lens_file_correction,
+            r.lens_profile,
+            &r.lens_profile_choice,
+            r.lens_distortion.to_bits(),
+            r.lens_ca,
+        )
+    });
     serde_json::to_string(&(
         &r.ai_denoise,
         r.noise_luma.to_bits(),
@@ -81,6 +92,7 @@ fn denoise(r: &Recipe) -> String {
         r.effects.chroma_smoothness.to_bits(),
         r.effects.luma_detail.to_bits(),
         r.effects.luma_contrast.to_bits(),
+        pre_denoise_ca,
     ))
     .unwrap_or_default()
 }
@@ -599,7 +611,7 @@ impl Editor {
         Guard {
             content: crate::app::develop::tools::subject_mask::content(recipe),
             // As rendered: Detail switched off bypasses its noise reduction.
-            denoise: denoise(&recipe.resolved(&image.metadata)),
+            denoise: denoise(&recipe.resolved(&image.metadata), &image.metadata),
             ai: self
                 .core
                 .document

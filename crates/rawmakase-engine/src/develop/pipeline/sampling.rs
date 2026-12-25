@@ -29,6 +29,8 @@ pub(crate) struct Source<'a> {
     pub(crate) measures: Option<&'a crate::develop::stage_cache::MeasuresCache>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<MeasureCrop>,
+    /// Lateral CA was already applied before Color noise reduction on this image.
+    pub(crate) ca_applied: bool,
 }
 impl<'a> Source<'a> {
     pub(crate) fn new(image: &'a CameraImage) -> Self {
@@ -40,7 +42,12 @@ impl<'a> Source<'a> {
             signed_measured: None,
             measures: None,
             measure_crop: None,
+            ca_applied: false,
         }
+    }
+    pub(crate) fn with_ca_applied(mut self, ca_applied: bool) -> Self {
+        self.ca_applied = ca_applied;
+        self
     }
     pub(super) fn px(&self, i: usize) -> [f32; 3] {
         self.image.pixels[i]
@@ -79,6 +86,8 @@ pub(crate) struct Toned {
     pub(crate) measures: Option<std::sync::Arc<crate::develop::stage_cache::MeasuresCache>>,
     /// Crop override for negative measurements while displaying the uncropped frame.
     pub(crate) measure_crop: Option<MeasureCrop>,
+    /// Lateral CA was already applied before Color noise reduction on `image`.
+    pub(crate) ca_applied: bool,
 }
 impl Toned {
     pub(crate) fn source(&self) -> Source<'_> {
@@ -89,6 +98,7 @@ impl Toned {
             signed_measured: self.signed_measured.as_ref(),
             measures: self.measures.as_deref(),
             measure_crop: self.measure_crop,
+            ca_applied: self.ca_applied,
             ..Source::new(&self.image)
         }
     }

@@ -371,12 +371,14 @@ impl RetouchCache {
             }
         }
         cancel.check("Render superseded")?;
-        let out = d.apply_with(source, cancel, |base, chroma, luminance| {
+        let out = d.apply_with(source, cancel, |base, chroma, chromatic, luminance| {
             let b = backend?;
             if !b.gpu.as_ref().is_some_and(|gpu| gpu.fits_pyramid(base)) {
                 return None;
             }
-            b.run_pyramid(cancel, |gpu| gpu.denoise(base, chroma, luminance, cancel))
+            b.run_pyramid(cancel, |gpu| {
+                gpu.denoise(base, chroma, chromatic, luminance, cancel)
+            })
         })?;
         self.denoised = Some((
             crate::develop::stage_cache::Same::of(source),

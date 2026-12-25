@@ -614,7 +614,7 @@ pub(crate) fn sample_region(
             && y0.checked_add(h).is_some_and(|b| b <= g.height),
         "Invalid viewport region"
     );
-    let warp = LensWarp::new(&im, r);
+    let warp = LensWarp::new_for(&im, r, im.ca_applied);
     let (pixels, positions) = (0..w as usize * h as usize)
         .into_par_iter()
         .map(|i| {
@@ -708,7 +708,7 @@ pub(crate) fn auto_basis_samples(
     let mut lut = CurveSet::new_for(r, im.metadata.is_rendered());
     lut.output = PixelOutput::AutoBasis;
     lut.space = crate::color::OutputSpace::Srgb;
-    let warp = LensWarp::new(&im, r);
+    let warp = LensWarp::new_for(&im, r, im.ca_applied);
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
     pixels.par_iter_mut().enumerate().for_each(|(i, out)| {
         if cancel.is_cancelled() {
@@ -946,7 +946,7 @@ fn render_region_inner_framed(
         "Invalid viewport region"
     );
     let mut pixels = vec![[0.; 3]; w as usize * h as usize];
-    let warp = LensWarp::new(&im, r);
+    let warp = LensWarp::new_for(&im, r, im.ca_applied);
     let has_vignette = lut.vignette.is_some();
     let at = |x: u32, y: u32| {
         let Some(([sx, sy], pos)) = photo_position(

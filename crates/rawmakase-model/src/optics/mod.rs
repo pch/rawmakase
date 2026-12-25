@@ -43,7 +43,7 @@ impl Radial {
     /// this table scaled about 1 by `amount`, as a distortion is. `g` is linear between
     /// knots, so `r · g(r)` turns only where its slope `g(r) + r · g'(r)` crosses zero
     /// within a span, and grows past the outermost knot while `g` is positive there.
-    pub(crate) fn rising_until(&self, amount: f32, end: f32) -> f32 {
+    pub fn rising_until(&self, amount: f32, end: f32) -> f32 {
         let g = |v: f32| 1. + (v - 1.) * amount;
         for (k, v) in self.knots.windows(2).zip(self.values.windows(2)) {
             if k[0] >= end {
