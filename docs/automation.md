@@ -120,8 +120,8 @@ adjust only the current profile's amount; profiles without Profile Amount
 support refuse `--amount`.
 
 ```bash
-rawmakase control profiles --group Fujifilm
-rawmakase control profile "Classic Chrome" --group Fujifilm --amount 75
+rawmakase control profiles --group Fuji-ish
+rawmakase control profile "Classic Chrome-ish" --group Fuji-ish --amount 75
 rawmakase control profile --amount 100
 ```
 
