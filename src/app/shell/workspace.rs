@@ -3169,11 +3169,11 @@ impl Editor {
                     self.develop_tray_pane(ui);
                     return;
                 }
-                let _side = crate::app::ui::widgets::SectionSide::enter(
-                    ui,
-                    crate::app::ui::widgets::SectionGroup::DevelopRight,
-                );
                 if crate::app::develop::panels::inspector::has_drawer(self.view.tool()) {
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
                     // The drawers' labels are short: their controls take the room.
                     let _labels = crate::app::ui::widgets::LabelColumn::enter(
                         ui,
@@ -3195,8 +3195,20 @@ impl Editor {
                             });
                     }
                 } else {
+                    let cat = self.core.panels.edit_category;
+                    let siblings: Vec<&str> = crate::model::panels::EditSection::ALL
+                        .into_iter()
+                        .filter(|s| s.category() == cat)
+                        .map(crate::model::panels::EditSection::section_key)
+                        .collect();
+                    let _side = crate::app::ui::widgets::SectionSide::enter_scoped(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                        cat.label(),
+                        &siblings,
+                    );
                     egui::ScrollArea::vertical()
-                        .id_salt(("adjustments-scroll", self.core.panels.edit_category))
+                        .id_salt(("adjustments-scroll", cat))
                         .show(ui, |ui| {
                             ui.add_enabled_ui(enabled, |ui| {
                                 self.with_peek(ui, |e, ui| e.controls(ui))

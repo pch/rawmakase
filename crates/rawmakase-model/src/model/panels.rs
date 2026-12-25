@@ -169,7 +169,8 @@ impl EditSection {
                     || r.saturation != d.saturation
             }
             Self::ToneCurve => {
-                r.curve != d.curve
+                r.panels.state(Panel::ToneCurve) != d.panels.state(Panel::ToneCurve)
+                    || r.curve != d.curve
                     || r.curve_saturation != d.curve_saturation
                     || e.channels != de.channels
                     || e.parametric != de.parametric
@@ -181,24 +182,30 @@ impl EditSection {
             Self::Negative => r.negative != d.negative,
             Self::ColorMixer => {
                 if r.treatment() == super::recipe::Treatment::BlackWhite {
-                    e.gray_mix != de.gray_mix
+                    r.panels.state(Panel::BlackWhiteMix) != d.panels.state(Panel::BlackWhiteMix)
+                        || e.gray_mix != de.gray_mix
                 } else {
-                    r.hsl != d.hsl || r.point_colors != d.point_colors
+                    r.panels.state(Panel::ColorMixer) != d.panels.state(Panel::ColorMixer)
+                        || r.hsl != d.hsl
+                        || r.point_colors != d.point_colors
                 }
             }
             Self::ColorGrading => {
-                r.grading != d.grading
+                r.panels.state(Panel::ColorGrading) != d.panels.state(Panel::ColorGrading)
+                    || r.grading != d.grading
                     || e.global_grade != de.global_grade
                     || e.blending != de.blending
                     || e.balance != de.balance
             }
             Self::Calibration => {
-                e.calibration != de.calibration
+                r.panels.state(Panel::Calibration) != d.panels.state(Panel::Calibration)
+                    || e.calibration != de.calibration
                     || e.shadow_tint != de.shadow_tint
                     || r.camera_exposure != d.camera_exposure
             }
             Self::Detail => {
-                r.sharpening != d.sharpening
+                r.panels.state(Panel::Detail) != d.panels.state(Panel::Detail)
+                    || r.sharpening != d.sharpening
                     || r.sharpening_radius != d.sharpening_radius
                     || r.sharpening_detail != d.sharpening_detail
                     || r.sharpening_masking != d.sharpening_masking
@@ -211,7 +218,8 @@ impl EditSection {
                     || r.ai_denoise != d.ai_denoise
             }
             Self::LensCorrections => {
-                r.lens_ca != d.lens_ca
+                r.panels.state(Panel::LensCorrections) != d.panels.state(Panel::LensCorrections)
+                    || r.lens_ca != d.lens_ca
                     || r.lens_builtin != d.lens_builtin
                     || r.lens_profile != d.lens_profile
                     || r.lens_profile_choice != d.lens_profile_choice
@@ -225,12 +233,14 @@ impl EditSection {
                     || e.lens_vignette_midpoint != de.lens_vignette_midpoint
             }
             Self::Transform => {
-                r.transform != d.transform
+                r.panels.state(Panel::Transform) != d.panels.state(Panel::Transform)
+                    || r.transform != d.transform
                     || r.upright != d.upright
                     || r.constrain_crop != d.constrain_crop
             }
             Self::Effects => {
-                e.vignette != de.vignette
+                r.panels.state(Panel::Effects) != d.panels.state(Panel::Effects)
+                    || e.vignette != de.vignette
                     || e.vignette_midpoint != de.vignette_midpoint
                     || e.vignette_roundness != de.vignette_roundness
                     || e.vignette_feather != de.vignette_feather
@@ -240,7 +250,10 @@ impl EditSection {
                     || e.grain_size != de.grain_size
                     || e.grain_roughness != de.grain_roughness
             }
-            Self::ExtensionFilters => r.filters != d.filters,
+            Self::ExtensionFilters => {
+                r.panels.state(Panel::ExtensionFilters) != d.panels.state(Panel::ExtensionFilters)
+                    || r.filters != d.filters
+            }
         }
     }
 }
@@ -566,5 +579,11 @@ mod tests {
         r.effects.grain = 0.2;
         assert!(EditCategory::Effects.is_edited(&r, &defaults));
         assert!(edited_section_keys(&r, &defaults).contains("Effects"));
+
+        // Switching a panel bypass off is itself an edit against default-on RAWs.
+        let mut bypassed = defaults.clone();
+        bypassed.panels.set(Panel::Detail, PanelState::Off);
+        assert!(EditCategory::Detail.is_edited(&bypassed, &defaults));
+        assert!(edited_section_keys(&bypassed, &defaults).contains("Detail"));
     }
 }

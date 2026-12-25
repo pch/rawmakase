@@ -1768,8 +1768,21 @@ fn every_right_panel_view_fits_every_panel_width() {
         }
     };
 
-    fn close_others_and_open(ui: &egui::Ui, only: &str) {
+    fn category_for_section(section: &str) -> crate::model::panels::EditCategory {
+        use crate::model::panels::EditCategory;
+        match section {
+            "Basic" | "Tone Curve" | "Negative" => EditCategory::Basic,
+            "Color Mixer" | "B&W" | "Color Grading" | "Calibration" => EditCategory::Color,
+            "Detail" => EditCategory::Detail,
+            "Lens Corrections" | "Transform" => EditCategory::Optics,
+            "Effects" | "Filters" => EditCategory::Effects,
+            other => panic!("unknown section {other}"),
+        }
+    }
+
+    fn close_others_and_open(e: &mut Editor, ui: &egui::Ui, only: &str) {
         use crate::app::ui::widgets::set_section_open;
+        e.core.panels.edit_category = category_for_section(only);
         for name in [
             "Basic",
             "Tone Curve",
@@ -1799,7 +1812,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Basic",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Basic");
+            close_others_and_open(e, ui, "Basic");
             e.controls(ui);
         },
     );
@@ -1818,7 +1831,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.core.document.profile_errors = vec!["a profile that would not read".into()];
         },
         |e, ui| {
-            close_others_and_open(ui, "Basic");
+            close_others_and_open(e, ui, "Basic");
             e.controls(ui);
         },
     );
@@ -1828,7 +1841,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.core.document.profile_errors = vec!["a profile that would not read".into(); 12];
         },
         |e, ui| {
-            close_others_and_open(ui, "Basic");
+            close_others_and_open(e, ui, "Basic");
             e.controls(ui);
         },
     );
@@ -1836,7 +1849,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Tone Curve (Parametric)",
         |e, _| e.view.parametric_curve = true,
         |e, ui| {
-            close_others_and_open(ui, "Tone Curve");
+            close_others_and_open(e, ui, "Tone Curve");
             e.controls(ui);
         },
     );
@@ -1844,7 +1857,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Tone Curve (Point)",
         |e, _| e.view.parametric_curve = false,
         |e, ui| {
-            close_others_and_open(ui, "Tone Curve");
+            close_others_and_open(e, ui, "Tone Curve");
             e.controls(ui);
         },
     );
@@ -1855,7 +1868,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.view.mixer_color = false;
         },
         |e, ui| {
-            close_others_and_open(ui, "Color Mixer");
+            close_others_and_open(e, ui, "Color Mixer");
             e.controls(ui);
         },
     );
@@ -1866,7 +1879,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.view.mixer_color = true;
         },
         |e, ui| {
-            close_others_and_open(ui, "Color Mixer");
+            close_others_and_open(e, ui, "Color Mixer");
             e.controls(ui);
         },
     );
@@ -1883,7 +1896,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.view.point_color.selected = Some(0);
         },
         |e, ui| {
-            close_others_and_open(ui, "Color Mixer");
+            close_others_and_open(e, ui, "Color Mixer");
             e.controls(ui);
         },
     );
@@ -1891,7 +1904,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Color Mixer (PointColor empty)",
         |e, _| e.view.mixer_tab = MixerTab::PointColor,
         |e, ui| {
-            close_others_and_open(ui, "Color Mixer");
+            close_others_and_open(e, ui, "Color Mixer");
             e.controls(ui);
         },
     );
@@ -1906,7 +1919,7 @@ fn every_right_panel_view_fits_every_panel_width() {
                 .set_treatment(Treatment::BlackWhite, None);
         },
         |e, ui| {
-            close_others_and_open(ui, "B&W");
+            close_others_and_open(e, ui, "B&W");
             e.controls(ui);
         },
     );
@@ -1914,7 +1927,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Color Grading (3-Way)",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Color Grading");
+            close_others_and_open(e, ui, "Color Grading");
             e.controls(ui);
         },
     );
@@ -1922,7 +1935,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Detail",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Detail");
+            close_others_and_open(e, ui, "Detail");
             e.controls(ui);
         },
     );
@@ -1930,7 +1943,15 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Lens Corrections",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Lens Corrections");
+            close_others_and_open(e, ui, "Lens Corrections");
+            e.controls(ui);
+        },
+    );
+    assert_fits(
+        "Lens Corrections (Manual)",
+        |e, _| e.view.lens_manual = true,
+        |e, ui| {
+            close_others_and_open(e, ui, "Lens Corrections");
             e.controls(ui);
         },
     );
@@ -1938,7 +1959,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Transform",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Transform");
+            close_others_and_open(e, ui, "Transform");
             e.controls(ui);
         },
     );
@@ -1949,7 +1970,7 @@ fn every_right_panel_view_fits_every_panel_width() {
             e.view.set_tool(Tool::Guided);
         },
         |e, ui| {
-            close_others_and_open(ui, "Transform");
+            close_others_and_open(e, ui, "Transform");
             e.controls(ui);
         },
     );
@@ -1957,7 +1978,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Effects",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Effects");
+            close_others_and_open(e, ui, "Effects");
             e.controls(ui);
         },
     );
@@ -1965,7 +1986,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Calibration",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Calibration");
+            close_others_and_open(e, ui, "Calibration");
             e.controls(ui);
         },
     );
@@ -1973,7 +1994,7 @@ fn every_right_panel_view_fits_every_panel_width() {
         "Negative",
         |_, _| {},
         |e, ui| {
-            close_others_and_open(ui, "Negative");
+            close_others_and_open(e, ui, "Negative");
             e.controls(ui);
         },
     );
@@ -2184,7 +2205,8 @@ fn shots_of_the_narrow_adjustments_panel() {
         },
         |e, ctx| {
             draw_panel(ctx, 1084., &mut |ui| {
-                only_open(ui, &["Tone Curve", "Color Mixer"]);
+                e.core.panels.edit_category = crate::model::panels::EditCategory::Basic;
+                only_open(ui, &["Tone Curve"]);
                 e.controls(ui);
             });
         },
@@ -2194,6 +2216,7 @@ fn shots_of_the_narrow_adjustments_panel() {
         "narrow-adjustments-point-color-and-grading",
         Vec2::new(ADJUSTMENTS_MIN, 1300.),
         |e, _| {
+            e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
             e.view.mixer_tab = MixerTab::PointColor;
             e.core
                 .document
@@ -2226,6 +2249,7 @@ fn shots_of_the_narrow_adjustments_panel() {
             name,
             Vec2::new(panel, 1000.),
             |e, _| {
+                e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
                 e.view.mixer_tab = MixerTab::Mixer;
                 e.view.mixer_color = false;
             },
@@ -2280,7 +2304,8 @@ fn shots_of_the_narrow_adjustments_panel() {
         },
         |e, ctx| {
             draw_panel(ctx, 2384., &mut |ui| {
-                only_open(ui, &["Color Mixer", "Lens Corrections"]);
+                e.core.panels.edit_category = crate::model::panels::EditCategory::Optics;
+                only_open(ui, &["Lens Corrections", "Transform"]);
                 e.controls(ui);
             });
         },
@@ -2325,7 +2350,8 @@ fn shots_of_the_narrow_adjustments_panel() {
         },
         |e, ctx| {
             draw_panel(ctx, 2684., &mut |ui| {
-                only_open(ui, &["Transform", "Calibration", "Negative"]);
+                e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
+                only_open(ui, &["Color Mixer", "Calibration"]);
                 e.controls(ui);
             });
         },
@@ -2504,6 +2530,22 @@ fn right_panel_controls_keep_apart_at_every_panel_width() {
                             egui::UiBuilder::new().max_rect(column),
                             |ui| match section {
                                 Some(only) => {
+                                    e.core.panels.edit_category = match only {
+                                        "Basic" | "Tone Curve" | "Negative" => {
+                                            crate::model::panels::EditCategory::Basic
+                                        }
+                                        "Color Mixer" | "B&W" | "Color Grading" | "Calibration" => {
+                                            crate::model::panels::EditCategory::Color
+                                        }
+                                        "Detail" => crate::model::panels::EditCategory::Detail,
+                                        "Lens Corrections" | "Transform" => {
+                                            crate::model::panels::EditCategory::Optics
+                                        }
+                                        "Effects" | "Filters" => {
+                                            crate::model::panels::EditCategory::Effects
+                                        }
+                                        other => panic!("unknown section {other}"),
+                                    };
                                     for s in SECTIONS {
                                         set_section_open(ui, s, s == only);
                                     }
@@ -2592,6 +2634,13 @@ fn right_panel_controls_keep_apart_at_every_panel_width() {
                 ..crate::model::recipe::Recipe::for_metadata(&m)
             };
             e.core.document.metadata = Some(m);
+        },
+        Some("Lens Corrections"),
+    ));
+    failures.extend(run(
+        "Lens Corrections (Manual)",
+        &|e| {
+            e.view.lens_manual = true;
         },
         Some("Lens Corrections"),
     ));

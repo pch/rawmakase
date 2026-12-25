@@ -1811,62 +1811,199 @@ fn fingerprint_module_chips_jump_to_matching_category_and_masking() {
     click_chip(&mut e, "Masks");
     assert!(!e.panel_shown(WorkspacePanel::Presets));
     assert_eq!(e.view.tool(), Tool::Mask);
+
+    // In Before-only view the Masks chip must not be interactive or open Masking.
+    e.view.set_tool(Tool::None);
+    e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly;
+    e.set_develop_tab(DevelopTab::Presets);
+    assert!(e.open_develop_tabs());
+    for _ in 0..3 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(
+        ctx.read_response(chip_id("Masks")).is_none(),
+        "Masks chip should not register click interaction in Before-only view"
+    );
+}
+
+/// Whole-window mode (`F`) must reveal chrome rather than inverting the saved
+/// `Right`/`Adjustments`/`Presets` visibility when category or tab commands run.
+#[test]
+fn category_and_tab_commands_in_whole_window_mode_do_not_invert_panels() {
+    use crate::app::shell::panels::{DevelopTab, EditCategory, WorkspacePanel};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+
+    // Enter whole-window mode (all panels hidden via chrome, layout still Shown).
+    e.toggle_chrome();
+    assert!(e.core.chrome.hidden(Module::Develop));
+    assert!(!e.panel_shown(WorkspacePanel::Right));
+
+    e.show_develop_edit_category(EditCategory::Color);
+    assert!(!e.core.chrome.hidden(Module::Develop));
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Color);
+
+    // Same for opening a tab while in whole-window mode.
+    e.toggle_chrome();
+    assert!(e.core.chrome.hidden(Module::Develop));
+    e.set_develop_tab(DevelopTab::Presets);
+    assert!(e.open_develop_tabs());
+    assert!(!e.core.chrome.hidden(Module::Develop));
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Presets));
+}
+
+/// Solo Mode stays scoped to the active Edit category so enabling it in Basic
+/// never leaves Detail, Color, Optics, or Effects collapsed when switched to.
+#[test]
+fn solo_mode_stays_scoped_to_each_edit_category() {
+    use crate::app::shell::panels::EditCategory;
+    use crate::app::ui::widgets::{open_section, section_is_open, set_solo_mode};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    e.core.document.set_image(blue_image());
+
+    // Visit Basic and Detail so both scopes exist, turn Solo Mode on in Basic,
+    // and open Basic.
+    e.set_edit_category(EditCategory::Detail);
+    panel_frame(&mut e, vec![], FocusedButton::No);
+    e.set_edit_category(EditCategory::Basic);
+    panel_frame(&mut e, vec![], FocusedButton::No);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440., 900.))),
+            ..Default::default()
+        },
+        |ui| {
+            let _side = crate::app::ui::widgets::SectionSide::enter_scoped(
+                ui,
+                crate::app::ui::widgets::SectionGroup::DevelopRight,
+                EditCategory::Basic.label(),
+                &["Basic", "Tone Curve", "Negative"],
+            );
+            set_solo_mode(ui, true);
+            open_section(ui, "Basic");
+            assert!(!section_is_open(ui, "Tone Curve"));
+            assert!(
+                section_is_open(ui, "Detail"),
+                "Solo Mode in Basic must not collapse Detail"
+            );
+            assert!(
+                section_is_open(ui, "Color Mixer"),
+                "Solo Mode in Basic must not collapse Color Mixer"
+            );
+        },
+    );
+    out.textures_delta.clear();
+}
+
+/// Switching Lens Corrections from Manual back to Profile (or leaving Optics)
+/// puts away the Fringe Color Selector (`Tool::Defringe`).
+#[test]
+fn defringe_picker_clears_when_leaving_optics_manual() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::panels::EditCategory;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    e.set_edit_category(EditCategory::Optics);
+    e.view.lens_manual = true;
+    e.view.set_tool(Tool::Defringe);
+    e.reconcile_view();
+    assert_eq!(e.view.tool(), Tool::Defringe);
+
+    e.view.lens_manual = false;
+    e.reconcile_view();
+    assert_eq!(e.view.tool(), Tool::None);
+
+    e.view.lens_manual = true;
+    e.view.set_tool(Tool::Defringe);
+    e.set_edit_category(EditCategory::Basic);
+    e.reconcile_view();
+    assert_eq!(e.view.tool(), Tool::None);
 }
 
 /// Tone Curve's Levels disclosure starts collapsed when untouched, expands on
-/// click, and auto-opens when a photo carries non-default Levels values.
+/// click, auto-opens when a photo carries non-default Levels values, stays open
+/// when a slider crosses its default value mid-drag, and resets per photo.
 #[test]
 fn tone_curve_levels_starts_collapsed_and_auto_opens_when_edited() {
-    let run = |black_point: f32, click_levels: bool| {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        ctx.all_styles_mut(|s| s.animation_time = 0.);
-        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
-        e.core.document.edit.setup_mut().black_point = black_point;
-        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 3000.))),
-                    events,
-                    ..Default::default()
-                },
-                |ui| {
-                    let _side = crate::app::ui::widgets::SectionSide::enter(
-                        ui,
-                        crate::app::ui::widgets::SectionGroup::DevelopRight,
-                    );
-                    e.controls(ui);
-                },
-            );
-            out.textures_delta.clear();
-            out.platform_output.accesskit_update.unwrap()
-        };
-        let tree = frame(&mut e, vec![]);
-        if click_levels {
-            let btn = labelled(&tree, "Levels").expect("Levels disclosure button");
-            let [down, up] = press_and_release(centre(btn));
-            frame(&mut e, down);
-            frame(&mut e, up);
-            frame(&mut e, vec![])
-        } else {
-            tree
-        }
+    let run_frame = |ctx: &egui::Context, e: &mut Editor, events: Vec<egui::Event>| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 3000.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let _side = crate::app::ui::widgets::SectionSide::enter(
+                    ui,
+                    crate::app::ui::widgets::SectionGroup::DevelopRight,
+                );
+                e.controls(ui);
+            },
+        );
+        out.textures_delta.clear();
+        out.platform_output.accesskit_update.unwrap()
     };
 
-    let untouched = run(0., false);
+    // 1. Untouched starts collapsed, expands on click, and closing it does NOT
+    //    prevent the next edited photo from auto-opening after clear_document().
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.all_styles_mut(|s| s.animation_time = 0.);
+    let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    let untouched = run_frame(&ctx, &mut e, vec![]);
     assert!(
         labelled(&untouched, "Black point").is_none(),
         "Levels sliders stay collapsed when untouched"
     );
-    let clicked = run(0., true);
+    let btn = labelled(&untouched, "Levels").expect("Levels disclosure button");
+    let [down, up] = press_and_release(centre(btn));
+    run_frame(&ctx, &mut e, down);
+    run_frame(&ctx, &mut e, up);
+    let opened = run_frame(&ctx, &mut e, vec![]);
     assert!(
-        labelled(&clicked, "Black point").is_some(),
+        labelled(&opened, "Black point").is_some(),
         "clicking Levels expands its sliders"
     );
-    let edited = run(0.12, false);
+    // Close it again, then move to a new photo with non-default Levels.
+    let btn = labelled(&opened, "Levels").expect("Levels disclosure button");
+    let [down, up] = press_and_release(centre(btn));
+    run_frame(&ctx, &mut e, down);
+    run_frame(&ctx, &mut e, up);
+    assert!(labelled(&run_frame(&ctx, &mut e, vec![]), "Black point").is_none());
+
+    e.view.clear_document();
+    e.core.document.edit.setup_mut().midtone = 1.35;
+    let edited = run_frame(&ctx, &mut e, vec![]);
     assert!(
         labelled(&edited, "Black point").is_some(),
-        "non-default Levels auto-opens on first draw"
+        "non-default Levels auto-opens on a new photo even after earlier manual close"
+    );
+
+    // 2. Returning midtone to 1.0 (as happens mid-drag across the magnetic
+    //    detent) must NOT collapse Levels out from under the pointer.
+    e.core.document.edit.setup_mut().midtone = 1.0;
+    let after_detent = run_frame(&ctx, &mut e, vec![]);
+    assert!(
+        labelled(&after_detent, "Black point").is_some(),
+        "Levels must not collapse mid-drag when values cross default"
     );
 }
 

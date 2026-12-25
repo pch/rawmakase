@@ -506,8 +506,10 @@ impl Editor {
                         });
                 });
             });
+        let can_open_masks =
+            self.core.document.full().is_some() && !self.view.compare.before_only();
         if let Some(jump) = show_card
-            .then(|| fingerprint::draw_card(ui, fp.as_ref(), panel_w))
+            .then(|| fingerprint::draw_card(ui, fp.as_ref(), panel_w, can_open_masks))
             .flatten()
         {
             match jump {
@@ -516,7 +518,7 @@ impl Editor {
                     self.show_develop_edit_category(category);
                 }
                 fingerprint::FingerprintJump::Mask => {
-                    if self.core.document.full().is_some() {
+                    if can_open_masks {
                         self.fold_develop_tabs();
                         if !self.view.is(crate::app::develop::state::Tool::Mask) {
                             self.view.toggle(crate::app::develop::state::Tool::Mask);

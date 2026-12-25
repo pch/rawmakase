@@ -15,8 +15,8 @@ use crate::app::ui::theme;
 use crate::app::ui::widgets::PhotoMarks;
 use crate::app::ui::widgets::{
     CURVE_CHANNEL_NAMES, CURVE_CHANNELS_WIDTH, CurveMenu, CurveMenuChoice, curve_channels,
-    parametric_curve_ui, section_is_open_or, segmented, segments_fit, set_edit_context,
-    set_section_open_explicit, setting_slider, slider, switched_section, tone_curve_ui,
+    parametric_curve_ui, segmented, segments_fit, set_edit_context, setting_slider, slider,
+    switched_section, tone_curve_ui,
 };
 use crate::color::curve::ToneCurve;
 use crate::develop::targeted::{CurveMode, Target, curve_input_value};
@@ -25,9 +25,6 @@ use crate::model::params::ParameterId;
 use crate::model::recipe::Recipe;
 use crate::presets::curves::SavedCurve;
 use eframe::egui::{self, Pos2, Sense, Stroke, Vec2};
-
-/// Section key for Tone Curve's collapsible Levels disclosure.
-pub(in crate::app) const LEVELS_SECTION_KEY: &str = "Tone Curve: Levels";
 
 /// What the Tone Curve panel draws behind its curve: the input histogram and,
 /// while the pointer hovers over the photo, the encoded RGB entering the curves
@@ -246,7 +243,13 @@ pub(in crate::app::develop::panels::inspector) fn show(
             }
         }
         let levels_modified = r.black_point != 0. || r.white_point != 1. || r.midtone != 1.;
-        let levels_open = collapsible_subheading(ui, "Levels", LEVELS_SECTION_KEY, levels_modified);
+        let levels_open = collapsible_subheading(
+            ui,
+            "Levels",
+            &mut view.levels_open,
+            &mut view.levels_was_modified,
+            levels_modified,
+        );
         if levels_open {
             slider(
                 ui,
@@ -286,9 +289,16 @@ fn point_curves(r: &mut Recipe) -> [&mut ToneCurve; 4] {
 }
 
 /// A collapsible subheading on the `12 / 10 / 12 pt` rhythm of [`subheading`].
-/// Defaults closed unless `modified` is true, and remembers explicit toggles in
-/// the session-backed section cache.
-fn collapsible_subheading(ui: &mut egui::Ui, title: &str, key: &str, modified: bool) -> bool {
+/// Defaults closed per photo unless `modified` is true, auto-opens when an
+/// external edit makes `modified` transition from `false` to `true`, and never
+/// collapses mid-drag when a slider crosses its default detent.
+fn collapsible_subheading(
+    ui: &mut egui::Ui,
+    title: &str,
+    open_slot: &mut Option<bool>,
+    was_modified: &mut bool,
+    modified: bool,
+) -> bool {
     set_edit_context(ui, title);
     let palette = theme::palette(ui.ctx());
     let item_y = ui.spacing().item_spacing.y;
@@ -306,7 +316,21 @@ fn collapsible_subheading(ui: &mut egui::Ui, title: &str, key: &str, modified: b
     if below > 0. {
         ui.add_space(below);
     }
-    let mut open = section_is_open_or(ui, key, modified);
+    let mut open = match *open_slot {
+        None => {
+            *open_slot = Some(modified);
+            modified
+        }
+        Some(prev) => {
+            if !*was_modified && modified {
+                *open_slot = Some(true);
+                true
+            } else {
+                prev
+            }
+        }
+    };
+    *was_modified = modified;
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), size::ROW), Sense::click());
     let response = crate::app::ui::widgets::named(response, title)
@@ -353,7 +377,7 @@ fn collapsible_subheading(ui: &mut egui::Ui, title: &str, key: &str, modified: b
     );
     if response.clicked() {
         open = !open;
-        set_section_open_explicit(ui, key, open);
+        *open_slot = Some(open);
     }
     if open {
         let after = (space::L - item_y - crate::app::ui::widgets::SLIDER_GAP).max(0.);

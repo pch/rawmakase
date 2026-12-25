@@ -67,6 +67,17 @@ impl Editor {
         {
             self.view.set_tool(crate::app::develop::state::Tool::None);
         }
+        // Defringe's fringe color selector goes with Lens Corrections › Manual:
+        // switching to Profile or another Edit category puts it away so a click
+        // never edits hidden Defringe sliders.
+        if self.view.is(crate::app::develop::state::Tool::Defringe)
+            && (self.core.module != crate::app::Module::Develop
+                || self.view.compare.before_only()
+                || self.core.panels.edit_category != crate::model::panels::EditCategory::Optics
+                || !self.view.lens_manual)
+        {
+            self.view.set_tool(crate::app::develop::state::Tool::None);
+        }
         // The Targeted Adjustment Tool goes with its panel's treatment.
         self.keep_targeted_tool();
         // A sample still being taken is dropped with the dropper.

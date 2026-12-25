@@ -461,12 +461,15 @@ pub(in crate::app) fn slot_height(panel_width: f32) -> f32 {
 
 /// Draws the fixed-height Visual Fingerprint card at the foot of the Presets
 /// panel (`None` shows a quiet idle prompt while keeping `Edit →` reachable).
+/// `can_open_masks` controls whether the `Masks` chip is interactive (requires
+/// a decoded photo outside Before-only view).
 /// Returns where the user asked to jump, if they clicked `Edit →` or a module
 /// chip.
 pub(in crate::app) fn draw_card(
     ui: &mut egui::Ui,
     fp: Option<&PresetFingerprint>,
     panel_width: f32,
+    can_open_masks: bool,
 ) -> Option<FingerprintJump> {
     let palette = theme::palette(ui.ctx());
     let mut jump = None;
@@ -742,7 +745,8 @@ pub(in crate::app) fn draw_card(
                 });
                 let mut x = row.left();
                 for tag in chips {
-                    let target = chip_jump(&tag);
+                    let target = chip_jump(&tag)
+                        .filter(|dest| can_open_masks || *dest != FingerprintJump::Mask);
                     let probe = ui.painter().layout_no_wrap(tag.clone(), font.clone(), text_color);
                     let cw = probe.size().x + space::S * 2.;
                     let chip =

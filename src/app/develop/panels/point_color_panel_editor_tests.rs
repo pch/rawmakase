@@ -11,6 +11,7 @@ fn a_swatch_added_while_visualize_range_is_on_is_visualized_at_once() {
         crate::app::preferences::session::Session::default(),
         true,
     );
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     editor.view.point_color.visualize = true;
     editor
@@ -36,6 +37,7 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         crate::app::preferences::session::Session::default(),
         true,
     );
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     editor
         .view
@@ -119,6 +121,7 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::Mixer;
     // Visualize Range shows the selected swatch while the tab is open, on a color photo.
     assert_eq!(editor.visualized_swatch(), None);
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     editor.view.point_color.visualize = true;
     editor.view.point_color.ranges = true;
@@ -163,6 +166,19 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
         e.view.mixer_tab = crate::app::develop::state::MixerTab::Mixer
     });
     assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
+    // And leaving the Color category also puts away Point Color and Visualize Range.
+    editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
+    editor.view.point_color.visualize = true;
+    editor
+        .view
+        .set_tool(crate::app::develop::state::Tool::PointColor);
+    assert_eq!(editor.visualized_swatch(), None);
+    in_edit_frame(&ctx, &mut editor, |e| {
+        e.set_edit_category(crate::model::panels::EditCategory::Basic);
+    });
+    assert_eq!(editor.view.tool(), crate::app::develop::state::Tool::None);
+    assert_eq!(editor.visualized_swatch(), None);
+    editor.set_edit_category(crate::model::panels::EditCategory::Color);
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     // Nor in the Library.
     editor.core.module = Module::Library;
@@ -191,6 +207,7 @@ fn a_swatch_added_while_color_mixer_is_off_turns_it_on() {
         .setup_mut()
         .panels
         .set(Panel::ColorMixer, PanelState::Off);
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
     editor
         .view

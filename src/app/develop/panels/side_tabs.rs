@@ -193,25 +193,41 @@ impl Editor {
             && self.panel_shown(WorkspacePanel::Presets)
             && !has_drawer(self.view.tool())
     }
-    /// Opens the Presets / Looks / History tab inside the right panel (showing
-    /// the right panel if hidden and closing any open tool drawer); false if
-    /// the layout could not be saved.
+    /// Opens the Presets / Looks / History tab inside the right panel (leaving
+    /// whole-window mode if active, showing the right panel if hidden, and
+    /// closing any open tool drawer); false if the layout could not be saved.
     pub(in crate::app) fn open_develop_tabs(&mut self) -> bool {
+        if self.core.chrome.hidden(self.core.module) {
+            let view = self.core.chrome.show();
+            self.chrome_view(view);
+        }
         if has_drawer(self.view.tool()) {
             self.view.toggle(self.view.tool());
         }
-        if !self.panel_shown(WorkspacePanel::Right)
+        if !self
+            .core
+            .panels
+            .of(self.core.module)
+            .shown(WorkspacePanel::Right)
             && !self.change_panels(PanelChange::Toggle(WorkspacePanel::Right))
         {
             return false;
         }
-        self.panel_shown(WorkspacePanel::Presets)
+        self.core
+            .panels
+            .of(self.core.module)
+            .shown(WorkspacePanel::Presets)
             || self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
     }
     /// Closes the Presets / Looks / History tab, returning to Edit sliders if
     /// they are open; false if the layout could not be saved.
     pub(in crate::app) fn fold_develop_tabs(&mut self) -> bool {
-        if !self.panel_shown(WorkspacePanel::Presets) {
+        if !self
+            .core
+            .panels
+            .of(self.core.module)
+            .shown(WorkspacePanel::Presets)
+        {
             return true;
         }
         self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
@@ -223,18 +239,32 @@ impl Editor {
         self.show_develop_edit_category(self.core.panels.edit_category);
     }
     /// Switches the right panel directly to Edit sliders on `category`
-    /// (idempotent: shows the right panel if hidden, closes any open tool
-    /// drawer or Presets / Looks / History view, unfolds Adjustments, and
-    /// activates `category`).
+    /// (idempotent: leaves whole-window mode if active, shows the right panel
+    /// if hidden, closes any open tool drawer or Presets / Looks / History
+    /// view, unfolds Adjustments, and activates `category`).
     pub(in crate::app) fn show_develop_edit_category(&mut self, category: EditCategory) {
+        if self.core.chrome.hidden(self.core.module) {
+            let view = self.core.chrome.show();
+            self.chrome_view(view);
+        }
         if has_drawer(self.view.tool()) {
             self.view.toggle(self.view.tool());
         }
-        if !self.panel_shown(WorkspacePanel::Right) {
+        if !self
+            .core
+            .panels
+            .of(self.core.module)
+            .shown(WorkspacePanel::Right)
+        {
             self.change_panels(PanelChange::Toggle(WorkspacePanel::Right));
         }
         self.fold_develop_tabs();
-        if !self.panel_shown(WorkspacePanel::Adjustments) {
+        if !self
+            .core
+            .panels
+            .of(self.core.module)
+            .shown(WorkspacePanel::Adjustments)
+        {
             self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
         }
         self.set_edit_category(category);
