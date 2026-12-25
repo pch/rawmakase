@@ -953,8 +953,12 @@ fn resolve_develop(
     }
     if let Some(lr_text) = edit.lightroom() {
         // Never degrade an existing sidecar's original Lightroom `crs:*` with
-        // a re-serialization of `lightroom_develop` while unedited in RAWmakase.
-        if crate::catalog::sidecar_has_develop(path, naming) {
+        // a re-serialization of `lightroom_develop` while unedited in RAWmakase,
+        // unless REVERT_DEVELOP explicitly requests replacing RAWmakase's own
+        // previously written `crs:*` (e.g. Undo of Sync, or Set Copy as Master).
+        if !fields.contains(SidecarFields::REVERT_DEVELOP)
+            && crate::catalog::sidecar_has_develop(path, naming)
+        {
             return Ok(None);
         }
         let metadata = read_metadata()?;
@@ -1066,7 +1070,8 @@ fn run_auto_flush(
                             deferred.forget(id);
                             continue;
                         };
-                        if !settings.write_develop {
+                        let write_develop = snap.write_develop;
+                        if !write_develop {
                             snap_fields = strip_develop_fields(snap_fields);
                         }
                         let online = volume_online_for(&snap.path, &roots);
@@ -1079,7 +1084,7 @@ fn run_auto_flush(
                                 settings.naming,
                                 &snap.edit,
                                 snap_fields,
-                                settings.write_develop,
+                                write_develop,
                                 libraries,
                                 cancel,
                             ) {
@@ -1094,7 +1099,22 @@ fn run_auto_flush(
                                     )
                                 }
                                 Err(_) if stop_flag.load(Ordering::Acquire) => break,
-                                Err(e) => Err(e),
+                                Err(e) => {
+                                    // Still write descriptive metadata fields so a Develop
+                                    // resolution failure never blocks ratings/keywords/titles,
+                                    // while reporting and deferring the Develop error.
+                                    let meta_fields = strip_develop_fields(snap_fields);
+                                    if !meta_fields.is_empty() {
+                                        let _ = write_fn(
+                                            &snap.path,
+                                            online,
+                                            settings.naming,
+                                            &snap.data,
+                                            meta_fields,
+                                        );
+                                    }
+                                    Err(e)
+                                }
                             }
                         };
                         record_write_outcome(
@@ -1180,13 +1200,14 @@ fn run_manual_save(
                 let now = crate::time::now_xmp();
                 if let Some(mut snap) = catalog.sidecar_snapshot(id, &creator_tool, &now)? {
                     let online = volume_online_for(&snap.path, &roots);
-                    let base = if settings.write_develop {
+                    let write_develop = snap.write_develop;
+                    let base = if write_develop {
                         SidecarFields::ALL_WITH_DEVELOP
                     } else {
                         SidecarFields::ALL
                     };
                     let mut fields = base | snap.pending.map_or(SidecarFields::EMPTY, |(_, f)| f);
-                    if !settings.write_develop {
+                    if !write_develop {
                         fields = strip_develop_fields(fields);
                     }
                     let cancel_token = rawmakase_cancel::Cancel::new(cancel);
@@ -1195,7 +1216,7 @@ fn run_manual_save(
                         settings.naming,
                         &snap.edit,
                         fields,
-                        settings.write_develop,
+                        write_develop,
                         libraries,
                         cancel_token,
                     ) {
@@ -1210,7 +1231,19 @@ fn run_manual_save(
                             report.cancelled = true;
                             break;
                         }
-                        Err(e) => Err(e),
+                        Err(e) => {
+                            let meta_fields = strip_develop_fields(fields);
+                            if !meta_fields.is_empty() {
+                                let _ = write_fn(
+                                    &snap.path,
+                                    online,
+                                    settings.naming,
+                                    &snap.data,
+                                    meta_fields,
+                                );
+                            }
+                            Err(e)
+                        }
                     };
                     record_write_outcome(
                         catalog,

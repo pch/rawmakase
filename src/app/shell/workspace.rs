@@ -27,7 +27,17 @@ impl Editor {
             .library
             .as_ref()
             .is_some_and(|l| l.session.sidecar_settings().write_develop);
-        if write_develop && !self.flush() {
+        let touches_open = self
+            .core
+            .document
+            .catalog_photo
+            .is_some_and(|open| ids.contains(&open));
+        if write_develop && (touches_open || self.core.autosave.busy()) && !self.flush_open_only() {
+            if self.core.activity.holds_catalog_writes() {
+                self.core
+                    .messages
+                    .note("Finish the running operation before saving metadata to files");
+            }
             return;
         }
         let Some(mut library) = self.library_host() else {

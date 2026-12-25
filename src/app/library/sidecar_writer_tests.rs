@@ -785,8 +785,8 @@ fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Resul
         crate::xmp::DevelopXmp::Suppressed
     );
 
-    // 3. Protected edit: save recipe, replace file on disk, manual Cmd+S must fail
-    // and NOT overwrite the sidecar.
+    // 3. Protected edit: save recipe, replace file on disk, change rating, and run
+    // manual Cmd+S -> rating MUST still save while existing crs:* stays untouched!
     e.core.library.as_mut().unwrap().session.save_edit(
         id,
         &dng,
@@ -803,10 +803,14 @@ fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Resul
         },
         "re-save develop sidecar did not complete",
     );
-    let before_replace = std::fs::read_to_string(&xmp)?;
     let mut altered = std::fs::read(&dng)?;
     altered.push(0x42);
     std::fs::write(&dng, altered)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .set_metadata(&[(id, 3, 0, String::new())])?;
     e.save_metadata_to_files(vec![id]);
     wait_until(
         || {
@@ -816,14 +820,19 @@ fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Resul
         },
         "manual save on protected edit did not finish",
     );
-    assert_eq!(
-        std::fs::read_to_string(&xmp)?,
-        before_replace,
-        "protected edit must not overwrite sidecar"
+    let after_protected = std::fs::read_to_string(&xmp)?;
+    assert!(
+        after_protected.contains("xmp:Rating=\"3\""),
+        "descriptive metadata must still save when Develop resolution fails: {after_protected}"
+    );
+    assert!(
+        after_protected.contains("crs:Exposure2012=\"+1.25\""),
+        "protected edit must keep existing crs:* intact: {after_protected}"
     );
 
-    // Restore file and verify manual save on unedited Lightroom-imported photo does
-    // not degrade an existing sidecar's original crs:* block.
+    // 4. Restore file, import Lightroom-only edit, verify Cmd+S preserves rich
+    // Lightroom crs:*, then verify Sync + Undo (Clear) restores Lightroom edit
+    // in the sidecar instead of leaving undone Sync settings behind.
     std::fs::copy(&chart, &dng)?;
     let rich_lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
@@ -871,6 +880,57 @@ fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Resul
     assert!(
         preserved.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
         "{preserved}"
+    );
+
+    // Now simulate Sync saving a RAWmakase recipe (+2.00 EV) and then Undoing
+    // it (`EditChange::Clear`): sidecar must revert from +2.00 back to +0.50!
+    let fresh_source = crate::storage::Identity::read(&dng)?;
+    let sync_recipe = crate::model::recipe::Recipe {
+        exposure: 2.0,
+        ..Default::default()
+    };
+    e.core.library.as_mut().unwrap().session.save_edit(
+        id,
+        &dng,
+        &fresh_source,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "sync recipe auto-write did not complete",
+    );
+    assert!(std::fs::read_to_string(&xmp)?.contains("crs:Exposure2012=\"+2.00\""));
+
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id,
+                original: (&dng).into(),
+                source: &fresh_source,
+            },
+        )])?;
+    wait_until(
+        || {
+            let lib = e.core.library.as_mut().unwrap();
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "sync undo clear auto-write did not complete",
+    );
+    let reverted = std::fs::read_to_string(&xmp)?;
+    assert!(
+        reverted.contains("crs:Exposure2012=\"+0.50\""),
+        "Sync Undo on Lightroom-edited photo must restore +0.50 in sidecar: {reverted}"
     );
     Ok(())
 }

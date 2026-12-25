@@ -1047,10 +1047,61 @@ pub(crate) fn write_red_eye_info(
     Some(out)
 }
 
+/// Strips XML 1.0 illegal control characters and escapes attribute text.
+fn escape_attr_clean(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .filter(|&c| (c as u32) >= 0x20 || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    crate::xml::escape_attribute(&cleaned)
+}
+
+/// Whether `group` can be expressed losslessly in Camera Raw's
+/// `MaskGroupBasedCorrections` XMP format, and if so whether De Morgan
+/// inversion must be applied to its components.
+///
+/// Rejects any group containing:
+/// - non-XMP components (AI `Bitmap`, `ColorRange`, or empty `Brush`),
+/// - `invert_after` or partial component `opacity < 1`, or
+/// - `group.invert == true` on a chain containing `Subtract` (which cannot be
+///   rewritten via De Morgan's law without inverting the wrong region).
+fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
+    if group.components.is_empty() {
+        return None;
+    }
+    let all_components_exact = group.components.iter().all(|c| {
+        !c.invert_after
+            && (c.opacity - 1.).abs() <= 1e-6
+            && match &c.shape {
+                MaskShape::Brush { strokes } => strokes.iter().any(|s| !s.points.is_empty()),
+                MaskShape::Linear { .. }
+                | MaskShape::Radial { .. }
+                | MaskShape::LuminanceRange { .. } => true,
+                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => false,
+            }
+    });
+    if !all_components_exact {
+        return None;
+    }
+    if !group.invert {
+        return Some(false);
+    }
+    // Same exact De Morgan rule as `MaskGroup::absorb_invert` in `model/masks.rs`:
+    // full-opacity Add/Intersect chains invert by toggling each component's
+    // `invert` and swapping Add <-> Intersect after the first component.
+    let can_demorgan = group.components.len() == 1
+        || (group.components[0].op == MaskOp::Add
+            && group
+                .components
+                .iter()
+                .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect)));
+    can_demorgan.then_some(true)
+}
+
 /// Serializes procedural masks (Brush, Linear, Radial, Luminance Range) and
 /// their local adjustments, curves, and color grading as
-/// `<crs:MaskGroupBasedCorrections>`, or `None` when no group has serializable
-/// components (Color Range and AI Bitmap masks have no lossless XMP writer).
+/// `<crs:MaskGroupBasedCorrections>`, or `None` when no group is losslessly
+/// representable in Camera Raw's XMP format.
 pub(crate) fn write_mask_group_based_corrections(
     groups: &[MaskGroup],
     image: ImageFrame,
@@ -1058,23 +1109,23 @@ pub(crate) fn write_mask_group_based_corrections(
     crs: &str,
     rdf: &str,
 ) -> Option<String> {
-    use crate::xml::escape_attribute;
     use std::fmt::Write as _;
     let frame = Frame::new(image);
     let mut items = String::new();
 
     for (gi, group) in groups.iter().enumerate() {
+        let Some(de_morgan_invert) = group_xmp_invert_mode(group) else {
+            continue;
+        };
         let mut masks_xml = String::new();
         let mut mask_idx = 0usize;
-        // When the whole group is inverted and all components after the first
-        // are Add (or there is a single component), De Morgan's law expresses
-        // group inversion exactly using per-component invert + Intersect.
-        let de_morgan_invert = group.invert
-            && (group.components.len() == 1
-                || group.components.iter().skip(1).all(|c| c.op == MaskOp::Add));
         for (ci, comp) in group.components.iter().enumerate() {
             let effective_op = if de_morgan_invert && ci > 0 {
-                MaskOp::Intersect
+                match comp.op {
+                    MaskOp::Add => MaskOp::Intersect,
+                    MaskOp::Intersect => MaskOp::Add,
+                    MaskOp::Subtract => unreachable!("checked by group_xmp_invert_mode"),
+                }
             } else {
                 comp.op
             };
@@ -1262,7 +1313,7 @@ pub(crate) fn write_mask_group_based_corrections(
              {indent}    {crs}:LocalToningSaturation=\"{}\"",
             fmt6(group.amount),
             if group.hidden { "false" } else { "true" },
-            escape_attribute(&group.name),
+            escape_attr_clean(&group.name),
             sync_id("correction", gi, 0),
             fmt6(adj.temperature),
             fmt6(adj.tint),

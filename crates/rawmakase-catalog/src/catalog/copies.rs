@@ -166,7 +166,13 @@ impl Catalog {
                 &[&master],
             )?;
             super::sidecar::enqueue_if_auto(w, &[id], crate::xmp::sidecar::SidecarFields::ALL)?;
-            super::sidecar::enqueue_develop_if_auto(w, &[id], false)?;
+            // If the promoted copy has no saved RAWmakase recipe, pass `cleared = true`
+            // (`REVERT_DEVELOP`) so the old master's stale `crs:*` is replaced by the
+            // copy's Lightroom edit or cleared to `HasSettings="False"`.
+            let copy_has_recipe: Option<String> = w
+                .read_optional(sql!("SELECT recipe FROM photos WHERE id=?"), &[&id])?
+                .flatten();
+            super::sidecar::enqueue_develop_if_auto(w, &[id], copy_has_recipe.is_none())?;
             Ok(())
         })
     }

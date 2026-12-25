@@ -1182,4 +1182,157 @@ fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly(
         .unwrap(),
         MergeOutcome::Unchanged
     );
+
+    // Clearing on a foreign sidecar with tiff:Orientation alone (no crs:*) is a
+    // no-op and preserves the other app's orientation.
+    let digikam_orient_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:tiff="http://ns.adobe.com/tiff/1.0/"
+    xmp:Rating="3"
+    tiff:Orientation="6"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert_eq!(
+        merge(
+            digikam_orient_only,
+            &cleared,
+            SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
+}
+
+#[test]
+fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_chars() {
+    use crate::camera_data::Metadata;
+    use crate::model::masks::{
+        BitmapMask, LocalAdjust, MaskComponent, MaskGroup, MaskOp, MaskShape,
+    };
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let base = Recipe::with_profiles(&m, &[]);
+    let linear = |y: f32| MaskShape::Linear {
+        from: [0.5, y],
+        to: [0.5, y + 0.3],
+    };
+    let mut recipe = base.clone();
+    recipe.masks = vec![
+        // H1: inverted Subtract chain cannot be written losslessly -> skipped whole.
+        MaskGroup {
+            name: "Inverted Subtract".into(),
+            invert: true,
+            components: vec![
+                MaskComponent::new(linear(0.1)),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..MaskComponent::new(linear(0.4))
+                },
+            ],
+            ..Default::default()
+        },
+        // H1: invert_after -> skipped whole.
+        MaskGroup {
+            name: "Invert After".into(),
+            components: vec![MaskComponent {
+                invert_after: true,
+                ..MaskComponent::new(linear(0.1))
+            }],
+            ..Default::default()
+        },
+        // H1: partial opacity -> skipped whole.
+        MaskGroup {
+            name: "Half Opacity".into(),
+            components: vec![MaskComponent {
+                opacity: 0.5,
+                ..MaskComponent::new(linear(0.1))
+            }],
+            ..Default::default()
+        },
+        // H2: mixed AI Bitmap + procedural Subtract -> skipped whole.
+        MaskGroup {
+            name: "Subject Minus Linear".into(),
+            components: vec![
+                MaskComponent::new(MaskShape::Bitmap(BitmapMask {
+                    id: "0000000000000000".into(),
+                    width: 4,
+                    height: 4,
+                    sampling: 1,
+                    source: None,
+                })),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..MaskComponent::new(linear(0.2))
+                },
+            ],
+            ..Default::default()
+        },
+        // Exact De Morgan Add + Intersect chain + XML control char in name -> kept & cleaned!
+        MaskGroup {
+            name: "Sky\x07Band".into(),
+            invert: true,
+            adjust: LocalAdjust {
+                exposure: -0.5,
+                ..Default::default()
+            },
+            components: vec![
+                MaskComponent::new(linear(0.1)),
+                MaskComponent {
+                    op: MaskOp::Intersect,
+                    invert: false,
+                    ..MaskComponent::new(MaskShape::LuminanceRange {
+                        low: 0.2,
+                        high: 0.8,
+                        falloff: [0.05, 0.05],
+                    })
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+
+    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "MASKS.ARW", None);
+    let data = SidecarMetadata {
+        now: "2026-12-25T12:00:00Z".into(),
+        develop: Some(DevelopAction::Settings(dev)),
+        ..Default::default()
+    };
+    let xml = write_new(&data);
+
+    // Must be well-formed XML with control char stripped and idempotent on re-merge.
+    assert!(!xml.contains('\x07'));
+    assert_eq!(
+        merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    let preset = crate::xmp::parse_photo_settings(Path::new("masks.xmp"), &xml).unwrap();
+    let back = preset
+        .apply(
+            &base,
+            &m,
+            &[],
+            None,
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+        .unwrap();
+    // Only the single exact De Morgan group survives; all 4 inexact groups were skipped whole.
+    assert_eq!(back.masks.len(), 1);
+    assert_eq!(back.masks[0].name, "SkyBand");
+    assert_eq!(back.masks[0].components.len(), 2);
+    assert!(back.masks[0].components[0].invert);
+    assert_eq!(back.masks[0].components[0].op, MaskOp::Add);
+    assert!(back.masks[0].components[1].invert);
+    // De Morgan swapped Intersect -> Add!
+    assert_eq!(back.masks[0].components[1].op, MaskOp::Add);
 }

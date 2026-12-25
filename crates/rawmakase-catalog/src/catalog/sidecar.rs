@@ -617,7 +617,12 @@ pub(in crate::catalog) fn read_file_listed(
         }
     });
     let sidecar_failed = sidecar_present && sidecar.is_none();
-    let inside = read_embedded(file, raw_xmp, &mut report);
+    let inside = read_embedded(file, raw_xmp, &mut report).map(|(mut desc, dev)| {
+        // Per MWG guidelines, native EXIF orientation wins over embedded XMP's
+        // `tiff:Orientation`; only sidecar `tiff:Orientation` overrides orientation.
+        desc.orientation = None;
+        (desc, dev)
+    });
     let read = match (sidecar, inside) {
         (Some((s_desc, s_dev)), Some((i_desc, i_dev))) => {
             let develop = match s_dev {
@@ -1528,6 +1533,8 @@ pub struct SidecarSnapshot {
     pub data: SidecarMetadata,
     /// Stored edit record captured in the same snapshot for Develop sidecar resolution.
     pub edit: crate::edits::EditRecord,
+    /// Per-catalog `write_develop` setting captured in the same snapshot transaction.
+    pub write_develop: bool,
 }
 
 impl Catalog {
@@ -1690,6 +1697,13 @@ impl Catalog {
                 })
                 .collect();
             let edit = super::edit_records::edit_record(s, id, &self.assets)?;
+            let write_develop = s
+                .read_optional::<String>(
+                    sql!("SELECT value FROM meta WHERE key=?"),
+                    &[&SIDECAR_WRITE_DEVELOP],
+                )?
+                .as_deref()
+                == Some("1");
             let data = SidecarMetadata {
                 creator_tool: creator_tool.to_string(),
                 now: now.to_string(),
@@ -1705,6 +1719,7 @@ impl Catalog {
                 pending,
                 data,
                 edit,
+                write_develop,
             }))
         })
     }

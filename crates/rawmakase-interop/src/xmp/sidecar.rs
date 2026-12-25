@@ -939,7 +939,13 @@ fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool 
     let mut wanted_attrs: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();
     for (ns, local, value) in &dev.attrs {
-        wanted_attrs.insert(((*ns).to_string(), local.clone()), value.clone());
+        // Normalize control characters the same way `escape_attr` strips them
+        // on emission so repeated writes still compare equal.
+        let cleaned: String = value
+            .chars()
+            .filter(|&c| (c as u32) >= 0x20 || matches!(c, '\t' | '\n' | '\r'))
+            .collect();
+        wanted_attrs.insert(((*ns).to_string(), local.clone()), cleaned);
     }
     if existing_attrs != wanted_attrs {
         return false;
@@ -967,9 +973,9 @@ fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool 
 }
 
 fn develop_is_cleared(descriptions: &[Node<'_, '_>]) -> bool {
-    if has_prop(descriptions, TIFF, "Orientation") {
-        return false;
-    }
+    // Only clear when the sidecar actually carries active `crs:*` or
+    // `rawmakase:*` properties; a foreign sidecar with `tiff:Orientation` alone
+    // (for example digiKam's) is left untouched.
     for d in descriptions {
         for a in d.attributes() {
             match (a.namespace(), a.name()) {
