@@ -21,8 +21,42 @@ pub const MAX_PHOTOS: u64 = 500;
 pub const DEFAULT_PHOTOS: u64 = 100;
 /// How far one `turn` moves a parameter at most, either way.
 pub const MAX_TICKS: i32 = 1000;
-/// The longest edge `export` and `preview` accept, in pixels.
+/// The longest edge `export`'s `max_edge` and `preview` accept, in pixels.
 pub const MAX_EDGE: u32 = 16384;
+/// The smallest JPEG/JPEG XL quality `export` accepts.
+pub const MIN_QUALITY: u8 = 1;
+/// The largest JPEG/JPEG XL quality `export` accepts.
+pub const MAX_QUALITY: u8 = 100;
+/// The smallest resolution `export` accepts, in pixels per inch.
+pub const MIN_PPI: u32 = 1;
+/// The largest resolution `export` accepts, in pixels per inch.
+pub const MAX_PPI: u32 = 10_000;
+/// The smallest target megapixels `export`'s `fit` accepts.
+pub const MEGAPIXELS_MIN: f64 = 0.01;
+/// The largest target megapixels `export`'s `fit` accepts.
+pub const MEGAPIXELS_MAX: f64 = 900.0;
+/// The smallest percentage `export`'s `fit` accepts.
+pub const PERCENT_MIN: f64 = 1.0;
+/// The largest percentage `export`'s `fit` accepts.
+pub const PERCENT_MAX: f64 = 100.0;
+/// Minimum custom output sharpening amount (`0` disables sharpening).
+pub const CUSTOM_SHARPEN_AMOUNT_MIN: f32 = 0.0;
+/// Maximum custom output sharpening amount.
+pub const CUSTOM_SHARPEN_AMOUNT_MAX: f32 = 300.0;
+/// Default custom output sharpening amount.
+pub const CUSTOM_SHARPEN_AMOUNT_DEFAULT: f32 = 60.0;
+/// Minimum custom output sharpening radius, in output pixels.
+pub const CUSTOM_SHARPEN_RADIUS_MIN: f32 = 0.2;
+/// Maximum custom output sharpening radius, in output pixels.
+pub const CUSTOM_SHARPEN_RADIUS_MAX: f32 = 3.0;
+/// Default custom output sharpening radius, in output pixels.
+pub const CUSTOM_SHARPEN_RADIUS_DEFAULT: f32 = 0.6;
+/// Minimum custom output sharpening threshold.
+pub const CUSTOM_SHARPEN_THRESHOLD_MIN: f32 = 0.0;
+/// Maximum custom output sharpening threshold.
+pub const CUSTOM_SHARPEN_THRESHOLD_MAX: f32 = 10.0;
+/// Default custom output sharpening threshold.
+pub const CUSTOM_SHARPEN_THRESHOLD_DEFAULT: f32 = 2.0;
 /// The long edge of a `preview` that does not choose one. An `export` that
 /// does not is full size.
 pub const DEFAULT_PREVIEW_EDGE: u32 = 1600;
@@ -263,19 +297,28 @@ pub enum Request {
     },
     /// Saves the current edit.
     Save,
-    /// Renders the edit to a new file at `path`, full size unless `max_edge`
-    /// says otherwise, in sRGB unless `color_space` says otherwise.
+    /// Renders the edit to a new file at `path`, full size unless `max_edge` or
+    /// `fit` says otherwise, in sRGB unless `color_space` says otherwise.
     Export {
         /// The new file; an existing one is refused.
         #[serde(deserialize_with = "path")]
         path: PathBuf,
-        /// The output's long edge in pixels, at most [`MAX_EDGE`].
+        /// The output's long edge in pixels, at most [`MAX_EDGE`]. Cannot be
+        /// combined with `fit`.
         #[serde(
             default,
             deserialize_with = "max_edge",
             skip_serializing_if = "Option::is_none"
         )]
         max_edge: Option<u32>,
+        /// Resize to Fit mode and size; never enlarges. Cannot be combined with
+        /// `max_edge`.
+        #[serde(
+            default,
+            deserialize_with = "export_fit",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fit: Option<ExportFit>,
         /// The pixels' color space and the profile embedded; the app refuses one
         /// the file's format can't hold (ProPhoto RGB needs TIFF).
         #[serde(
@@ -284,6 +327,30 @@ pub enum Request {
             skip_serializing_if = "Option::is_none"
         )]
         color_space: Option<ColorSpace>,
+        /// Output quality from [`MIN_QUALITY`] to [`MAX_QUALITY`] (default 92)
+        /// for JPEG and lossy JPEG XL; refused for TIFF and PNG.
+        #[serde(
+            default,
+            deserialize_with = "quality",
+            skip_serializing_if = "Option::is_none"
+        )]
+        quality: Option<u8>,
+        /// Resolution tag in pixels per inch, from [`MIN_PPI`] to [`MAX_PPI`]
+        /// (default 240); also converts `in`/`cm` fit sizes and scales print
+        /// output sharpening radius.
+        #[serde(
+            default,
+            deserialize_with = "ppi",
+            skip_serializing_if = "Option::is_none"
+        )]
+        ppi: Option<u32>,
+        /// Post-resize output sharpening; off when left out.
+        #[serde(
+            default,
+            deserialize_with = "output_sharpening",
+            skip_serializing_if = "Option::is_none"
+        )]
+        output_sharpening: Option<ExportSharpening>,
     },
     /// Renders a reduced preview to a new file at `path`, with a long edge of
     /// [`DEFAULT_PREVIEW_EDGE`] unless `max_edge` says otherwise.
@@ -377,6 +444,160 @@ pub enum ColorSpace {
     AdobeRgb,
     /// ProPhoto RGB, 16-bit TIFF only.
     Prophoto,
+}
+
+/// The length unit for [`ExportFit`] sizing modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SizeUnit {
+    /// Pixels.
+    #[default]
+    Px,
+    /// Inches, converted to pixels using the export's `ppi`.
+    In,
+    /// Centimeters, converted to pixels using the export's `ppi`.
+    Cm,
+}
+
+impl SizeUnit {
+    fn is_px(&self) -> bool {
+        *self == Self::Px
+    }
+}
+
+/// Resize to Fit specification for an `export` command, matching the desktop
+/// Export dialog. Exports never enlarge beyond the photo's cropped dimensions.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExportFit {
+    /// Fit within `width` × `height` as given, preserving aspect ratio.
+    WidthHeight {
+        /// Maximum width in `unit`.
+        #[serde(deserialize_with = "positive_width")]
+        width: f64,
+        /// Maximum height in `unit`.
+        #[serde(deserialize_with = "positive_height")]
+        height: f64,
+        /// Length unit (`px` by default).
+        #[serde(
+            default,
+            deserialize_with = "size_unit",
+            skip_serializing_if = "SizeUnit::is_px"
+        )]
+        unit: SizeUnit,
+    },
+    /// Fit within a `width` × `height` box in either orientation.
+    Dimensions {
+        /// Box side length in `unit`.
+        #[serde(deserialize_with = "positive_width")]
+        width: f64,
+        /// Other box side length in `unit`.
+        #[serde(deserialize_with = "positive_height")]
+        height: f64,
+        /// Length unit (`px` by default).
+        #[serde(
+            default,
+            deserialize_with = "size_unit",
+            skip_serializing_if = "SizeUnit::is_px"
+        )]
+        unit: SizeUnit,
+    },
+    /// Fit the long edge to `value` in `unit`.
+    LongEdge {
+        /// Target long edge in `unit`.
+        #[serde(deserialize_with = "positive_value")]
+        value: f64,
+        /// Length unit (`px` by default).
+        #[serde(
+            default,
+            deserialize_with = "size_unit",
+            skip_serializing_if = "SizeUnit::is_px"
+        )]
+        unit: SizeUnit,
+    },
+    /// Fit the short edge to `value` in `unit`.
+    ShortEdge {
+        /// Target short edge in `unit`.
+        #[serde(deserialize_with = "positive_value")]
+        value: f64,
+        /// Length unit (`px` by default).
+        #[serde(
+            default,
+            deserialize_with = "size_unit",
+            skip_serializing_if = "SizeUnit::is_px"
+        )]
+        unit: SizeUnit,
+    },
+    /// Fit total pixel count to `value` megapixels ([`MEGAPIXELS_MIN`]..=[`MEGAPIXELS_MAX`]).
+    Megapixels {
+        /// Target megapixels.
+        #[serde(deserialize_with = "megapixels_value")]
+        value: f64,
+    },
+    /// Scale to `value` percent of the photo's dimensions ([`PERCENT_MIN`]..=[`PERCENT_MAX`]).
+    Percentage {
+        /// Target percentage.
+        #[serde(deserialize_with = "percent_value")]
+        value: f64,
+    },
+}
+
+/// Output sharpening preset strength for Screen, Matte Paper, and Glossy Paper.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SharpenAmount {
+    /// Light output sharpening.
+    Low,
+    /// Standard output sharpening (default).
+    #[default]
+    Standard,
+    /// Strong output sharpening.
+    High,
+}
+
+/// Post-resize output sharpening for an `export` command.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "media", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ExportSharpening {
+    /// Sharpen for screen viewing.
+    Screen {
+        /// Preset strength (`standard` by default).
+        #[serde(default, deserialize_with = "sharpen_amount")]
+        amount: SharpenAmount,
+    },
+    /// Sharpen for matte paper prints (blur radius scales with `ppi`).
+    MattePaper {
+        /// Preset strength (`standard` by default).
+        #[serde(default, deserialize_with = "sharpen_amount")]
+        amount: SharpenAmount,
+    },
+    /// Sharpen for glossy paper prints (blur radius scales with `ppi`).
+    GlossyPaper {
+        /// Preset strength (`standard` by default).
+        #[serde(default, deserialize_with = "sharpen_amount")]
+        amount: SharpenAmount,
+    },
+    /// Custom luminance unsharp mask parameters.
+    Custom {
+        /// Sharpening strength from [`CUSTOM_SHARPEN_AMOUNT_MIN`] to [`CUSTOM_SHARPEN_AMOUNT_MAX`].
+        #[serde(
+            default = "default_custom_sharpen_amount",
+            deserialize_with = "custom_sharpen_amount"
+        )]
+        custom_amount: f32,
+        /// Gaussian blur radius in pixels from [`CUSTOM_SHARPEN_RADIUS_MIN`] to [`CUSTOM_SHARPEN_RADIUS_MAX`].
+        #[serde(
+            default = "default_custom_sharpen_radius",
+            deserialize_with = "custom_sharpen_radius"
+        )]
+        custom_radius: f32,
+        /// Edge threshold from [`CUSTOM_SHARPEN_THRESHOLD_MIN`] to [`CUSTOM_SHARPEN_THRESHOLD_MAX`].
+        #[serde(
+            default = "default_custom_sharpen_threshold",
+            deserialize_with = "custom_sharpen_threshold"
+        )]
+        custom_threshold: f32,
+    },
 }
 
 /// What a `create_collection` command makes.
@@ -480,6 +701,103 @@ fn points<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<[f32; 2]>, D::Error> {
 }
 fn color_space<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ColorSpace>, D::Error> {
     or(d, "color_space must be srgb, adobe-rgb or prophoto").map(Some)
+}
+fn export_fit<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ExportFit>, D::Error> {
+    ExportFit::deserialize(d).map(Some)
+}
+fn output_sharpening<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<ExportSharpening>, D::Error> {
+    ExportSharpening::deserialize(d).map(Some)
+}
+fn size_unit<'de, D: Deserializer<'de>>(d: D) -> Result<SizeUnit, D::Error> {
+    or(d, "unit must be px, in or cm")
+}
+fn sharpen_amount<'de, D: Deserializer<'de>>(d: D) -> Result<SharpenAmount, D::Error> {
+    or(d, "amount must be low, standard or high")
+}
+fn positive_f64<'de, D: Deserializer<'de>>(d: D, key: &str) -> Result<f64, D::Error> {
+    f64::deserialize(d)
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
+        .ok_or_else(|| D::Error::custom(format!("{key} must be a positive finite number")))
+}
+fn positive_width<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    positive_f64(d, "width")
+}
+fn positive_height<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    positive_f64(d, "height")
+}
+fn positive_value<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    positive_f64(d, "value")
+}
+fn ranged_f64<'de, D: Deserializer<'de>>(
+    d: D,
+    key: &str,
+    min: f64,
+    max: f64,
+) -> Result<f64, D::Error> {
+    f64::deserialize(d)
+        .ok()
+        .filter(|n| n.is_finite() && (min..=max).contains(n))
+        .ok_or_else(|| D::Error::custom(format!("{key} must be a number from {min} to {max}")))
+}
+fn megapixels_value<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    ranged_f64(d, "value", MEGAPIXELS_MIN, MEGAPIXELS_MAX)
+}
+fn percent_value<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    ranged_f64(d, "value", PERCENT_MIN, PERCENT_MAX)
+}
+fn ranged_f32<'de, D: Deserializer<'de>>(
+    d: D,
+    key: &str,
+    min: f32,
+    max: f32,
+) -> Result<f32, D::Error> {
+    f64::deserialize(d)
+        .ok()
+        .map(|n| n as f32)
+        .filter(|n| n.is_finite() && (min..=max).contains(n))
+        .ok_or_else(|| D::Error::custom(format!("{key} must be a number from {min} to {max}")))
+}
+fn default_custom_sharpen_amount() -> f32 {
+    CUSTOM_SHARPEN_AMOUNT_DEFAULT
+}
+fn default_custom_sharpen_radius() -> f32 {
+    CUSTOM_SHARPEN_RADIUS_DEFAULT
+}
+fn default_custom_sharpen_threshold() -> f32 {
+    CUSTOM_SHARPEN_THRESHOLD_DEFAULT
+}
+fn custom_sharpen_amount<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    ranged_f32(
+        d,
+        "custom_amount",
+        CUSTOM_SHARPEN_AMOUNT_MIN,
+        CUSTOM_SHARPEN_AMOUNT_MAX,
+    )
+}
+fn custom_sharpen_radius<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    ranged_f32(
+        d,
+        "custom_radius",
+        CUSTOM_SHARPEN_RADIUS_MIN,
+        CUSTOM_SHARPEN_RADIUS_MAX,
+    )
+}
+fn custom_sharpen_threshold<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    ranged_f32(
+        d,
+        "custom_threshold",
+        CUSTOM_SHARPEN_THRESHOLD_MIN,
+        CUSTOM_SHARPEN_THRESHOLD_MAX,
+    )
+}
+fn quality<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
+    integer(d, "quality", MIN_QUALITY.into(), MAX_QUALITY.into()).map(|n| Some(n as u8))
+}
+fn ppi<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    integer(d, "ppi", MIN_PPI.into(), MAX_PPI.into()).map(|n| Some(n as u32))
 }
 fn module<'de, D: Deserializer<'de>>(d: D) -> Result<Module, D::Error> {
     or(d, "module must be develop or library")
@@ -677,7 +995,11 @@ mod tests {
                 Request::Export {
                     path: "/tmp/e.tif".into(),
                     max_edge: Some(16384),
+                    fit: None,
                     color_space: None,
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
                 },
             ),
             (
@@ -685,7 +1007,11 @@ mod tests {
                 Request::Export {
                     path: "/tmp/e.tif".into(),
                     max_edge: None,
+                    fit: None,
                     color_space: Some(ColorSpace::Prophoto),
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
                 },
             ),
             (
@@ -693,7 +1019,37 @@ mod tests {
                 Request::Export {
                     path: "/tmp/e.jpg".into(),
                     max_edge: None,
+                    fit: None,
                     color_space: Some(ColorSpace::AdobeRgb),
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
+                },
+            ),
+            (
+                json!({
+                    "cmd": "export",
+                    "path": "/tmp/print.jpg",
+                    "fit": {"mode": "width_height", "width": 1748.0, "height": 1181.0},
+                    "color_space": "srgb",
+                    "quality": 95,
+                    "ppi": 300,
+                    "output_sharpening": {"media": "glossy_paper", "amount": "standard"}
+                }),
+                Request::Export {
+                    path: "/tmp/print.jpg".into(),
+                    max_edge: None,
+                    fit: Some(ExportFit::WidthHeight {
+                        width: 1748.0,
+                        height: 1181.0,
+                        unit: SizeUnit::Px,
+                    }),
+                    color_space: Some(ColorSpace::Srgb),
+                    quality: Some(95),
+                    ppi: Some(300),
+                    output_sharpening: Some(ExportSharpening::GlossyPaper {
+                        amount: SharpenAmount::Standard,
+                    }),
                 },
             ),
             (
@@ -999,6 +1355,186 @@ mod tests {
                     captured: Some(date.into()),
                 }
             );
+        }
+    }
+
+    #[test]
+    fn export_fit_sharpening_quality_and_ppi_round_trip_and_validate() {
+        let base = |extra: Value| {
+            let mut obj = json!({"cmd": "export", "path": "/tmp/out.jpg"});
+            for (k, v) in extra.as_object().unwrap() {
+                obj[k] = v.clone();
+            }
+            obj
+        };
+        // Omitted optional fields stay omitted on serialization.
+        let bare = Request::Export {
+            path: "/tmp/out.jpg".into(),
+            max_edge: None,
+            fit: None,
+            color_space: None,
+            quality: None,
+            ppi: None,
+            output_sharpening: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&bare).unwrap(),
+            json!({"cmd": "export", "path": "/tmp/out.jpg"})
+        );
+        // All 6 fit modes and units.
+        for (fit_json, expected) in [
+            (
+                json!({"mode": "width_height", "width": 1748.0, "height": 1181.0}),
+                ExportFit::WidthHeight {
+                    width: 1748.0,
+                    height: 1181.0,
+                    unit: SizeUnit::Px,
+                },
+            ),
+            (
+                json!({"mode": "width_height", "width": 6.0, "height": 4.0, "unit": "in"}),
+                ExportFit::WidthHeight {
+                    width: 6.0,
+                    height: 4.0,
+                    unit: SizeUnit::In,
+                },
+            ),
+            (
+                json!({"mode": "dimensions", "width": 10.0, "height": 15.0, "unit": "cm"}),
+                ExportFit::Dimensions {
+                    width: 10.0,
+                    height: 15.0,
+                    unit: SizeUnit::Cm,
+                },
+            ),
+            (
+                json!({"mode": "long_edge", "value": 2048.0}),
+                ExportFit::LongEdge {
+                    value: 2048.0,
+                    unit: SizeUnit::Px,
+                },
+            ),
+            (
+                json!({"mode": "short_edge", "value": 1080.0, "unit": "px"}),
+                ExportFit::ShortEdge {
+                    value: 1080.0,
+                    unit: SizeUnit::Px,
+                },
+            ),
+            (
+                json!({"mode": "megapixels", "value": 12.5}),
+                ExportFit::Megapixels { value: 12.5 },
+            ),
+            (
+                json!({"mode": "percentage", "value": 50.0}),
+                ExportFit::Percentage { value: 50.0 },
+            ),
+        ] {
+            let parsed = parse(base(json!({"fit": fit_json}))).unwrap();
+            assert_eq!(
+                parsed,
+                Request::Export {
+                    path: "/tmp/out.jpg".into(),
+                    max_edge: None,
+                    fit: Some(expected),
+                    color_space: None,
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
+                }
+            );
+            let serialized = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(parse(serialized).unwrap(), parsed);
+        }
+        // All 4 output sharpening media and defaults.
+        for (sharpen_json, expected) in [
+            (
+                json!({"media": "screen"}),
+                ExportSharpening::Screen {
+                    amount: SharpenAmount::Standard,
+                },
+            ),
+            (
+                json!({"media": "matte_paper", "amount": "low"}),
+                ExportSharpening::MattePaper {
+                    amount: SharpenAmount::Low,
+                },
+            ),
+            (
+                json!({"media": "glossy_paper", "amount": "high"}),
+                ExportSharpening::GlossyPaper {
+                    amount: SharpenAmount::High,
+                },
+            ),
+            (
+                json!({"media": "custom"}),
+                ExportSharpening::Custom {
+                    custom_amount: CUSTOM_SHARPEN_AMOUNT_DEFAULT,
+                    custom_radius: CUSTOM_SHARPEN_RADIUS_DEFAULT,
+                    custom_threshold: CUSTOM_SHARPEN_THRESHOLD_DEFAULT,
+                },
+            ),
+            (
+                json!({"media": "custom", "custom_amount": 85.0, "custom_radius": 0.9, "custom_threshold": 1.5}),
+                ExportSharpening::Custom {
+                    custom_amount: 85.0,
+                    custom_radius: 0.9,
+                    custom_threshold: 1.5,
+                },
+            ),
+        ] {
+            let parsed = parse(base(json!({"output_sharpening": sharpen_json}))).unwrap();
+            assert_eq!(
+                parsed,
+                Request::Export {
+                    path: "/tmp/out.jpg".into(),
+                    max_edge: None,
+                    fit: None,
+                    color_space: None,
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: Some(expected),
+                }
+            );
+            let serialized = serde_json::to_value(&parsed).unwrap();
+            assert_eq!(parse(serialized).unwrap(), parsed);
+        }
+        // Reject invalid quality, ppi, fit, and output_sharpening inputs.
+        for bad in [
+            json!({"quality": 0}),
+            json!({"quality": 101}),
+            json!({"quality": null}),
+            json!({"quality": "95"}),
+            json!({"ppi": 0}),
+            json!({"ppi": 10_001}),
+            json!({"ppi": null}),
+            json!({"fit": null}),
+            json!({"fit": {"mode": "unknown", "value": 10}}),
+            json!({"fit": {"mode": "width_height", "width": 0, "height": 100}}),
+            json!({"fit": {"mode": "width_height", "width": 100, "height": -1}}),
+            json!({"fit": {"mode": "width_height", "width": 100}}),
+            json!({"fit": {"mode": "width_height", "width": 100, "height": 100, "unit": "mm"}}),
+            json!({"fit": {"mode": "long_edge", "value": 0}}),
+            json!({"fit": {"mode": "long_edge", "width": 100}}),
+            json!({"fit": {"mode": "megapixels", "value": 0.001}}),
+            json!({"fit": {"mode": "megapixels", "value": 901}}),
+            json!({"fit": {"mode": "megapixels", "value": 12, "unit": "px"}}),
+            json!({"fit": {"mode": "percentage", "value": 0.5}}),
+            json!({"fit": {"mode": "percentage", "value": 101}}),
+            json!({"fit": {"mode": "percentage", "value": 50, "unit": "in"}}),
+            json!({"output_sharpening": null}),
+            json!({"output_sharpening": {"media": "canvas"}}),
+            json!({"output_sharpening": {"media": "glossy_paper", "amount": "max"}}),
+            json!({"output_sharpening": {"media": "glossy_paper", "custom_radius": 1.0}}),
+            json!({"output_sharpening": {"media": "custom", "amount": "high"}}),
+            json!({"output_sharpening": {"media": "custom", "custom_amount": -1}}),
+            json!({"output_sharpening": {"media": "custom", "custom_amount": 301}}),
+            json!({"output_sharpening": {"media": "custom", "custom_radius": 0.1}}),
+            json!({"output_sharpening": {"media": "custom", "custom_radius": 3.5}}),
+            json!({"output_sharpening": {"media": "custom", "custom_threshold": -0.5}}),
+            json!({"output_sharpening": {"media": "custom", "custom_threshold": 11}}),
+        ] {
+            assert!(parse(base(bad.clone())).is_err(), "{bad}");
         }
     }
 }

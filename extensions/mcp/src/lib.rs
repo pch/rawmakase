@@ -144,10 +144,18 @@ struct Export {
     /// Absolute path for a new JPEG, TIFF or PNG. Existing files are never replaced.
     path: String,
     target: McpTarget,
-    /// Optional maximum edge; omit for full size.
+    /// Optional maximum long edge in pixels (1–16384); omit for full size. Cannot be combined with fit.
     max_edge: Option<u32>,
+    /// Optional Resize to Fit settings (never enlarges). Cannot be combined with max_edge.
+    fit: Option<McpExportFit>,
     /// Optional color space; omit for sRGB. ProPhoto RGB needs a .tif path.
     color_space: Option<McpColorSpace>,
+    /// Optional quality for JPEG or lossy JPEG XL (1–100, default 92). Refused for TIFF and PNG.
+    quality: Option<u8>,
+    /// Optional resolution in pixels per inch (1–10000, default 240). Written to file metadata and used for in/cm sizing and print sharpening.
+    ppi: Option<u32>,
+    /// Optional post-resize output sharpening; omit to disable.
+    output_sharpening: Option<McpExportSharpening>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -156,6 +164,72 @@ enum McpColorSpace {
     Srgb,
     AdobeRgb,
     Prophoto,
+}
+#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum McpFitMode {
+    WidthHeight,
+    Dimensions,
+    LongEdge,
+    ShortEdge,
+    Megapixels,
+    Percentage,
+}
+#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum McpSizeUnit {
+    Px,
+    In,
+    Cm,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+struct McpExportFit {
+    /// Resize to Fit mode: width_height, dimensions, long_edge, short_edge, megapixels, or percentage.
+    mode: McpFitMode,
+    /// Maximum width for width_height or dimensions.
+    width: Option<f64>,
+    /// Maximum height for width_height or dimensions.
+    height: Option<f64>,
+    /// Target value for long_edge, short_edge, megapixels (0.01–900), or percentage (1–100).
+    value: Option<f64>,
+    /// Length unit for width_height, dimensions, long_edge, or short_edge (px by default). Not valid for megapixels or percentage.
+    unit: Option<McpSizeUnit>,
+}
+#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum McpSharpenMedia {
+    Screen,
+    MattePaper,
+    GlossyPaper,
+    Custom,
+}
+#[derive(Clone, Copy, Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+enum McpSharpenAmount {
+    Low,
+    Standard,
+    High,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+struct McpExportSharpening {
+    /// Target medium: screen, matte_paper, glossy_paper, or custom.
+    media: McpSharpenMedia,
+    /// Preset strength for screen, matte_paper, or glossy_paper (standard by default). Not valid for custom.
+    amount: Option<McpSharpenAmount>,
+    /// Custom sharpening amount (0–300, default 60). Valid only when media is custom.
+    custom_amount: Option<f32>,
+    /// Custom Gaussian blur radius in output pixels (0.2–3.0, default 0.6). Valid only when media is custom.
+    custom_radius: Option<f32>,
+    /// Custom edge threshold (0–10, default 2.0). Valid only when media is custom.
+    custom_threshold: Option<f32>,
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -579,20 +653,13 @@ impl Server {
             .await
     }
     #[tool(
-        description = "Start exporting the guarded edit to a new JPEG, TIFF or PNG file, in sRGB unless color_space is adobe-rgb or prophoto (TIFF only). Returns a job ID; call get_job until status is completed before claiming the file exists. Does not overwrite files."
+        description = "Start exporting the guarded edit to a new JPEG, TIFF or PNG file, in sRGB unless color_space is adobe-rgb or prophoto (TIFF only). Supports Resize to Fit (fit or max_edge, never enlarging), post-resize output_sharpening (screen, matte_paper, glossy_paper or custom), JPEG quality (1–100, refused for TIFF/PNG), and resolution ppi (1–10000, default 240). Returns a job ID; call get_job until status is completed before claiming the file exists. Does not overwrite files."
     )]
     async fn export_photo(&self, Parameters(p): Parameters<Export>) -> CallToolResult {
-        use rawmakase_protocol::request::ColorSpace;
-        let request = Request::Export {
-            path: p.path.into(),
-            max_edge: p.max_edge,
-            color_space: p.color_space.map(|s| match s {
-                McpColorSpace::Srgb => ColorSpace::Srgb,
-                McpColorSpace::AdobeRgb => ColorSpace::AdobeRgb,
-                McpColorSpace::Prophoto => ColorSpace::Prophoto,
-            }),
-        };
-        self.send(request, Some(p.target)).await
+        match build_export_request(p) {
+            Ok((request, target)) => self.send(request, Some(target)).await,
+            Err(message) => error("invalid_request", message),
+        }
     }
     #[tool(
         description = "Read an export job's progress and captured revision. Only completed confirms file publication; failed includes an error. Job IDs belong to the running app session.",
@@ -601,6 +668,214 @@ impl Server {
     async fn get_job(&self, Parameters(p): Parameters<Job>) -> CallToolResult {
         self.send(Request::Job { job_id: p.job_id }, None).await
     }
+}
+
+fn build_export_request(p: Export) -> Result<(Request, McpTarget), String> {
+    use rawmakase_protocol::request::{
+        CUSTOM_SHARPEN_AMOUNT_DEFAULT, CUSTOM_SHARPEN_AMOUNT_MAX, CUSTOM_SHARPEN_AMOUNT_MIN,
+        CUSTOM_SHARPEN_RADIUS_DEFAULT, CUSTOM_SHARPEN_RADIUS_MAX, CUSTOM_SHARPEN_RADIUS_MIN,
+        CUSTOM_SHARPEN_THRESHOLD_DEFAULT, CUSTOM_SHARPEN_THRESHOLD_MAX,
+        CUSTOM_SHARPEN_THRESHOLD_MIN, ColorSpace, ExportFit, ExportSharpening, MAX_EDGE, MAX_PPI,
+        MAX_QUALITY, MEGAPIXELS_MAX, MEGAPIXELS_MIN, MIN_PPI, MIN_QUALITY, PERCENT_MAX,
+        PERCENT_MIN, SharpenAmount, SizeUnit,
+    };
+    if p.max_edge.is_some() && p.fit.is_some() {
+        return Err("max_edge and fit cannot both be set".into());
+    }
+    if let Some(edge) = p.max_edge
+        && !(1..=MAX_EDGE).contains(&edge)
+    {
+        return Err(format!("max_edge must be an integer from 1 to {MAX_EDGE}"));
+    }
+    if let Some(q) = p.quality
+        && !(MIN_QUALITY..=MAX_QUALITY).contains(&q)
+    {
+        return Err(format!(
+            "quality must be an integer from {MIN_QUALITY} to {MAX_QUALITY}"
+        ));
+    }
+    if let Some(ppi) = p.ppi
+        && !(MIN_PPI..=MAX_PPI).contains(&ppi)
+    {
+        return Err(format!(
+            "ppi must be an integer from {MIN_PPI} to {MAX_PPI}"
+        ));
+    }
+    let fit = match p.fit {
+        None => None,
+        Some(f) => {
+            let positive = |v: Option<f64>, field: &str| -> Result<f64, String> {
+                let v = v.ok_or_else(|| format!("fit.{field} is required for this mode"))?;
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("fit.{field} must be a positive finite number"));
+                }
+                Ok(v)
+            };
+            let unit = match f.unit.unwrap_or(McpSizeUnit::Px) {
+                McpSizeUnit::Px => SizeUnit::Px,
+                McpSizeUnit::In => SizeUnit::In,
+                McpSizeUnit::Cm => SizeUnit::Cm,
+            };
+            let converted = match f.mode {
+                McpFitMode::WidthHeight | McpFitMode::Dimensions => {
+                    if f.value.is_some() {
+                        return Err(
+                            "fit.value is not used with width_height or dimensions; use width and height".into(),
+                        );
+                    }
+                    let width = positive(f.width, "width")?;
+                    let height = positive(f.height, "height")?;
+                    match f.mode {
+                        McpFitMode::WidthHeight => ExportFit::WidthHeight {
+                            width,
+                            height,
+                            unit,
+                        },
+                        McpFitMode::Dimensions => ExportFit::Dimensions {
+                            width,
+                            height,
+                            unit,
+                        },
+                        _ => unreachable!(),
+                    }
+                }
+                McpFitMode::LongEdge | McpFitMode::ShortEdge => {
+                    if f.width.is_some() || f.height.is_some() {
+                        return Err(
+                            "fit.width and fit.height are not used with long_edge or short_edge; use value".into(),
+                        );
+                    }
+                    let value = positive(f.value, "value")?;
+                    match f.mode {
+                        McpFitMode::LongEdge => ExportFit::LongEdge { value, unit },
+                        McpFitMode::ShortEdge => ExportFit::ShortEdge { value, unit },
+                        _ => unreachable!(),
+                    }
+                }
+                McpFitMode::Megapixels => {
+                    if f.width.is_some() || f.height.is_some() {
+                        return Err(
+                            "fit.width and fit.height are not used with megapixels; use value"
+                                .into(),
+                        );
+                    }
+                    if f.unit.is_some() {
+                        return Err("fit.unit is not valid for megapixels".into());
+                    }
+                    let value = f.value.ok_or("fit.value is required for megapixels")?;
+                    if !value.is_finite() || !(MEGAPIXELS_MIN..=MEGAPIXELS_MAX).contains(&value) {
+                        return Err(format!(
+                            "fit.value must be a number from {MEGAPIXELS_MIN} to {MEGAPIXELS_MAX}"
+                        ));
+                    }
+                    ExportFit::Megapixels { value }
+                }
+                McpFitMode::Percentage => {
+                    if f.width.is_some() || f.height.is_some() {
+                        return Err(
+                            "fit.width and fit.height are not used with percentage; use value"
+                                .into(),
+                        );
+                    }
+                    if f.unit.is_some() {
+                        return Err("fit.unit is not valid for percentage".into());
+                    }
+                    let value = f.value.ok_or("fit.value is required for percentage")?;
+                    if !value.is_finite() || !(PERCENT_MIN..=PERCENT_MAX).contains(&value) {
+                        return Err(format!(
+                            "fit.value must be a number from {PERCENT_MIN} to {PERCENT_MAX}"
+                        ));
+                    }
+                    ExportFit::Percentage { value }
+                }
+            };
+            Some(converted)
+        }
+    };
+    let output_sharpening = match p.output_sharpening {
+        None => None,
+        Some(s) => {
+            let amount = match s.amount.unwrap_or(McpSharpenAmount::Standard) {
+                McpSharpenAmount::Low => SharpenAmount::Low,
+                McpSharpenAmount::Standard => SharpenAmount::Standard,
+                McpSharpenAmount::High => SharpenAmount::High,
+            };
+            let converted = match s.media {
+                McpSharpenMedia::Screen
+                | McpSharpenMedia::MattePaper
+                | McpSharpenMedia::GlossyPaper => {
+                    if s.custom_amount.is_some()
+                        || s.custom_radius.is_some()
+                        || s.custom_threshold.is_some()
+                    {
+                        return Err(
+                            "output_sharpening custom_amount, custom_radius and custom_threshold are only valid when media is custom".into(),
+                        );
+                    }
+                    match s.media {
+                        McpSharpenMedia::Screen => ExportSharpening::Screen { amount },
+                        McpSharpenMedia::MattePaper => ExportSharpening::MattePaper { amount },
+                        McpSharpenMedia::GlossyPaper => ExportSharpening::GlossyPaper { amount },
+                        McpSharpenMedia::Custom => unreachable!(),
+                    }
+                }
+                McpSharpenMedia::Custom => {
+                    if s.amount.is_some() {
+                        return Err(
+                            "output_sharpening.amount is not valid when media is custom; use custom_amount".into(),
+                        );
+                    }
+                    let ca = s.custom_amount.unwrap_or(CUSTOM_SHARPEN_AMOUNT_DEFAULT);
+                    if !ca.is_finite()
+                        || !(CUSTOM_SHARPEN_AMOUNT_MIN..=CUSTOM_SHARPEN_AMOUNT_MAX).contains(&ca)
+                    {
+                        return Err(format!(
+                            "output_sharpening.custom_amount must be a number from {CUSTOM_SHARPEN_AMOUNT_MIN} to {CUSTOM_SHARPEN_AMOUNT_MAX}"
+                        ));
+                    }
+                    let cr = s.custom_radius.unwrap_or(CUSTOM_SHARPEN_RADIUS_DEFAULT);
+                    if !cr.is_finite()
+                        || !(CUSTOM_SHARPEN_RADIUS_MIN..=CUSTOM_SHARPEN_RADIUS_MAX).contains(&cr)
+                    {
+                        return Err(format!(
+                            "output_sharpening.custom_radius must be a number from {CUSTOM_SHARPEN_RADIUS_MIN} to {CUSTOM_SHARPEN_RADIUS_MAX}"
+                        ));
+                    }
+                    let ct = s
+                        .custom_threshold
+                        .unwrap_or(CUSTOM_SHARPEN_THRESHOLD_DEFAULT);
+                    if !ct.is_finite()
+                        || !(CUSTOM_SHARPEN_THRESHOLD_MIN..=CUSTOM_SHARPEN_THRESHOLD_MAX)
+                            .contains(&ct)
+                    {
+                        return Err(format!(
+                            "output_sharpening.custom_threshold must be a number from {CUSTOM_SHARPEN_THRESHOLD_MIN} to {CUSTOM_SHARPEN_THRESHOLD_MAX}"
+                        ));
+                    }
+                    ExportSharpening::Custom {
+                        custom_amount: ca,
+                        custom_radius: cr,
+                        custom_threshold: ct,
+                    }
+                }
+            };
+            Some(converted)
+        }
+    };
+    let request = Request::Export {
+        path: p.path.into(),
+        max_edge: p.max_edge,
+        fit,
+        color_space: p.color_space.map(|s| match s {
+            McpColorSpace::Srgb => ColorSpace::Srgb,
+            McpColorSpace::AdobeRgb => ColorSpace::AdobeRgb,
+            McpColorSpace::Prophoto => ColorSpace::Prophoto,
+        }),
+        quality: p.quality,
+        ppi: p.ppi,
+        output_sharpening,
+    };
+    Ok((request, p.target))
 }
 
 fn preview(
@@ -753,5 +1028,85 @@ mod tests {
             schema.contains("adobe-rgb") && schema.contains("prophoto"),
             "{schema}"
         );
+        for field in [
+            "fit",
+            "output_sharpening",
+            "quality",
+            "ppi",
+            "glossy_paper",
+            "width_height",
+        ] {
+            assert!(schema.contains(field), "missing {field} in {schema}");
+        }
+    }
+
+    #[test]
+    fn export_photo_builds_and_validates_fit_sharpening_quality_and_ppi() {
+        let target = json!({"photo_id": 1, "generation": 2, "revision": 3});
+        let build = |value: Value| {
+            let parsed: Export = serde_json::from_value(value).unwrap();
+            build_export_request(parsed)
+        };
+        let (req, _) = build(json!({
+            "path": "/tmp/print.jpg",
+            "target": target,
+            "fit": {"mode": "width_height", "width": 1748, "height": 1181},
+            "color_space": "srgb",
+            "quality": 95,
+            "ppi": 300,
+            "output_sharpening": {"media": "glossy_paper", "amount": "standard"}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            json!({
+                "cmd": "export",
+                "path": "/tmp/print.jpg",
+                "fit": {"mode": "width_height", "width": 1748.0, "height": 1181.0},
+                "color_space": "srgb",
+                "quality": 95,
+                "ppi": 300,
+                "output_sharpening": {"media": "glossy_paper", "amount": "standard"}
+            })
+        );
+
+        let (req, _) = build(json!({
+            "path": "/tmp/custom.jpg",
+            "target": target,
+            "fit": {"mode": "short_edge", "value": 4.0, "unit": "in"},
+            "output_sharpening": {"media": "custom", "custom_amount": 90.0}
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            json!({
+                "cmd": "export",
+                "path": "/tmp/custom.jpg",
+                "fit": {"mode": "short_edge", "value": 4.0, "unit": "in"},
+                "output_sharpening": {
+                    "media": "custom",
+                    "custom_amount": 90.0,
+                    "custom_radius": 0.6_f32,
+                    "custom_threshold": 2.0
+                }
+            })
+        );
+
+        for bad in [
+            json!({"path": "/tmp/a.jpg", "target": target, "max_edge": 1000, "fit": {"mode": "long_edge", "value": 1000}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "quality": 0}),
+            json!({"path": "/tmp/a.jpg", "target": target, "quality": 101}),
+            json!({"path": "/tmp/a.jpg", "target": target, "ppi": 0}),
+            json!({"path": "/tmp/a.jpg", "target": target, "ppi": 10001}),
+            json!({"path": "/tmp/a.jpg", "target": target, "fit": {"mode": "width_height", "width": 100}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "fit": {"mode": "long_edge", "width": 100, "value": 100}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "fit": {"mode": "megapixels", "value": 12, "unit": "px"}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "fit": {"mode": "percentage", "value": 120}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "output_sharpening": {"media": "screen", "custom_radius": 1.0}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "output_sharpening": {"media": "custom", "amount": "high"}}),
+            json!({"path": "/tmp/a.jpg", "target": target, "output_sharpening": {"media": "custom", "custom_radius": 5.0}}),
+        ] {
+            assert!(build(bad.clone()).is_err(), "{bad}");
+        }
     }
 }

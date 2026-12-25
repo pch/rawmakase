@@ -137,11 +137,48 @@ enum Command {
     /// Render the captured edit to a new JPEG, TIFF or PNG, without overwriting files
     Export {
         path: PathBuf,
-        #[arg(long)]
+        /// Long edge in pixels (shorthand for `--fit long-edge --size PX`)
+        #[arg(long, conflicts_with_all = ["fit", "width", "height", "size", "unit"])]
         max_edge: Option<u32>,
+        /// Resize to Fit mode (never enlarges)
+        #[arg(long, value_enum)]
+        fit: Option<FitMode>,
+        /// Maximum width for --fit width-height or --fit dimensions
+        #[arg(long)]
+        width: Option<f64>,
+        /// Maximum height for --fit width-height or --fit dimensions
+        #[arg(long)]
+        height: Option<f64>,
+        /// Target size for --fit long-edge, short-edge, megapixels or percentage
+        #[arg(long)]
+        size: Option<f64>,
+        /// Length unit for width-height, dimensions, long-edge or short-edge (default: px)
+        #[arg(long, value_enum)]
+        unit: Option<SizeUnit>,
         /// The color space; sRGB when left out. ProPhoto RGB needs a TIFF path.
         #[arg(long, value_enum)]
         color_space: Option<ColorSpace>,
+        /// Quality for JPEG and lossy JPEG XL, 1–100 (default: 92); refused for TIFF and PNG
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=100))]
+        quality: Option<u8>,
+        /// Resolution tag in pixels per inch, 1–10000 (default: 240); also scales in/cm fit and print sharpening
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=10_000))]
+        ppi: Option<u32>,
+        /// Post-resize output sharpening medium
+        #[arg(long, value_enum)]
+        sharpen: Option<SharpenMedia>,
+        /// Output sharpening strength for screen, matte-paper or glossy-paper (default: standard)
+        #[arg(long, value_enum)]
+        sharpen_amount: Option<SharpenAmount>,
+        /// Custom output sharpening amount, 0–300 (requires --sharpen custom; default: 60)
+        #[arg(long)]
+        sharpen_custom_amount: Option<f32>,
+        /// Custom output sharpening radius in pixels, 0.2–3.0 (requires --sharpen custom; default: 0.6)
+        #[arg(long)]
+        sharpen_radius: Option<f32>,
+        /// Custom output sharpening threshold, 0–10 (requires --sharpen custom; default: 2)
+        #[arg(long)]
+        sharpen_threshold: Option<f32>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long, default_value_t = 120)]
@@ -294,6 +331,48 @@ enum ColorSpace {
     AdobeRgb,
     /// ProPhoto RGB, 16-bit TIFF only
     Prophoto,
+}
+
+/// Resize to Fit mode for `export`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum FitMode {
+    /// Within --width × --height as given
+    WidthHeight,
+    /// Within --width × --height in either orientation
+    Dimensions,
+    /// Long edge to --size
+    LongEdge,
+    /// Short edge to --size
+    ShortEdge,
+    /// Total pixel count to --size megapixels (0.01–900)
+    Megapixels,
+    /// Scale to --size percent (1–100)
+    Percentage,
+}
+
+/// Length unit for `export --fit`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SizeUnit {
+    Px,
+    In,
+    Cm,
+}
+
+/// Output sharpening medium for `export --sharpen`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SharpenMedia {
+    Screen,
+    MattePaper,
+    GlossyPaper,
+    Custom,
+}
+
+/// Output sharpening strength for `export --sharpen-amount`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SharpenAmount {
+    Low,
+    Standard,
+    High,
 }
 
 /// Which previews `build-previews` builds.
@@ -561,17 +640,43 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
         Command::Export {
             path,
             max_edge,
+            fit,
+            width,
+            height,
+            size,
+            unit,
             color_space,
+            quality,
+            ppi,
+            sharpen,
+            sharpen_amount,
+            sharpen_custom_amount,
+            sharpen_radius,
+            sharpen_threshold,
             ..
-        } => vec![Request::Export {
-            path: absolute(path)?,
-            max_edge: *max_edge,
-            color_space: color_space.map(|s| match s {
-                ColorSpace::Srgb => rawmakase_protocol::request::ColorSpace::Srgb,
-                ColorSpace::AdobeRgb => rawmakase_protocol::request::ColorSpace::AdobeRgb,
-                ColorSpace::Prophoto => rawmakase_protocol::request::ColorSpace::Prophoto,
-            }),
-        }],
+        } => {
+            let fit = build_export_fit(*fit, *width, *height, *size, *unit)?;
+            let output_sharpening = build_export_sharpening(
+                *sharpen,
+                *sharpen_amount,
+                *sharpen_custom_amount,
+                *sharpen_radius,
+                *sharpen_threshold,
+            )?;
+            vec![Request::Export {
+                path: absolute(path)?,
+                max_edge: *max_edge,
+                fit,
+                color_space: color_space.map(|s| match s {
+                    ColorSpace::Srgb => rawmakase_protocol::request::ColorSpace::Srgb,
+                    ColorSpace::AdobeRgb => rawmakase_protocol::request::ColorSpace::AdobeRgb,
+                    ColorSpace::Prophoto => rawmakase_protocol::request::ColorSpace::Prophoto,
+                }),
+                quality: *quality,
+                ppi: *ppi,
+                output_sharpening,
+            }]
+        }
         Command::Preview { path, max_edge, .. } => vec![Request::Preview {
             path: absolute(path)?,
             max_edge: Some(*max_edge),
@@ -661,6 +766,211 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
             },
         }],
     })
+}
+
+fn build_export_fit(
+    fit: Option<FitMode>,
+    width: Option<f64>,
+    height: Option<f64>,
+    size: Option<f64>,
+    unit: Option<SizeUnit>,
+) -> Result<Option<rawmakase_protocol::request::ExportFit>, String> {
+    use rawmakase_protocol::request::{
+        ExportFit, MEGAPIXELS_MAX, MEGAPIXELS_MIN, PERCENT_MAX, PERCENT_MIN,
+        SizeUnit as WireSizeUnit,
+    };
+    let Some(mode) = fit else {
+        if width.is_some() {
+            return Err("--width requires --fit width-height or --fit dimensions".into());
+        }
+        if height.is_some() {
+            return Err("--height requires --fit width-height or --fit dimensions".into());
+        }
+        if size.is_some() {
+            return Err(
+                "--size requires --fit long-edge, short-edge, megapixels or percentage".into(),
+            );
+        }
+        if unit.is_some() {
+            return Err("--unit requires --fit".into());
+        }
+        return Ok(None);
+    };
+    let positive = |v: Option<f64>, flag: &str| -> Result<f64, String> {
+        let v = v.ok_or_else(|| format!("{flag} is required for this --fit mode"))?;
+        if !v.is_finite() || v <= 0.0 {
+            return Err(format!("{flag} must be a positive finite number"));
+        }
+        Ok(v)
+    };
+    let wire_unit = match unit.unwrap_or(SizeUnit::Px) {
+        SizeUnit::Px => WireSizeUnit::Px,
+        SizeUnit::In => WireSizeUnit::In,
+        SizeUnit::Cm => WireSizeUnit::Cm,
+    };
+    let out = match mode {
+        FitMode::WidthHeight | FitMode::Dimensions => {
+            if size.is_some() {
+                return Err("--size cannot be used with --fit width-height or dimensions; use --width and --height".into());
+            }
+            let w = positive(width, "--width")?;
+            let h = positive(height, "--height")?;
+            match mode {
+                FitMode::WidthHeight => ExportFit::WidthHeight {
+                    width: w,
+                    height: h,
+                    unit: wire_unit,
+                },
+                FitMode::Dimensions => ExportFit::Dimensions {
+                    width: w,
+                    height: h,
+                    unit: wire_unit,
+                },
+                _ => unreachable!(),
+            }
+        }
+        FitMode::LongEdge | FitMode::ShortEdge => {
+            if width.is_some() || height.is_some() {
+                return Err("--width and --height cannot be used with --fit long-edge or short-edge; use --size".into());
+            }
+            let v = positive(size, "--size")?;
+            match mode {
+                FitMode::LongEdge => ExportFit::LongEdge {
+                    value: v,
+                    unit: wire_unit,
+                },
+                FitMode::ShortEdge => ExportFit::ShortEdge {
+                    value: v,
+                    unit: wire_unit,
+                },
+                _ => unreachable!(),
+            }
+        }
+        FitMode::Megapixels => {
+            if width.is_some() || height.is_some() {
+                return Err(
+                    "--width and --height cannot be used with --fit megapixels; use --size".into(),
+                );
+            }
+            if unit.is_some() {
+                return Err("--unit cannot be used with --fit megapixels".into());
+            }
+            let v = size.ok_or("--size is required for --fit megapixels")?;
+            if !v.is_finite() || !(MEGAPIXELS_MIN..=MEGAPIXELS_MAX).contains(&v) {
+                return Err(format!(
+                    "--size must be between {MEGAPIXELS_MIN} and {MEGAPIXELS_MAX} for --fit megapixels"
+                ));
+            }
+            ExportFit::Megapixels { value: v }
+        }
+        FitMode::Percentage => {
+            if width.is_some() || height.is_some() {
+                return Err(
+                    "--width and --height cannot be used with --fit percentage; use --size".into(),
+                );
+            }
+            if unit.is_some() {
+                return Err("--unit cannot be used with --fit percentage".into());
+            }
+            let v = size.ok_or("--size is required for --fit percentage")?;
+            if !v.is_finite() || !(PERCENT_MIN..=PERCENT_MAX).contains(&v) {
+                return Err(format!(
+                    "--size must be between {PERCENT_MIN} and {PERCENT_MAX} for --fit percentage"
+                ));
+            }
+            ExportFit::Percentage { value: v }
+        }
+    };
+    Ok(Some(out))
+}
+
+fn build_export_sharpening(
+    media: Option<SharpenMedia>,
+    amount: Option<SharpenAmount>,
+    custom_amount: Option<f32>,
+    custom_radius: Option<f32>,
+    custom_threshold: Option<f32>,
+) -> Result<Option<rawmakase_protocol::request::ExportSharpening>, String> {
+    use rawmakase_protocol::request::{
+        CUSTOM_SHARPEN_AMOUNT_DEFAULT, CUSTOM_SHARPEN_AMOUNT_MAX, CUSTOM_SHARPEN_AMOUNT_MIN,
+        CUSTOM_SHARPEN_RADIUS_DEFAULT, CUSTOM_SHARPEN_RADIUS_MAX, CUSTOM_SHARPEN_RADIUS_MIN,
+        CUSTOM_SHARPEN_THRESHOLD_DEFAULT, CUSTOM_SHARPEN_THRESHOLD_MAX,
+        CUSTOM_SHARPEN_THRESHOLD_MIN, ExportSharpening, SharpenAmount as WireAmount,
+    };
+    let Some(media) = media else {
+        if amount.is_some() {
+            return Err("--sharpen-amount requires --sharpen".into());
+        }
+        if custom_amount.is_some() || custom_radius.is_some() || custom_threshold.is_some() {
+            return Err(
+                "--sharpen-custom-amount, --sharpen-radius and --sharpen-threshold require --sharpen custom".into(),
+            );
+        }
+        return Ok(None);
+    };
+    let wire_amount = match amount.unwrap_or(SharpenAmount::Standard) {
+        SharpenAmount::Low => WireAmount::Low,
+        SharpenAmount::Standard => WireAmount::Standard,
+        SharpenAmount::High => WireAmount::High,
+    };
+    let out = match media {
+        SharpenMedia::Screen | SharpenMedia::MattePaper | SharpenMedia::GlossyPaper => {
+            if custom_amount.is_some() || custom_radius.is_some() || custom_threshold.is_some() {
+                return Err(
+                    "--sharpen-custom-amount, --sharpen-radius and --sharpen-threshold require --sharpen custom".into(),
+                );
+            }
+            match media {
+                SharpenMedia::Screen => ExportSharpening::Screen {
+                    amount: wire_amount,
+                },
+                SharpenMedia::MattePaper => ExportSharpening::MattePaper {
+                    amount: wire_amount,
+                },
+                SharpenMedia::GlossyPaper => ExportSharpening::GlossyPaper {
+                    amount: wire_amount,
+                },
+                SharpenMedia::Custom => unreachable!(),
+            }
+        }
+        SharpenMedia::Custom => {
+            if amount.is_some() {
+                return Err(
+                    "--sharpen-amount cannot be used with --sharpen custom; use --sharpen-custom-amount".into(),
+                );
+            }
+            let ca = custom_amount.unwrap_or(CUSTOM_SHARPEN_AMOUNT_DEFAULT);
+            if !ca.is_finite()
+                || !(CUSTOM_SHARPEN_AMOUNT_MIN..=CUSTOM_SHARPEN_AMOUNT_MAX).contains(&ca)
+            {
+                return Err(format!(
+                    "--sharpen-custom-amount must be between {CUSTOM_SHARPEN_AMOUNT_MIN} and {CUSTOM_SHARPEN_AMOUNT_MAX}"
+                ));
+            }
+            let cr = custom_radius.unwrap_or(CUSTOM_SHARPEN_RADIUS_DEFAULT);
+            if !cr.is_finite()
+                || !(CUSTOM_SHARPEN_RADIUS_MIN..=CUSTOM_SHARPEN_RADIUS_MAX).contains(&cr)
+            {
+                return Err(format!(
+                    "--sharpen-radius must be between {CUSTOM_SHARPEN_RADIUS_MIN} and {CUSTOM_SHARPEN_RADIUS_MAX}"
+                ));
+            }
+            let ct = custom_threshold.unwrap_or(CUSTOM_SHARPEN_THRESHOLD_DEFAULT);
+            if !ct.is_finite()
+                || !(CUSTOM_SHARPEN_THRESHOLD_MIN..=CUSTOM_SHARPEN_THRESHOLD_MAX).contains(&ct)
+            {
+                return Err(format!(
+                    "--sharpen-threshold must be between {CUSTOM_SHARPEN_THRESHOLD_MIN} and {CUSTOM_SHARPEN_THRESHOLD_MAX}"
+                ));
+            }
+            ExportSharpening::Custom {
+                custom_amount: ca,
+                custom_radius: cr,
+                custom_threshold: ct,
+            }
+        }
+    };
+    Ok(Some(out))
 }
 
 /// Whether `state` has photo `id` (any photo, without one) loaded in Develop;
@@ -1248,5 +1558,251 @@ mod tests {
         .unwrap();
         let err = run(bad_run).unwrap_err();
         assert!(err.contains("increase by at least"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn export_forwards_fit_sharpening_quality_and_ppi() {
+        let path = std::env::temp_dir().join("print.jpg");
+        let path = path.to_str().unwrap();
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "export",
+            path,
+            "--fit",
+            "width-height",
+            "--width",
+            "1748",
+            "--height",
+            "1181",
+            "--color-space",
+            "srgb",
+            "--sharpen",
+            "glossy-paper",
+            "--sharpen-amount",
+            "standard",
+            "--quality",
+            "95",
+            "--ppi",
+            "300",
+        ])
+        .unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({
+                "cmd": "export",
+                "path": path,
+                "fit": {"mode": "width_height", "width": 1748.0, "height": 1181.0},
+                "color_space": "srgb",
+                "quality": 95,
+                "ppi": 300,
+                "output_sharpening": {"media": "glossy_paper", "amount": "standard"}
+            })]
+        );
+
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "export",
+            path,
+            "--fit",
+            "dimensions",
+            "--width",
+            "6",
+            "--height",
+            "4",
+            "--unit",
+            "in",
+            "--sharpen",
+            "custom",
+            "--sharpen-custom-amount",
+            "80",
+            "--sharpen-radius",
+            "0.8",
+            "--sharpen-threshold",
+            "1.5",
+        ])
+        .unwrap();
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            [json!({
+                "cmd": "export",
+                "path": path,
+                "fit": {"mode": "dimensions", "width": 6.0, "height": 4.0, "unit": "in"},
+                "output_sharpening": {
+                    "media": "custom",
+                    "custom_amount": 80.0,
+                    "custom_radius": 0.8_f32,
+                    "custom_threshold": 1.5
+                }
+            })]
+        );
+
+        for (args, expected_fit) in [
+            (
+                vec![
+                    "rawmakase-ctl",
+                    "export",
+                    path,
+                    "--fit",
+                    "long-edge",
+                    "--size",
+                    "2048",
+                ],
+                json!({"mode": "long_edge", "value": 2048.0}),
+            ),
+            (
+                vec![
+                    "rawmakase-ctl",
+                    "export",
+                    path,
+                    "--fit",
+                    "short-edge",
+                    "--size",
+                    "10",
+                    "--unit",
+                    "cm",
+                ],
+                json!({"mode": "short_edge", "value": 10.0, "unit": "cm"}),
+            ),
+            (
+                vec![
+                    "rawmakase-ctl",
+                    "export",
+                    path,
+                    "--fit",
+                    "megapixels",
+                    "--size",
+                    "12",
+                ],
+                json!({"mode": "megapixels", "value": 12.0}),
+            ),
+            (
+                vec![
+                    "rawmakase-ctl",
+                    "export",
+                    path,
+                    "--fit",
+                    "percentage",
+                    "--size",
+                    "50",
+                ],
+                json!({"mode": "percentage", "value": 50.0}),
+            ),
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(
+                requests(&cli.command).unwrap(),
+                [json!({"cmd": "export", "path": path, "fit": expected_fit})]
+            );
+        }
+
+        // Clap-level conflicts and range rejections.
+        for bad in [
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--max-edge",
+                "1000",
+                "--fit",
+                "long-edge",
+                "--size",
+                "1000",
+            ],
+            vec!["rawmakase-ctl", "export", path, "--quality", "0"],
+            vec!["rawmakase-ctl", "export", path, "--quality", "101"],
+            vec!["rawmakase-ctl", "export", path, "--ppi", "0"],
+            vec!["rawmakase-ctl", "export", path, "--ppi", "10001"],
+        ] {
+            assert!(Cli::try_parse_from(&bad).is_err(), "{bad:?}");
+        }
+
+        // Semantic validation rejections in `requests`.
+        for bad in [
+            vec!["rawmakase-ctl", "export", path, "--width", "100"],
+            vec!["rawmakase-ctl", "export", path, "--size", "100"],
+            vec!["rawmakase-ctl", "export", path, "--unit", "in"],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--fit",
+                "width-height",
+                "--width",
+                "100",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--fit",
+                "width-height",
+                "--width",
+                "100",
+                "--height",
+                "100",
+                "--size",
+                "50",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--fit",
+                "long-edge",
+                "--width",
+                "100",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--fit",
+                "megapixels",
+                "--size",
+                "12",
+                "--unit",
+                "px",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--fit",
+                "percentage",
+                "--size",
+                "105",
+            ],
+            vec!["rawmakase-ctl", "export", path, "--sharpen-amount", "high"],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--sharpen",
+                "screen",
+                "--sharpen-radius",
+                "0.8",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--sharpen",
+                "custom",
+                "--sharpen-amount",
+                "high",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "export",
+                path,
+                "--sharpen",
+                "custom",
+                "--sharpen-radius",
+                "5",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(&bad).unwrap();
+            assert!(requests(&cli.command).is_err(), "{bad:?}");
+        }
     }
 }
