@@ -79,8 +79,15 @@ enum InspectSequenceMark {
 }
 
 #[derive(serde::Serialize)]
+struct InspectSequenceCamera {
+    make: Option<String>,
+    model: Option<String>,
+    serial: Option<String>,
+}
+
+#[derive(serde::Serialize)]
 struct InspectSequence {
-    camera: String,
+    camera: InspectSequenceCamera,
     mark: InspectSequenceMark,
 }
 
@@ -91,7 +98,7 @@ struct InspectJson<'a> {
     capture_time: Option<String>,
     location: Option<InspectLocation>,
     sequence: Option<InspectSequence>,
-    profile_dirs: Vec<PathBuf>,
+    profile_dirs: Vec<String>,
     available_profiles: Vec<&'a str>,
     profile_errors: Vec<String>,
 }
@@ -111,14 +118,21 @@ fn inspect_sequence(
     sequence: Option<rawmakase_interop::exif::Sequence>,
 ) -> Option<InspectSequence> {
     use rawmakase_interop::exif::Mark;
-    sequence.map(|seq| InspectSequence {
-        camera: seq.camera,
-        mark: match seq.mark {
-            Mark::Burst(id) => InspectSequenceMark::Burst { id },
-            Mark::Frame(frame) => InspectSequenceMark::Frame { frame },
-            Mark::Continuous => InspectSequenceMark::Continuous,
-            Mark::Single => InspectSequenceMark::Single,
-        },
+    sequence.map(|seq| {
+        let (make, model, serial) = seq.camera_parts();
+        InspectSequence {
+            camera: InspectSequenceCamera {
+                make: make.map(str::to_owned),
+                model: model.map(str::to_owned),
+                serial: serial.map(str::to_owned),
+            },
+            mark: match seq.mark {
+                Mark::Burst(id) => InspectSequenceMark::Burst { id },
+                Mark::Frame(frame) => InspectSequenceMark::Frame { frame },
+                Mark::Continuous => InspectSequenceMark::Continuous,
+                Mark::Single => InspectSequenceMark::Single,
+            },
+        }
     })
 }
 
@@ -314,7 +328,12 @@ pub fn inspect(options: &Inspect, libraries: &Libraries, console: &mut Console<'
             capture_time,
             location: inspect_location(location),
             sequence: inspect_sequence(sequence),
-            profile_dirs: libraries.profiles.dirs().to_vec(),
+            profile_dirs: libraries
+                .profiles
+                .dirs()
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
             available_profiles: profiles.iter().map(|p| p.name.as_str()).collect(),
             profile_errors: errors,
         };
@@ -650,25 +669,39 @@ mod tests {
         assert!(inspect_location(Some(Location::Cleared)).is_none());
         assert!(inspect_location(None).is_none());
 
-        for (mark, expected) in [
+        for (camera, expected_camera, mark, expected_mark) in [
             (
+                "Apple\niPhone 15 Pro\n",
+                serde_json::json!({"make": "Apple", "model": "iPhone 15 Pro", "serial": null}),
                 Mark::Burst("abc-123".into()),
                 serde_json::json!({"kind": "burst", "id": "abc-123"}),
             ),
             (
+                "SONY\nILCE-7M4\n1234567",
+                serde_json::json!({"make": "SONY", "model": "ILCE-7M4", "serial": "1234567"}),
                 Mark::Frame(4),
                 serde_json::json!({"kind": "frame", "frame": 4}),
             ),
-            (Mark::Continuous, serde_json::json!({"kind": "continuous"})),
-            (Mark::Single, serde_json::json!({"kind": "single"})),
+            (
+                "Canon\nEOS R5\n",
+                serde_json::json!({"make": "Canon", "model": "EOS R5", "serial": null}),
+                Mark::Continuous,
+                serde_json::json!({"kind": "continuous"}),
+            ),
+            (
+                "SONY\nILCE-7M4\n",
+                serde_json::json!({"make": "SONY", "model": "ILCE-7M4", "serial": null}),
+                Mark::Single,
+                serde_json::json!({"kind": "single"}),
+            ),
         ] {
             let seq = inspect_sequence(Some(Sequence {
-                camera: "SONY ILCE-7M4".into(),
+                camera: camera.into(),
                 mark,
             }));
             assert_eq!(
                 serde_json::to_value(seq).unwrap(),
-                serde_json::json!({"camera": "SONY ILCE-7M4", "mark": expected})
+                serde_json::json!({"camera": expected_camera, "mark": expected_mark})
             );
         }
         assert!(inspect_sequence(None).is_none());
