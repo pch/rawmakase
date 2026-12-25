@@ -920,10 +920,7 @@ impl PreviewRenderer {
             }
             if need_srgb
                 && need_pro
-                && recipe
-                    .point_colors
-                    .iter()
-                    .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+                && has_visualize_range(recipe)
                 && let Some((_, Some(pro))) = self
                     .judging(|p| p.try_camera_raw_sdr(image, recipe, part, false, true, cancel))?
             {
@@ -980,14 +977,15 @@ impl PreviewRenderer {
         if self.sdr_rendition != crate::model::hdr::SdrRenditionMode::CameraRaw {
             return Ok(None);
         }
-        if !recipe.as_rendered().hdr.is_active() {
+        let rendered = recipe.as_rendered();
+        if !rendered.hdr.is_active() {
             return Ok(None);
         }
         // Visualize Range draws its own sRGB range visualization; keep sRGB renders on
         // the normal SDR path, while ProPhoto-only requests (`judge`, `judge_histogram`,
         // SDR threshold views) strip visualization as `Self::shown` does so histograms
         // and clipping warnings stay in Camera Raw SDR mode.
-        let visualized = recipe
+        let visualized = rendered
             .point_colors
             .iter()
             .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
@@ -995,11 +993,11 @@ impl PreviewRenderer {
             return Ok(None);
         }
         let stripped = (!need_srgb && visualized).then(|| {
-            let mut r = recipe.clone();
+            let mut r = rendered.as_ref().clone();
             crate::model::point_color::without_visualization(&mut r.point_colors);
             r
         });
-        let recipe = stripped.as_ref().unwrap_or(recipe);
+        let recipe = stripped.as_ref().unwrap_or(rendered.as_ref());
         let checked = recipe.checked()?;
         if quality::check_hdr_master(image, &checked).is_err() {
             return Ok(None);
@@ -1467,10 +1465,7 @@ impl PreviewRenderer {
             }
             if need_srgb
                 && need_pro
-                && recipe
-                    .point_colors
-                    .iter()
-                    .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+                && has_visualize_range(recipe)
                 && let Some((_, Some(pro))) = self.judging(|p| {
                     p.try_camera_raw_sdr(
                         image,
@@ -2136,16 +2131,32 @@ impl Backend {
     }
 }
 
+/// Whether `recipe` actively visualizes a Point Color swatch range once panel
+/// bypasses (`Recipe::as_rendered`) are applied.
+fn has_visualize_range(recipe: &Recipe) -> bool {
+    recipe
+        .as_rendered()
+        .point_colors
+        .iter()
+        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+}
+
 /// Resamples `src` to `(width, height)` when a reduced Camera Raw judging pass
 /// differs by a rounding pixel from an sRGB `Visualize Range` render, keeping
-/// `Judged::clipped` aligned 1:1 with the sRGB buffer.
+/// `Judged`'s per-pixel clipping mask aligned 1:1 with the sRGB buffer.
 fn match_dimensions(src: Rendered, width: u32, height: u32) -> Rendered {
-    if (src.width, src.height) == (width, height) || width == 0 || height == 0 {
+    if (src.width, src.height) == (width, height)
+        || src.width == 0
+        || src.height == 0
+        || src.pixels.is_empty()
+        || width == 0
+        || height == 0
+    {
         return src;
     }
-    let mut pixels = Vec::with_capacity((width * height) as usize);
-    let sw = src.width.max(1);
-    let sh = src.height.max(1);
+    let mut pixels = Vec::with_capacity(width as usize * height as usize);
+    let sw = src.width;
+    let sh = src.height;
     for y in 0..height {
         let sy = ((y as u64 * sh as u64) / height as u64).min((sh - 1) as u64) as usize;
         for x in 0..width {

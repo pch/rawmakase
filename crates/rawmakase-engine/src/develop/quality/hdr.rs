@@ -3509,18 +3509,48 @@ mod tests {
             "Visualize Range render_to must judge in Camera Raw rather than HDR-off"
         );
         renderer.set_sdr_rendition(SdrRenditionMode::CameraRaw);
+        // On a fully covered 200×120 photo at `max_edge = 64` (rounding boundary
+        // 64×38 vs 64×39), `match_dimensions` aligns `round_judged` to `round_srgb`
+        // so the judged pixel count equals `round_srgb.pixels.len()` (2432, not 2496).
+        let mut full_im = im.clone();
+        full_im.metadata.coverage = None;
         let crate::develop::quality::Output::Pixels(round_srgb, round_judged) =
-            renderer.render_to(&im, &vis_r, 64, None, Cancel::NEVER, None)?
+            renderer.render_to(&full_im, &vis_r, 64, None, Cancel::NEVER, None)?
         else {
             panic!("CPU Visualize Range render should return Pixels");
         };
-        let mut painted = round_srgb.rgb8();
-        crate::rendered::ClipOverlay {
-            highlights: true,
-            shadows: true,
-        }
-        .paint(&mut painted, &round_judged);
-        assert_eq!(painted.len(), round_srgb.pixels.len() * 3);
+        let judged_pixels: u32 = round_judged.histogram.bins[0].iter().sum();
+        assert_eq!(
+            judged_pixels as usize,
+            round_srgb.pixels.len(),
+            "match_dimensions must align Camera Raw judged pixels to sRGB buffer size"
+        );
+        // When Panel::ColorMixer is turned off, `vis_r` is no longer visualizing a
+        // range swatch once `as_rendered()` applies, so `render_to` stays in Camera Raw SDR.
+        let mut mixer_off_vis = vis_r.clone();
+        mixer_off_vis.panels.set(
+            crate::model::panels::Panel::ColorMixer,
+            crate::model::panels::PanelState::Off,
+        );
+        let crate::develop::quality::Output::Pixels(mixer_off_srgb, _) =
+            renderer.render_to(&full_im, &mixer_off_vis, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("Camera Raw render with ColorMixer off should return Pixels");
+        };
+        let mut mixer_off_plain = r.clone();
+        mixer_off_plain.panels.set(
+            crate::model::panels::Panel::ColorMixer,
+            crate::model::panels::PanelState::Off,
+        );
+        let crate::develop::quality::Output::Pixels(plain_srgb, _) =
+            renderer.render_to(&full_im, &mixer_off_plain, 50, None, Cancel::NEVER, None)?
+        else {
+            panic!("Camera Raw render should return Pixels");
+        };
+        assert_eq!(
+            mixer_off_srgb.pixels, plain_srgb.pixels,
+            "ColorMixer Off must keep render_to in Camera Raw SDR even if swatch view is VisualizeRange"
+        );
         let _ = vis_srgb;
         Ok(())
     }
