@@ -1,6 +1,7 @@
 //! Application operations shared by UI, MIDI and the authenticated local API.
 //! Adapters translate input; only the Editor executes commands and owns history.
 mod collection;
+mod mask;
 use rawmakase_app::app::shell::commands::parameter;
 mod photo_text;
 use crate::app::Module;
@@ -42,6 +43,7 @@ impl Editor {
             modal: self.command_modal(),
             selected_mask: self.selected_mask(),
             exporting: self.exporting(),
+            selection_running: self.selection.running().is_some(),
             output_waits,
         };
         self.core.command_state_core(view)
@@ -98,6 +100,9 @@ impl Editor {
             Operation::Job(id) => {
                 return self.core.automation.output_state(id).map(Outcome::Output);
             }
+            Operation::Selection(id) => {
+                return self.selection.job_state(id).map(Outcome::Selection);
+            }
             Operation::Extension(id) => {
                 return self
                     .run_extension_command(&id, crate::app::extensions::RunBy::Control)
@@ -146,6 +151,11 @@ impl Editor {
                         "preview",
                         "measure",
                         "job",
+                        "create_mask",
+                        "add_mask_component",
+                        "invert_mask",
+                        "delete_mask",
+                        "selection",
                         "wait",
                         "build_previews",
                     ],
@@ -364,6 +374,9 @@ impl Editor {
                     | Operation::SetParameters(..)
                     | Operation::Adjust(..)
                     | Operation::ControlValue(..)
+                    | Operation::AddMaskComponent { .. }
+                    | Operation::InvertMask { .. }
+                    | Operation::DeleteMask { .. }
             )
         {
             return Err(Error::new(
@@ -373,6 +386,19 @@ impl Editor {
         }
         if let Operation::SetParameters(ref params) = operation {
             self.preflight_parameters(params, &target)?;
+        }
+        if target.mask.is_none()
+            && matches!(
+                operation,
+                Operation::AddMaskComponent { .. }
+                    | Operation::InvertMask { .. }
+                    | Operation::DeleteMask { .. }
+            )
+        {
+            return Err(Error::new(
+                "target_required",
+                "This mask command requires target.mask with generation and revision from state",
+            ));
         }
         // Only after read-only commands and target/busy refusals have returned:
         // a remembered crop aspect is an edit of its own before the command runs.
@@ -634,6 +660,36 @@ impl Editor {
                     )
                     .map(Outcome::Output);
             }
+            Operation::CreateMask { name, source } => {
+                return self.command_create_mask(name, source);
+            }
+            Operation::AddMaskComponent { op, source } => {
+                let mask_index = target.mask.ok_or_else(|| {
+                    Error::new(
+                        "target_required",
+                        "add_mask_component requires target.mask with generation and revision",
+                    )
+                })?;
+                return self.command_add_mask_component(mask_index, op, source);
+            }
+            Operation::InvertMask { component } => {
+                let mask_index = target.mask.ok_or_else(|| {
+                    Error::new(
+                        "target_required",
+                        "invert_mask requires target.mask with generation and revision",
+                    )
+                })?;
+                return self.command_invert_mask(mask_index, component);
+            }
+            Operation::DeleteMask { component } => {
+                let mask_index = target.mask.ok_or_else(|| {
+                    Error::new(
+                        "target_required",
+                        "delete_mask requires target.mask with generation and revision",
+                    )
+                })?;
+                return self.command_delete_mask(mask_index, component);
+            }
             Operation::Save => {
                 self.require_develop()?;
                 if self.core.document.edit.save_state().is_protected() {
@@ -664,6 +720,7 @@ impl Editor {
             | Operation::Profiles { .. }
             | Operation::Measure(_)
             | Operation::Job(_)
+            | Operation::Selection(_)
             | Operation::Extension(_)
             | Operation::BuildPreviews(_)
             | Operation::Wait(..) => unreachable!(),

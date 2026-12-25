@@ -690,6 +690,8 @@ impl Editor {
             Some("Upright couldn't analyse it; choose its mode again")
         } else if d.straighten.is_running() || d.edit.recipe().straighten_pending() {
             Some("Auto straighten is still measuring it")
+        } else if self.selection.running().is_some() {
+            Some("a mask selection is still running")
         } else {
             None
         }

@@ -173,6 +173,7 @@ impl Editor {
                 photo.is_some_and(|p| p != id) || (loaded && photo == Some(id)) || failed
             }
             commands::Until::Job(id) => self.core.automation.job_finished(id),
+            commands::Until::Selection(id) => self.selection.job_finished(id),
         }
     }
     fn control_messages(

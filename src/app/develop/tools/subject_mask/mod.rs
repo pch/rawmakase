@@ -283,6 +283,10 @@ struct Pending {
     anchor_bounds: Option<[f32; 4]>,
     /// Rendered selection input reused when switching scopes or refining edges.
     cached_input: Option<mask_generator::CachedInput>,
+    /// Control-command selection ID when started via external control / MCP.
+    job_id: Option<u64>,
+    /// Optional custom mask name requested via `create_mask`.
+    custom_name: Option<String>,
     /// From its input rendered until its answer is kept.
     call: Call,
 }
@@ -871,12 +875,90 @@ pub(in crate::app) struct Selection {
     ///
     /// [`MaskTool::exits`]: crate::app::develop::tools::mask_tool::MaskTool::exits
     masking_exits: u64,
+    /// Monotonic session-scoped counter for control-initiated AI selections.
+    next_job_id: u64,
+    /// Bounded history (latest 32) of control-initiated AI selections.
+    jobs: std::collections::BTreeMap<u64, crate::app::shell::commands::reply::SelectionState>,
 }
+
+const MAX_SELECTION_JOBS: usize = 32;
 
 impl Selection {
     /// Whether a selection is running.
     pub(in crate::app) fn running(&self) -> Option<&Request> {
         self.pending.as_ref().map(|p| &p.request)
+    }
+    /// Status of control-initiated AI selection `id`.
+    pub(in crate::app) fn job_state(
+        &self,
+        id: u64,
+    ) -> crate::app::shell::commands::Result<crate::app::shell::commands::reply::SelectionState>
+    {
+        self.jobs.get(&id).cloned().ok_or_else(|| {
+            crate::app::shell::commands::Error::new(
+                "unknown_selection",
+                "The mask selection does not exist or has expired",
+            )
+        })
+    }
+    /// Whether control-initiated AI selection `id` has finished (completed,
+    /// failed, or unknown).
+    pub(in crate::app) fn job_finished(&self, id: u64) -> bool {
+        self.jobs.get(&id).is_none_or(|s| s.status != "running")
+    }
+    fn begin_job(&mut self) -> u64 {
+        self.next_job_id += 1;
+        let id = self.next_job_id;
+        self.jobs.insert(
+            id,
+            crate::app::shell::commands::reply::SelectionState {
+                selection_id: id,
+                status: "running",
+                mask: None,
+                component: None,
+                generation: None,
+                revision: None,
+                code: None,
+                error: None,
+            },
+        );
+        while self.jobs.len() > MAX_SELECTION_JOBS {
+            if let Some(oldest) = self.jobs.keys().next().copied() {
+                self.jobs.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        id
+    }
+    fn complete_job(
+        &mut self,
+        id: Option<u64>,
+        mask: usize,
+        component: usize,
+        generation: u64,
+        revision: u64,
+    ) {
+        if let Some(id) = id
+            && let Some(job) = self.jobs.get_mut(&id)
+            && job.status == "running"
+        {
+            job.status = "completed";
+            job.mask = Some(mask);
+            job.component = Some(component);
+            job.generation = Some(generation);
+            job.revision = Some(revision);
+        }
+    }
+    fn fail_job(&mut self, id: Option<u64>, code: &'static str, error: impl Into<String>) {
+        if let Some(id) = id
+            && let Some(job) = self.jobs.get_mut(&id)
+            && job.status == "running"
+        {
+            job.status = "failed";
+            job.code = Some(code);
+            job.error = Some(error.into());
+        }
     }
     /// Whether the running selection is a scope switch or edge refinement on
     /// the active pick (rather than a fresh click or box).
@@ -889,18 +971,16 @@ impl Selection {
     /// A request in flight is withdrawn: its answer can't apply any more, and
     /// the host cancels it at the program.
     pub(in crate::app) fn cancel(&mut self) {
+        self.cancel_with("cancelled", "Selection was cancelled");
+    }
+    fn cancel_with(&mut self, code: &'static str, error: impl Into<String>) {
         self.task.invalidate();
-        if let Some(Pending {
-            request,
-            call:
-                Call {
-                    phase: Phase::Sent { ticket, .. },
-                    ..
-                },
-            ..
-        }) = self.pending.take()
-        {
-            self.withdrawn.push((request.generator.extension, ticket));
+        if let Some(pending) = self.pending.take() {
+            if let Phase::Sent { ticket, .. } = pending.call.phase {
+                self.withdrawn
+                    .push((pending.request.generator.extension, ticket));
+            }
+            self.fail_job(pending.job_id, code, error);
         }
         // Discard any queued unsubmitted Refine Edge change so cancelling an
         // active refinement does not immediately submit another on the next draw.
@@ -950,7 +1030,7 @@ impl Selection {
     }
     /// The photo changed: nothing asked for the previous one applies.
     pub(in crate::app) fn clear_document(&mut self) {
-        self.cancel();
+        self.cancel_with("stale_target", "The photo changed while selecting");
         self.end_prompting();
         self.failure = None;
         self.prompt = None;
@@ -1024,6 +1104,114 @@ impl Editor {
                 .messages
                 .warn("Enable AI Masks in Preferences > Extensions to use this mask"),
         }
+    }
+    /// Starts an AI selection mask (Subject, Sky, or Background) for an
+    /// external control / MCP command, returning its tracked `selection_id`.
+    pub(in crate::app) fn start_control_selection(
+        &mut self,
+        feature: Feature,
+        target: Target,
+        custom_name: Option<String>,
+    ) -> crate::app::shell::commands::Result<u64> {
+        use crate::app::shell::commands::Error;
+        if self.selection.running().is_some() {
+            return Err(Error::new("busy", "Another selection is running"));
+        }
+        if self.selection.prompt.is_some() {
+            return Err(Error::new(
+                "busy",
+                "Set up or dismiss the selection prompt first",
+            ));
+        }
+        if self.core.library.is_none() || self.core.document.catalog_photo.is_none() {
+            return Err(Error::new(
+                "no_catalog",
+                "Add this photo to a catalog to use AI masks",
+            ));
+        }
+        if self.core.document.opened_from_copy() {
+            return Err(Error::new(
+                "not_editable",
+                "Connect the original to use AI masks",
+            ));
+        }
+        if self.core.document.full().is_none() {
+            return Err(Error::new(
+                "not_ready",
+                "Available once the photo has finished developing",
+            ));
+        }
+        if self.core.document.edit.save_state().is_protected() {
+            return Err(Error::new(
+                "protected",
+                "This edit is protected and cannot be changed here",
+            ));
+        }
+        let tile = self
+            .core
+            .extensions
+            .mask_tiles()
+            .into_iter()
+            .find(|(offer, _)| offer.feature() == Some(feature));
+        let generator = match tile {
+            Some((_, Some(why))) => return Err(Error::new("extension_unavailable", why)),
+            Some((generator, None)) => generator,
+            None => {
+                return Err(Error::new(
+                    "extension_unavailable",
+                    "Enable AI Masks in Preferences > Extensions to use this mask",
+                ));
+            }
+        };
+        if let Err(why) = self.core.extensions.mask_ready(&generator) {
+            return Err(Error::new("extension_unavailable", why));
+        }
+        let request = Request { generator, target };
+        if let Err(why) = self.room_for(&request) {
+            return Err(Error::new("limit_reached", why));
+        }
+        if self
+            .core
+            .extensions
+            .mask_ledger(&request.generator.extension)
+            .is_none()
+            || self
+                .core
+                .extensions
+                .mask_lifecycle(&request.generator.extension)
+                .is_none()
+        {
+            return Err(Error::new(
+                "extension_unavailable",
+                format!("{} isn't installed", request.generator.extension),
+            ));
+        }
+        self.selection.prompt = None;
+        self.selection.failure = None;
+        let job_id = self.selection.begin_job();
+        self.start_selection_full(
+            request,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Some(job_id),
+            custom_name,
+        );
+        if self.selection.pending.is_none() {
+            self.selection.fail_job(
+                Some(job_id),
+                "selection_failed",
+                "Could not start selection",
+            );
+            return Err(Error::new("selection_failed", "Could not start selection"));
+        }
+        Ok(job_id)
     }
     /// Starts a selection, or asks what it needs first: an extension that can
     /// run. What its generator needs set up it says when asked.
@@ -1694,6 +1882,37 @@ impl Editor {
         edge_open: bool,
         cached_input: Option<mask_generator::CachedInput>,
     ) {
+        self.start_selection_full(
+            request,
+            input,
+            aimed,
+            join,
+            viewport,
+            candidate,
+            edge,
+            anchor_bounds,
+            edge_open,
+            cached_input,
+            None,
+            None,
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn start_selection_full(
+        &mut self,
+        request: Request,
+        input: Option<ViewerInput>,
+        aimed: bool,
+        join: Option<Join>,
+        viewport: Option<[f32; 4]>,
+        candidate: Option<u8>,
+        edge: Option<MaskEdge>,
+        anchor_bounds: Option<[f32; 4]>,
+        edge_open: bool,
+        cached_input: Option<mask_generator::CachedInput>,
+        job_id: Option<u64>,
+        custom_name: Option<String>,
+    ) {
         if let Err(why) = self.room_for(&request) {
             self.core.messages.warn(why);
             return;
@@ -1731,6 +1950,8 @@ impl Editor {
             edge_open,
             anchor_bounds,
             cached_input: cached_input.clone(),
+            job_id,
+            custom_name,
             request,
             call: Call {
                 load,
@@ -1944,10 +2165,10 @@ impl Editor {
             return false;
         }
         let name = offer.extension.clone();
-        self.selection.cancel();
-        self.core
-            .messages
-            .note(format!("Selection stopped: {name} was stopped"));
+        let reason = format!("Selection stopped: {name} was stopped");
+        self.selection.cancel_with("extension_unavailable", &reason);
+        self.core.messages.note(reason);
+        self.core.wake_now();
         self.settle_deferred();
         true
     }
@@ -2060,6 +2281,7 @@ impl Editor {
         self.apply_done(done);
         // Results set aside while this one ran: let go of the ones nothing took.
         self.settle_deferred();
+        self.core.wake_now();
     }
     fn apply_done(&mut self, done: Done) {
         let result = done.result;
@@ -2075,10 +2297,40 @@ impl Editor {
         };
         let request = pending.request;
         let aimed = pending.aimed;
+        let job_id = pending.job_id;
+        let custom_name = pending.custom_name;
         let generated = match result {
             Ok(generated) => generated,
-            Err(Failure::Cancelled) => return,
+            Err(Failure::Cancelled) => {
+                if self
+                    .core
+                    .extensions
+                    .mask_lifecycle(&request.generator.extension)
+                    != Some(pending.call.lifecycle)
+                {
+                    self.selection.fail_job(
+                        job_id,
+                        "extension_unavailable",
+                        format!(
+                            "Selection stopped: {} was stopped",
+                            request.generator.extension
+                        ),
+                    );
+                } else {
+                    self.selection
+                        .fail_job(job_id, "cancelled", "Selection was cancelled");
+                }
+                return;
+            }
             Err(Failure::NeedsSetup(setup)) => {
+                if job_id.is_some() {
+                    self.selection.fail_job(
+                        job_id,
+                        "needs_setup",
+                        format!("Install {} in RAWmakase before using this mask", setup.what),
+                    );
+                    return;
+                }
                 let then = if pending.input.is_some() {
                     Resume::Aim
                 } else {
@@ -2094,7 +2346,14 @@ impl Editor {
                 return;
             }
             Err(failure) => {
-                self.core.messages.fail(failure.message());
+                let message = failure.message();
+                if job_id.is_some() {
+                    self.selection
+                        .fail_job(job_id, "selection_failed", &message);
+                    self.core.messages.fail(message);
+                    return;
+                }
+                self.core.messages.fail(message);
                 self.selection.failure = Some(Failed {
                     request,
                     failure,
@@ -2117,6 +2376,14 @@ impl Editor {
             .mask_lifecycle(&request.generator.extension)
             != Some(pending.call.lifecycle)
         {
+            self.selection.fail_job(
+                job_id,
+                "extension_unavailable",
+                format!(
+                    "Selection stopped: {} was stopped",
+                    request.generator.extension
+                ),
+            );
             self.discard_generated(Some(generated));
             return;
         }
@@ -2124,9 +2391,9 @@ impl Editor {
             .guard
             .holds(&self.core.document.edit, request.target)
         {
-            self.core
-                .messages
-                .warn("The masks changed while selecting; nothing was added");
+            let why = "The masks changed while selecting; nothing was added";
+            self.selection.fail_job(job_id, "stale_target", why);
+            self.core.messages.warn(why);
             self.discard_generated(Some(generated));
             return;
         }
@@ -2193,6 +2460,7 @@ impl Editor {
                     union
                 }
                 Err(why) => {
+                    self.selection.fail_job(job_id, "selection_failed", &why);
                     self.discard_generated(Some(generated));
                     self.core.messages.warn(why);
                     return;
@@ -2230,9 +2498,9 @@ impl Editor {
             .collect();
         let bytes = crate::storage::mask_assets::decoded_bytes(ids);
         if bytes > crate::storage::mask_assets::EDIT_BYTES {
-            self.core
-                .messages
-                .warn("This photo's masks use too much memory for another selection");
+            let why = "This photo's masks use too much memory for another selection";
+            self.selection.fail_job(job_id, "limit_reached", why);
+            self.core.messages.warn(why);
             self.discard_generated(Some(generated));
             if let Some(part) = &part {
                 self.discard_raster(part);
@@ -2272,11 +2540,31 @@ impl Editor {
                         component.invert = invert;
                         // Numbered as a new brush or gradient is ("Sky 2"), so
                         // a second selection doesn't share the first's name.
-                        let group = MaskGroup {
-                            name: crate::model::masks::fit_name(&crate::model::masks::new_name(
+                        let group_name = match &custom_name {
+                            Some(custom) => {
+                                let fitted = crate::model::masks::fit_name(custom.trim())
+                                    .trim_end()
+                                    .to_owned();
+                                let existing = crate::model::masks::display_names(&r.masks);
+                                if existing.iter().any(|n| n == &fitted) {
+                                    // Leave room for the numeric suffix (" 99", 3 bytes) before
+                                    // numbering so the result stays within MAX_NAME_BYTES without
+                                    // truncating the suffix back off.
+                                    let room = crate::model::masks::MAX_NAME_BYTES - " 99".len();
+                                    let base =
+                                        fitted[..fitted.floor_char_boundary(room)].trim_end();
+                                    crate::model::masks::new_name(&r.masks, base)
+                                } else {
+                                    fitted
+                                }
+                            }
+                            None => crate::model::masks::fit_name(&crate::model::masks::new_name(
                                 &r.masks, &name,
                             ))
                             .to_owned(),
+                        };
+                        let group = MaskGroup {
+                            name: group_name,
                             components: vec![component],
                             ..Default::default()
                         };
@@ -2304,8 +2592,24 @@ impl Editor {
                 },
             );
         let selected = match added {
-            Ok(at) => Some(at),
+            Ok(at) => {
+                if job_id.is_some() {
+                    self.sync_command_revision();
+                    self.selection.complete_job(
+                        job_id,
+                        at.0,
+                        at.1,
+                        self.core.document.load_id(),
+                        self.core.automation.revision,
+                    );
+                }
+                Some(at)
+            }
             Err(why) => {
+                let message = why
+                    .clone()
+                    .unwrap_or_else(|| "The masks changed while selecting".into());
+                self.selection.fail_job(job_id, "not_applied", message);
                 if let Some(why) = why {
                     self.core.messages.warn(why);
                 }

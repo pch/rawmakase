@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rawmakase_ctl::{Connection, default_data_dir};
 use rawmakase_protocol::{
     Request,
-    request::{CollectionKind, MAX_PROFILE_AMOUNT, Until},
+    request::{CollectionKind, MAX_PROFILE_AMOUNT, MaskOp, MaskSource, Until},
 };
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -291,6 +291,200 @@ struct BuildPreviews {
 #[serde(deny_unknown_fields)]
 struct Job {
     job_id: u64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline, description = "Kind of mask or component to create.")]
+enum McpMaskKind {
+    Subject,
+    Sky,
+    Background,
+    LuminanceRange,
+    ColorRange,
+    Linear,
+    Radial,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(
+    inline,
+    description = "How the new component combines with existing components."
+)]
+enum McpMaskOp {
+    Add,
+    Subtract,
+    Intersect,
+}
+
+impl From<McpMaskOp> for MaskOp {
+    fn from(op: McpMaskOp) -> Self {
+        match op {
+            McpMaskOp::Add => Self::Add,
+            McpMaskOp::Subtract => Self::Subtract,
+            McpMaskOp::Intersect => Self::Intersect,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateMask {
+    kind: McpMaskKind,
+    /// Optional mask name (at most 256 UTF-8 bytes); defaults to the kind's name.
+    name: Option<String>,
+    /// Luminance range lower bound (0–1); required for luminance_range.
+    low: Option<f32>,
+    /// Luminance range upper bound (0–1, >= low); required for luminance_range.
+    high: Option<f32>,
+    /// Luminance range [low_falloff, high_falloff] (each 0–1, default [0.15, 0]).
+    falloff: Option<[f32; 2]>,
+    /// Color range point [x, y] in normalized 0–1 developed-photo coordinates (matching preview_photo).
+    point: Option<[f32; 2]>,
+    /// Color range box [x0, y0, x1, y1] in normalized 0–1 developed-photo coordinates (matching preview_photo).
+    area: Option<[f32; 4]>,
+    /// Color range refine amount (0–1, default 0.5).
+    amount: Option<f32>,
+    /// Linear gradient full-effect endpoint [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    from: Option<[f32; 2]>,
+    /// Linear gradient zero-effect endpoint [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    to: Option<[f32; 2]>,
+    /// Radial gradient center [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    center: Option<[f32; 2]>,
+    /// Radial gradient semi-axes [rx, ry] as fractions of the long edge (0.0001..=4).
+    radii: Option<[f32; 2]>,
+    /// Radial gradient rotation angle in degrees (-360..=360, default 0).
+    angle: Option<f32>,
+    /// Radial gradient feather (0–1, default 0.5).
+    feather: Option<f32>,
+    target: McpTarget,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct AddMaskComponent {
+    op: McpMaskOp,
+    kind: McpMaskKind,
+    /// Luminance range lower bound (0–1); required for luminance_range.
+    low: Option<f32>,
+    /// Luminance range upper bound (0–1, >= low); required for luminance_range.
+    high: Option<f32>,
+    /// Luminance range [low_falloff, high_falloff] (each 0–1, default [0.15, 0]).
+    falloff: Option<[f32; 2]>,
+    /// Color range point [x, y] in normalized 0–1 developed-photo coordinates (matching preview_photo).
+    point: Option<[f32; 2]>,
+    /// Color range box [x0, y0, x1, y1] in normalized 0–1 developed-photo coordinates (matching preview_photo).
+    area: Option<[f32; 4]>,
+    /// Color range refine amount (0–1, default 0.5).
+    amount: Option<f32>,
+    /// Linear gradient full-effect endpoint [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    from: Option<[f32; 2]>,
+    /// Linear gradient zero-effect endpoint [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    to: Option<[f32; 2]>,
+    /// Radial gradient center [x, y] in normalized image coordinates (-4..=4; 0..=1 is the frame).
+    center: Option<[f32; 2]>,
+    /// Radial gradient semi-axes [rx, ry] as fractions of the long edge (0.0001..=4).
+    radii: Option<[f32; 2]>,
+    /// Radial gradient rotation angle in degrees (-360..=360, default 0).
+    angle: Option<f32>,
+    /// Radial gradient feather (0–1, default 0.5).
+    feather: Option<f32>,
+    target: McpTarget,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MaskOpTarget {
+    /// Optional component index within target.mask; omit to act on the whole mask.
+    component: Option<usize>,
+    target: McpTarget,
+}
+
+struct MaskShapeInputs {
+    low: Option<f32>,
+    high: Option<f32>,
+    falloff: Option<[f32; 2]>,
+    point: Option<[f32; 2]>,
+    area: Option<[f32; 4]>,
+    amount: Option<f32>,
+    from: Option<[f32; 2]>,
+    to: Option<[f32; 2]>,
+    center: Option<[f32; 2]>,
+    radii: Option<[f32; 2]>,
+    angle: Option<f32>,
+    feather: Option<f32>,
+}
+
+fn build_mask_source(kind: McpMaskKind, i: MaskShapeInputs) -> Result<MaskSource, CallToolResult> {
+    let extra = |msg: &str| Err(error("invalid_request", msg));
+    let has_lum = i.low.is_some() || i.high.is_some() || i.falloff.is_some();
+    let has_color = i.point.is_some() || i.area.is_some() || i.amount.is_some();
+    let has_linear = i.from.is_some() || i.to.is_some();
+    let has_radial =
+        i.center.is_some() || i.radii.is_some() || i.angle.is_some() || i.feather.is_some();
+    let source = match kind {
+        McpMaskKind::Subject | McpMaskKind::Sky | McpMaskKind::Background => {
+            if has_lum || has_color || has_linear || has_radial {
+                return extra("AI mask kinds do not accept range or gradient parameters");
+            }
+            match kind {
+                McpMaskKind::Subject => MaskSource::Subject,
+                McpMaskKind::Sky => MaskSource::Sky,
+                McpMaskKind::Background => MaskSource::Background,
+                _ => unreachable!(),
+            }
+        }
+        McpMaskKind::LuminanceRange => {
+            if has_color || has_linear || has_radial {
+                return extra("luminance_range accepts only low, high and falloff");
+            }
+            let (Some(low), Some(high)) = (i.low, i.high) else {
+                return extra("luminance_range requires low and high");
+            };
+            MaskSource::LuminanceRange {
+                low,
+                high,
+                falloff: i.falloff.unwrap_or([0.15, 0.0]),
+            }
+        }
+        McpMaskKind::ColorRange => {
+            if has_lum || has_linear || has_radial {
+                return extra("color_range accepts only point, area and amount");
+            }
+            MaskSource::ColorRange {
+                point: i.point,
+                area: i.area,
+                samples: Vec::new(),
+                amount: i.amount.unwrap_or(0.5),
+            }
+        }
+        McpMaskKind::Linear => {
+            if has_lum || has_color || has_radial {
+                return extra("linear accepts only from and to");
+            }
+            let (Some(from), Some(to)) = (i.from, i.to) else {
+                return extra("linear requires from and to");
+            };
+            MaskSource::Linear { from, to }
+        }
+        McpMaskKind::Radial => {
+            if has_lum || has_color || has_linear {
+                return extra("radial accepts only center, radii, angle and feather");
+            }
+            let (Some(center), Some(radii)) = (i.center, i.radii) else {
+                return extra("radial requires center and radii");
+            };
+            MaskSource::Radial {
+                center,
+                radii,
+                angle: i.angle.unwrap_or(0.0),
+                feather: i.feather.unwrap_or(0.5),
+            }
+        }
+    };
+    source.validate().map_err(|e| error("invalid_request", e))?;
+    Ok(source)
 }
 
 impl From<McpTarget> for rawmakase_protocol::Target {
@@ -933,6 +1127,189 @@ impl Server {
     )]
     async fn get_job(&self, Parameters(p): Parameters<Job>) -> CallToolResult {
         self.send(Request::Job { job_id: p.job_id }, None).await
+    }
+    #[tool(
+        description = "Create a new mask on the open photo as one undo step: subject, sky or background (via the AI Masks extension; waits up to 60 seconds until ready), luminance_range (low, high, optional falloff in 0–1), color_range (point [x, y] or area [x0, y0, x1, y1] in normalized 0–1 developed-photo coordinates matching preview_photo, plus optional amount), linear (from, to in normalized image coordinates -4..=4), or radial (center, radii, optional angle and feather). Returns the new mask index and fresh generation/revision in state."
+    )]
+    async fn create_mask(
+        &self,
+        Parameters(p): Parameters<CreateMask>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        if p.target.mask.is_some() {
+            return error(
+                "unsupported_scope",
+                "create_mask creates a new mask; omit target.mask or use add_mask_component",
+            );
+        }
+        let source = match build_mask_source(
+            p.kind,
+            MaskShapeInputs {
+                low: p.low,
+                high: p.high,
+                falloff: p.falloff,
+                point: p.point,
+                area: p.area,
+                amount: p.amount,
+                from: p.from,
+                to: p.to,
+                center: p.center,
+                radii: p.radii,
+                angle: p.angle,
+                feather: p.feather,
+            },
+        ) {
+            Ok(source) => source,
+            Err(e) => return e,
+        };
+        let request = Request::CreateMask {
+            name: p.name,
+            source,
+        };
+        self.work(move |c| run_mask_command(&c, request, p.target, || context.ct.is_cancelled()))
+            .await
+    }
+    #[tool(
+        description = "Add, subtract or intersect a component (subject, sky, background, luminance_range, color_range, linear or radial) on an existing mask named by target.mask (requires fresh generation and revision). For AI masks, waits up to 60 seconds until ready. Returns the mask and component indices and fresh state."
+    )]
+    async fn add_mask_component(
+        &self,
+        Parameters(p): Parameters<AddMaskComponent>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        if p.target.mask.is_none() {
+            return error(
+                "target_required",
+                "add_mask_component requires target.mask with generation and revision",
+            );
+        }
+        let source = match build_mask_source(
+            p.kind,
+            MaskShapeInputs {
+                low: p.low,
+                high: p.high,
+                falloff: p.falloff,
+                point: p.point,
+                area: p.area,
+                amount: p.amount,
+                from: p.from,
+                to: p.to,
+                center: p.center,
+                radii: p.radii,
+                angle: p.angle,
+                feather: p.feather,
+            },
+        ) {
+            Ok(source) => source,
+            Err(e) => return e,
+        };
+        let request = Request::AddMaskComponent {
+            op: p.op.into(),
+            source,
+        };
+        self.work(move |c| run_mask_command(&c, request, p.target, || context.ct.is_cancelled()))
+            .await
+    }
+    #[tool(
+        description = "Invert the mask named by target.mask (or a specific component when component is given) as one undo step. Requires target.mask, generation and revision. Returns updated state."
+    )]
+    async fn invert_mask(&self, Parameters(p): Parameters<MaskOpTarget>) -> CallToolResult {
+        if p.target.mask.is_none() {
+            return error(
+                "target_required",
+                "invert_mask requires target.mask with generation and revision",
+            );
+        }
+        self.send(
+            Request::InvertMask {
+                component: p.component,
+            },
+            Some(p.target),
+        )
+        .await
+    }
+    #[tool(
+        description = "Delete the mask named by target.mask (or a specific component when component is given; deleting the last component deletes the mask) as one undo step. Requires target.mask, generation and revision. Returns updated state."
+    )]
+    async fn delete_mask(&self, Parameters(p): Parameters<MaskOpTarget>) -> CallToolResult {
+        if p.target.mask.is_none() {
+            return error(
+                "target_required",
+                "delete_mask requires target.mask with generation and revision",
+            );
+        }
+        self.send(
+            Request::DeleteMask {
+                component: p.component,
+            },
+            Some(p.target),
+        )
+        .await
+    }
+}
+
+fn run_mask_command(
+    c: &Connection,
+    request: Request,
+    target: McpTarget,
+    cancelled: impl Fn() -> bool,
+) -> CallToolResult {
+    if cancelled() {
+        return error("cancelled", "Tool call was cancelled");
+    }
+    let started = match ask(c, &request, Some(target)) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    if started["result"]["status"] != "running" {
+        return result(started);
+    }
+    let Some(id) = started["result"]["selection_id"].as_u64() else {
+        return error("invalid_reply", "Mask selection returned no selection ID");
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if cancelled() {
+            return CallToolResult::structured_error(json!({
+                "ok": false,
+                "code": "cancelled",
+                "error": "Stopped waiting; the AI mask selection may still finish in the app",
+                "selection_id": id,
+            }));
+        }
+        wait_for(c, Until::Selection { selection_id: id });
+        let reply = match ask(c, &Request::Selection { selection_id: id }, None) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        match reply["result"]["status"].as_str() {
+            Some("completed") => return result(reply),
+            Some("failed") => {
+                let code = reply["result"]["code"]
+                    .as_str()
+                    .unwrap_or("selection_failed");
+                let message = reply["result"]["error"]
+                    .as_str()
+                    .unwrap_or("Mask selection failed");
+                return CallToolResult::structured_error(json!({
+                    "ok": false,
+                    "code": code,
+                    "error": message,
+                    "state": reply["state"],
+                    "result": reply["result"],
+                }));
+            }
+            Some("running") => {}
+            _ => return error("invalid_reply", "Unknown mask selection status"),
+        }
+        if Instant::now() >= deadline {
+            return CallToolResult::structured_error(json!({
+                "ok": false,
+                "code": "timeout",
+                "error": "Mask selection has not completed; inspect get_state before editing",
+                "selection_id": id,
+            }));
+        }
     }
 }
 

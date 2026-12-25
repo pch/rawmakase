@@ -711,6 +711,11 @@ impl Editor {
     /// Deletes mask `m`: selects none when it was selected, and otherwise
     /// leaves the selected mask selected.
     fn delete_mask(&mut self, m: usize) {
+        self.delete_mask_direct(m);
+    }
+    /// Deletes mask `m` on the open photo without opening an Auto Sync
+    /// confirmation modal (for control commands and post-confirmation UI).
+    pub(in crate::app) fn delete_mask_direct(&mut self, m: usize) {
         self.change_edit(None, |r| {
             if m < r.masks.len() {
                 r.masks.remove(m);
@@ -1647,6 +1652,34 @@ impl Editor {
             self.change_edit(None, push)
         }
     }
+    /// Samples one Color Range point at normalized `[u, v]` coordinates on the
+    /// committed developed photo (matching `preview_photo`, independent of UI
+    /// Crop, Compare, or preset hover state).
+    pub(in crate::app) fn sample_color_point(
+        &mut self,
+        at: [f32; 2],
+    ) -> Result<Option<ColorSample>, SampleDeferred> {
+        let mut r = self.committed_range_source_recipe();
+        let Some(im) = self.effective_image_for(&r) else {
+            return Ok(None);
+        };
+        let (im, _) = self.range_source(&im, &mut r)?;
+        Ok(
+            Self::lab_at_uv(&im, &r, at[0].clamp(0., 1.), at[1].clamp(0., 1.))
+                .map(ColorSample::point),
+        )
+    }
+    /// Samples one Color Range area from normalized `[x0, y0, x1, y1]`
+    /// coordinates on the committed developed photo (matching `preview_photo`,
+    /// independent of UI Crop, Compare, or preset hover state).
+    pub(in crate::app) fn sample_color_area(
+        &mut self,
+        rect: [f32; 4],
+    ) -> Result<Option<ColorSample>, SampleDeferred> {
+        let recipe = self.committed_range_source_recipe();
+        let labs = self.developed_labs_with(recipe, [rect[0], rect[1]], [rect[2], rect[3]])?;
+        Ok(masks::area_sample(&labs))
+    }
     /// Oklab of the photo's developed color, without masks, at screen position `pos`
     /// over the photo drawn in `rect`: a 3×3 average of a small full-resolution render.
     fn developed_lab(&mut self, pos: Pos2, rect: Rect) -> Result<Option<[f32; 3]>, SampleDeferred> {
@@ -1664,10 +1697,20 @@ impl Editor {
         pos: Pos2,
         rect: Rect,
     ) -> Option<[f32; 3]> {
-        let g = crate::develop::Geometry::new(im, r, 0);
-        let (w, h) = (3.min(g.width), 3.min(g.height));
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
         let v = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
+        Self::lab_at_uv(im, r, u, v)
+    }
+    /// [`Self::developed_lab`] at normalized `[u, v]` in `0..=1` over the
+    /// rendered photo.
+    fn lab_at_uv(
+        im: &crate::camera_data::CameraImage,
+        r: &crate::model::recipe::Recipe,
+        u: f32,
+        v: f32,
+    ) -> Option<[f32; 3]> {
+        let g = crate::develop::Geometry::new(im, r, 0);
+        let (w, h) = (3.min(g.width), 3.min(g.height));
         let x = ((u * g.width as f32) as u32)
             .saturating_sub(1)
             .min(g.width - w);
@@ -1731,10 +1774,21 @@ impl Editor {
         recipe.film_dust = Default::default();
         Ok((source, (ir_dust, ai_dust)))
     }
-    /// The recipe ranges select from: the edit without its masks, sharpening or
-    /// the SDR rendition's sliders, as the renderer weighs range masks.
+    /// The recipe ranges select from in the UI: the screen edit without its
+    /// masks, sharpening or the SDR rendition's sliders, as the renderer weighs
+    /// range masks.
     fn range_source_recipe(&self) -> crate::model::recipe::Recipe {
         let mut r = self.effective_recipe();
+        r.masks.clear();
+        r.sharpening = 0.;
+        r.hdr.sdr = Default::default();
+        r
+    }
+    /// The committed recipe ranges select from for control/MCP sampling: always
+    /// the saved/active Develop recipe as rendered (matching `preview_photo`),
+    /// never the uncropped Crop view, Before-only Compare, or a hovered preset.
+    fn committed_range_source_recipe(&self) -> crate::model::recipe::Recipe {
+        let mut r = self.core.document.edit.recipe().as_rendered().into_owned();
         r.masks.clear();
         r.sharpening = 0.;
         r.hdr.sdr = Default::default();
@@ -1748,7 +1802,15 @@ impl Editor {
         from: [f32; 2],
         to: [f32; 2],
     ) -> Result<Vec<[f32; 3]>, SampleDeferred> {
-        let mut recipe = self.range_source_recipe();
+        let recipe = self.range_source_recipe();
+        self.developed_labs_with(recipe, from, to)
+    }
+    fn developed_labs_with(
+        &mut self,
+        mut recipe: crate::model::recipe::Recipe,
+        from: [f32; 2],
+        to: [f32; 2],
+    ) -> Result<Vec<[f32; 3]>, SampleDeferred> {
         if recipe.validate().is_err() {
             return Ok(Vec::new());
         }
@@ -3641,17 +3703,41 @@ impl Editor {
             self.ask_to_delete_mask(m);
             return;
         }
+        self.remove_component_part(m, c);
+    }
+    /// Removes part `c` of mask `m` directly without opening an Auto Sync
+    /// confirmation modal; removing the last part deletes the mask.
+    pub(in crate::app) fn remove_component_direct(&mut self, m: usize, c: usize) {
+        let last = self
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks
+            .get(m)
+            .is_some_and(|mask| mask.components.len() == 1);
+        if last {
+            self.delete_mask_direct(m);
+            return;
+        }
+        self.remove_component_part(m, c);
+    }
+    fn remove_component_part(&mut self, m: usize, c: usize) {
+        let selected_this_mask = self.selected_mask() == Some(m);
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(m) {
                 mask.remove_component(c);
             }
         });
-        // Another component's removal leaves the selected one selected.
-        let t = &mut self.view.masking;
-        t.component = match t.component {
-            Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
-            _ => Some(0),
-        };
+        // Only adjust the UI's selected component index when the deleted
+        // component belonged to the currently selected mask.
+        if selected_this_mask {
+            let t = &mut self.view.masking;
+            t.component = match t.component {
+                Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
+                _ => Some(0),
+            };
+        }
     }
     /// Settings of the selected part: the brush, a gradient's feather or a
     /// range's limits.

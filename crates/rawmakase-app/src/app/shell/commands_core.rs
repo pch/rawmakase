@@ -1,7 +1,9 @@
 //! Headless command state inspection and core command execution on [`AppCore`].
 use crate::app::core::AppCore;
 use crate::app::library::undo_commands::Edit;
-use crate::app::shell::commands::reply::{BuildProgress, Curves, MaskState, Outcome, State};
+use crate::app::shell::commands::reply::{
+    BuildProgress, Curves, MaskComponentState, MaskState, Outcome, State,
+};
 use crate::app::shell::commands::types::{
     Action, Command, Error, Operation, PROTOCOL, Param, PhotoTarget, Result, Target,
 };
@@ -31,6 +33,7 @@ pub struct ViewCommandState {
     pub modal: bool,
     pub selected_mask: Option<usize>,
     pub exporting: bool,
+    pub selection_running: bool,
     pub output_waits: Option<&'static str>,
 }
 
@@ -130,10 +133,50 @@ impl AppCore {
                         param.local_shown(&mask.adjust).map(|v| ((*name).into(), v))
                     })
                     .collect();
+                let components = mask
+                    .components
+                    .iter()
+                    .enumerate()
+                    .map(|(c_index, comp)| {
+                        use crate::model::masks::{MaskOp, MaskShape};
+                        let op = match comp.op {
+                            MaskOp::Add => "add",
+                            MaskOp::Subtract => "subtract",
+                            MaskOp::Intersect => "intersect",
+                        };
+                        let (kind, invert) = match &comp.shape {
+                            MaskShape::Brush { .. } => ("brush", comp.invert),
+                            MaskShape::Linear { .. } => ("linear", comp.invert),
+                            MaskShape::Radial { .. } => ("radial", comp.invert),
+                            MaskShape::ColorRange { .. } => ("color_range", comp.invert),
+                            MaskShape::LuminanceRange { .. } => ("luminance_range", comp.invert),
+                            MaskShape::Bitmap(b) => {
+                                use crate::app::develop::tools::subject_mask::types::{
+                                    Feature, feature_of,
+                                };
+                                match feature_of(b, comp.invert) {
+                                    Feature::Background => ("background", false),
+                                    Feature::Subject => ("subject", false),
+                                    Feature::Sky => ("sky", comp.invert),
+                                    Feature::Object => ("object", comp.invert),
+                                }
+                            }
+                        };
+                        MaskComponentState {
+                            index: c_index,
+                            op,
+                            kind,
+                            invert,
+                            invert_after: comp.invert_after,
+                        }
+                    })
+                    .collect();
                 MaskState {
                     index,
                     name: mask.name.clone(),
                     hidden: mask.hidden,
+                    invert: mask.invert,
+                    components,
                     values,
                 }
             })
@@ -202,6 +245,7 @@ impl AppCore {
                     total: p.total,
                 }),
             auto_running: self.document.auto.is_running(),
+            selection_running: view.selection_running,
             output_waits: view.output_waits,
             treatment_pending: self.document.pending_treatment.is_some(),
             panels: self.shown_panels_core(),

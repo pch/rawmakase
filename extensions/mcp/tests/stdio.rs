@@ -121,6 +121,10 @@ fn stdio_discovery_and_missing_app_return_useful_results() {
         "measure_photo",
         "export_photo",
         "get_job",
+        "create_mask",
+        "add_mask_component",
+        "invert_mask",
+        "delete_mask",
     ] {
         assert!(tools.iter().any(|t| t["name"] == name), "missing {name}");
     }
@@ -280,6 +284,42 @@ impl Desktop {
                         "open" => {
                             loading = true;
                             reply["result"] = json!({"opened":{"id":17}});
+                        }
+                        "create_mask" if request["kind"] == "background" => {
+                            reply["result"] = json!({"selection_id":1,"status":"running"});
+                        }
+                        "create_mask" if request["kind"] == "sky" => {
+                            reply["result"] = json!({"selection_id":2,"status":"running"});
+                        }
+                        "create_mask" => {
+                            reply["result"] = json!({"mask":0,"component":0,"status":"completed"});
+                        }
+                        "add_mask_component" => {
+                            reply["result"] = json!({"mask":0,"component":1,"status":"completed"});
+                        }
+                        "invert_mask" => {
+                            reply["result"] = json!({"mask":0,"status":"completed"});
+                        }
+                        "delete_mask" => {
+                            reply["result"] = json!({"mask":0,"status":"completed"});
+                        }
+                        "selection" if request["selection_id"] == 1 => {
+                            reply["result"] = json!({
+                                "selection_id":1,
+                                "status":"completed",
+                                "mask":0,
+                                "component":0,
+                                "generation":3,
+                                "revision":8
+                            });
+                        }
+                        "selection" if request["selection_id"] == 2 => {
+                            reply["result"] = json!({
+                                "selection_id":2,
+                                "status":"failed",
+                                "code":"needs_setup",
+                                "error":"Install the Sky model in RAWmakase before using this mask"
+                            });
                         }
                         _ => {}
                     }
@@ -464,5 +504,96 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
             .filter(|r| r["target"]["revision"] == 6)
             .count(),
         1
+    );
+}
+
+#[test]
+fn mask_tools_create_combine_invert_delete_and_wait_for_ai_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Desktop::start(dir.path());
+    let mut client = Client::start(dir.path());
+    let target = json!({"photo_id":17,"generation":3,"revision":7});
+    let mask_target = json!({"photo_id":17,"generation":3,"revision":7,"mask":0});
+
+    // Synchronous gradient creation returns immediately.
+    let linear = client.tool(
+        "create_mask",
+        json!({"kind":"linear","from":[0.5,0.0],"to":[0.5,0.5],"target":target}),
+    );
+    assert_ne!(linear["result"]["isError"], true, "{linear}");
+    assert_eq!(linear["result"]["structuredContent"]["result"]["mask"], 0);
+
+    // Asynchronous AI selection waits via wait + selection and returns completion.
+    let bg = client.tool("create_mask", json!({"kind":"background","target":target}));
+    assert_ne!(bg["result"]["isError"], true, "{bg}");
+    assert_eq!(
+        bg["result"]["structuredContent"]["result"]["status"],
+        "completed"
+    );
+    assert_eq!(bg["result"]["structuredContent"]["result"]["mask"], 0);
+    assert_eq!(bg["result"]["structuredContent"]["result"]["revision"], 8);
+
+    // Failed AI selection surfaces structured error code and message.
+    let sky = client.tool("create_mask", json!({"kind":"sky","target":target}));
+    assert_eq!(sky["result"]["isError"], true, "{sky}");
+    assert_eq!(sky["result"]["structuredContent"]["code"], "needs_setup");
+
+    // Combine, invert, delete require target.mask.
+    let missing_mask = client.tool("invert_mask", json!({"target":target}));
+    assert_eq!(missing_mask["result"]["isError"], true);
+    assert_eq!(
+        missing_mask["result"]["structuredContent"]["code"],
+        "target_required"
+    );
+
+    // create_mask rejects target.mask.
+    let bad_scope = client.tool(
+        "create_mask",
+        json!({"kind":"background","target":mask_target}),
+    );
+    assert_eq!(bad_scope["result"]["isError"], true);
+    assert_eq!(
+        bad_scope["result"]["structuredContent"]["code"],
+        "unsupported_scope"
+    );
+
+    let add = client.tool(
+        "add_mask_component",
+        json!({"op":"subtract","kind":"luminance_range","low":0.5,"high":1.0,"target":mask_target}),
+    );
+    assert_ne!(add["result"]["isError"], true, "{add}");
+    assert_eq!(add["result"]["structuredContent"]["result"]["component"], 1);
+
+    let inv = client.tool("invert_mask", json!({"target":mask_target}));
+    assert_ne!(inv["result"]["isError"], true, "{inv}");
+
+    let del = client.tool("delete_mask", json!({"component":1,"target":mask_target}));
+    assert_ne!(del["result"]["isError"], true, "{del}");
+
+    let requests = desktop.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["cmd"] == "wait" && r["until"] == "selection" && r["selection_id"] == 1)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["cmd"] == "selection" && r["selection_id"] == 1)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["cmd"] == "add_mask_component" && r["op"] == "subtract")
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["cmd"] == "invert_mask" && r["target"]["mask"] == 0)
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|r| r["cmd"] == "delete_mask" && r["component"] == 1)
     );
 }
