@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath Artifact Configuration for RAWmakase Windows binaries and the
+  Inno Setup uninstaller stub (Pass 1).
+
+  Upload this XML to SignPath under Project "rawmakase" -> Artifact Configurations
+  with slug "windows-binaries".
+
+  Third-party Microsoft-signed DLLs (onnxruntime.dll, dxcompiler.dll) are never
+  included in the signing archive and are never re-signed.
+-->
+<artifact-configuration
+  xmlns="http://signpath.io/artifact-configuration/v1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://signpath.io/artifact-configuration/v1 https://app.signpath.io/Web/artifact-configuration/v1.xsd">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <directory-set>
+      <include path="x86_64" />
+      <include path="aarch64" />
+      <for-each>
+        <pe-file-set product-name="RAWmakase" product-version="${version}">
+          <include path="rawmakase.exe" />
+          <include path="unins000.exe" />
+          <include path="rawmakase-mcp.exe" min-matches="0" max-matches="1" />
+          <include path="rawmakase-midi.exe" min-matches="0" max-matches="1" />
+          <include path="rawmakase-ai-masks.exe" min-matches="0" max-matches="1" />
+          <include path="rawmakase-s3-upload.exe" min-matches="0" max-matches="1" />
+          <for-each>
+            <authenticode-sign />
+          </for-each>
+        </pe-file-set>
+      </for-each>
+    </directory-set>
+  </zip-file>
+</artifact-configuration>

@@ -108,7 +108,7 @@ The `rawmakase-<version>-<arch>.AppImage` download is the same build as a single
 
 ### Windows (10 or newer on x86_64, 11 on ARM64)
 
-Run `rawmakase-v<version>-x86_64-pc-windows-msvc-setup.exe`, or `rawmakase-v<version>-aarch64-pc-windows-msvc-setup.exe` on an ARM64 PC. It installs for your user account only, without administrator rights, and adds RAWmakase to the Start menu. The installer is not code-signed yet, so Microsoft Defender SmartScreen may warn about an unrecognized app: choose **More info → Run anyway**. For a copy without installing, extract `rawmakase-v<version>-<arch>-pc-windows-msvc.zip` and run `rawmakase.exe` from the extracted folder.
+Run `rawmakase-v<version>-x86_64-pc-windows-msvc-setup.exe`, or `rawmakase-v<version>-aarch64-pc-windows-msvc-setup.exe` on an ARM64 PC. It installs for your user account only, without administrator rights, and adds RAWmakase to the Start menu. Until SignPath Foundation code signing is active on releases, Microsoft Defender SmartScreen may warn about an unrecognized app (choose **More info → Run anyway**), and Windows 11 Smart App Control may block unsigned builds; see the [Code signing policy](CODE_SIGNING_POLICY.md). For a copy without installing, extract `rawmakase-v<version>-<arch>-pc-windows-msvc.zip` and run `rawmakase.exe` from the extracted folder.
 
 HEIC photos (from phones) are decoded by Windows itself, which needs Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store; some PCs come with them. Without them HEIC photos are listed but not shown, and opening one says what to install.
 
@@ -117,6 +117,10 @@ HEIC photos (from phones) are decoded by Windows itself, which needs Microsoft's
 RAWmakase checks GitHub for a newer release after launch and once an hour, and shows a notice when one is out (turn the check off in Preferences). The macOS DMG and the Windows installer download and install the update themselves; the Linux tarball and AppImage, the Windows archive and package-managed installs (Homebrew, DEB, RPM, Arch) are pointed at the release page or their package manager. Settings and catalogs are kept separately from the installed application, so reinstalling over an old version loses nothing.
 
 Each release includes `SHA256SUMS`. After downloading it beside your package, verify downloaded files on Linux with `sha256sum --ignore-missing -c SHA256SUMS`. On macOS, use `shasum -a 256 <downloaded-file>` and compare the result with that file's entry in `SHA256SUMS`.
+
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). See [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md) for team roles, build provenance, signed binary scope, and privacy details.
 
 ### From source (Linux and macOS)
 

@@ -13,6 +13,10 @@ on:
         description: Publish the selected stable tag after all package checks pass
         type: boolean
         default: true
+      sign_windows:
+        description: Sign Windows packages with SignPath during a rehearsal (always enabled when publishing if SIGNPATH_ENABLED is true)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +35,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.version.outputs.sha }}
+      sign_windows: ${{ steps.signing.outputs.sign_windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -69,6 +74,20 @@ jobs:
           name: reviewed-notes
           path: ${{ runner.temp }}/release-notes/notes.md
           if-no-files-found: error
+
+      - name: Determine Windows signing mode
+        id: signing
+        env:
+          SIGNPATH_ENABLED: ${{ vars.SIGNPATH_ENABLED }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUBLISH: ${{ inputs.publish }}
+          SIGN_WINDOWS_INPUT: ${{ inputs.sign_windows }}
+        run: |
+          if [[ "$SIGNPATH_ENABLED" == "true" ]] && { [[ "$EVENT_NAME" == "push" ]] || [[ "$PUBLISH" == "true" ]] || [[ "$SIGN_WINDOWS_INPUT" == "true" ]]; }; then
+            echo "sign_windows=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sign_windows=false" >> "$GITHUB_OUTPUT"
+          fi
 
   # The platform builds run alongside CI rather than after it; publish waits
   # for both, so nothing ships unless CI passed on the exact release commit.
@@ -472,13 +491,14 @@ jobs:
           path: dist/upload/*
           if-no-files-found: error
 
-  windows:
-    name: Windows installer and archive (${{ matrix.arch }})
+  # Windows builds are separated from SignPath signing and final packaging so
+  # retrying a failed or timed-out SignPath approval never rebuilds Rust.
+  windows-build:
+    name: Windows build (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-    # Each architecture builds natively. setup-ruby has no Ruby 3.3 for
-    # Windows on ARM64.
+    # Each architecture builds natively.
     strategy:
       fail-fast: false
       matrix:
@@ -486,11 +506,9 @@ jobs:
           - runner: windows-2025
             arch: x86_64
             target: windows-amd64
-            ruby: '3.3'
           - runner: windows-11-arm
             arch: aarch64
             target: windows-arm64
-            ruby: '3.4'
     # runs-on is a matrix expression, so name the shell Windows uses by default
     # (and tell actionlint these steps are PowerShell).
     defaults:
@@ -498,11 +516,11 @@ jobs:
         shell: pwsh
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      SIGN_WINDOWS: ${{ needs.prepare.outputs.sign_windows }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Check out the exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -523,7 +541,7 @@ jobs:
           rustup toolchain install 1.98.1 --profile minimal
           rustup default 1.98.1
           packaging/windows/toolchain.ps1
-          # Sources from 0.4.13 bundle the MCP, MIDI and AI masks extensions:
+          # Sources from 0.4.13 bundle the MCP, MIDI, AI masks and S3 extensions:
           # their programs are staged beside the app, and their .rmext
           # packages are attached to the release.
           $mcp = Test-Path release-source\extensions\mcp\rawmakase-extension.toml
@@ -542,60 +560,504 @@ jobs:
           if ($s3) { $packages += '-p', 'rawmakase-s3-upload', '-p', 'cargo-rawmakase'; $programs += 'target\release\rawmakase-s3-upload.exe' }
           cargo build --release --locked --manifest-path release-source/Cargo.toml --target-dir "$env:GITHUB_WORKSPACE\target" @packages
           packaging/windows/stage.ps1 target\release\rawmakase.exe dist\windows -Programs $programs
-      - if: steps.source.outputs.windows == 'true'
+      - if: steps.source.outputs.windows == 'true' && needs.prepare.outputs.sign_windows == 'true'
+        name: Extract Inno Setup uninstaller stub (Pass 1)
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
+          $setupName = "rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe"
+          $stubPath = (packaging/windows/setup.ps1 dist\windows "$env:RUNNER_TEMP\uninstaller-pass\$setupName" $env:VERSION -ExtractUninstaller -SignedUninstallerDir dist\uninstaller | Select-Object -Last 1).Trim()
+          $stubName = Split-Path $stubPath -Leaf
+          "UNINSTALLER_FILE=$stubName" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Prepare build artifact
+        run: |
+          $windows = '${{ steps.source.outputs.windows }}' -eq 'true'
+          New-Item -ItemType Directory -Force -Path dist\artifact | Out-Null
+          $meta = [ordered]@{
+            windows          = $windows
+            arch             = '${{ matrix.arch }}'
+            target           = '${{ matrix.target }}'
+            mcp              = ($env:MCP -eq 'True')
+            midi             = ($env:MIDI -eq 'True')
+            ai_masks         = ($env:AI_MASKS -eq 'True')
+            s3               = ($env:S3 -eq 'True')
+            uninstaller_file = $(if ($env:UNINSTALLER_FILE) { $env:UNINSTALLER_FILE } else { '' })
+          }
+          $meta | ConvertTo-Json | Set-Content -Encoding utf8 dist\artifact\build-meta.json
+          if ($windows) {
+            Copy-Item dist\windows dist\artifact\windows -Recurse
+            if (Test-Path target\release\cargo-rawmakase.exe) {
+              New-Item -ItemType Directory -Force -Path dist\artifact\tools | Out-Null
+              Copy-Item target\release\cargo-rawmakase.exe dist\artifact\tools\
+            }
+            if ($env:UNINSTALLER_FILE) {
+              Copy-Item dist\uninstaller dist\artifact\uninstaller -Recurse
+            }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-build-${{ matrix.target }}
+          path: dist/artifact
+          if-no-files-found: error
+          retention-days: 7
+
+  # Signs all self-authored Windows executables and the Inno Setup uninstaller
+  # stub for both architectures in one SignPath signing request, before
+  # packaging the installer, portable .zip, and .rmext archives.
+  windows-sign-binaries:
+    name: Windows sign binaries (SignPath)
+    needs: [prepare, windows-build]
+    if: needs.prepare.outputs.sign_windows == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check SignPath configuration
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          test -n "$SIGNPATH_API_TOKEN" || { echo "Missing repository secret: SIGNPATH_API_TOKEN" >&2; exit 1; }
+          test -n "$SIGNPATH_ORGANIZATION_ID" || { echo "Missing repository variable: SIGNPATH_ORGANIZATION_ID" >&2; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build-windows-amd64
+          path: inputs/x86_64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build-windows-arm64
+          path: inputs/aarch64
+      - name: Stage self-authored executables for SignPath
+        id: prepare-sign
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+
+          ext_map = [
+              ("mcp", "rawmakase-mcp.exe"),
+              ("midi", "rawmakase-midi.exe"),
+              ("ai_masks", "rawmakase-ai-masks.exe"),
+              ("s3", "rawmakase-s3-upload.exe"),
+          ]
+          arches = ("x86_64", "aarch64")
+          metas = {a: json.loads((Path("inputs") / a / "build-meta.json").read_text(encoding="utf-8-sig")) for a in arches}
+          built = [a for a, m in metas.items() if m["windows"]]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              if not built:
+                  out.write("has_binaries=false\n")
+                  raise SystemExit(0)
+              if len(built) != len(arches):
+                  raise SystemExit(f"Mismatched Windows build metadata across architectures: {metas}")
+              out.write("has_binaries=true\n")
+
+          to_sign = Path("to-sign")
+          if to_sign.exists():
+              shutil.rmtree(to_sign)
+          for arch in arches:
+              meta = metas[arch]
+              src_win = Path("inputs") / arch / "windows"
+              dst = to_sign / arch
+              dst.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(src_win / "rawmakase.exe", dst / "rawmakase.exe")
+              for key, exe_name in ext_map:
+                  if meta.get(key):
+                      shutil.copy2(src_win / exe_name, dst / exe_name)
+              uninst = meta.get("uninstaller_file") or ""
+              if not uninst:
+                  raise SystemExit(f"Missing uninstaller_file in {arch} build-meta.json")
+              shutil.copy2(Path("inputs") / arch / "uninstaller" / uninst, dst / "unins000.exe")
+          for p in sorted(to_sign.rglob("*")):
+              if p.is_file():
+                  if p.suffix.lower() != ".exe":
+                      raise SystemExit(f"Unexpected non-exe file in signing payload: {p}")
+                  print(p)
+          PY
+      - if: steps.prepare-sign.outputs.has_binaries == 'true'
+        name: Upload unsigned binaries for SignPath
+        id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-binaries
+          path: to-sign
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - if: steps.prepare-sign.outputs.has_binaries == 'true'
+        name: Submit binaries to SignPath
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rawmakase' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_BINARIES_ARTIFACT_CONFIG_SLUG || 'windows-binaries' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-binaries
+          parameters: |
+            version: ${{ toJSON(needs.prepare.outputs.version) }}
+      - if: steps.prepare-sign.outputs.has_binaries == 'true'
+        name: Verify signed binary layout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          expected = sorted(p.relative_to("to-sign") for p in Path("to-sign").rglob("*") if p.is_file())
+          actual = sorted(p.relative_to("signed-binaries") for p in Path("signed-binaries").rglob("*") if p.is_file())
+          if expected != actual:
+              raise SystemExit(f"Signed binary layout mismatch:\nexpected={expected}\nactual={actual}")
+          PY
+      - if: steps.prepare-sign.outputs.has_binaries == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed-binaries
+          path: signed-binaries
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Packages the Inno Setup installer (Pass 2 with signed uninstaller when
+  # signing is enabled), portable .zip, and .rmext archives. When SignPath
+  # signing is disabled, verifies and uploads the final release-* artifact here.
+  windows-package:
+    name: Windows package (${{ matrix.arch }})
+    needs: [prepare, windows-build, windows-sign-binaries]
+    if: >-
+      needs.prepare.result == 'success' &&
+      needs.windows-build.result == 'success' &&
+      (needs.windows-sign-binaries.result == 'success' || needs.windows-sign-binaries.result == 'skipped')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    # setup-ruby has no Ruby 3.3 for Windows on ARM64.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+            target: windows-amd64
+            ruby: '3.3'
+          - runner: windows-11-arm
+            arch: aarch64
+            target: windows-arm64
+            ruby: '3.4'
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SIGN_WINDOWS: ${{ needs.prepare.outputs.sign_windows }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          path: release-source
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build-${{ matrix.target }}
+          path: build-input
+      - name: Read build metadata
+        id: meta
+        run: |
+          $meta = Get-Content -Raw build-input\build-meta.json | ConvertFrom-Json
+          "windows=$($meta.windows.ToString().ToLowerInvariant())" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "MCP=$($meta.mcp)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "MIDI=$($meta.midi)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "AI_MASKS=$($meta.ai_masks)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "S3=$($meta.s3)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "UNINSTALLER_FILE=$($meta.uninstaller_file)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - if: steps.meta.outputs.windows == 'true' && needs.prepare.outputs.sign_windows == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed-binaries
+          path: signed-binaries
+      - if: steps.meta.outputs.windows == 'true'
         uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         with:
           ruby-version: ${{ matrix.ruby }}
-      - if: steps.source.outputs.windows == 'true'
-        name: Installer and portable archive
+      - if: steps.meta.outputs.windows == 'true'
+        name: Installer, portable archive and extension packages
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
+          Copy-Item build-input\windows dist\windows -Recurse
+          if ($env:SIGN_WINDOWS -eq 'true') {
+            $signedDir = Join-Path 'signed-binaries' '${{ matrix.arch }}'
+            Copy-Item (Join-Path $signedDir 'rawmakase.exe') dist\windows\rawmakase.exe -Force
+            if ($env:MCP -eq 'True') { Copy-Item (Join-Path $signedDir 'rawmakase-mcp.exe') dist\windows\rawmakase-mcp.exe -Force }
+            if ($env:MIDI -eq 'True') { Copy-Item (Join-Path $signedDir 'rawmakase-midi.exe') dist\windows\rawmakase-midi.exe -Force }
+            if ($env:AI_MASKS -eq 'True') { Copy-Item (Join-Path $signedDir 'rawmakase-ai-masks.exe') dist\windows\rawmakase-ai-masks.exe -Force }
+            if ($env:S3 -eq 'True') { Copy-Item (Join-Path $signedDir 'rawmakase-s3-upload.exe') dist\windows\rawmakase-s3-upload.exe -Force }
+            if (-not $env:UNINSTALLER_FILE) { throw 'Missing UNINSTALLER_FILE for signed build' }
+            New-Item -ItemType Directory -Force -Path dist\signed-uninstaller | Out-Null
+            Copy-Item (Join-Path $signedDir 'unins000.exe') (Join-Path dist\signed-uninstaller $env:UNINSTALLER_FILE) -Force
+            $env:RAWMAKASE_SIGNED_UNINSTALLER_DIR = (Resolve-Path dist\signed-uninstaller).Path
+          }
           if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
             choco install innosetup --yes --no-progress
           }
           gem install native-packages --version 0.10.0 --no-document
           $env:SOURCE_DATE_EPOCH = git show -s --format=%ct HEAD
           native-packages build --version $env:VERSION --target ${{ matrix.target }} --defer-recipes --output "$env:RUNNER_TEMP\windows-packages"
-          New-Item -ItemType Directory dist\upload | Out-Null
+          New-Item -ItemType Directory -Force -Path dist\upload, dist\installer, dist\extra | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\${{ matrix.target }}\inno\*.exe" dist\installer\
           Copy-Item "$env:RUNNER_TEMP\windows-packages\packages\${{ matrix.target }}\inno\*.exe" dist\upload\
           # The portable archive has no updater marker: like the Linux archive,
           # it is told about new releases rather than replacing itself.
           $name = "rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc"
           Copy-Item dist\windows "dist\$name" -Recurse
-          Compress-Archive -Path "dist\$name" -DestinationPath "dist\upload\$name.zip"
+          Compress-Archive -Path "dist\$name" -DestinationPath "dist\extra\$name.zip"
+          Copy-Item "dist\extra\$name.zip" dist\upload\
+          $cargoRawmakase = Join-Path $env:GITHUB_WORKSPACE 'build-input\tools\cargo-rawmakase.exe'
           if ($env:MCP -eq 'True') {
             Push-Location release-source\extensions\mcp
-            & "$env:GITHUB_WORKSPACE\target\release\cargo-rawmakase.exe" rawmakase package --program "$env:GITHUB_WORKSPACE\target\release\rawmakase-mcp.exe"
+            & $cargoRawmakase rawmakase package --program "$env:GITHUB_WORKSPACE\dist\windows\rawmakase-mcp.exe"
             Pop-Location
+            Copy-Item release-source\extensions\mcp\target\rmext\*.rmext dist\extra\
             Copy-Item release-source\extensions\mcp\target\rmext\*.rmext dist\upload\
           }
           if ($env:MIDI -eq 'True') {
             Push-Location release-source\extensions\midi
-            & "$env:GITHUB_WORKSPACE\target\release\cargo-rawmakase.exe" rawmakase package --program "$env:GITHUB_WORKSPACE\target\release\rawmakase-midi.exe"
+            & $cargoRawmakase rawmakase package --program "$env:GITHUB_WORKSPACE\dist\windows\rawmakase-midi.exe"
             Pop-Location
+            Copy-Item release-source\extensions\midi\target\rmext\*.rmext dist\extra\
             Copy-Item release-source\extensions\midi\target\rmext\*.rmext dist\upload\
           }
           if ($env:AI_MASKS -eq 'True') {
             Push-Location release-source\extensions\ai-masks
-            & "$env:GITHUB_WORKSPACE\target\release\cargo-rawmakase.exe" rawmakase package --program "$env:GITHUB_WORKSPACE\target\release\rawmakase-ai-masks.exe"
+            & $cargoRawmakase rawmakase package --program "$env:GITHUB_WORKSPACE\dist\windows\rawmakase-ai-masks.exe"
             Pop-Location
+            Copy-Item release-source\extensions\ai-masks\target\rmext\*.rmext dist\extra\
             Copy-Item release-source\extensions\ai-masks\target\rmext\*.rmext dist\upload\
           }
           if ($env:S3 -eq 'True') {
             Push-Location release-source\extensions\s3
-            & "$env:GITHUB_WORKSPACE\target\release\cargo-rawmakase.exe" rawmakase package --program "$env:GITHUB_WORKSPACE\target\release\rawmakase-s3-upload.exe"
+            & $cargoRawmakase rawmakase package --program "$env:GITHUB_WORKSPACE\dist\windows\rawmakase-s3-upload.exe"
             Pop-Location
+            Copy-Item release-source\extensions\s3\target\rmext\*.rmext dist\extra\
             Copy-Item release-source\extensions\s3\target\rmext\*.rmext dist\upload\
           }
-      - if: steps.source.outputs.windows == 'true'
-        name: Verify the finished download
-        run: packaging/windows/verify.ps1 "dist\upload\rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe" $env:VERSION -Mcp:($env:MCP -eq 'True') -Midi:($env:MIDI -eq 'True') -AiMasks:($env:AI_MASKS -eq 'True') -S3:($env:S3 -eq 'True')
-      - if: steps.source.outputs.windows == 'true'
+          Copy-Item build-input\build-meta.json dist\extra\build-meta.json
+      - if: steps.meta.outputs.windows != 'true' && needs.prepare.outputs.sign_windows == 'true'
+        name: Record skipped Windows target metadata
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\extra | Out-Null
+          Copy-Item build-input\build-meta.json dist\extra\build-meta.json
+      - if: steps.meta.outputs.windows == 'true' && needs.prepare.outputs.sign_windows != 'true'
+        name: Verify the unsigned download
+        run: >-
+          packaging/windows/verify.ps1
+          "dist\upload\rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe"
+          $env:VERSION
+          -Mcp:($env:MCP -eq 'True')
+          -Midi:($env:MIDI -eq 'True')
+          -AiMasks:($env:AI_MASKS -eq 'True')
+          -S3:($env:S3 -eq 'True')
+          -PortableZip "dist\upload\rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc.zip"
+      - if: steps.meta.outputs.windows == 'true' && needs.prepare.outputs.sign_windows != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.target }}
           path: dist/upload/*
           if-no-files-found: error
+          overwrite: true
+      - if: steps.meta.outputs.windows == 'true' && needs.prepare.outputs.sign_windows == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-installer-${{ matrix.target }}
+          path: dist/installer/*.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - if: needs.prepare.outputs.sign_windows == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packaged-extra-${{ matrix.target }}
+          path: dist/extra/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Signs both architecture installers (-setup.exe) in one SignPath signing
+  # request after Pass 2 embeds the signed executables and signed uninstaller.
+  windows-sign-installers:
+    name: Windows sign installers (SignPath)
+    needs: [prepare, windows-package]
+    if: needs.prepare.outputs.sign_windows == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check SignPath configuration
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        run: |
+          test -n "$SIGNPATH_API_TOKEN" || { echo "Missing repository secret: SIGNPATH_API_TOKEN" >&2; exit 1; }
+          test -n "$SIGNPATH_ORGANIZATION_ID" || { echo "Missing repository variable: SIGNPATH_ORGANIZATION_ID" >&2; exit 1; }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-unsigned-installer-*
+          path: to-sign
+          merge-multiple: true
+      - name: Check installers to sign
+        id: prepare-sign
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          version = os.environ["VERSION"]
+          to_sign = Path("to-sign")
+          files = sorted(p.name for p in to_sign.glob("*-setup.exe")) if to_sign.exists() else []
+          expected = sorted([
+              f"rawmakase-v{version}-x86_64-pc-windows-msvc-setup.exe",
+              f"rawmakase-v{version}-aarch64-pc-windows-msvc-setup.exe",
+          ])
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              if not files:
+                  out.write("has_installers=false\n")
+                  raise SystemExit(0)
+              if files != expected:
+                  raise SystemExit(f"Expected installers {expected}, found {files}")
+              out.write("has_installers=true\n")
+          PY
+      - if: steps.prepare-sign.outputs.has_installers == 'true'
+        name: Upload unsigned installers for SignPath
+        id: upload-unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-unsigned-installers
+          path: to-sign/*-setup.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - if: steps.prepare-sign.outputs.has_installers == 'true'
+        name: Submit installers to SignPath
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rawmakase' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG || 'windows-installers' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: signed-installers
+          parameters: |
+            version: ${{ toJSON(needs.prepare.outputs.version) }}
+      - if: steps.prepare-sign.outputs.has_installers == 'true'
+        name: Verify signed installer layout
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          expected = sorted(p.name for p in Path("to-sign").glob("*-setup.exe"))
+          actual = sorted(p.name for p in Path("signed-installers").glob("*-setup.exe"))
+          if expected != actual:
+              raise SystemExit(f"Signed installer layout mismatch:\nexpected={expected}\nactual={actual}")
+          PY
+      - if: steps.prepare-sign.outputs.has_installers == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-signed-installers
+          path: signed-installers/*-setup.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Verifies Authenticode signatures, timestamps, Microsoft DLL signatures,
+  # silent installation, CLI version, bundled extensions and uninstallation on
+  # each Windows target architecture before handing off to publish.
+  windows-verify:
+    name: Windows verify signed (${{ matrix.arch }})
+    needs: [prepare, windows-package, windows-sign-installers]
+    if: needs.prepare.outputs.sign_windows == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x86_64
+            target: windows-amd64
+          - runner: windows-11-arm
+            arch: aarch64
+            target: windows-arm64
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SIGNPATH_EXPECTED_PUBLISHER: ${{ vars.SIGNPATH_EXPECTED_PUBLISHER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packaged-extra-${{ matrix.target }}
+          path: extra
+      - name: Read build metadata
+        id: meta
+        run: |
+          $meta = Get-Content -Raw extra\build-meta.json | ConvertFrom-Json
+          "windows=$($meta.windows.ToString().ToLowerInvariant())" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "MCP=$($meta.mcp)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "MIDI=$($meta.midi)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "AI_MASKS=$($meta.ai_masks)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "S3=$($meta.s3)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - if: steps.meta.outputs.windows == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-signed-installers
+          path: signed-installers
+      - if: steps.meta.outputs.windows == 'true'
+        name: Assemble and verify signed Windows downloads
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $setupName = "rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc-setup.exe"
+          $zipName = "rawmakase-v$env:VERSION-${{ matrix.arch }}-pc-windows-msvc.zip"
+          New-Item -ItemType Directory -Force -Path dist\upload | Out-Null
+          Copy-Item (Join-Path signed-installers $setupName) dist\upload\
+          Copy-Item (Join-Path extra $zipName) dist\upload\
+          Get-ChildItem extra -Filter '*.rmext' -File | ForEach-Object { Copy-Item $_.FullName dist\upload\ }
+          $publisher = if ($env:SIGNPATH_EXPECTED_PUBLISHER) { $env:SIGNPATH_EXPECTED_PUBLISHER } else { 'SignPath Foundation' }
+          packaging/windows/verify.ps1 `
+            "dist\upload\$setupName" `
+            $env:VERSION `
+            -Mcp:($env:MCP -eq 'True') `
+            -Midi:($env:MIDI -eq 'True') `
+            -AiMasks:($env:AI_MASKS -eq 'True') `
+            -S3:($env:S3 -eq 'True') `
+            -RequireSigned `
+            -ExpectedPublisher $publisher `
+            -PortableZip "dist\upload\$zipName" `
+            -RmextDir dist\upload
+      - if: steps.meta.outputs.windows == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/upload/*
+          if-no-files-found: error
+          overwrite: true
 
   # native-packages' shared workflow turns the Linux archives into DEB, RPM and
   # AppImage packages and renders the Homebrew cask from the notarized DMG,
@@ -630,8 +1092,18 @@ jobs:
 
   publish:
     name: Publish verified packages
-    needs: [prepare, ci, linux, linux-cli, arch, macos-sign, windows, packages]
-    if: github.event_name == 'push' || inputs.publish
+    needs: [prepare, ci, linux, linux-cli, arch, macos-sign, windows-package, windows-verify, packages]
+    if: >-
+      (github.event_name == 'push' || inputs.publish) &&
+      needs.prepare.result == 'success' &&
+      needs.ci.result == 'success' &&
+      needs.linux.result == 'success' &&
+      needs.linux-cli.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.macos-sign.result == 'success' &&
+      needs.windows-package.result == 'success' &&
+      needs.packages.result == 'success' &&
+      (needs.windows-verify.result == 'success' || (needs.prepare.outputs.sign_windows != 'true' && needs.windows-verify.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # Holds RAWMAKASE_UPDATE_SIGNING_KEY; v* tags and manual main rebuilds need approval.

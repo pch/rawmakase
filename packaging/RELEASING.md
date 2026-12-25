@@ -46,9 +46,7 @@ file-dialog portal.
 
 Each Windows architecture's installer and archive hold the same folder: `rawmakase.exe`, with
 the C runtime linked in statically (so no Visual C++ Redistributable is
-needed), `rawmakase-mcp.exe`, `rawmakase-midi.exe`, `rawmakase-ai-masks.exe`, `rawmakase-s3-upload.exe`, ONNX Runtime and the licenses. Neither is code-signed yet, so SmartScreen warns on first run;
-signing can be added later as an `after_package` hook on the `windows-amd64`
-and `windows-arm64` targets, before checksums are recorded. Both installers
+needed), `rawmakase-mcp.exe`, `rawmakase-midi.exe`, `rawmakase-ai-masks.exe`, `rawmakase-s3-upload.exe`, ONNX Runtime (`onnxruntime.dll`), DirectX Shader Compiler (`dxcompiler.dll`) and the licenses. When SignPath Foundation signing is enabled (`SIGNPATH_ENABLED=true`), all self-authored executables, the Inno Setup uninstaller (`unins000.exe`) and both `-setup.exe` installers are Authenticode-signed and timestamped before checksums and attestations are generated (see [Windows signing](#windows-signing-signpath-foundation) and [`CODE_SIGNING_POLICY.md`](../CODE_SIGNING_POLICY.md)). Third-party Microsoft DLLs (`onnxruntime.dll`, `dxcompiler.dll`) keep Microsoft's original signatures and are never re-signed. Both installers
 share one `AppId`, so installing either replaces the other.
 
 The current local `packaging/macos/app.sh` remains a development helper. It
@@ -82,6 +80,119 @@ Checksums are generated after signing and stapling.
 
 No App Store listing or Developer ID Installer certificate is needed for DMGs.
 Never put the export, its base64 contents or passwords into the repository.
+
+## Windows signing (SignPath Foundation)
+
+Windows Authenticode signing uses [SignPath.io](https://about.signpath.io) with a
+free open-source certificate provided by the [SignPath Foundation](https://signpath.org)
+(see [`CODE_SIGNING_POLICY.md`](../CODE_SIGNING_POLICY.md)).
+
+### How the release pipeline signs Windows builds
+
+Unsigned builds stay working by default (for PR checks in `packaging.yml`,
+rehearsals, and releases before SignPath credentials are configured). When the
+repository variable `SIGNPATH_ENABLED` is `true`, release tags (and manual
+`workflow_dispatch` runs with `publish: true` or `sign_windows: true`) run a
+five-stage Windows pipeline on GitHub-hosted runners:
+
+1. **`windows-build`** (`windows-2025`, `windows-11-arm`): builds Rust, stages
+   `dist/windows` (including Microsoft-signed `onnxruntime.dll` and
+   `dxcompiler.dll`), and runs Inno Setup Pass 1 (`setup.ps1 -ExtractUninstaller`)
+   to generate the unsigned uninstaller stub (`uninst-*.e*`).
+2. **`windows-sign-binaries`** (`ubuntu-24.04`): gathers only self-authored
+   `.exe` files (`rawmakase.exe`, enabled bundled extension `.exe`s, and the
+   uninstaller stub renamed to `unins000.exe`) for both `x86_64` and `aarch64`
+   into one GitHub Actions artifact and submits a single SignPath signing
+   request (`windows-binaries` artifact configuration, 1 manual approval).
+   Microsoft DLLs are excluded from the archive.
+3. **`windows-package`** (`windows-2025`, `windows-11-arm`): replaces the staged
+   `.exe` files with their signed copies, places the signed uninstaller stub
+   into `RAWMAKASE_SIGNED_UNINSTALLER_DIR`, builds the Inno Setup installer
+   (Pass 2 with `SignedUninstaller=yes`), creates the portable `.zip`, and
+   packages the `.rmext` archives from the signed extension executables.
+4. **`windows-sign-installers`** (`ubuntu-24.04`): submits both `-setup.exe`
+   installers (`x86_64` and `aarch64`) in a second SignPath signing request
+   (`windows-installers` artifact configuration, 1 manual approval).
+5. **`windows-verify`** (`windows-2025`, `windows-11-arm`): runs
+   `packaging/windows/verify.ps1 -RequireSigned` to check SignPath Authenticode
+   signatures and timestamps on the installer, installed app, every bundled
+   extension `.exe`, `unins000.exe`, the portable `.zip` binaries, and every
+   `.rmext` binary, plus Microsoft's signatures on `onnxruntime.dll` and
+   `dxcompiler.dll`, before handing off to `publish` (`SHA256SUMS`,
+   `checksums.txt.sig`, and attestations).
+
+Because `windows-build` is separate from signing, **Re-run failed jobs** after
+an approval timeout or SignPath error retries only the signing and downstream
+jobs without recompiling Rust. If Inno Setup on the Windows runner upgrades
+between `windows-build` and a later retry of `windows-package` (causing an
+uninstaller hash mismatch in Pass 2), re-run the workflow from the start.
+
+### SignPath Foundation onboarding checklist
+
+Follow these steps once ready to apply and turn signing on:
+
+1. **Confirm prerequisites on GitHub:**
+   - Ensure 2FA is enabled on `@pch`'s GitHub account.
+   - Ensure `CODE_SIGNING_POLICY.md`, the `README.md` attribution/policy section,
+     and the website footer/download links are merged to `main` and live at
+     `https://rawmakase.com`.
+   - Ensure the bundled extensions' Windows PE metadata (`build.rs` in
+     `extensions/{mcp,midi,ai-masks,s3}`) and `packaging/windows/rawmakase.iss`
+     `VersionInfo*` fields are on `main` (required by SignPath Foundation's
+     metadata restriction rule).
+2. **Apply to SignPath Foundation:**
+   - Submit the open-source application at <https://signpath.org/apply>.
+   - Provide the repository URL (`https://github.com/pch/rawmakase`),
+     `CODE_SIGNING_POLICY.md` URL, MIT license, and solo maintainer details
+     (`@pch`).
+3. **Set up the SignPath account and GitHub App (after approval):**
+   - Enable 2FA/MFA on the SignPath account.
+   - Install the official **SignPath GitHub App** on `pch/rawmakase`.
+   - In SignPath, add **GitHub.com** as a Trusted Build System for the
+     organization and link it to the `rawmakase` project.
+4. **Configure the SignPath project and artifact configurations:**
+   - Create project slug `rawmakase`.
+   - Create Artifact Configuration slug `windows-binaries` by pasting or
+     uploading [`packaging/windows/signpath/windows-binaries.xml`](windows/signpath/windows-binaries.xml).
+   - Create Artifact Configuration slug `windows-installers` by pasting or
+     uploading [`packaging/windows/signpath/windows-installers.xml`](windows/signpath/windows-installers.xml).
+   - Confirm both enforce `product-name="RAWmakase"` and
+     `product-version="${version}"`.
+5. **Configure the signing policy and submitter token:**
+   - Create Signing Policy slug `release-signing` using the **SignPath
+     Foundation** certificate, requiring manual approval by `@pch`, restricted
+     to GitHub-hosted runners and `.github/workflows/release.yml` on
+     `pch/rawmakase`.
+   - Create a dedicated SignPath CI Submitter user (submit-only permissions on
+     `rawmakase` / `release-signing`, never Approver) and generate its API
+     token.
+6. **Configure GitHub Actions secret and variables** (Settings → Secrets and
+   variables → Actions):
+   - **Secret:** `SIGNPATH_API_TOKEN` — the SignPath CI Submitter API token.
+   - **Variables:**
+     - `SIGNPATH_ORGANIZATION_ID` — your SignPath Organization ID (GUID).
+     - `SIGNPATH_ENABLED` — set to `true` to activate signing.
+     - Optional overrides (defaults already match the slugs above):
+       `SIGNPATH_PROJECT_SLUG` (`rawmakase`),
+       `SIGNPATH_SIGNING_POLICY_SLUG` (`release-signing`),
+       `SIGNPATH_BINARIES_ARTIFACT_CONFIG_SLUG` (`windows-binaries`),
+       `SIGNPATH_INSTALLER_ARTIFACT_CONFIG_SLUG` (`windows-installers`),
+       `SIGNPATH_EXPECTED_PUBLISHER` (`SignPath Foundation`).
+7. **Rehearse signing before cutting a public release:**
+   - Manually run **Release** from `main` with an existing tag built after this
+     change, **publish** unchecked, and **sign_windows** checked.
+   - Approve both SignPath requests (`windows-binaries`, then
+     `windows-installers`) in the SignPath dashboard (each job waits up to 60
+     minutes).
+   - Confirm `windows-verify` passes on both `x86_64` and `aarch64`, download
+     the signed `-setup.exe` and `.zip` artifacts, and verify launch under
+     Windows 11 Smart App Control.
+8. **Update user-facing wording on the first signed release:**
+   - Once the first signed release is published, remove the temporary "until
+     SignPath Foundation code signing is active" caveat from `README.md`,
+     `website/layouts/index.html`, and the status note in
+     `CODE_SIGNING_POLICY.md`, and note signed Windows builds in that release's
+     notes.
 
 ## Update signatures
 
@@ -125,8 +236,10 @@ For a rehearsal without a new publication, manually run **Release**, select
 the tag’s exact source commit using packaging tools from the selected workflow
 branch, so tags created before this workflow can also be tested. Tags from
 before Windows support (v0.1.8 and earlier) skip the Windows build.
-This still builds, signs, notarizes and verifies packages, then retains them as
-Actions artifacts. It does not replace any existing release assets. A normal
+This still builds, signs and notarizes macOS, and verifies packages, then retains them as
+Actions artifacts; Windows stays unsigned on dry-run rehearsals unless
+**sign_windows** is also checked (when `SIGNPATH_ENABLED=true`), so rehearsals
+do not block on manual SignPath approval. It does not replace any existing release assets. A normal
 tag push proceeds to publication after maintainer approval. To repair packaging
 for an existing tag without moving it, run **Release** from `main` with that
 tag and **publish** enabled, then approve `release-signing` after all checks pass.

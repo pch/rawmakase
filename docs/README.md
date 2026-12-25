@@ -24,6 +24,7 @@ Start with the [code map](code-map.md) to find where a change belongs, the
 | [Shutdown](shutdown.md) | Current | What each worker blocks on, how it stops, and what quitting waits for |
 | [State machine models](models/README.md) | Current | TLA+ models of autosave and the AI Denoise queue, and how to check them with TLC |
 | [Dependencies](dependencies.md) | Current | Third-party code, models and data, their licences and how they are linked or downloaded |
+| [Code signing policy](../CODE_SIGNING_POLICY.md) | Current | SignPath Foundation Windows code signing roles, build provenance, signed binaries and privacy policy |
 | [Test corpus](../tests/corpus/README.md) | Current | The color corpus, the private dataset and how to run parity checks |
 
 ## Features
