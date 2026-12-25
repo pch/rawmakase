@@ -746,8 +746,8 @@ pub fn scan(
             let choice_names = choice_names_by_dir.get(&dir);
             for a in dir_adds {
                 let mut paired = false;
-                if a.copy_of.is_empty()
-                    && let Some(jpeg_name) = a.file.file_name().and_then(|n| n.to_str())
+                let is_new = a.copy_of.is_empty();
+                if let Some(jpeg_name) = a.file.file_name().and_then(|n| n.to_str())
                     && let Some((stem, ext)) = paired_sidecars::stem_and_ext(jpeg_name)
                     && paired_sidecars::is_jpeg_ext(ext)
                 {
@@ -764,7 +764,8 @@ pub fn scan(
                         let raw_name = &raws[0];
                         let raw_caseless = caseless(OsStr::new(raw_name));
                         let raw_in_choice = choice_names.is_some_and(|c| c.contains(&raw_caseless));
-                        if missing_owner.is_none()
+                        if is_new
+                            && missing_owner.is_none()
                             && let Some(&master_id) =
                                 present_scope_masters.get(&(dir.clone(), raw_caseless))
                         {
@@ -777,12 +778,13 @@ pub fn scan(
                             }
                         } else if !raw_in_choice
                             && let Some(&moved_photo) = moved_raws.and_then(|m| m.get(raw_name))
-                            && (missing_owner.is_none() || missing_owner == Some(moved_photo))
+                            && ((is_new && missing_owner.is_none())
+                                || missing_owner == Some(moved_photo))
                         {
                             // Rule 4: moved-RAW sidecar attachment happens when
                             // the Move applies, not as a standalone SidecarUpdate.
                             paired = true;
-                        } else if missing_owner.is_none() && new_raws.contains(raw_name) {
+                        } else if is_new && missing_owner.is_none() && new_raws.contains(raw_name) {
                             // Rule 5: paired with a new RAW addition in Phase 2.
                             paired = true;
                         }

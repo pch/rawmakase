@@ -272,7 +272,7 @@ impl Catalog {
             }
         }
         for a in &plan.additions {
-            if !a.copy_of.is_empty() {
+            if !a.copy_of.is_empty() || a.split_from.is_some() {
                 record_non_pairable(&a.file);
             }
         }

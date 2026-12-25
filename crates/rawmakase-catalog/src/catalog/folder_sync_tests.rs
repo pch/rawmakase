@@ -2092,14 +2092,18 @@ mod scenarios {
 
         // 5. Case-only in-folder RAW rename on case-sensitive volumes
         // (`CASEREN.CR3` -> `caseren.cr3` while `CASEREN.JPG` remains,
-        // `treat_jpeg_separate = false`): Rule 4 keeps `CASEREN.JPG` paired
-        // onto the same master without offering it as a split addition.
+        // `treat_jpeg_separate = false`), even when another catalog photo in
+        // `dir_b` has identical bytes to `CASEREN.JPG`: Rule 4 keeps
+        // `CASEREN.JPG` paired onto the same master without offering a split.
         let cr_upper = dir_a.join("CASEREN.CR3");
         let cr_jpg = dir_a.join("CASEREN.JPG");
         let cr_lower = dir_a.join("caseren.cr3");
+        let cr_dup_backup = dir_b.join("DUP_OF_CR.JPG");
         std::fs::write(&cr_upper, bytes(58))?;
         std::fs::write(&cr_jpg, bytes(59))?;
+        std::fs::write(&cr_dup_backup, bytes(59))?;
         f2.cat.add_folder(&dir_a)?;
+        f2.cat.add_folder(&dir_b)?;
         f2.checksum_all()?;
         let cr_id = f2.id("CASEREN.CR3");
         assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
@@ -2118,7 +2122,7 @@ mod scenarios {
             assert_eq!(plan5.moves[0].to, cr_lower);
             assert!(
                 plan5.additions.is_empty(),
-                "CASEREN.JPG must stay paired with its own moved master, not split: {:?}",
+                "CASEREN.JPG must stay paired with its own moved master even with a byte-identical copy elsewhere: {:?}",
                 plan5.additions
             );
             let applied5 = f2.cat.apply_folder_sync(
@@ -2133,6 +2137,44 @@ mod scenarios {
             assert_eq!(f2.cat.photos_of(&[cr_id])?[0].filename, "caseren.cr3");
             assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
         }
+
+        // 6. Orphaned `split_from` JPEG must not be hijacked by an unrelated
+        // moved RAW that takes over the same stem in the same sync.
+        let orig_a_raw = dir_a.join("SWAP_A.CR3");
+        let orig_a_jpg = dir_a.join("SWAP_A.JPG");
+        let other_b_raw = dir_a.join("SWAP_B.DNG");
+        std::fs::write(&orig_a_raw, bytes(60))?;
+        std::fs::write(&orig_a_jpg, bytes(61))?;
+        std::fs::write(&other_b_raw, bytes(62))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.checksum_all()?;
+        let id_a = f2.id("SWAP_A.CR3");
+        let id_b = f2.id("SWAP_B.DNG");
+        assert_eq!(f2.cat.photos_of(&[id_a])?[0].sidecars, ["JPG"]);
+
+        std::fs::rename(&orig_a_raw, dir_a.join("SWAP_A_RENAMED.CR3"))?;
+        std::fs::rename(&other_b_raw, dir_a.join("SWAP_A.DNG"))?;
+        let inputs6 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan6 = scan(&inputs6, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan6.moves.len(), 2);
+        assert_eq!(plan6.additions.len(), 1);
+        assert_eq!(plan6.additions[0].file, orig_a_jpg);
+        assert_eq!(plan6.additions[0].split_from, Some((id_a, "JPG".into())));
+        let applied6 = f2.cat.apply_folder_sync(
+            &plan6,
+            &plan6.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied6.skipped.is_empty(), "{:?}", applied6.skipped);
+        assert_eq!(applied6.moved.len(), 2);
+        assert_eq!(applied6.added, 1);
+        assert!(
+            f2.cat.photos_of(&[id_b])?[0].sidecars.is_empty(),
+            "unrelated moved RAW must not hijack SWAP_A.JPG"
+        );
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "SWAP_A.JPG"));
         Ok(())
     }
 }
