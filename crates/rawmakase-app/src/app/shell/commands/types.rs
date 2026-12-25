@@ -239,9 +239,16 @@ pub enum Operation {
     Save,
     Output {
         path: std::path::PathBuf,
-        max_edge: u32,
+        /// Resize to Fit mode and size; `None` exports at full size.
+        fit: Option<crate::export_settings::Fit>,
         /// The color space: an export's choice, sRGB for a preview.
         space: crate::color::OutputSpace,
+        /// Output quality (`1..=100`) for JPEG and lossy JPEG XL; `None` uses the default (`92`).
+        quality: Option<u8>,
+        /// Resolution tag in pixels per inch (`1..=10_000`); `None` uses the default (`240`).
+        ppi: Option<u32>,
+        /// Post-resize output sharpening; `None` disables it.
+        output_sharpening: Option<crate::export_settings::OutputSharpening>,
     },
     Job(u64),
     /// Builds previews of the selection, as the thumbnail menu does.

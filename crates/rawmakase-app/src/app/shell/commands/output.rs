@@ -4,7 +4,11 @@ use super::types::{Error, Result};
 use crate::app::shell::host::Wake;
 use crate::app::task::lifecycle::Stopping;
 use crate::export::{Replace, job};
-use crate::export_settings::{ExportSettings, Format};
+use crate::export_settings::{
+    CUSTOM_AMOUNT_MAX, CUSTOM_AMOUNT_MIN, CUSTOM_RADIUS_MAX, CUSTOM_RADIUS_MIN,
+    CUSTOM_THRESHOLD_MAX, CUSTOM_THRESHOLD_MIN, ExportSettings, Fit, Format, OutputSharpening,
+    SharpenMedia,
+};
 use rawmakase_cancel::Cancel;
 use serde::Serialize;
 use std::{
@@ -133,9 +137,12 @@ impl Outputs {
         &mut self,
         photo: job::Photo,
         path: PathBuf,
-        edge: u32,
+        fit: Option<Fit>,
         space: crate::color::OutputSpace,
         sdr_rendition: crate::model::hdr::SdrRenditionMode,
+        quality: Option<u8>,
+        ppi: Option<u32>,
+        output_sharpening: Option<OutputSharpening>,
         // The editor's exports in flight, which its quit deletes what is left
         // of: this output's file is one of them while it is written.
         in_flight: crate::export::InFlight,
@@ -167,18 +174,96 @@ impl Outputs {
                 "Output directory does not exist",
             ));
         }
+        if quality.is_some() && !matches!(format, Format::Jpeg | Format::Jxl) {
+            return Err(Error::new(
+                "invalid_request",
+                "quality is only valid for JPEG and JPEG XL outputs",
+            ));
+        }
+        if let Some(quality) = quality
+            && !(1..=100).contains(&quality)
+        {
+            return Err(Error::new(
+                "invalid_request",
+                "quality must be an integer from 1 to 100",
+            ));
+        }
+        if let Some(ppi) = ppi
+            && !(1..=10_000).contains(&ppi)
+        {
+            return Err(Error::new(
+                "invalid_request",
+                "ppi must be an integer from 1 to 10000",
+            ));
+        }
+        if let Some(sharpen) = output_sharpening
+            && sharpen.enabled
+            && sharpen.media == SharpenMedia::Custom
+        {
+            if !sharpen.custom_amount.is_finite()
+                || !(CUSTOM_AMOUNT_MIN..=CUSTOM_AMOUNT_MAX).contains(&sharpen.custom_amount)
+            {
+                return Err(Error::new(
+                    "invalid_request",
+                    format!(
+                        "custom_amount must be a number from {CUSTOM_AMOUNT_MIN} to {CUSTOM_AMOUNT_MAX}"
+                    ),
+                ));
+            }
+            if !sharpen.custom_radius.is_finite()
+                || !(CUSTOM_RADIUS_MIN..=CUSTOM_RADIUS_MAX).contains(&sharpen.custom_radius)
+            {
+                return Err(Error::new(
+                    "invalid_request",
+                    format!(
+                        "custom_radius must be a number from {CUSTOM_RADIUS_MIN} to {CUSTOM_RADIUS_MAX}"
+                    ),
+                ));
+            }
+            if !sharpen.custom_threshold.is_finite()
+                || !(CUSTOM_THRESHOLD_MIN..=CUSTOM_THRESHOLD_MAX)
+                    .contains(&sharpen.custom_threshold)
+            {
+                return Err(Error::new(
+                    "invalid_request",
+                    format!(
+                        "custom_threshold must be a number from {CUSTOM_THRESHOLD_MIN} to {CUSTOM_THRESHOLD_MAX}"
+                    ),
+                ));
+            }
+        }
+        let defaults = ExportSettings::default();
         let mut settings = ExportSettings {
             format,
-            resize: edge > 0,
-            fit: crate::export_settings::Fit::long_edge(edge.max(1)),
-            ..Default::default()
+            quality: quality.unwrap_or(defaults.quality),
+            resize: fit.is_some(),
+            fit: fit.unwrap_or(defaults.fit),
+            ppi: ppi.unwrap_or(defaults.ppi),
+            output_sharpening: output_sharpening.unwrap_or(defaults.output_sharpening),
+            ..defaults
         };
         settings.choose_color_space(space);
         settings.choose_sdr_rendition(Some(sdr_rendition));
-        // A format that can't hold the space is refused now, never exported in
-        // another space or format.
+        // Refuse an incompatible color space, invalid fit/ppi dimensions,
+        // derived resize edge above MAX_EDGE, or invalid output sharpening
+        // options now, before starting a job.
+        job::check(&photo.recipe, &settings, &path)
+            .map_err(|e| Error::new("invalid_request", e.to_string()))?;
+        let (width, height) = if photo.image.fast
+            && photo.image.metadata.width > 0
+            && photo.image.metadata.height > 0
+        {
+            let g = crate::develop::Geometry::for_metadata(
+                &photo.image.metadata,
+                &photo.recipe.as_rendered(),
+            );
+            (g.width, g.height)
+        } else {
+            crate::develop::quality::rendered_size(&photo.image, &photo.recipe, 0)
+                .map_err(|e| Error::new("invalid_request", e.to_string()))?
+        };
         settings
-            .output_space()
+            .checked_max_edge_for(width, height)
             .map_err(|e| Error::new("invalid_request", e.to_string()))?;
         while self.jobs.len() >= 32 {
             let old = self

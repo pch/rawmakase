@@ -647,8 +647,11 @@ fn output_job_publishes_the_captured_revision_and_never_clobbers() -> anyhow::Re
         .execute_command(
             Command::new(Operation::Output {
                 path: path.clone(),
-                max_edge: 16,
+                fit: Some(crate::export_settings::Fit::long_edge(16)),
                 space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
             }),
             &ctx,
         )
@@ -679,8 +682,11 @@ fn output_job_publishes_the_captured_revision_and_never_clobbers() -> anyhow::Re
         e.execute_command(
             Command::new(Operation::Output {
                 path,
-                max_edge: 16,
+                fit: Some(crate::export_settings::Fit::long_edge(16)),
                 space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
             }),
             &ctx
         )
@@ -707,8 +713,11 @@ fn output_waits_for_the_open_photo_as_export_does() -> anyhow::Result<()> {
         .execute_command(
             Command::new(Operation::Output {
                 path: path.clone(),
-                max_edge: 16,
+                fit: Some(crate::export_settings::Fit::long_edge(16)),
                 space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
             }),
             &ctx,
         )
@@ -731,8 +740,11 @@ fn output_waits_for_the_open_photo_as_export_does() -> anyhow::Result<()> {
         .execute_command(
             Command::new(Operation::Output {
                 path: path.clone(),
-                max_edge: 16,
+                fit: Some(crate::export_settings::Fit::long_edge(16)),
                 space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
             }),
             &ctx,
         )
@@ -782,8 +794,11 @@ fn an_output_in_a_colour_space_its_format_cant_hold_is_refused() -> anyhow::Resu
         e.execute_command(
             Command::new(Operation::Output {
                 path: path.to_path_buf(),
-                max_edge: 16,
+                fit: Some(crate::export_settings::Fit::long_edge(16)),
                 space,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
             }),
             &ctx,
         )
@@ -874,8 +889,11 @@ fn operation_output_honors_session_sdr_rendition() -> anyhow::Result<()> {
             e.execute_command(
                 Command::new(Operation::Output {
                     path: path.clone(),
-                    max_edge: 16,
+                    fit: Some(crate::export_settings::Fit::long_edge(16)),
                     space: OutputSpace::Srgb,
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
                 }),
                 &ctx,
             )
@@ -910,6 +928,443 @@ fn operation_output_honors_session_sdr_rendition() -> anyhow::Result<()> {
         hdr_off, camera_raw,
         "Operation::Output must render Camera Raw SDR when Session::sdr_rendition is CameraRaw"
     );
+    Ok(())
+}
+
+/// Control export supports desktop Resize to Fit, Output Sharpening, JPEG
+/// quality and PPI resolution tags, matching a direct desktop Export job
+/// byte-for-byte, and refuses incompatible combinations before starting a job.
+#[test]
+fn output_export_applies_fit_sharpening_quality_and_ppi_and_refuses_invalid() -> anyhow::Result<()>
+{
+    use crate::export_settings::{
+        ExportSettings, Fit, FitMode, Format, OutputSharpening, SharpenAmount, SharpenMedia,
+        SizeUnit,
+    };
+    let (mut e, ctx) = editor();
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("synthetic.dng");
+    std::fs::write(&source, b"synthetic")?;
+    e.core.document.opened_at(source);
+    // Replace the uniform 12x8 test frame with a 120x80 patterned image so
+    // resizing, sharpening and JPEG quality each produce measurable effects.
+    let (w, h) = (120usize, 80usize);
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let edge = if ((x / 4) + (y / 4)) % 2 == 0 {
+                0.7
+            } else {
+                0.1
+            };
+            pixels.push([edge, edge * 0.8, edge * 0.5]);
+        }
+    }
+    let metadata = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(metadata.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&metadata);
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: w as u32,
+            height: h as u32,
+            pixels: pixels.into(),
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+
+    let run_output = |e: &mut Editor, op: Operation| {
+        let id = json(e.execute_command(Command::new(op), &ctx).unwrap())["job_id"]
+            .as_u64()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let job = json(
+                e.execute_command(Command::new(Operation::Job(id)), &ctx)
+                    .unwrap(),
+            );
+            if job["status"] != "running" {
+                assert_eq!(job["status"], "completed", "{job}");
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "output never completed"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    // 1. Width & Height fit + Glossy Paper Standard sharpening + quality 95 + 300 ppi
+    //    must match a direct desktop export byte-for-byte.
+    let fit_wh = Fit {
+        mode: FitMode::WidthHeight,
+        unit: SizeUnit::Pixels,
+        width: 60.0,
+        height: 40.0,
+        ..Default::default()
+    };
+    let glossy = OutputSharpening {
+        enabled: true,
+        media: SharpenMedia::GlossyPaper,
+        amount: SharpenAmount::Standard,
+        ..Default::default()
+    };
+    let control_jpg = dir.path().join("control.jpg");
+    run_output(
+        &mut e,
+        Operation::Output {
+            path: control_jpg.clone(),
+            fit: Some(fit_wh),
+            space: crate::color::OutputSpace::Srgb,
+            quality: Some(95),
+            ppi: Some(300),
+            output_sharpening: Some(glossy),
+        },
+    );
+    let desktop_jpg = dir.path().join("desktop.jpg");
+    let mut desktop_settings = ExportSettings {
+        format: Format::Jpeg,
+        quality: 95,
+        resize: true,
+        fit: fit_wh,
+        ppi: 300,
+        output_sharpening: glossy,
+        ..Default::default()
+    };
+    desktop_settings.choose_sdr_rendition(Some(e.core.session.sdr_rendition));
+    crate::export::job::run(
+        e.export_photo().unwrap(),
+        &desktop_settings,
+        &desktop_jpg,
+        crate::export::Replace::NoClobber,
+        None,
+        rawmakase_cancel::Cancel::NEVER,
+        |_| {},
+    )?;
+    let control_bytes = std::fs::read(&control_jpg)?;
+    let desktop_bytes = std::fs::read(&desktop_jpg)?;
+    assert_eq!(control_bytes, desktop_bytes);
+    assert_eq!(image::image_dimensions(&control_jpg)?, (60, 40));
+
+    // Verify EXIF XResolution/YResolution/ResolutionUnit written as 300 ppi.
+    let mut segs = crate::jpeg::Segments::new(std::io::Cursor::new(&control_bytes))?.unwrap();
+    let mut exif_tiff = None;
+    while let Some(seg) = segs.next_segment()? {
+        if seg.marker == 0xe1 && seg.length >= 6 {
+            let start = seg.offset as usize;
+            let end = start + seg.length;
+            if control_bytes[start..end].starts_with(b"Exif\0\0") {
+                exif_tiff = Some(&control_bytes[start + 6..end]);
+                break;
+            }
+        }
+    }
+    let exif_tiff = exif_tiff.expect("JPEG missing Exif APP1 segment");
+    let mut tiff =
+        crate::tiff::Tiff::open_within(std::io::Cursor::new(exif_tiff), 0, exif_tiff.len() as u64)
+            .unwrap();
+    let ifd0 = tiff.ifd(tiff.first).unwrap();
+    assert_eq!(
+        tiff.numbers(&ifd0[&crate::exif::tag::X_RESOLUTION]),
+        Some(vec![300.0])
+    );
+    assert_eq!(
+        tiff.numbers(&ifd0[&crate::exif::tag::Y_RESOLUTION]),
+        Some(vec![300.0])
+    );
+    assert_eq!(
+        tiff.numbers(&ifd0[&crate::exif::tag::RESOLUTION_UNIT]),
+        Some(vec![2.0])
+    );
+
+    // 2. Output sharpening changes rendered pixels compared to unsharpened export.
+    let unsharpened_jpg = dir.path().join("unsharpened.jpg");
+    run_output(
+        &mut e,
+        Operation::Output {
+            path: unsharpened_jpg.clone(),
+            fit: Some(fit_wh),
+            space: crate::color::OutputSpace::Srgb,
+            quality: Some(95),
+            ppi: Some(300),
+            output_sharpening: None,
+        },
+    );
+    assert_ne!(
+        image::open(&control_jpg)?.to_rgb8().into_raw(),
+        image::open(&unsharpened_jpg)?.to_rgb8().into_raw()
+    );
+
+    // 3. Lower JPEG quality produces a smaller file than quality 95.
+    let low_q_jpg = dir.path().join("low_q.jpg");
+    run_output(
+        &mut e,
+        Operation::Output {
+            path: low_q_jpg.clone(),
+            fit: Some(fit_wh),
+            space: crate::color::OutputSpace::Srgb,
+            quality: Some(40),
+            ppi: Some(300),
+            output_sharpening: Some(glossy),
+        },
+    );
+    assert!(std::fs::metadata(&low_q_jpg)?.len() < std::fs::metadata(&control_jpg)?.len());
+
+    // 4. Physical unit sizing (120x80 with ShortEdge 0.1 in @ 300 ppi = 30 px
+    //    short edge -> 45x30) + PNG pHYs.
+    let short_in_png = dir.path().join("short_in.png");
+    run_output(
+        &mut e,
+        Operation::Output {
+            path: short_in_png.clone(),
+            fit: Some(Fit {
+                mode: FitMode::ShortEdge,
+                unit: SizeUnit::Inches,
+                short_edge: 0.1,
+                ..Default::default()
+            }),
+            space: crate::color::OutputSpace::Srgb,
+            quality: None,
+            ppi: Some(300),
+            output_sharpening: None,
+        },
+    );
+    assert_eq!(image::image_dimensions(&short_in_png)?, (45, 30));
+    let png_bytes = std::fs::read(&short_in_png)?;
+    let phys_pos = png_bytes
+        .windows(4)
+        .position(|w| w == b"pHYs")
+        .expect("PNG missing pHYs chunk");
+    let phys_data = &png_bytes[phys_pos + 4..phys_pos + 13];
+    let xppu = u32::from_be_bytes(phys_data[0..4].try_into().unwrap());
+    let yppu = u32::from_be_bytes(phys_data[4..8].try_into().unwrap());
+    let unit = phys_data[8];
+    let expected_ppm = (300.0_f64 / 0.0254).round() as u32;
+    assert_eq!((xppu, yppu, unit), (expected_ppm, expected_ppm, 1));
+
+    // 4b. TIFF writes resolution tags at the requested PPI.
+    let ppi_tif = dir.path().join("ppi.tif");
+    run_output(
+        &mut e,
+        Operation::Output {
+            path: ppi_tif.clone(),
+            fit: Some(Fit {
+                mode: FitMode::Percentage,
+                percent: 50.0,
+                ..Default::default()
+            }),
+            space: crate::color::OutputSpace::Srgb,
+            quality: None,
+            ppi: Some(300),
+            output_sharpening: Some(OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::Custom,
+                custom_amount: 80.0,
+                custom_radius: 0.8,
+                custom_threshold: 1.5,
+                ..Default::default()
+            }),
+        },
+    );
+    assert_eq!(image::image_dimensions(&ppi_tif)?, (60, 40));
+    let tif_bytes = std::fs::read(&ppi_tif)?;
+    let mut tif =
+        crate::tiff::Tiff::open_within(std::io::Cursor::new(&tif_bytes), 0, tif_bytes.len() as u64)
+            .unwrap();
+    let tif_ifd0 = tif.ifd(tif.first).unwrap();
+    assert_eq!(
+        tif.numbers(&tif_ifd0[&crate::exif::tag::X_RESOLUTION]),
+        Some(vec![300.0])
+    );
+    assert_eq!(
+        tif.numbers(&tif_ifd0[&crate::exif::tag::Y_RESOLUTION]),
+        Some(vec![300.0])
+    );
+    assert_eq!(
+        tif.numbers(&tif_ifd0[&crate::exif::tag::RESOLUTION_UNIT]),
+        Some(vec![2.0])
+    );
+
+    // 5. Invalid options are refused upfront with `invalid_request` and write nothing.
+    for (name, fit, quality, ppi, sharpen) in [
+        ("bad_q.png", None, Some(90), None, None),
+        ("bad_q.tif", None, Some(90), None, None),
+        (
+            "too_big.jpg",
+            Some(Fit {
+                mode: FitMode::LongEdge,
+                unit: SizeUnit::Inches,
+                long_edge: 200.0,
+                ..Default::default()
+            }),
+            None,
+            Some(300),
+            None,
+        ),
+        (
+            "too_small.jpg",
+            Some(Fit {
+                mode: FitMode::LongEdge,
+                unit: SizeUnit::Inches,
+                long_edge: 0.001,
+                ..Default::default()
+            }),
+            None,
+            Some(10),
+            None,
+        ),
+        ("bad_ppi.jpg", None, None, Some(0), None),
+        (
+            "bad_custom.jpg",
+            None,
+            None,
+            None,
+            Some(OutputSharpening {
+                enabled: true,
+                media: SharpenMedia::Custom,
+                custom_radius: 5.0,
+                ..Default::default()
+            }),
+        ),
+    ] {
+        let path = dir.path().join(name);
+        let err = e
+            .execute_command(
+                Command::new(Operation::Output {
+                    path: path.clone(),
+                    fit,
+                    space: crate::color::OutputSpace::Srgb,
+                    quality,
+                    ppi,
+                    output_sharpening: sharpen,
+                }),
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request", "{name}: {}", err.message);
+        assert!(!path.exists(), "{name}");
+    }
+
+    // 6. A derived resize long edge above MAX_EDGE (e.g. ShortEdge or Percentage
+    //    on an oversized panorama) is refused upfront before starting a job.
+    let (pano_w, pano_h) = (40_000u32, 10u32);
+    let pano_meta = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: pano_w,
+        height: pano_h,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(pano_meta.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&pano_meta);
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: pano_w,
+            height: pano_h,
+            pixels: vec![[0.2, 0.2, 0.2]; (pano_w * pano_h) as usize].into(),
+            metadata: pano_meta,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+    for (name, fit) in [
+        (
+            "pano_short.jpg",
+            Fit {
+                mode: FitMode::ShortEdge,
+                unit: SizeUnit::Pixels,
+                short_edge: 8.0,
+                ..Default::default()
+            },
+        ),
+        (
+            "pano_pct.jpg",
+            Fit {
+                mode: FitMode::Percentage,
+                percent: 80.0,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let path = dir.path().join(name);
+        let err = e
+            .execute_command(
+                Command::new(Operation::Output {
+                    path: path.clone(),
+                    fit: Some(fit),
+                    space: crate::color::OutputSpace::Srgb,
+                    quality: None,
+                    ppi: None,
+                    output_sharpening: None,
+                }),
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_request", "{name}: {}", err.message);
+        assert!(err.message.contains("30000"), "{name}: {}", err.message);
+        assert!(!path.exists(), "{name}");
+    }
+    // Same upfront refusal while Develop still holds a half-size draft (`fast: true`),
+    // using the full-resolution dimensions in `metadata`.
+    let draft_meta = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: pano_w,
+        height: pano_h,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: pano_w / 2,
+            height: pano_h / 2,
+            pixels: vec![[0.2, 0.2, 0.2]; ((pano_w / 2) * (pano_h / 2)) as usize].into(),
+            metadata: draft_meta,
+            fast: true,
+            scale_factor: 0.5,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+    let draft_path = dir.path().join("pano_draft_pct.jpg");
+    let err = e
+        .execute_command(
+            Command::new(Operation::Output {
+                path: draft_path.clone(),
+                fit: Some(Fit {
+                    mode: FitMode::Percentage,
+                    percent: 80.0,
+                    ..Default::default()
+                }),
+                space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "invalid_request", "{}", err.message);
+    assert!(err.message.contains("30000"), "{}", err.message);
+    assert!(!draft_path.exists());
+    assert!(!e.core.automation.outputs_running());
     Ok(())
 }
 

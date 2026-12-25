@@ -195,20 +195,43 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
         Request::Export {
             path,
             max_edge,
+            fit,
             color_space,
-        } => Operation::Output {
-            path,
-            max_edge: max_edge.unwrap_or(0),
-            space: match color_space.unwrap_or_default() {
-                wire::ColorSpace::Srgb => OutputSpace::Srgb,
-                wire::ColorSpace::AdobeRgb => OutputSpace::AdobeRgb,
-                wire::ColorSpace::Prophoto => OutputSpace::ProPhoto,
-            },
-        },
+            quality,
+            ppi,
+            output_sharpening,
+        } => {
+            if max_edge.is_some() && fit.is_some() {
+                return Err(invalid("export cannot specify both max_edge and fit"));
+            }
+            let fit = match (max_edge, fit) {
+                (Some(edge), None) => Some(crate::export_settings::Fit::long_edge(edge)),
+                (None, Some(fit)) => Some(convert_fit(fit)),
+                (None, None) => None,
+                (Some(_), Some(_)) => unreachable!(),
+            };
+            Operation::Output {
+                path,
+                fit,
+                space: match color_space.unwrap_or_default() {
+                    wire::ColorSpace::Srgb => OutputSpace::Srgb,
+                    wire::ColorSpace::AdobeRgb => OutputSpace::AdobeRgb,
+                    wire::ColorSpace::Prophoto => OutputSpace::ProPhoto,
+                },
+                quality,
+                ppi,
+                output_sharpening: output_sharpening.map(convert_sharpening),
+            }
+        }
         Request::Preview { path, max_edge } => Operation::Output {
             path,
-            max_edge: max_edge.unwrap_or(wire::DEFAULT_PREVIEW_EDGE),
+            fit: Some(crate::export_settings::Fit::long_edge(
+                max_edge.unwrap_or(wire::DEFAULT_PREVIEW_EDGE),
+            )),
             space: OutputSpace::Srgb,
+            quality: None,
+            ppi: None,
+            output_sharpening: None,
         },
         Request::BuildPreviews { kind } => Operation::BuildPreviews(match kind {
             wire::PreviewKind::Standard => crate::catalog::preview_cache::PreviewKind::Standard,
@@ -240,6 +263,102 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
         }
     };
     Ok(vec![Msg::Command(Command { operation, target })])
+}
+
+fn convert_fit(fit: rawmakase_protocol::request::ExportFit) -> crate::export_settings::Fit {
+    use crate::export_settings::{Fit, FitMode, SizeUnit};
+    use rawmakase_protocol::request as wire;
+    let unit = |u: wire::SizeUnit| match u {
+        wire::SizeUnit::Px => SizeUnit::Pixels,
+        wire::SizeUnit::In => SizeUnit::Inches,
+        wire::SizeUnit::Cm => SizeUnit::Centimeters,
+    };
+    let mut out = Fit::default();
+    match fit {
+        wire::ExportFit::WidthHeight {
+            width,
+            height,
+            unit: u,
+        } => {
+            out.mode = FitMode::WidthHeight;
+            out.unit = unit(u);
+            out.width = width;
+            out.height = height;
+        }
+        wire::ExportFit::Dimensions {
+            width,
+            height,
+            unit: u,
+        } => {
+            out.mode = FitMode::Dimensions;
+            out.unit = unit(u);
+            out.width = width;
+            out.height = height;
+        }
+        wire::ExportFit::LongEdge { value, unit: u } => {
+            out.mode = FitMode::LongEdge;
+            out.unit = unit(u);
+            out.long_edge = value;
+        }
+        wire::ExportFit::ShortEdge { value, unit: u } => {
+            out.mode = FitMode::ShortEdge;
+            out.unit = unit(u);
+            out.short_edge = value;
+        }
+        wire::ExportFit::Megapixels { value } => {
+            out.mode = FitMode::Megapixels;
+            out.megapixels = value;
+        }
+        wire::ExportFit::Percentage { value } => {
+            out.mode = FitMode::Percentage;
+            out.percent = value;
+        }
+    }
+    out
+}
+
+fn convert_sharpening(
+    sharpen: rawmakase_protocol::request::ExportSharpening,
+) -> crate::export_settings::OutputSharpening {
+    use crate::export_settings::{OutputSharpening, SharpenAmount, SharpenMedia};
+    use rawmakase_protocol::request as wire;
+    let amount = |a: wire::SharpenAmount| match a {
+        wire::SharpenAmount::Low => SharpenAmount::Low,
+        wire::SharpenAmount::Standard => SharpenAmount::Standard,
+        wire::SharpenAmount::High => SharpenAmount::High,
+    };
+    match sharpen {
+        wire::ExportSharpening::Screen { amount: a } => OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Screen,
+            amount: amount(a),
+            ..Default::default()
+        },
+        wire::ExportSharpening::MattePaper { amount: a } => OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::MattePaper,
+            amount: amount(a),
+            ..Default::default()
+        },
+        wire::ExportSharpening::GlossyPaper { amount: a } => OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::GlossyPaper,
+            amount: amount(a),
+            ..Default::default()
+        },
+        wire::ExportSharpening::Custom {
+            custom_amount,
+            custom_radius,
+            custom_threshold,
+        } => OutputSharpening {
+            enabled: true,
+            media: SharpenMedia::Custom,
+            custom_amount,
+            custom_radius,
+            custom_threshold,
+            ..Default::default()
+        },
+    }
 }
 
 pub fn handle(
@@ -567,13 +686,18 @@ mod tests {
         ));
         assert!(matches!(
             operation(json!({"cmd":"preview","path":"/tmp/p.jpg"})),
-            Operation::Output { max_edge: 1600, .. }
+            Operation::Output { fit, space, .. }
+                if fit == Some(crate::export_settings::Fit::long_edge(1600))
+                    && space == crate::color::OutputSpace::Srgb
         ));
         assert!(matches!(
             operation(json!({"cmd":"export","path":"/tmp/p.jpg"})),
             Operation::Output {
-                max_edge: 0,
+                fit: None,
                 space: crate::color::OutputSpace::Srgb,
+                quality: None,
+                ppi: None,
+                output_sharpening: None,
                 ..
             }
         ));
@@ -588,6 +712,43 @@ mod tests {
                 "{name}"
             );
         }
+        let op = operation(json!({
+            "cmd": "export",
+            "path": "/tmp/print.jpg",
+            "fit": {"mode": "width_height", "width": 1748, "height": 1181},
+            "color_space": "srgb",
+            "quality": 95,
+            "ppi": 300,
+            "output_sharpening": {"media": "glossy_paper", "amount": "standard"}
+        }));
+        match op {
+            Operation::Output {
+                fit,
+                quality,
+                ppi,
+                output_sharpening,
+                ..
+            } => {
+                let fit = fit.unwrap();
+                assert_eq!(fit.mode, crate::export_settings::FitMode::WidthHeight);
+                assert_eq!(fit.unit, crate::export_settings::SizeUnit::Pixels);
+                assert_eq!(fit.width, 1748.0);
+                assert_eq!(fit.height, 1181.0);
+                assert_eq!(quality, Some(95));
+                assert_eq!(ppi, Some(300));
+                let sharpen = output_sharpening.unwrap();
+                assert!(sharpen.enabled);
+                assert_eq!(
+                    sharpen.media,
+                    crate::export_settings::SharpenMedia::GlossyPaper
+                );
+                assert_eq!(
+                    sharpen.amount,
+                    crate::export_settings::SharpenAmount::Standard
+                );
+            }
+            other => panic!("unexpected operation: {other:?}"),
+        }
         for value in [
             json!({"cmd":"rename"}),
             json!({"cmd":"cc","cc":1,"value":1,"target":{}}),
@@ -595,6 +756,7 @@ mod tests {
             json!({"cmd":"turn","param":"nonsense","ticks":1}),
             json!({"cmd":"open"}),
             json!({"cmd":"export","path":"/tmp/p.tif","color_space":"display-p3"}),
+            json!({"cmd":"export","path":"/tmp/p.jpg","max_edge":1000,"fit":{"mode":"long_edge","value":1000}}),
         ] {
             assert_eq!(
                 command(&value).err().map(|e| e.code),

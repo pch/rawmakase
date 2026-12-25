@@ -27,6 +27,9 @@ rawmakase control save
 rawmakase control preview /absolute/path/preview.jpg
 rawmakase control export /absolute/path/finished.tif
 rawmakase control export /absolute/path/wide.tif --color-space prophoto
+rawmakase control export /absolute/path/print.jpg \
+  --fit width-height --width 1748 --height 1181 \
+  --sharpen glossy-paper --sharpen-amount standard --quality 95 --ppi 300
 ```
 
 On macOS the executable is inside `RAWmakase.app/Contents/MacOS/rawmakase`.
@@ -192,6 +195,30 @@ profile. ProPhoto RGB is written only as 16-bit TIFF: with a `.jpg` or `.png` pa
 the request fails with `invalid_request` before a job starts, rather than being
 written in another space or format. A preview is always sRGB.
 
+`export` also accepts the desktop Export dialog's sizing, output sharpening,
+quality and resolution options (leaving any of them out keeps the defaults:
+full size, no output sharpening, quality 92 and 240 ppi):
+
+- **Resize to Fit (`fit`):** `width_height` or `dimensions` (`width`, `height`,
+  optional `unit`: `px`, `in` or `cm`), `long_edge` or `short_edge` (`value`,
+  optional `unit`), `megapixels` (`value`: 0.01–900), or `percentage` (`value`:
+  1–100). Exports never enlarge. Cannot be combined with `max_edge`. On the CLI,
+  pass `--fit` (`width-height`, `dimensions`, `long-edge`, `short-edge`,
+  `megapixels`, `percentage`) with `--width`/`--height` or `--size`, and
+  optional `--unit` (`px`, `in`, `cm`).
+- **Output sharpening (`output_sharpening`):** `media` of `screen`,
+  `matte_paper` or `glossy_paper` with optional `amount` (`low`, `standard`,
+  `high`; default `standard`), or `media: "custom"` with optional
+  `custom_amount` (0–300, default 60), `custom_radius` (0.2–3.0, default 0.6)
+  and `custom_threshold` (0–10, default 2). Print media scale their blur radius
+  with `ppi`. On the CLI: `--sharpen` with `--sharpen-amount` (or
+  `--sharpen-custom-amount`, `--sharpen-radius`, `--sharpen-threshold`).
+- **Quality (`quality`, `--quality`):** integer 1–100 (default 92) for JPEG and
+  lossy JPEG XL; refused with `invalid_request` for TIFF and PNG.
+- **Resolution (`ppi`, `--ppi`):** integer 1–10000 (default 240), written into
+  EXIF `XResolution`/`YResolution`, TIFF resolution tags and PNG `pHYs`, and
+  used to convert `in`/`cm` fit sizes and scale print sharpening.
+
 Both wait for the open photo's edit to be final, as the Export dialog does:
 while a Lightroom edit is still being applied, camera profiles are being
 imported, or Auto, Upright or Auto Straighten is still working on it, they
@@ -276,7 +303,7 @@ use target guards for a sequence that must refer to the same edit.
 | `module` | `module`: `develop` or `library` | Post-action state |
 | `photo` | `step`: −1 or 1 | Selection change in Library; opened identity in Develop |
 | `save` | optional `target` | `saved: true` |
-| `preview`, `export` | absolute `path`, optional `max_edge`, optional `target`; `export` also optional `color_space`: `srgb` (the default), `adobe-rgb` or `prophoto` (TIFF only) | Captured output job |
+| `preview`, `export` | absolute `path`, optional `max_edge`, optional `target`; `export` also optional `fit` (`mode`, sizes and optional `unit`), `color_space` (`srgb`, `adobe-rgb` or `prophoto`, TIFF only), `quality` (1–100, JPEG/JPEG XL only), `ppi` (1–10000, default 240), and `output_sharpening` (`media`, `amount` or custom parameters) | Captured output job |
 | `job` | `job_id` | Output status |
 | `build_previews` | optional `kind`: `standard` (the default) or `one_to_one` | `queued` and `skipped` (offline or not RAW) counts for the selection, as the thumbnail menu's Build Standard-Sized Previews; state's `building_previews` (`done`, `total`) shows progress while they build |
 | `wait` | `until`: `loaded` with `photo_id`, or `job` with `job_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened) or the job finished, status `applied`; or at `timeout_ms`, status `timed_out` |

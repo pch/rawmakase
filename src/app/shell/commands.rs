@@ -399,8 +399,11 @@ impl Editor {
             }
             Operation::Output {
                 path,
-                max_edge,
+                fit,
                 space,
+                quality,
+                ppi,
+                output_sharpening,
             } => {
                 self.require_develop()?;
                 // A protected edit isn't what Develop shows, and waiting
@@ -439,9 +442,12 @@ impl Editor {
                     .start(
                         photo,
                         path,
-                        max_edge,
+                        fit,
                         space,
                         sdr_rendition,
+                        quality,
+                        ppi,
+                        output_sharpening,
                         self.exports.in_flight(),
                         self.core.document.load_id(),
                         revision,
