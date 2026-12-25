@@ -437,3 +437,125 @@ fn a_starting_edit_that_cant_be_stored_adds_nothing() -> Result<()> {
     assert!(cat.previous_import()?.is_empty());
     Ok(())
 }
+
+#[test]
+fn import_files_sidecar_only_attachment_preserves_previous_import_and_remaps_placed() -> Result<()>
+{
+    let (_dir, folder, mut cat) = watched()?;
+    let a = folder.join("a.dng");
+    let first = report(&mut cat, &folder, std::slice::from_ref(&a))?;
+    assert_eq!(first.added.len(), 1);
+    let prev_before = cat.previous_import()?;
+    assert_eq!(prev_before.len(), 1);
+
+    // 1. Sidecar-only arrival (`any_new == false` early-return branch):
+    // attaches `a.JPG` to existing `a.dng`, does NOT create a new import batch,
+    // records `sidecars_attached`, and maps `a.JPG` -> `a.dng` in `placed`.
+    let a_jpg = folder.join("a.JPG");
+    std::fs::write(&a_jpg, b"paired jpeg")?;
+    let attached = report(&mut cat, &folder, std::slice::from_ref(&a_jpg))?;
+    assert!(attached.added.is_empty());
+    assert_eq!(attached.sidecars_attached, [a_jpg.canonicalize()?]);
+    assert_eq!(
+        attached.placed,
+        [(a_jpg.clone(), a.canonicalize()?)],
+        "paired JPEG maps to its master RAW path in placed"
+    );
+    assert_eq!(
+        cat.previous_import()?,
+        prev_before,
+        "sidecar-only attachment must not overwrite Previous Import"
+    );
+    assert_eq!(cat.photos()?.len(), 1);
+    assert_eq!(cat.photos()?[0].sidecars, ["JPG"]);
+
+    // 2. Simultaneous RAW+JPEG arrival (`insert_with_options` branch):
+    // imports only the RAW, attaches the JPEG sidecar, and maps both in placed.
+    let c_raw = folder.join("c.dng");
+    let c_jpg = folder.join("c.jpg");
+    std::fs::write(&c_raw, b"raw c")?;
+    std::fs::write(&c_jpg, b"jpeg c")?;
+    let both = report(&mut cat, &folder, &[c_raw.clone(), c_jpg.clone()])?;
+    assert_eq!(both.added, [c_raw.canonicalize()?]);
+    assert_eq!(
+        both.placed,
+        [
+            (c_raw.clone(), c_raw.canonicalize()?),
+            (c_jpg, c_raw.canonicalize()?)
+        ]
+    );
+    let c = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "c.dng")
+        .unwrap();
+    assert_eq!(c.sidecars, ["jpg"]);
+
+    // 3. `execute_add_import` enforces paired_sidecars non-aliasing and
+    // ambiguity guards at transaction time.
+    let d_raw = folder.join("d.dng");
+    let d_jpg = folder.join("d.JPG");
+    let d_jpg_lower = folder.join("d.jpg");
+    std::fs::write(&d_raw, b"raw d")?;
+    std::fs::write(&d_jpg, b"jpeg d upper")?;
+    let req = crate::catalog::AddImportRequest {
+        files: vec![crate::catalog::AddImportFile {
+            path: d_raw,
+            captured: None,
+            size: None,
+            identity: None,
+            paired_sidecars: vec!["JPG".into()],
+        }],
+        root_folder: Some(folder.clone()),
+        choices: Vec::new(),
+        defaults: defaults(),
+        apply: Default::default(),
+        skip_duplicates: false,
+    };
+    let outcome = cat.execute_add_import(&req, rawmakase_cancel::Cancel::NEVER)?;
+    assert_eq!(outcome.added.len(), 1);
+    let d = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "d.dng")
+        .unwrap();
+    assert_eq!(d.sidecars, ["JPG"]);
+
+    // Ambiguous case-variant JPEG (d2.JPG + d2.jpg on case-sensitive volume)
+    // must not pair on execute_add_import.
+    let d2_raw = folder.join("d2.dng");
+    let d2_jpg_u = folder.join("d2.JPG");
+    let d2_jpg_l = folder.join("d2.jpg");
+    std::fs::write(&d2_raw, b"raw d2")?;
+    std::fs::write(&d2_jpg_u, b"upper")?;
+    std::fs::write(&d2_jpg_l, b"lower")?;
+    if std::fs::read(&d2_jpg_u)? != std::fs::read(&d2_jpg_l)? {
+        let req2 = crate::catalog::AddImportRequest {
+            files: vec![crate::catalog::AddImportFile {
+                path: d2_raw,
+                captured: None,
+                size: None,
+                identity: None,
+                paired_sidecars: vec!["JPG".into()],
+            }],
+            root_folder: Some(folder.clone()),
+            choices: Vec::new(),
+            defaults: defaults(),
+            apply: Default::default(),
+            skip_duplicates: false,
+        };
+        let _ = d_jpg_lower;
+        let outcome2 = cat.execute_add_import(&req2, rawmakase_cancel::Cancel::NEVER)?;
+        assert_eq!(outcome2.added.len(), 1);
+        let d2 = cat
+            .photos()?
+            .into_iter()
+            .find(|p| p.filename == "d2.dng")
+            .unwrap();
+        assert!(
+            d2.sidecars.is_empty(),
+            "ambiguous JPG+jpg on case-sensitive volume must not pair"
+        );
+    }
+    Ok(())
+}

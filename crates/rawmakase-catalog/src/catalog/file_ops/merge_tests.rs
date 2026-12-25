@@ -943,3 +943,22 @@ fn a_photo_whose_sidecars_would_take_one_name_is_not_kept_as_well() {
     };
     assert_eq!((m.collisions, m.collisions_unnamed), (1, 1), "{m:?}");
 }
+
+#[test]
+fn merge_does_not_drop_a_duplicate_that_has_a_paired_sidecar_missing_at_destination() -> Result<()>
+{
+    let fx = fixture(&["a/d1/x.NEF", "a/d1/x.JPG", "b/d1/x.NEF"]);
+    std::fs::write(fx.root.join("b/d1/x.NEF"), bytes("a/d1/x.NEF"))?;
+    let a_x = fx.photo("a/d1/x.NEF");
+    assert_eq!(fx.cat.photos_of(&[a_x])?[0].sidecars, ["JPG"]);
+    let plan = planned(&fx, moving(&fx, "a/d1", "b"), &Faulty::default(), TRASH);
+    let [m] = &plan.summary().merges[..] else {
+        panic!("{:?}", plan.summary())
+    };
+    assert_eq!(
+        (m.duplicates, m.collisions),
+        (0, 1),
+        "source master carries JPG sidecar missing at destination, so it is treated as a collision rather than a droppable duplicate: {m:?}"
+    );
+    Ok(())
+}

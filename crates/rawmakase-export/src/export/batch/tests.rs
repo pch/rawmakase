@@ -17,6 +17,7 @@ fn photo(source: &Path) -> BatchPhoto {
         naming: Default::default(),
         place: None,
         catalog: Some(Default::default()),
+        sidecars: Vec::new(),
     }
 }
 /// Export settings into `folder`, as small TIFFs.
@@ -2007,4 +2008,30 @@ fn batch_memory_scales_4x_plus_fixed_overhead_for_ai_upscale() {
     let base_mem = super::memory(&opened, &base_recipe);
     let upscale_mem = super::memory(&opened, &upscale_recipe);
     assert_eq!(upscale_mem, base_mem * 4 + super::AI_UPSCALE_FIXED_BYTES);
+}
+
+#[test]
+fn same_folder_overwrite_protects_paired_original_jpeg_sidecar() -> Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let paired_jpg = photos[0].source.with_extension("jpg");
+    std::fs::write(&paired_jpg, b"camera-original-jpeg")?;
+    photos[0].sidecars.push(paired_jpg.clone());
+
+    let mut s = settings(&f.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f.batch(photos, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite paired original camera JPEG: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&paired_jpg)?,
+        b"camera-original-jpeg",
+        "paired original JPEG bytes must remain untouched"
+    );
+    Ok(())
 }

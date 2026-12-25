@@ -1756,6 +1756,150 @@ mod scenarios {
         assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
         Ok(())
     }
+
+    #[test]
+    fn sidecars_pair_clear_split_refresh_digests_and_guard_races() -> Result<()> {
+        let mut f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        let b = f.id("IMG_1002.dng");
+        let lisbon = f.root.join("Lisbon");
+        let scope = SyncScope::Folder(f.folder("Lisbon"));
+
+        // 1. Newly dropped JPEG beside present RAW emits SidecarUpdate { added }
+        // when treat_jpeg_separate = false, excluded from additions.
+        let a_jpg = lisbon.join("IMG_1001.JPG");
+        std::fs::write(&a_jpg, b"camera jpeg for 1001")?;
+        let inputs = f.cat.sync_inputs_with(scope, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(plan.additions.is_empty(), "{:?}", plan.additions);
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert_eq!(plan.sidecar_updates[0].photo, a);
+        assert_eq!(plan.sidecar_updates[0].added, ["JPG"]);
+        assert!(plan.sidecar_updates[0].removed.is_empty());
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert_eq!(applied.sidecars_updated, 1);
+        assert_eq!(f.cat.photos_of(&[a])?[0].sidecars, ["JPG"]);
+
+        // 2. Non-photo sidecars (THM, WAV): present WAV stays untouched in
+        // either mode (never split!), while missing THM emits SidecarUpdate { removed }.
+        // Simultaneously, with treat_jpeg_separate = true, present JPG emits a
+        // retroactive split Addition on the SAME master `a` — exercising the
+        // Phase 1 SidecarUpdate -> Phase 2 split_from digest refresh!
+        std::fs::write(lisbon.join("IMG_1001.WAV"), b"voice memo")?;
+        f.cat.db_mut_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'WAV'), ({}, 'THM');",
+            a.0, a.0
+        ))?;
+        let inputs = f.cat.sync_inputs_with(scope, true)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert_eq!(plan.sidecar_updates[0].photo, a);
+        assert_eq!(plan.sidecar_updates[0].removed, ["THM"]);
+        assert_eq!(plan.additions.len(), 1);
+        assert_eq!(plan.additions[0].file, a_jpg);
+        assert_eq!(plan.additions[0].split_from, Some((a, "JPG".into())));
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.sidecars_updated, 1);
+        assert_eq!(applied.added, 1);
+        assert_eq!(
+            f.cat.photos_of(&[a])?[0].sidecars,
+            ["WAV"],
+            "THM removed in Phase 1, JPG detached in Phase 2, present WAV kept"
+        );
+        assert!(
+            f.cat.photos()?.iter().any(|p| p.filename == "IMG_1001.JPG"),
+            "split JPEG became an independent photo"
+        );
+
+        // 3. seal_acted T0..T1 sidecar mutation race leaves master unsealed.
+        let b_jpg = lisbon.join("IMG_1002.JPG");
+        std::fs::write(&b_jpg, b"camera jpeg for 1002")?;
+        let inputs = f.cat.sync_inputs_with(scope, false)?;
+        // External sidecar mutation during T0..T1:
+        f.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'WAV')",
+            [b.0],
+        )?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert!(
+            plan.family_summary(b).is_none(),
+            "master whose photo_sidecars changed in T0..T1 must not be sealed"
+        );
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert_eq!(applied.sidecars_updated, 0);
+        assert_eq!(applied.skipped.len(), 1);
+        // Clean up the synthetic WAV row.
+        f.cat
+            .db_mut_for_tests()
+            .execute("DELETE FROM photo_sidecars WHERE photo=?1", [b.0])?;
+        std::fs::remove_file(&b_jpg)?;
+
+        // 4. SHA-256 matching runs BEFORE pairing: a missing catalog JPEG moved
+        // and renamed to match present RAW `b`'s stem matches as a Move, NOT a
+        // sidecar attachment.
+        let c_jpg = f.root.join("Porto/OTHER.JPG");
+        std::fs::write(&c_jpg, b"distinct-moved-jpeg-bytes-123456")?;
+        f.cat.add_folder(&f.root.join("Porto"))?;
+        f.checksum_all()?;
+        let other_id = f.id("OTHER.JPG");
+        std::fs::rename(&c_jpg, &b_jpg)?;
+        let inputs = f.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(
+            plan.moves
+                .iter()
+                .map(|m| (m.photo, m.to.clone()))
+                .collect::<Vec<_>>(),
+            [(other_id, b_jpg)],
+            "missing JPEG matched by SHA-256 before RAW+JPEG pairing"
+        );
+        assert!(
+            plan.sidecar_updates.is_empty(),
+            "moved JPEG must not be hijacked as a sidecar of IMG_1002.dng: {:?}",
+            plan.sidecar_updates
+        );
+
+        // 5. Find on Disk refuses a file already claimed by another master's
+        // paired sidecar.
+        let d_raw = f.root.join("Porto/PAIR.CR3");
+        let d_jpg = f.root.join("Porto/PAIR.JPG");
+        std::fs::write(&d_raw, b"raw pair bytes")?;
+        std::fs::write(&d_jpg, b"paired jpeg bytes")?;
+        f.cat.add_folder(&f.root.join("Porto"))?;
+        let find_inputs = f.cat.find_inputs_with(other_id, &d_jpg, false)?;
+        let err = crate::catalog::folder_sync::find_on_disk(
+            &find_inputs,
+            &|_| true,
+            Cancel::NEVER,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("already in the catalog"),
+            "{err:#}"
+        );
+        Ok(())
+    }
 }
 
 #[test]

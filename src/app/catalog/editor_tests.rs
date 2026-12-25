@@ -1286,3 +1286,36 @@ fn opening_cataloged_photo_via_uncanonicalized_path_opens_develop_immediately() 
     editor.exit_within(std::time::Duration::from_secs(5));
     Ok(())
 }
+
+#[test]
+fn exact_catalog_photo_at_resolves_paired_sidecar_while_catalog_photo_at_matches_photos_only()
+-> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let photos = dir.path().join("photos/trip");
+    std::fs::create_dir_all(&photos)?;
+    let raw = photos.join("IMG_0001.CR3");
+    let jpg = photos.join("IMG_0001.JPG");
+    std::fs::write(&raw, b"fixture raw")?;
+    std::fs::write(&jpg, b"fixture jpg")?;
+    let catalog = dir.path().join("test.rawmakase");
+    crate::catalog::Catalog::create(&catalog)?.add_folder(&photos)?;
+
+    let ctx = egui::Context::default();
+    let mut editor = Editor::with_context(&ctx, Some(catalog), Default::default(), None);
+    settle_catalog(&mut editor, &ctx);
+
+    let master = editor.core.library.as_ref().unwrap().session.photos()[0].id;
+    let canon_jpg = jpg.canonicalize()?;
+    assert_eq!(
+        editor.catalog_photo_at(&canon_jpg),
+        None,
+        "catalog_photo_at must match photos rows only"
+    );
+    assert_eq!(
+        editor.exact_catalog_photo_at(&canon_jpg),
+        Some(master),
+        "exact_catalog_photo_at must resolve paired JPEG sidecar to master PhotoId"
+    );
+    editor.exit_within(std::time::Duration::from_secs(5));
+    Ok(())
+}

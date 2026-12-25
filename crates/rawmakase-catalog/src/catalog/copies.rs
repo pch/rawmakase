@@ -153,6 +153,12 @@ impl Catalog {
                 sql!("UPDATE faces SET photo=? WHERE photo=?"),
                 &[&id, &master],
             )?;
+            // And its paired sidecar extensions (e.g. RAW+JPEG).
+            w.execute(sql!("DELETE FROM photo_sidecars WHERE photo=?"), &[&id])?;
+            w.execute(
+                sql!("UPDATE photo_sidecars SET photo=? WHERE photo=?"),
+                &[&id, &master],
+            )?;
             // The people named in them go with them as keywords.
             super::people::follow_master(w, id, master)?;
             w.execute(
@@ -242,6 +248,7 @@ pub(super) fn delete_photo(w: &mut Write<'_>, id: PhotoId) -> Result<()> {
         sql!("DELETE FROM stack_photos WHERE photo=?"),
         sql!("DELETE FROM photo_notes WHERE photo=?"),
         sql!("DELETE FROM sidecar_pending WHERE photo=?"),
+        sql!("DELETE FROM photo_sidecars WHERE photo=?"),
     ]
     .into_iter()
     .chain(super::descriptive::DELETE_ROWS)

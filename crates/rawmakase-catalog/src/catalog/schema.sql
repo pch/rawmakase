@@ -564,3 +564,13 @@ CREATE TRIGGER IF NOT EXISTS photo_keywords_face_keywords AFTER DELETE ON photo_
 BEGIN
     DELETE FROM face_keywords WHERE photo = OLD.photo AND keyword = OLD.keyword;
 END;
+
+-- Non-XMP companion files paired with a master photo (RAW+JPEG sidecars, and
+-- Lightroom-imported THM, WAV, and MP3 companions). Stores bare extensions
+-- without a leading dot, preserving exact on-disk casing, at most one entry
+-- per ASCII-lowercased extension per master photo. Never stores `xmp`.
+CREATE TABLE IF NOT EXISTS photo_sidecars (
+    photo INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    extension TEXT NOT NULL,
+    PRIMARY KEY (photo, extension)
+);

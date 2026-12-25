@@ -2089,3 +2089,90 @@ fn edit_in_skips_deleted_or_unmembered_collection() -> anyhow::Result<()> {
     assert!(library.photo(copy1).unwrap().stack.is_some());
     Ok(())
 }
+
+#[test]
+fn edit_in_imports_separate_derivative_and_skips_paired_sidecar_names() -> anyhow::Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&["IMG_1.CR3"])?;
+    let photos_dir = dir.path().canonicalize()?.join("photos");
+    // Place a RAW whose stem matches `IMG_1-Edit` with a paired `IMG_1-Edit.JPG`
+    // sidecar (missing on disk, still claimed in the catalog's photo_sidecars)
+    // to verify Edit In skips catalog-claimed sidecar names AND creates an
+    // independent photo even when default RAW+JPEG pairing is active.
+    let edit_raw = photos_dir.join("IMG_1-Edit.CR3");
+    let edit_raw_jpg = photos_dir.join("IMG_1-Edit.JPG");
+    std::fs::write(&edit_raw, b"raw edit")?;
+    std::fs::write(&edit_raw_jpg, b"paired jpeg")?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .add_folder(&photos_dir)?;
+    e.core.library.as_mut().unwrap().refresh()?;
+    // Remove IMG_1-Edit.JPG from disk so only the catalog's photo_sidecars
+    // claims that name.
+    std::fs::remove_file(&edit_raw_jpg)?;
+
+    let orig_jpg = photos_dir.join("IMG_1.JPG");
+    std::fs::write(&orig_jpg, b"standalone jpg")?;
+    let sep = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .add_folder_with(&photos_dir, &sep)?;
+    e.core.library.as_mut().unwrap().refresh()?;
+    let jpg_id = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.filename == "IMG_1.JPG")
+        .unwrap()
+        .id;
+    let catalog = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .catalog()
+        .location()
+        .clone();
+    e.edit_in.launched = Some(Vec::new());
+    e.edit_in_as(Asking {
+        catalog,
+        collection: None,
+        ids: vec![jpg_id],
+        plain: vec![(jpg_id, orig_jpg)],
+        editor: dir.path().to_path_buf(),
+        how: How::Copy,
+        adjusted: false,
+    });
+    settle(&mut e);
+    let launched: Vec<PathBuf> = e
+        .edit_in
+        .launched
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|l| l.1.clone())
+        .collect();
+    assert_eq!(
+        launched,
+        [photos_dir.join("IMG_1-Edit-2.JPG")],
+        "must skip IMG_1-Edit.JPG claimed by photo_sidecars"
+    );
+    assert!(
+        e.catalog_photo_at(&launched[0]).is_some(),
+        "Edit In derivative must be imported as an independent catalog photo"
+    );
+    let _ = ids;
+    Ok(())
+}

@@ -2391,6 +2391,7 @@ fn checking_listed_sibling_reads_capture_time_before_duplicate_check() -> anyhow
                 captured: Some("2026-01-01T10:00:00.000".into()),
                 size: Some(16),
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(existing_dir),
             choices: Vec::new(),

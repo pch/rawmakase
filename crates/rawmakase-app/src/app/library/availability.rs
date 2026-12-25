@@ -647,6 +647,7 @@ mod tests {
             orientation: None,
             has_lightroom_edits: false,
             edited: false,
+            sidecars: Vec::new(),
         }
     }
 

@@ -651,6 +651,7 @@ fn copy_rows(
         sqlite_sql!("INSERT INTO photo_imports(photo, batch) SELECT id+?1, ?2 FROM src.photos"),
         &[&photo, &batch],
     )?;
+    copy_sidecars(w, photo, &folders)?;
     w.execute_sqlite(
         sqlite_sql!(
             "INSERT INTO develop_snapshots(id, photo, name, recipe, lightroom)
@@ -1042,6 +1043,121 @@ fn copy_collections(w: &mut LightroomWrite<'_>, photo: i64) -> Result<()> {
                  ON CONFLICT DO NOTHING"
             ),
             &[&id, &photo, &made, &row.id],
+        )?;
+    }
+    Ok(())
+}
+
+/// Copies `src.photo_sidecars` for imported master photos with bidirectional
+/// non-aliasing: detaches pre-existing destination sidecars whose filenames are
+/// now claimed by newly imported independent photos in the same folder, and
+/// skips any `src` sidecar whose filename aliases an existing or imported photo
+/// in the destination folder.
+fn copy_sidecars(
+    w: &mut LightroomWrite<'_>,
+    photo_offset: i64,
+    folders: &BTreeMap<FolderId, FolderId>,
+) -> Result<()> {
+    row! {
+        struct ExistingSidecar {
+            photo: PhotoId,
+            filename: String,
+            extension: String,
+        }
+    }
+    row! {
+        struct SrcSidecar {
+            photo: PhotoId,
+            folder: FolderId,
+            filename: String,
+            extension: String,
+        }
+    }
+    let dest_folders: BTreeSet<FolderId> = folders.values().copied().collect();
+    // Direction B: newly imported photos (id > photo_offset) detach any
+    // pre-existing destination sidecars (id <= photo_offset) they alias.
+    for dest_folder in &dest_folders {
+        let imported_names: Vec<String> = w.write().read(
+            sql!("SELECT filename FROM photos WHERE folder=? AND id>?"),
+            &[dest_folder, &photo_offset],
+        )?;
+        if imported_names.is_empty() {
+            continue;
+        }
+        let imported_caseless: HashSet<String> = imported_names
+            .iter()
+            .map(|n| super::sidecar::caseless(std::ffi::OsStr::new(n)))
+            .collect();
+        let existing_sidecars: Vec<ExistingSidecar> = w.write().read(
+            sql!(
+                "SELECT p.id, p.filename, s.extension
+                 FROM photos p
+                 JOIN photo_sidecars s ON s.photo = p.id
+                 WHERE p.folder=? AND p.id<=?"
+            ),
+            &[dest_folder, &photo_offset],
+        )?;
+        for s in existing_sidecars {
+            if let Some(name) = super::paired_sidecars::sidecar_filename(&s.filename, &s.extension)
+                && imported_caseless
+                    .contains(&super::sidecar::caseless(std::ffi::OsStr::new(&name)))
+            {
+                w.write().execute(
+                    sql!("DELETE FROM photo_sidecars WHERE photo=? AND extension=?"),
+                    &[&s.photo, &s.extension],
+                )?;
+            }
+        }
+    }
+    // Direction A: copy validated master `src.photo_sidecars`, skipping any
+    // sidecar aliased by an existing or newly imported photo row in that folder.
+    let src_sidecars: Vec<SrcSidecar> = w.read_sqlite(
+        sqlite_sql!(
+            "SELECT s.photo, p.folder, p.filename, s.extension
+             FROM src.photo_sidecars s
+             JOIN src.photos p ON p.id = s.photo
+             WHERE p.master_id IS NULL
+             ORDER BY s.photo, LOWER(s.extension), s.extension"
+        ),
+        &[],
+    )?;
+    if src_sidecars.is_empty() {
+        return Ok(());
+    }
+    let mut folder_names: HashMap<FolderId, HashSet<String>> = HashMap::new();
+    for s in src_sidecars {
+        let Some(&dest_folder) = folders.get(&s.folder) else {
+            continue;
+        };
+        let Some(sidecar_name) =
+            super::paired_sidecars::sidecar_filename(&s.filename, &s.extension)
+        else {
+            continue;
+        };
+        let names = match folder_names.entry(dest_folder) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let stored: Vec<String> = w.write().read(
+                    sql!("SELECT filename FROM photos WHERE folder=?"),
+                    &[&dest_folder],
+                )?;
+                let set = stored
+                    .into_iter()
+                    .map(|n| super::sidecar::caseless(std::ffi::OsStr::new(&n)))
+                    .collect();
+                e.insert(set)
+            }
+        };
+        if names.contains(&super::sidecar::caseless(std::ffi::OsStr::new(
+            &sidecar_name,
+        ))) {
+            continue;
+        }
+        super::paired_sidecars::attach_ext(
+            w.write(),
+            PhotoId(s.photo.0 + photo_offset),
+            &s.filename,
+            &s.extension,
         )?;
     }
     Ok(())

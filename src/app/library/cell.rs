@@ -187,11 +187,8 @@ pub(super) fn photo_cell(
         header
     };
     if extras && width >= 140. {
-        let name = painter.layout_no_wrap(
-            photo.filename.clone(),
-            FontId::proportional(text::MICRO),
-            ink,
-        );
+        let name =
+            painter.layout_no_wrap(photo.display_name(), FontId::proportional(text::MICRO), ink);
         let space = (cell.width() * 0.62).min(name.size().x);
         painter
             .with_clip_rect(Rect::from_min_size(

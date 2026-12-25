@@ -3,22 +3,28 @@
 //! names, and matches them with the checksums on record. It reads files and
 //! the inputs captured from the catalog, and writes nothing.
 use super::{
-    Addition, Choice, FileState, Missing, Move, NotChecked, SyncInputs, SyncPlan, Target, state_of,
+    Addition, Choice, FileState, Missing, Move, NotChecked, SidecarUpdate, SyncInputs, SyncPlan,
+    Target, state_of,
 };
 use crate::catalog::ingest::{Matched, Place};
+use crate::catalog::paired_sidecars;
+use crate::catalog::sidecar::caseless;
 use crate::catalog::{FolderId, PhotoId, RootId};
 use crate::storage::{ChecksumRead, FileChecksum, Identity};
 use anyhow::Result;
 use rawmakase_cancel::{Cancel, Cancelled};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// What listing one directory gave.
 pub(super) enum Listing {
-    /// The names of the photo files in it, and its subdirectories.
+    /// The names of the photo files in it, all non-hidden regular files (for
+    /// verifying non-photo sidecars like `THM`, `WAV`, `MP3`), and its
+    /// subdirectories.
     Listed {
         files: HashSet<OsString>,
+        all_files: HashSet<OsString>,
         directories: Vec<PathBuf>,
     },
     /// It isn't there.
@@ -33,6 +39,7 @@ pub(super) fn list(directory: &Path) -> Listing {
         Err(e) => return Listing::Failed(format!("{e}")),
     };
     let mut files = HashSet::new();
+    let mut all_files = HashSet::new();
     let mut directories = Vec::new();
     for entry in entries {
         let entry = match entry.and_then(|e| e.file_type().map(|t| (e, t))) {
@@ -46,11 +53,53 @@ pub(super) fn list(directory: &Path) -> Listing {
         }
         if kind.is_dir() {
             directories.push(path);
-        } else if crate::storage::is_photo(&path) {
-            files.insert(entry.file_name());
+        } else if kind.is_file() {
+            let name = entry.file_name();
+            if crate::storage::is_photo(&path) {
+                files.insert(name.clone());
+            }
+            all_files.insert(name);
         }
     }
-    Listing::Listed { files, directories }
+    Listing::Listed {
+        files,
+        all_files,
+        directories,
+    }
+}
+
+/// Checks whether a recorded sidecar (`master_filename` stem + `ext`) is
+/// present on disk in `dir` (whose non-hidden regular files are `all_files`),
+/// returning `(actual_disk_filename, actual_disk_ext)` if present.
+pub(super) fn resolve_disk_sidecar(
+    dir: &Path,
+    all_files: &HashSet<OsString>,
+    master_filename: &str,
+    ext: &str,
+) -> Option<(OsString, String)> {
+    let expected = paired_sidecars::sidecar_filename(master_filename, ext)?;
+    let expected_os = OsStr::new(&expected);
+    if all_files.contains(expected_os) {
+        return Some((expected_os.to_os_string(), ext.to_string()));
+    }
+    // On a case-insensitive or Unicode-normalizing volume, the sidecar may
+    // exist on disk under a different spelling of the same name.
+    if std::fs::symlink_metadata(dir.join(expected_os))
+        .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+    {
+        let want = caseless(expected_os);
+        let mut matches = all_files.iter().filter(|name| caseless(name) == want);
+        if let (Some(only), None) = (matches.next(), matches.next()) {
+            let disk_ext = only
+                .to_str()
+                .and_then(paired_sidecars::stem_and_ext)
+                .map(|(_, e)| e.to_string())
+                .unwrap_or_else(|| ext.to_string());
+            return Some((only.clone(), disk_ext));
+        }
+        return Some((expected_os.to_os_string(), ext.to_string()));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -95,7 +144,10 @@ pub fn scan(
     progress: &dyn Fn(usize),
 ) -> Result<SyncPlan> {
     let cancelled = || cancel.is_cancelled();
-    let mut plan = SyncPlan::default();
+    let mut plan = SyncPlan {
+        treat_jpeg_separate: inputs.treat_jpeg_separate,
+        ..Default::default()
+    };
     // Every master's file, so a file a photo names is never unknown.
     let known: HashSet<PathBuf> = inputs
         .masters
@@ -165,6 +217,76 @@ pub fn scan(
         };
         states.insert(master.id, state);
     }
+    // Recorded sidecars of present in-scope masters in listed online folders:
+    // - present non-split sidecars are excluded from `unknown`
+    // - missing sidecars emit `SidecarUpdate { removed }`
+    // - present JPEG sidecars when `treat_jpeg_separate` is enabled become
+    //   retroactive split `Addition`s (never non-JPEG sidecars like THM/WAV/MP3)
+    let mut known_sidecars: HashSet<(PathBuf, String)> = HashSet::new();
+    let mut sidecar_removed: HashMap<PhotoId, Vec<String>> = HashMap::new();
+    let mut pending_splits: Vec<(PathBuf, PhotoId, String)> = Vec::new();
+    let mut present_jpeg_sidecar_masters: HashSet<PhotoId> = HashSet::new();
+    for master in inputs.masters.values() {
+        if !in_scope.contains(&master.folder) || states.get(&master.id) != Some(&FileState::Present)
+        {
+            continue;
+        }
+        let Some(exts) = inputs.sidecars.get(&master.id) else {
+            continue;
+        };
+        let folder = &inputs.folders[&master.folder];
+        if !folder.anchor.as_deref().is_some_and(online) {
+            continue;
+        }
+        let Some(dir) = folder.path.as_ref() else {
+            continue;
+        };
+        let Some(Listing::Listed { all_files, .. }) = listings.get(dir) else {
+            continue;
+        };
+        for ext in exts {
+            let resolved = resolve_disk_sidecar(dir, all_files, &master.filename, ext);
+            if inputs.treat_jpeg_separate && paired_sidecars::is_jpeg_ext(ext) {
+                match resolved {
+                    None => {
+                        sidecar_removed
+                            .entry(master.id)
+                            .or_default()
+                            .push(ext.clone());
+                    }
+                    Some((disk_name, _)) => {
+                        known_sidecars.insert((dir.clone(), caseless(&disk_name)));
+                        let actual_path = dir.join(&disk_name);
+                        let already_photo = known.contains(&actual_path)
+                            || aliases.contains(&(dir.clone(), super::folded(&disk_name)));
+                        if already_photo {
+                            sidecar_removed
+                                .entry(master.id)
+                                .or_default()
+                                .push(ext.clone());
+                        } else {
+                            pending_splits.push((actual_path, master.id, ext.clone()));
+                        }
+                    }
+                }
+            } else {
+                match resolved {
+                    Some((disk_name, _)) => {
+                        known_sidecars.insert((dir.clone(), caseless(&disk_name)));
+                        if paired_sidecars::is_jpeg_ext(ext) {
+                            present_jpeg_sidecar_masters.insert(master.id);
+                        }
+                    }
+                    None => {
+                        sidecar_removed
+                            .entry(master.id)
+                            .or_default()
+                            .push(ext.clone());
+                    }
+                }
+            }
+        }
+    }
     // Folders in scope that could not be looked at, so none of their
     // photos is missing.
     for id in &inputs.scope {
@@ -221,13 +343,17 @@ pub fn scan(
         .collect();
     let mut pending: Vec<PathBuf> = Vec::new();
     for (path, listing) in &listings {
-        let Listing::Listed { files, directories } = listing else {
+        let Listing::Listed {
+            files, directories, ..
+        } = listing
+        else {
             continue;
         };
         unknown.extend(
             files
                 .iter()
                 .filter(|name| !aliases.contains(&(path.clone(), super::folded(name))))
+                .filter(|name| !known_sidecars.contains(&(path.clone(), caseless(name))))
                 .map(|name| path.join(name))
                 .filter(|file| !known.contains(file))
                 .map(|file| (file, places[path].clone())),
@@ -251,12 +377,22 @@ pub fn scan(
             .filter(|path| !listings.contains_key(*path))
             .cloned(),
     );
+    let mut new_dir_photos: HashMap<PathBuf, Vec<String>> = HashMap::new();
     while let Some(directory) = pending.pop() {
         if cancelled() {
             return Err(stopped());
         }
         match list(&directory) {
-            Listing::Listed { files, directories } => {
+            Listing::Listed {
+                files, directories, ..
+            } => {
+                new_dir_photos.insert(
+                    directory.clone(),
+                    files
+                        .iter()
+                        .filter_map(|n| n.to_str().map(str::to_string))
+                        .collect(),
+                );
                 let files: Vec<PathBuf> = files
                     .iter()
                     .map(|name| directory.join(name))
@@ -363,18 +499,21 @@ pub fn scan(
     }
     let mut choices: Vec<Vec<Move>> = Vec::new();
     let mut claimed: HashSet<PhotoId> = HashSet::new();
+    let mut raw_additions: Vec<Addition> = Vec::new();
     for (file, place, identity, what) in found {
         let contested = matches!(what, Found::Contested(_));
         match what {
-            Found::New => plan.additions.push(Addition {
+            Found::New => raw_additions.push(Addition {
                 file,
                 identity,
                 copy_of: Vec::new(),
+                split_from: None,
             }),
-            Found::Copy(of) => plan.additions.push(Addition {
+            Found::Copy(of) => raw_additions.push(Addition {
                 file,
                 identity,
                 copy_of: of,
+                split_from: None,
             }),
             Found::Moved(photos) | Found::Contested(photos) => {
                 let moves: Vec<Move> = photos
@@ -437,6 +576,221 @@ pub fn scan(
     plan.choices.retain(|c| !c.options.is_empty());
     missing.sort_by(|a, b| a.path.cmp(&b.path));
     plan.missing = missing;
+
+    // Pair newly arrived JPEGs with present RAW masters (Rule 2), moved RAWs
+    // (Rule 4), and new RAW additions (Rule 5) AFTER checksum matching so
+    // moved JPEGs match missing catalog photos first.
+    let mut sidecar_added: HashMap<PhotoId, Vec<String>> = HashMap::new();
+    if inputs.treat_jpeg_separate {
+        plan.additions = raw_additions;
+    } else {
+        // Catalog masters that remain in each directory (not missing).
+        let mut catalog_masters_by_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
+        // Present in-scope masters in listed online directories eligible for
+        // Rule 2 sidecar attachment: `(dir, filename) -> PhotoId`.
+        let mut present_scope_masters: HashMap<(PathBuf, String), PhotoId> = HashMap::new();
+        for master in inputs.masters.values() {
+            if matcher.states.get(&master.id) == Some(&FileState::Missing) {
+                continue;
+            }
+            let Some(folder) = inputs.folders.get(&master.folder) else {
+                continue;
+            };
+            let Some(dir) = folder.path.as_ref() else {
+                continue;
+            };
+            catalog_masters_by_dir
+                .entry(dir.clone())
+                .or_default()
+                .push(master.filename.clone());
+            if in_scope.contains(&master.folder)
+                && matcher.states.get(&master.id) == Some(&FileState::Present)
+                && folder.anchor.as_deref().is_some_and(online)
+                && matches!(listings.get(dir), Some(Listing::Listed { .. }))
+            {
+                present_scope_masters.insert((dir.clone(), master.filename.clone()), master.id);
+            }
+        }
+        let mut moved_raws_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        let mut moved_names_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        for m in &plan.moves {
+            if let (Some(dir), Some(name)) =
+                (m.to.parent(), m.to.file_name().and_then(|n| n.to_str()))
+            {
+                moved_names_by_dir
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .insert(caseless(OsStr::new(name)));
+                if crate::storage::is_raw(&m.to) {
+                    moved_raws_by_dir
+                        .entry(dir.to_path_buf())
+                        .or_default()
+                        .insert(name.to_string());
+                }
+            }
+        }
+        let mut choice_names_by_dir: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        for c in &plan.choices {
+            for m in &c.options {
+                if let (Some(dir), Some(name)) =
+                    (m.to.parent(), m.to.file_name().and_then(|n| n.to_str()))
+                {
+                    choice_names_by_dir
+                        .entry(dir.to_path_buf())
+                        .or_default()
+                        .insert(caseless(OsStr::new(name)));
+                }
+            }
+        }
+        let mut by_dir: BTreeMap<PathBuf, Vec<Addition>> = BTreeMap::new();
+        for a in raw_additions {
+            let dir = a.file.parent().unwrap_or(Path::new("")).to_path_buf();
+            by_dir.entry(dir).or_default().push(a);
+        }
+        for (dir, dir_adds) in by_dir {
+            let existing = catalog_masters_by_dir
+                .get(&dir)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut disk_photos: Vec<String> = match listings.get(&dir) {
+                Some(Listing::Listed { files, .. }) => files
+                    .iter()
+                    .filter_map(|n| n.to_str().map(str::to_string))
+                    .collect(),
+                _ => new_dir_photos.get(&dir).cloned().unwrap_or_default(),
+            };
+            for a in &dir_adds {
+                if let Some(name) = a.file.file_name().and_then(|n| n.to_str()) {
+                    disk_photos.push(name.to_string());
+                }
+            }
+            // Count distinct RAWs and JPEGs per caseless stem across the whole
+            // folder (existing catalog masters + disk photos).
+            let mut raws_by_stem: HashMap<String, Vec<String>> = HashMap::new();
+            let mut jpegs_by_stem: HashMap<String, Vec<String>> = HashMap::new();
+            let mut seen_raws: HashSet<&str> = HashSet::new();
+            let mut seen_jpegs: HashSet<&str> = HashSet::new();
+            for name in existing.iter().chain(disk_photos.iter()) {
+                let Some((stem, ext)) = paired_sidecars::stem_and_ext(name) else {
+                    continue;
+                };
+                let key = caseless(OsStr::new(stem));
+                if crate::storage::is_raw(Path::new(name)) {
+                    if seen_raws.insert(name.as_str()) {
+                        raws_by_stem.entry(key).or_default().push(name.clone());
+                    }
+                } else if paired_sidecars::is_jpeg_ext(ext) && seen_jpegs.insert(name.as_str()) {
+                    jpegs_by_stem.entry(key).or_default().push(name.clone());
+                }
+            }
+            let mut existing_caseless: HashSet<String> =
+                existing.iter().map(|n| caseless(OsStr::new(n))).collect();
+            if let Some(moved) = moved_names_by_dir.get(&dir) {
+                existing_caseless.extend(moved.iter().cloned());
+            }
+            if let Some(ch) = choice_names_by_dir.get(&dir) {
+                existing_caseless.extend(ch.iter().cloned());
+            }
+            let new_raws: HashSet<String> = dir_adds
+                .iter()
+                .filter(|a| a.copy_of.is_empty() && crate::storage::is_raw(&a.file))
+                .filter_map(|a| {
+                    a.file
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                })
+                .collect();
+            let moved_raws = moved_raws_by_dir.get(&dir);
+            let choice_names = choice_names_by_dir.get(&dir);
+            for a in dir_adds {
+                let mut paired = false;
+                if a.copy_of.is_empty()
+                    && let Some(jpeg_name) = a.file.file_name().and_then(|n| n.to_str())
+                    && let Some((stem, ext)) = paired_sidecars::stem_and_ext(jpeg_name)
+                    && paired_sidecars::is_jpeg_ext(ext)
+                {
+                    let stem_key = caseless(OsStr::new(stem));
+                    let unique_jpeg = jpegs_by_stem.get(&stem_key).is_some_and(|v| v.len() == 1);
+                    let unique_raw = raws_by_stem.get(&stem_key).filter(|v| v.len() == 1);
+                    if unique_jpeg
+                        && let Some(raws) = unique_raw
+                        && !existing_caseless.contains(&caseless(OsStr::new(jpeg_name)))
+                    {
+                        let raw_name = &raws[0];
+                        let raw_in_choice = choice_names
+                            .is_some_and(|c| c.contains(&caseless(OsStr::new(raw_name))));
+                        if let Some(&master_id) =
+                            present_scope_masters.get(&(dir.clone(), raw_name.clone()))
+                        {
+                            if !present_jpeg_sidecar_masters.contains(&master_id) {
+                                sidecar_added
+                                    .entry(master_id)
+                                    .or_default()
+                                    .push(ext.to_string());
+                                paired = true;
+                            }
+                        } else if !raw_in_choice && moved_raws.is_some_and(|m| m.contains(raw_name))
+                        {
+                            // Rule 4: moved-RAW sidecar attachment happens when
+                            // the Move applies, not as a standalone SidecarUpdate.
+                            paired = true;
+                        } else if new_raws.contains(raw_name) {
+                            // Rule 5: paired with a new RAW addition in Phase 2.
+                            paired = true;
+                        }
+                    }
+                }
+                if !paired {
+                    plan.additions.push(a);
+                }
+            }
+        }
+    }
+    // Rule 3: retroactive split candidates (present JPEG sidecars when
+    // `treat_jpeg_separate` is enabled).
+    for (actual_path, master_id, ext) in pending_splits {
+        match Identity::read(&actual_path) {
+            Ok(identity) => plan.additions.push(Addition {
+                file: actual_path,
+                identity,
+                copy_of: Vec::new(),
+                split_from: Some((master_id, ext)),
+            }),
+            Err(e) => plan.not_checked.push(NotChecked {
+                path: actual_path,
+                reason: format!("{e}"),
+            }),
+        }
+    }
+    plan.additions.sort_by(|a, b| a.file.cmp(&b.file));
+    // Assemble deterministic `SidecarUpdate` list.
+    let updated_masters: BTreeSet<PhotoId> = sidecar_added
+        .keys()
+        .chain(sidecar_removed.keys())
+        .copied()
+        .collect();
+    for photo in updated_masters {
+        let Some(master_path) = inputs.path_of(photo) else {
+            continue;
+        };
+        let mut added = sidecar_added.remove(&photo).unwrap_or_default();
+        let mut removed = sidecar_removed.remove(&photo).unwrap_or_default();
+        added.sort_by_key(|e| (e.to_ascii_lowercase(), e.clone()));
+        added.dedup();
+        removed.sort_by_key(|e| (e.to_ascii_lowercase(), e.clone()));
+        removed.dedup();
+        if !added.is_empty() || !removed.is_empty() {
+            plan.sidecar_updates.push(SidecarUpdate {
+                photo,
+                master_path,
+                added,
+                removed,
+            });
+        }
+    }
+    plan.sidecar_updates
+        .sort_by(|a, b| a.master_path.cmp(&b.master_path));
     // Folders whose directory is gone from a location that is there.
     plan.gone_folders = inputs
         .scope
@@ -468,7 +822,13 @@ pub fn scan(
                 .iter()
                 .flat_map(|c| c.options.iter().map(|m| m.photo)),
         )
-        .chain(plan.missing.iter().map(|m| m.photo));
+        .chain(plan.missing.iter().map(|m| m.photo))
+        .chain(plan.sidecar_updates.iter().map(|u| u.photo))
+        .chain(
+            plan.additions
+                .iter()
+                .filter_map(|a| a.split_from.as_ref().map(|(id, _)| *id)),
+        );
     let sealed = super::seal_acted(inputs, acted, cancel, stopped)?;
     plan.scanned = sealed.scanned;
     plan.families = sealed.families;
@@ -705,7 +1065,10 @@ mod tests {
         std::fs::write(dir.path().join(".hidden").join("W.jpg"), b"synthetic")?;
 
         let expected: HashSet<OsString> = photos.iter().map(OsString::from).collect();
-        let Listing::Listed { files, directories } = list(dir.path()) else {
+        let Listing::Listed {
+            files, directories, ..
+        } = list(dir.path())
+        else {
             panic!("the folder is there");
         };
         assert_eq!(files, expected);

@@ -251,7 +251,7 @@ impl<
                         };
                         let filename = photo
                             .as_ref()
-                            .map(|p| format!("{}{}", p.filename, cell::copy_suffix(p)));
+                            .map(|p| format!("{}{}", p.display_name(), cell::copy_suffix(p)));
                         let source = self.source_name();
                         // Measured from their text, whether they showed last frame or
                         // not, so they come back once they fit.
@@ -552,7 +552,11 @@ impl<
         let response = if self.ui.hover_lens.over(photo.id) {
             response
         } else {
-            response.on_hover_text(format!("{}{}", photo.filename, cell::copy_suffix(photo)))
+            response.on_hover_text(format!(
+                "{}{}",
+                photo.display_name(),
+                cell::copy_suffix(photo)
+            ))
         };
         let clicked = response.clicked();
         ((clicked && !context).then_some(Pick::Show(photo.id)), false)

@@ -94,7 +94,7 @@ pub fn import_companions(photo: &Path) -> Result<Vec<PathBuf>> {
         (Ok(a), Ok(b)) => a.id == b.id,
         _ => false,
     };
-    let found = listing.companions(name, &same_file);
+    let found = listing.companions(name, &[], &HashSet::new(), &same_file);
     Ok(found
         .carried
         .into_iter()
@@ -107,8 +107,10 @@ pub fn import_companions(photo: &Path) -> Result<Vec<PathBuf>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImportSource {
     pub file: ScannedFile,
-    /// Its companions, each read as it was.
+    /// Its XMP and legacy-edit companions, each read as it was.
     pub companions: Vec<ScannedFile>,
+    /// Its paired non-XMP sidecar files (for example RAW+JPEG), each read as it was.
+    pub sidecars: Vec<ScannedFile>,
     /// The capture time its EXIF (or RAW container) gives, as the catalog
     /// keeps it ("2026-04-24T18:43:24.000"); `None` when it has none.
     pub captured: Option<String>,
@@ -129,9 +131,20 @@ impl ImportSource {
     pub fn date(&self) -> Option<&str> {
         self.captured.as_deref().or(self.modified.as_deref())
     }
-    /// The bytes it copies, companions included.
-    fn bytes(&self) -> u64 {
-        self.file.identity.size + self.companions.iter().map(|c| c.identity.size).sum::<u64>()
+    /// The bytes it copies, companions and paired sidecars included.
+    pub fn bytes(&self) -> u64 {
+        self.file.identity.size
+            + self.companions.iter().map(|c| c.identity.size).sum::<u64>()
+            + self.sidecars.iter().map(|s| s.identity.size).sum::<u64>()
+    }
+    /// Whether this source carries a paired JPEG sidecar (`jpg`/`jpeg`/`jpe`).
+    pub fn has_jpeg_sidecar(&self) -> bool {
+        self.sidecars.iter().any(|s| {
+            s.path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(super::super::paired_sidecars::is_jpeg_ext)
+        })
     }
 }
 
@@ -522,16 +535,22 @@ enum Base {
 }
 
 /// The names a destination folder will have as a plan fills it: what is on
-/// disk, the catalog's photos there (offline ones too) and the plan's own.
+/// disk, the catalog's photos and paired sidecars there (offline ones too),
+/// and the plan's own.
 struct Projected {
     names: Vec<OsString>,
     keys: HashSet<String>,
+    paired: super::companions::PairedContext,
 }
 
 impl Projected {
-    fn new(names: Vec<OsString>) -> Self {
+    fn new(names: Vec<OsString>, paired: super::companions::PairedContext) -> Self {
         let keys = names.iter().map(|n| caseless(n)).collect();
-        Self { names, keys }
+        Self {
+            names,
+            keys,
+            paired,
+        }
     }
     /// Whether a photo `name` and its `companions` can arrive: no name of
     /// theirs taken (but the companions of its family, which are there
@@ -560,8 +579,13 @@ impl Projected {
         }
         let theirs: HashSet<String> = family.iter().map(|n| caseless(n)).collect();
         let left_out = |i: usize| names.get(i).is_some_and(|n| theirs.contains(&caseless(n)));
+        let paired_carried: Vec<OsString> = companions
+            .iter()
+            .filter(|c| super::companions::is_paired_sidecar(name, c))
+            .cloned()
+            .collect();
         super::companions::Listing::new(names.clone())
-            .arrival_conflict(name, companions, &left_out)
+            .arrival_conflict(name, companions, &paired_carried, &left_out, &self.paired)
             .is_none()
     }
     fn add<'a>(&mut self, names: impl IntoIterator<Item = &'a OsString>) {
@@ -569,6 +593,11 @@ impl Projected {
             if self.keys.insert(caseless(n)) {
                 self.names.push(n.clone());
             }
+        }
+    }
+    fn add_paired<'a>(&mut self, names: impl IntoIterator<Item = &'a OsString>) {
+        for n in names {
+            self.paired.insert_filename(n);
         }
     }
 }
@@ -588,11 +617,11 @@ struct PlannedItem {
     dir: PathBuf,
     /// The destination folder's file object, when it is there already.
     dir_id: Option<FileId>,
-    /// Its files, companions first; with where each goes, the photo files
-    /// last.
+    /// Its files, companions and paired sidecars first; with where each goes,
+    /// the photo files last.
     members: Vec<(ScannedFile, PathBuf)>,
-    /// Its photos: the index of each in `members`, and its source.
-    photos: Vec<(usize, usize)>,
+    /// Its photos: `(member_idx, source_idx, sidecar_member_indices)`.
+    photos: Vec<(usize, usize, Vec<usize>)>,
     /// The proofs of its source's volume.
     originals: Proof,
 }
@@ -1091,13 +1120,38 @@ fn plan_on(
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 let mut names: Vec<OsString> = disk.list(&dir).unwrap_or_default();
+                let mut paired = super::companions::PairedContext::default();
+                super::super::value::row! {
+                    struct SidecarName {
+                        filename: String,
+                        extension: String,
+                    }
+                }
                 for id in folders.over(&dir) {
                     let filenames: Vec<String> = catalog
                         .db
                         .read(sql!("SELECT filename FROM photos WHERE folder=?"), &[&id])?;
                     names.extend(filenames.into_iter().map(OsString::from));
+                    let sidecars: Vec<SidecarName> = catalog.db.read(
+                        sql!(
+                            "SELECT p.filename, s.extension
+                             FROM photos p
+                             JOIN photo_sidecars s ON s.photo = p.id
+                             WHERE p.folder=? AND p.master_id IS NULL"
+                        ),
+                        &[&id],
+                    )?;
+                    for s in sidecars {
+                        if let Some(sidecar_name) = super::super::paired_sidecars::sidecar_filename(
+                            &s.filename,
+                            &s.extension,
+                        ) {
+                            paired.insert_filename(OsStr::new(&sidecar_name));
+                            names.push(OsString::from(sidecar_name));
+                        }
+                    }
                 }
-                e.insert(Projected::new(names))
+                e.insert(Projected::new(names, paired))
             }
         };
         // Its new stem, from the template or its own.
@@ -1129,19 +1183,29 @@ fn plan_on(
         index += 1;
         // A family: an earlier photo of this folder under the same stem
         // whose companions are this photo's, the same files as scanned.
-        let family = items.iter().position(|item| {
-            item.dir == dir
-                && !source.companions.is_empty()
-                && item
-                    .photos
-                    .iter()
-                    .any(|&(m, _)| item.members[m].1.file_stem() == Some(OsStr::new(&stem)))
-                && source.companions.iter().all(|c| {
-                    item.members.iter().any(|(f, _)| {
-                        f.path == c.path && f.identity == c.identity && f.file == c.file
+        // Photos carrying paired non-XMP sidecars stay in their own item so
+        // their sidecars never share a stem with another RAW.
+        let family = if source.sidecars.is_empty() {
+            items.iter().position(|item| {
+                item.dir == dir
+                    && !source.companions.is_empty()
+                    && item
+                        .photos
+                        .iter()
+                        .all(|(_, _, sidecars)| sidecars.is_empty())
+                    && item
+                        .photos
+                        .iter()
+                        .any(|&(m, _, _)| item.members[m].1.file_stem() == Some(OsStr::new(&stem)))
+                    && source.companions.iter().all(|c| {
+                        item.members.iter().any(|(f, _)| {
+                            f.path == c.path && f.identity == c.identity && f.file == c.file
+                        })
                     })
-                })
-        });
+            })
+        } else {
+            None
+        };
         let originals = *proofs_of
             .entry(parent(&source.file.path).to_path_buf())
             .or_insert_with(|| {
@@ -1163,22 +1227,24 @@ fn plan_on(
             let family: Vec<OsString> = items[f]
                 .photos
                 .iter()
-                .filter_map(|&(m, _)| items[f].members[m].1.file_name().map(OsStr::to_os_string))
+                .filter_map(|&(m, _, _)| items[f].members[m].1.file_name().map(OsStr::to_os_string))
                 .collect();
             if here.free(&name, &shared, &family) {
                 here.add([&name]);
                 let at = dir.join(&name);
                 let item = &mut items[f];
                 item.members.push((source.file.clone(), at.clone()));
-                item.photos.push((item.members.len() - 1, order[n]));
+                item.photos
+                    .push((item.members.len() - 1, order[n], Vec::new()));
                 photo.destination = Some(at);
                 view.bytes += source.file.identity.size;
                 view.photos.push(photo);
                 continue;
             }
         }
-        // Its name and its companions', the first stem no file there has:
-        // `-2`, `-3`… for the whole bundle; nothing is replaced.
+        // Its name, its companions', and its paired sidecars': the first stem
+        // no file there has (`-2`, `-3`… for the whole bundle; nothing is
+        // replaced). Paired sidecars follow `ExtensionCase` when renaming.
         let mut chosen = None;
         for attempt in 1..10_000u32 {
             let stem = match attempt {
@@ -1198,30 +1264,43 @@ fn plan_on(
                 })
                 .collect();
             let Some(companions) = companions else { break };
+            let sidecars: Vec<OsString> = source
+                .sidecars
+                .iter()
+                .map(|s| renamed(&s.path, &stem, case))
+                .collect();
+            let all_companions: Vec<OsString> =
+                companions.iter().chain(&sidecars).cloned().collect();
             // A name too long, with its extension, stays too long.
-            if std::iter::once(&name).chain(&companions).any(|n| {
+            if std::iter::once(&name).chain(&all_companions).any(|n| {
                 n.to_str()
                     .is_none_or(|n| super::names::problem(n).is_some())
             }) {
                 break;
             }
-            if here.free(&name, &companions, &[]) {
-                chosen = Some((name, companions));
+            if here.free(&name, &all_companions, &[]) {
+                chosen = Some((name, companions, sidecars));
                 break;
             }
         }
-        let Some((name, companions)) = chosen else {
+        let Some((name, companions, sidecars)) = chosen else {
             photo.skipped = Some("It can't be given a name there.".into());
             view.photos.push(photo);
             continue;
         };
-        here.add(std::iter::once(&name).chain(&companions));
+        here.add(std::iter::once(&name).chain(&companions).chain(&sidecars));
+        here.add_paired(&sidecars);
         let mut members: Vec<(ScannedFile, PathBuf)> = source
             .companions
             .iter()
             .zip(&companions)
             .map(|(c, n)| (c.clone(), dir.join(n)))
             .collect();
+        let mut sidecar_members = Vec::with_capacity(sidecars.len());
+        for (s, n) in source.sidecars.iter().zip(&sidecars) {
+            sidecar_members.push(members.len());
+            members.push((s.clone(), dir.join(n)));
+        }
         photo.companions = members.iter().map(|(_, at)| at.clone()).collect();
         members.push((source.file.clone(), dir.join(&name)));
         photo.destination = Some(dir.join(&name));
@@ -1238,7 +1317,7 @@ fn plan_on(
             dir_id,
             dir,
             members,
-            photos: vec![(photo_member, order[n])],
+            photos: vec![(photo_member, order[n], sidecar_members)],
             originals,
         });
         view.photos.push(photo);
@@ -1264,6 +1343,11 @@ pub(in crate::catalog) struct ImportedPhoto {
     /// The capture time its EXIF gives, as scanned.
     pub exif_captured: Option<String>,
     pub size: u64,
+    /// Members that are paired non-XMP sidecars of this photo (for example
+    /// RAW+JPEG), whose actual destination extensions are inserted into
+    /// `photo_sidecars` on commit and crash recovery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sidecar_members: Vec<i64>,
 }
 
 /// An import item's journalled state.
@@ -1430,13 +1514,14 @@ pub(super) fn execute_telling(
             let photos = item
                 .photos
                 .iter()
-                .map(|&(m, source)| {
-                    let s = &request.sources[source];
+                .map(|(m, source, sidecars)| {
+                    let s = &request.sources[*source];
                     ImportedPhoto {
-                        member: m as i64,
+                        member: *m as i64,
                         original_name: s.name().to_string_lossy().into_owned(),
                         exif_captured: s.captured.clone(),
                         size: s.file.identity.size,
+                        sidecar_members: sidecars.iter().map(|&idx| idx as i64).collect(),
                     }
                 })
                 .collect();
@@ -2087,7 +2172,8 @@ fn commit(
     }
     // No file there now that a photo would read as its companion but those
     // it brought: one put there since it was planned is never read as its.
-    let foreign = foreign_companion(cx.disk, item, dir).map_err(|e| e.to_string());
+    let foreign =
+        foreign_companion(cx.disk, &catalog.db, cx.folders, item, dir).map_err(|e| e.to_string());
     match foreign {
         Ok(None) => {}
         Ok(Some(name)) => {
@@ -2158,11 +2244,32 @@ fn commit(
             Err(why) => return Ok(Err(why)),
         };
         for photo in &read {
-            if super::super::ingest::known(w, root, &logical, &photo.file)? {
+            if super::super::ingest::known_in_photos_or_sidecars(
+                w,
+                root,
+                &logical,
+                &photo.file,
+                &[],
+            )? {
                 return Ok(Err(format!(
                     "A photo of the catalog is named {} there already; its file was left as it is.",
                     photo.file.file_name().unwrap_or_default().to_string_lossy()
                 )));
+            }
+            for &ord in &photo.place.sidecar_members {
+                if let Some(dest) = item
+                    .members
+                    .get(ord as usize)
+                    .and_then(|m| m.destination.as_deref())
+                    && super::super::ingest::known_in_photos_or_sidecars(
+                        w, root, &logical, dest, &[],
+                    )?
+                {
+                    return Ok(Err(format!(
+                        "A photo of the catalog is named {} there already; its file was left as it is.",
+                        dest.file_name().unwrap_or_default().to_string_lossy()
+                    )));
+                }
             }
         }
         let batch = import_batch(w, &batch_of)?;
@@ -2171,7 +2278,27 @@ fn commit(
             // Its capture time from the start, so that the photos stand in
             // their order while the rest is copied.
             let captured = photo.place.exif_captured.clone();
+            let master_filename = photo
+                .file
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let sidecar_exts: Vec<String> = photo
+                .place
+                .sidecar_members
+                .iter()
+                .filter_map(|&ord| {
+                    let dest = item.members.get(ord as usize)?.destination.as_deref()?;
+                    let name = dest.file_name()?.to_str()?;
+                    let (_, ext) = super::super::paired_sidecars::stem_and_ext(name)?;
+                    Some(ext.to_string())
+                })
+                .collect();
             let (photo, _) = writer.insert(w, photo, folder, batch)?;
+            for ext in &sidecar_exts {
+                super::super::paired_sidecars::attach_ext(w, photo, &master_filename, ext)?;
+            }
             if let Some(captured) = captured {
                 super::super::ingest::fill_capture_times(w, &[(photo, captured)])?;
             }
@@ -2208,9 +2335,11 @@ fn commit(
 /// error: what is there can't be told.
 pub(super) fn foreign_companion(
     disk: &dyn Disk,
+    db: &impl Reads,
+    folders: &Folders,
     item: &Item,
     dir: &Path,
-) -> Result<Option<OsString>, FsError> {
+) -> Result<Option<OsString>, anyhow::Error> {
     let Subject::Import(ImportState {
         role: Role::Photos { photos, .. },
         ..
@@ -2239,6 +2368,7 @@ pub(super) fn foreign_companion(
         .filter_map(name_of)
         .map(|n| caseless(&n))
         .collect();
+    let paired_ctx = super::plan::paired_context(db, folders, None, dir, &[])?;
     let listing = super::companions::Listing::new(names.clone());
     let left_out = |i: usize| names.get(i).is_some_and(|n| family.contains(&caseless(n)));
     Ok(item
@@ -2246,7 +2376,14 @@ pub(super) fn foreign_companion(
         .iter()
         .filter(|m| photo_members.contains(&m.ordinal))
         .filter_map(name_of)
-        .find_map(|photo| listing.arrival_conflict(&photo, &carried, &left_out)))
+        .find_map(|photo| {
+            let paired_carried: Vec<OsString> = carried
+                .iter()
+                .filter(|c| super::companions::is_paired_sidecar(&photo, c))
+                .cloned()
+                .collect();
+            listing.arrival_conflict(&photo, &carried, &paired_carried, &left_out, &paired_ctx)
+        }))
 }
 
 /// The import batch of run `batch`, as its finish item has it, made with

@@ -45,6 +45,10 @@ pub struct BatchPhoto {
     /// What the catalog knows of it beyond `values`; `None` for a photo
     /// outside the catalog, whose `values` are empty.
     pub catalog: Option<CatalogFacts>,
+    /// Paired non-XMP sidecar files on disk (for example a paired camera JPEG)
+    /// that must never be overwritten by `Destination::SameFolder` +
+    /// `Existing::Overwrite`.
+    pub sidecars: Vec<PathBuf>,
 }
 
 /// What the catalog knows of a batch photo beyond its [`Values`] (its
@@ -88,6 +92,7 @@ impl BatchPhoto {
             naming,
             place: None,
             catalog: Some(CatalogFacts { uuid }),
+            sidecars: Vec::new(),
             edit: Edit::Catalog(record.edit),
             values: Values {
                 descriptive: record.descriptive,
@@ -1195,10 +1200,12 @@ impl<'a> Originals<'a> {
     fn contains(&self, file: &Path) -> Result<bool> {
         let file = std::fs::canonicalize(file)?;
         let resolved = self.resolved.get_or_init(|| {
-            // A source that can't be found isn't a file that could be replaced.
+            // A source or paired sidecar that can't be found isn't a file that
+            // could be replaced.
             self.photos
                 .iter()
-                .filter_map(|p| std::fs::canonicalize(&p.source).ok())
+                .flat_map(|p| std::iter::once(&p.source).chain(&p.sidecars))
+                .filter_map(|p| std::fs::canonicalize(p).ok())
                 .collect()
         });
         Ok(resolved.contains(&file))

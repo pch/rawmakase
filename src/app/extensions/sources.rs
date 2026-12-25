@@ -170,7 +170,7 @@ impl Editor {
         // typed in the Library: it is saved first, and kept when it can't
         // be. A keyword being typed stays, as no photo's id changed.
         if same
-            && !added.added.is_empty()
+            && (!added.added.is_empty() || !added.sidecars_attached.is_empty())
             && self.commit_library_drafts()
             && let Some(mut library) = self.library_host()
         {

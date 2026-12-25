@@ -966,17 +966,37 @@ impl Editor {
         if target.is_empty() {
             return None;
         }
-        self.core
-            .library
-            .as_ref()?
-            .session
-            .photos()
+        let photos = self.core.library.as_ref()?.session.photos();
+        if let Some(id) = photos
             .iter()
             .filter(|p| {
                 !p.path.as_os_str().is_empty()
                     && (p.path == path || lexical_path_key(&p.path) == target)
             })
             .min_by_key(|p| p.master.is_some())
+            .map(|p| p.id)
+        {
+            return Some(id);
+        }
+        let target_parent = lexical_path_key(crate::storage::parent_dir(path));
+        let target_name = path.file_name().and_then(|n| n.to_str())?;
+        photos
+            .iter()
+            .filter(|p| {
+                p.master.is_none() && !p.path.as_os_str().is_empty() && !p.sidecars.is_empty()
+            })
+            .find(|p| {
+                lexical_path_key(crate::storage::parent_dir(&p.path)) == target_parent
+                    && p.sidecars.iter().any(|ext| {
+                        crate::catalog::paired_sidecars::sidecar_filename(&p.filename, ext)
+                            .is_some_and(|name| {
+                                crate::catalog::paired_sidecars::same_name_caseless(
+                                    &name,
+                                    target_name,
+                                )
+                            })
+                    })
+            })
             .map(|p| p.id)
     }
     /// The catalog photo stored at `path`, if any: its master rather than

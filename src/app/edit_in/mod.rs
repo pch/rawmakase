@@ -1170,6 +1170,7 @@ fn import(
     lenses: &crate::photo::LensProfiles,
 ) -> anyhow::Result<(PathBuf, bool)> {
     use anyhow::Context;
+    let mut catalog = crate::catalog_environment::catalogs().open(location)?;
     let path = if copy {
         let folder = crate::storage::parent_dir(path);
         let mut staged = crate::storage::staging_file(folder)
@@ -1177,11 +1178,21 @@ fn import(
         std::io::copy(&mut std::fs::File::open(path)?, staged.as_file_mut())
             .with_context(|| format!("{} could not be copied", path.display()))?;
         staged.as_file().sync_all()?;
-        // Names found taken on publishing: some take a name without being
-        // seen as a file (a dangling link), so each is passed over after.
+        // Names found taken on publishing or already claimed by the catalog
+        // (including paired sidecars, offline or not): each is passed over.
         let mut taken = Vec::new();
         loop {
             let target = copy_name(path, &taken);
+            if catalog
+                .known_paths(std::slice::from_ref(&target))
+                .ok()
+                .and_then(|mut ids| ids.pop())
+                .flatten()
+                .is_some()
+            {
+                taken.push(target);
+                continue;
+            }
             match crate::storage::persist_noclobber(staged, &target) {
                 Ok(_) => break target,
                 Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -1194,12 +1205,12 @@ fn import(
     } else {
         path.to_path_buf()
     };
-    let mut catalog = crate::catalog_environment::catalogs().open(location)?;
+    let defaults = crate::catalog_session::new_photo_defaults().with_treat_jpeg_separate(true);
     let added = catalog
         .import_files(
             crate::storage::parent_dir(&path),
             std::slice::from_ref(&path),
-            &crate::catalog_session::new_photo_defaults(),
+            &defaults,
             || true,
         )?
         .context("the import was withdrawn")?;

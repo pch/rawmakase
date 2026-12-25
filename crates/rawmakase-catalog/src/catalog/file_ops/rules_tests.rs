@@ -340,7 +340,7 @@ fn an_indexed_folder_answers_as_asking_every_name_did() {
     for photo in &listing {
         let expected = scanned::of(photo, &listing, &same_file);
         shared += expected.1.len();
-        let found = index.companions(photo, &same_file);
+        let found = index.companions(photo, &[], &std::collections::HashSet::new(), &same_file);
         assert_eq!((found.carried, found.shared), expected, "{photo:?}");
         assert_eq!(
             readers(photo, &listing),
@@ -363,7 +363,13 @@ fn an_indexed_folder_answers_as_asking_every_name_did() {
                 let expected = scanned::arrival_conflict(photo, &carried, &projected);
                 clashes += usize::from(expected.is_some());
                 assert_eq!(
-                    index.arrival_conflict(photo, &carried, &|j| Some(j) == gone),
+                    index.arrival_conflict(
+                        photo,
+                        &carried,
+                        &[],
+                        &|j| Some(j) == gone,
+                        &companions::PairedContext::default(),
+                    ),
                     expected,
                     "{photo:?} carrying {carried:?} without {gone:?}"
                 );
@@ -386,10 +392,16 @@ fn an_index_changed_name_by_name_answers_as_one_read_whole() {
         listed.sort();
         let mut asked = Vec::new();
         for photo in names {
-            let found = index.companions(photo, &same_file);
+            let found = index.companions(photo, &[], &std::collections::HashSet::new(), &same_file);
             let mut alike: Vec<OsString> = index.alike(photo).cloned().collect();
             alike.sort();
-            let clash = index.arrival_conflict(photo, std::slice::from_ref(photo), &|_| false);
+            let clash = index.arrival_conflict(
+                photo,
+                std::slice::from_ref(photo),
+                &[],
+                &|_| false,
+                &companions::PairedContext::default(),
+            );
             asked.push((found.carried, found.shared, alike, clash.is_some()));
         }
         (listed, asked)

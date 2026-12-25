@@ -72,10 +72,14 @@ pub struct FilesAdded {
     /// The files added, as resolved; the other files placed were in the
     /// catalog already.
     pub added: Vec<PathBuf>,
+    /// Paired JPEG sidecars attached to existing catalog RAW masters without
+    /// inserting new `photos` rows.
+    pub sidecars_attached: Vec<PathBuf>,
     /// Sidecars that could not be read.
     pub report: super::SidecarReport,
     /// The files the catalog has now, added or already there, as reported,
-    /// beside the file each resolved to.
+    /// beside the file each resolved to (for a paired JPEG sidecar, its master
+    /// RAW's path).
     pub placed: Vec<(PathBuf, PathBuf)>,
     /// The files not added, as reported, with why.
     pub refused: Vec<(PathBuf, FileRefusal)>,
@@ -85,10 +89,16 @@ pub struct FilesAdded {
 pub(in crate::catalog) struct Inserted {
     /// The files added.
     pub added: Vec<PathBuf>,
+    /// Paired JPEG sidecars attached to existing catalog RAW masters.
+    pub sidecars_attached: Vec<PathBuf>,
+    /// Maps each paired JPEG path to its master RAW's path (new or existing).
+    pub paired_to_master: HashMap<PathBuf, PathBuf>,
     /// Sidecars that could not be read.
     pub report: super::SidecarReport,
     /// Files left out because an unresolved Import Photos will publish them.
     pub importing: Vec<PathBuf>,
+    /// Split additions skipped because their master changed or was busy.
+    pub skipped: Vec<(PathBuf, String)>,
 }
 /// One photo file requested for an in-place Import Photos ("Add") run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +111,9 @@ pub struct AddImportFile {
     /// File identity read by the scan, when available: validated against the
     /// live file before reusing cached `captured` / `size`.
     pub identity: Option<crate::storage::Identity>,
+    /// Paired non-XMP sidecar extensions discovered beside this RAW during scan
+    /// (for example `["JPG"]`), validated and attached atomically when added.
+    pub paired_sidecars: Vec<String>,
 }
 /// Everything an in-place Import Photos ("Add") plan or run needs, captured
 /// once when requested.
@@ -308,16 +321,20 @@ enum AddPlace {
     Folder(RootId, String),
     NewRoot(PathBuf, String),
 }
+/// One file ready to be added by [`Catalog::execute_add_import`].
+type PreparedAddItem = (
+    PathBuf,
+    AddPlace,
+    Option<String>,
+    Option<crate::storage::Identity>,
+    Vec<String>,
+);
+
 /// Read-only preparation for [`Catalog::plan_add_import`] and
 /// [`Catalog::execute_add_import`].
 struct PreparedAddImport {
     plan: AddImportPlan,
-    to_add: Vec<(
-        PathBuf,
-        AddPlace,
-        Option<String>,
-        Option<crate::storage::Identity>,
-    )>,
+    to_add: Vec<PreparedAddItem>,
 }
 
 impl Catalog {
@@ -394,6 +411,7 @@ impl Catalog {
             added,
             report,
             importing,
+            ..
         }) = self.insert(
             &folder,
             files,
@@ -499,20 +517,47 @@ impl Catalog {
             }
         }
         let to_add: Vec<PathBuf> = result.placed.iter().map(|(_, file)| file.clone()).collect();
-        // A report of files the catalog has already (a source reporting again
-        // after reconnecting) starts no batch, which would empty Previous
-        // Import.
-        let any_new = self.db.snapshot(|s| {
+        // A report of files the catalog has already (including paired sidecars
+        // already recorded on a master) starts no batch, which would empty
+        // Previous Import. Also resolve any already-paired JPEG sidecars in
+        // `result.placed` to their master RAW's path.
+        let (any_new, existing_sidecar_masters) = self.db.snapshot(|s| {
+            let mut any_new = false;
+            let mut masters: HashMap<PathBuf, PathBuf> = HashMap::new();
             for file in &to_add {
                 let place = file.parent().and_then(|d| placed.places.get(d));
                 match place {
-                    Some(Place::Folder(root, logical)) if known(s, *root, logical, file)? => {}
-                    Some(_) => return Ok(true),
+                    Some(Place::Folder(root, logical)) => {
+                        if known_in_photos(s, *root, logical, file)? {
+                            continue;
+                        }
+                        if let Some(master_id) =
+                            known_in_photos_or_sidecars_id(s, *root, logical, file, &[])?
+                        {
+                            let master_name: Option<String> = s.read_optional(
+                                sql!("SELECT filename FROM photos WHERE id=?"),
+                                &[&master_id],
+                            )?;
+                            if let Some(master_name) = master_name
+                                && let Some(dir) = file.parent()
+                            {
+                                masters.insert(file.clone(), dir.join(master_name));
+                            }
+                            continue;
+                        }
+                        any_new = true;
+                    }
+                    Some(_) => any_new = true,
                     None => {}
                 }
             }
-            Ok(false)
+            Ok((any_new, masters))
         })?;
+        for (_, file) in &mut result.placed {
+            if let Some(master) = existing_sidecar_masters.get(file) {
+                *file = master.clone();
+            }
+        }
         if !any_new {
             return Ok(begin().then_some(result));
         }
@@ -528,7 +573,8 @@ impl Catalog {
                     continue;
                 }
                 match file.parent().and_then(|d| placed.places.get(d)) {
-                    Some(Place::Folder(root, logical)) if known(s, *root, logical, file)? => {}
+                    Some(Place::Folder(root, logical))
+                        if known_in_photos_or_sidecars(s, *root, logical, file, &[])? => {}
                     _ => return Ok(Some(file.clone())),
                 }
             }
@@ -545,19 +591,34 @@ impl Catalog {
             .iter()
             .filter_map(|(file, recipe)| Some((file.canonicalize().ok()?, recipe)))
             .collect();
-        let Some(Inserted { added, report, .. }) = self.insert_with(
+        let Some(Inserted {
+            added,
+            sidecars_attached,
+            paired_to_master,
+            report,
+            ..
+        }) = self.insert_with_options(
             &folder,
             to_add,
             &placed.places,
             &starting,
             defaults,
             ImportKind::Add,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
             begin,
         )?
         else {
             return Ok(None);
         };
-        (result.added, result.report) = (added, report);
+        for (_, file) in &mut result.placed {
+            if let Some(master) = paired_to_master.get(file) {
+                *file = master.clone();
+            }
+        }
+        (result.added, result.sidecars_attached, result.report) =
+            (added, sidecars_attached, report);
         Ok(Some(result))
     }
     /// Which of `paths` are already in this catalog at their exact location on
@@ -678,17 +739,19 @@ impl Catalog {
             place: AddPlace,
             captured: Option<String>,
             identity: Option<crate::storage::Identity>,
+            paired_sidecars: Vec<String>,
         }
         let files_with_meta: Vec<(PathBuf, PlannedAddMeta)> = prepared
             .to_add
             .into_iter()
-            .map(|(canon, place, captured, identity)| {
+            .map(|(canon, place, captured, identity, paired_sidecars)| {
                 (
                     canon,
                     PlannedAddMeta {
                         place,
                         captured,
                         identity,
+                        paired_sidecars,
                     },
                 )
             })
@@ -721,6 +784,7 @@ impl Catalog {
         let computer = self.opener.computer.id.clone();
         let apply = &request.apply;
         let stack_bursts = request.defaults.stack_bursts();
+        let treat_jpeg_separate = request.defaults.treat_jpeg_separate();
         let written = self.write_new_photos(|w, writer| {
             let reserved = super::file_ops::reserved_for_import(w, &computer)?;
             let mut batch: Option<i64> = None;
@@ -758,7 +822,7 @@ impl Catalog {
                         (root, logical.clone())
                     }
                 };
-                if known(w, root, &logical, &photo.file)? {
+                if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
                     skipped.push((photo.file, "Already in catalog".into()));
                     continue;
                 }
@@ -766,7 +830,7 @@ impl Catalog {
                     Some(id) => id,
                     None => *batch.insert(new_batch(w, ImportKind::Add)?),
                 };
-                let key = (root, logical);
+                let key = (root, logical.clone());
                 let fid = match folders.get(&key) {
                     Some(id) => *id,
                     None => {
@@ -776,8 +840,23 @@ impl Catalog {
                     }
                 };
                 let captured = photo.place.captured.clone();
+                let paired_sidecars = photo.place.paired_sidecars.clone();
                 let file = photo.file.clone();
                 let (id, read) = writer.insert(w, photo, fid, batch_id)?;
+                if !treat_jpeg_separate
+                    && !paired_sidecars.is_empty()
+                    && crate::storage::is_raw(&file)
+                {
+                    attach_add_import_sidecars(
+                        w,
+                        id,
+                        root,
+                        &logical,
+                        &file,
+                        &paired_sidecars,
+                        &reserved,
+                    )?;
+                }
                 if let Some(captured) = captured {
                     fill_capture_times(w, &[(id, captured)])?;
                 }
@@ -846,6 +925,7 @@ impl Catalog {
             captured: Option<String>,
             size: Option<u64>,
             identity: Option<crate::storage::Identity>,
+            paired_sidecars: Vec<String>,
         }
         let mut candidates: Vec<AddCandidate> = Vec::new();
         for f in &request.files {
@@ -950,6 +1030,7 @@ impl Catalog {
                         captured,
                         size,
                         identity: verified_identity,
+                        paired_sidecars: f.paired_sidecars.clone(),
                     });
                 }
                 Matched::Place(Place::New(logical)) => {
@@ -1001,6 +1082,7 @@ impl Catalog {
                         captured,
                         size,
                         identity: verified_identity,
+                        paired_sidecars: f.paired_sidecars.clone(),
                     });
                 }
                 Matched::Conflict(conflict) => {
@@ -1046,7 +1128,9 @@ impl Catalog {
             let mut dup_check_files = Vec::new();
             for (i, c) in candidates.iter().enumerate() {
                 let is_known = match &c.place {
-                    AddPlace::Folder(root, logical) => known(s, *root, logical, &c.canon)?,
+                    AddPlace::Folder(root, logical) => {
+                        known_in_photos_or_sidecars(s, *root, logical, &c.canon, &[])?
+                    }
                     AddPlace::NewRoot(..) => false,
                 };
                 known_flags.push(is_known);
@@ -1073,6 +1157,7 @@ impl Catalog {
                 place,
                 captured,
                 identity,
+                paired_sidecars,
                 ..
             } = c;
             if is_known {
@@ -1102,7 +1187,7 @@ impl Catalog {
                 });
                 continue;
             }
-            to_add.push((canon, place, captured, identity));
+            to_add.push((canon, place, captured, identity, paired_sidecars));
         }
         // Collapse any surviving planned new root that sits strictly beneath
         // another surviving planned new root in this batch into a logical
@@ -1110,7 +1195,7 @@ impl Catalog {
         // pull surviving descendants into an unneeded ancestor root.
         let mut planned_roots: Vec<PathBuf> = to_add
             .iter()
-            .filter_map(|(_, place, _, _)| match place {
+            .filter_map(|(_, place, _, _, _)| match place {
                 AddPlace::NewRoot(root, _) => Some(root.clone()),
                 AddPlace::Folder(..) => None,
             })
@@ -1127,7 +1212,7 @@ impl Catalog {
             }
         }
         let mut new_roots = BTreeSet::new();
-        for (_, place, _, _) in &mut to_add {
+        for (_, place, _, _, _) in &mut to_add {
             if let AddPlace::NewRoot(root_path, logical) = place {
                 if let Some(shallow) = collapsed_roots
                     .iter()
@@ -1201,20 +1286,49 @@ impl Catalog {
         kind: ImportKind,
         begin: impl FnOnce() -> bool,
     ) -> Result<Option<Inserted>> {
-        self.insert_with(
+        self.insert_with_options(
             chosen,
             files,
             places,
             &HashMap::new(),
             defaults,
             kind,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
             begin,
         )
     }
-    /// [`Self::insert`], the files of `starting` getting its recipe as their
-    /// edit ([`Self::import_files_with`]).
+    /// [`Self::insert`] for Synchronize Folder's Phase 2 additions, supporting
+    /// retroactive split of paired JPEG sidecars with master digest checks.
+    pub(in crate::catalog) fn insert_for_sync(
+        &mut self,
+        files: Vec<PathBuf>,
+        places: &HashMap<PathBuf, Place>,
+        defaults: &super::NewPhotoDefaults,
+        splits: &HashMap<PathBuf, (PhotoId, String)>,
+        expected_digests: &HashMap<PhotoId, super::folder_sync::FamilyDigest>,
+    ) -> Result<Inserted> {
+        Ok(self
+            .insert_with_options(
+                Path::new(""),
+                files,
+                places,
+                &HashMap::new(),
+                defaults,
+                ImportKind::Sync,
+                true,
+                splits,
+                expected_digests,
+                || true,
+            )?
+            .unwrap_or_default())
+    }
+    /// [`Self::insert`], with optional starting edits, lazy batch creation
+    /// (`batch_when_empty`), RAW+JPEG pairing, and optional Synchronize Folder
+    /// split detachments.
     #[allow(clippy::too_many_arguments)]
-    fn insert_with(
+    fn insert_with_options(
         &mut self,
         chosen: &Path,
         files: Vec<PathBuf>,
@@ -1222,27 +1336,114 @@ impl Catalog {
         starting: &HashMap<PathBuf, &Recipe>,
         defaults: &super::NewPhotoDefaults,
         kind: ImportKind,
+        batch_when_empty: bool,
+        splits: &HashMap<PathBuf, (PhotoId, String)>,
+        expected_digests: &HashMap<PhotoId, super::folder_sync::FamilyDigest>,
         begin: impl FnOnce() -> bool,
     ) -> Result<Option<Inserted>> {
-        // Photos already in the catalog are left before their files are read.
-        let files: Vec<(PathBuf, &Place)> = self.db.snapshot(|s| {
-            let mut new = Vec::new();
-            for file in files {
-                let Some(place) = file.parent().and_then(|d| places.get(d)) else {
-                    continue;
-                };
-                if let Place::Folder(root, logical) = place
-                    && known(s, *root, logical, &file)?
-                {
-                    continue;
-                }
-                new.push((file, place));
+        // Group placed files by directory so RAW+JPEG pairing sees the whole
+        // directory (existing catalog masters + disk photos + incoming files).
+        struct ExistingAttachment {
+            root: RootId,
+            logical: String,
+            master_filename: String,
+            jpeg_path: PathBuf,
+            ext: String,
+        }
+        let mut by_dir: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        for file in files {
+            let Some(dir) = file.parent() else {
+                continue;
+            };
+            if places.contains_key(dir) {
+                by_dir.entry(dir.to_path_buf()).or_default().push(file);
             }
-            Ok(new)
+        }
+        let mut paired_to_master: HashMap<PathBuf, PathBuf> = HashMap::new();
+        let mut existing_attachments: Vec<ExistingAttachment> = Vec::new();
+        type PlacedNewFile<'a> = (PathBuf, (&'a Place, Option<(PathBuf, String)>));
+        let (new_files,): (Vec<PlacedNewFile<'_>>,) = self.db.snapshot(|s| {
+            let mut new_files = Vec::new();
+            for (dir, dir_files) in by_dir {
+                let place = &places[&dir];
+                let existing_masters: Vec<String> = match place {
+                    Place::Folder(root, logical) => s.read(
+                        sql!(
+                            "SELECT filename FROM photos WHERE master_id IS NULL AND folder IN
+                                 (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                                  WHERE f.root=? AND p.path=?)"
+                        ),
+                        &[root, logical],
+                    )?,
+                    Place::New(_) => Vec::new(),
+                };
+                let mut incoming: Vec<PathBuf> = Vec::new();
+                for file in dir_files {
+                    if let Place::Folder(root, logical) = place {
+                        let already = if let Some((raw_master, _)) = splits.get(&file) {
+                            known_in_photos_or_sidecars(s, *root, logical, &file, &[*raw_master])?
+                        } else {
+                            known_in_photos_or_sidecars(s, *root, logical, &file, &[])?
+                        };
+                        if already {
+                            continue;
+                        }
+                    }
+                    incoming.push(file);
+                }
+                let incoming_names: Vec<String> = incoming
+                    .iter()
+                    .filter_map(|f| f.file_name().and_then(|n| n.to_str()).map(str::to_string))
+                    .collect();
+                let disk_photos = if defaults.treat_jpeg_separate() {
+                    Vec::new()
+                } else {
+                    disk_photo_filenames(&dir)
+                };
+                let pairing = super::paired_sidecars::pair_directory(
+                    &existing_masters,
+                    &disk_photos,
+                    &incoming_names,
+                    defaults.treat_jpeg_separate(),
+                );
+                if let Place::Folder(root, logical) = place {
+                    for (existing_raw, jpeg_name) in pairing.existing_raw_jpegs {
+                        if let Some((_, ext)) = super::paired_sidecars::stem_and_ext(&jpeg_name) {
+                            let jpeg_path = dir.join(&jpeg_name);
+                            paired_to_master.insert(jpeg_path.clone(), dir.join(&existing_raw));
+                            existing_attachments.push(ExistingAttachment {
+                                root: *root,
+                                logical: logical.clone(),
+                                master_filename: existing_raw,
+                                jpeg_path,
+                                ext: ext.to_string(),
+                            });
+                        }
+                    }
+                }
+                for file in incoming {
+                    let name = file.file_name().and_then(|n| n.to_str());
+                    if let Some(name) = name {
+                        if pairing.paired_jpegs.contains(name) {
+                            continue;
+                        }
+                        if let Some(jpeg_name) = pairing.incoming_raw_jpegs.get(name)
+                            && let Some((_, ext)) = super::paired_sidecars::stem_and_ext(jpeg_name)
+                        {
+                            let jpeg_path = dir.join(jpeg_name);
+                            paired_to_master.insert(jpeg_path.clone(), file.clone());
+                            new_files.push((file, (place, Some((jpeg_path, ext.to_string())))));
+                            continue;
+                        }
+                    }
+                    new_files.push((file, (place, None)));
+                }
+            }
+            Ok((new_files,))
         })?;
         // Everything each photo brings is read before the transaction, so
         // that it is written with the photo or not at all.
-        let mut photos = self.read_new_photos(files, defaults);
+        let mut photos = self.read_new_photos(new_files, defaults);
         for photo in &mut photos {
             if let Some(recipe) = starting.get(&photo.file) {
                 let identity = crate::storage::Identity::read(&photo.file)?;
@@ -1272,13 +1473,26 @@ impl Catalog {
         let computer = self.opener.computer.id.clone();
         self.write_new_photos(|w, writer| {
             let reserved = super::file_ops::reserved_for_import(w, &computer)?;
+            let busy_photos = if splits.is_empty() {
+                std::collections::HashSet::new()
+            } else {
+                super::file_ops::unresolved_photos(w)?
+            };
+            let mut verified_split_masters: std::collections::HashSet<PhotoId> =
+                std::collections::HashSet::new();
+            let mut failed_split_masters: std::collections::HashSet<PhotoId> =
+                std::collections::HashSet::new();
             let mut importing = Vec::new();
-            // The newest batch is Previous Import, empty when nothing new
-            // was found.
-            let batch = new_batch(w, kind)?;
+            let mut skipped = Vec::new();
+            let mut batch: Option<i64> = if batch_when_empty {
+                Some(new_batch(w, kind)?)
+            } else {
+                None
+            };
             let mut new_root = None;
             let mut folders: HashMap<(RootId, String), FolderId> = HashMap::new();
             let mut added = Vec::new();
+            let mut sidecars_attached = Vec::new();
             let mut report = super::SidecarReport::default();
             for (photo, canon) in photos.into_iter().zip(canonical) {
                 let is_reserved = reserved
@@ -1290,7 +1504,9 @@ impl Catalog {
                     importing.push(photo.file);
                     continue;
                 }
-                let (root, logical) = match photo.place {
+                let (place, ref paired_jpeg) = photo.place;
+                let paired_jpeg = paired_jpeg.clone();
+                let (root, logical) = match place {
                     Place::Folder(root, logical) => (*root, logical.clone()),
                     Place::New(logical) => {
                         let root = match new_root {
@@ -1303,11 +1519,43 @@ impl Catalog {
                         (root, logical.clone())
                     }
                 };
-                // Added since the files were read.
-                if known(w, root, &logical, &photo.file)? {
+                if let Some((raw_master, recorded_ext)) = splits.get(&photo.file) {
+                    if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[*raw_master])?
+                    {
+                        continue;
+                    }
+                    if failed_split_masters.contains(raw_master) {
+                        skipped.push((photo.file, "changed in the catalog since the scan".into()));
+                        continue;
+                    }
+                    if verified_split_masters.insert(*raw_master) {
+                        let family: Vec<PhotoId> = w.read(
+                            sql!("SELECT id FROM photos WHERE id=? OR master_id=?"),
+                            &[raw_master, raw_master],
+                        )?;
+                        let is_busy = family.iter().any(|p| busy_photos.contains(p));
+                        let expected = expected_digests.get(raw_master);
+                        let current = super::folder_sync::digest::family(w, *raw_master)?;
+                        if is_busy || expected.is_none() || current.as_ref() != expected {
+                            failed_split_masters.insert(*raw_master);
+                            let reason = if is_busy {
+                                "an unfinished file operation involves it"
+                            } else {
+                                "changed in the catalog since the scan"
+                            };
+                            skipped.push((photo.file, reason.into()));
+                            continue;
+                        }
+                    }
+                    super::paired_sidecars::detach_ext_caseless(w, *raw_master, recorded_ext)?;
+                } else if known_in_photos_or_sidecars(w, root, &logical, &photo.file, &[])? {
                     continue;
                 }
-                let key = (root, logical);
+                let batch_id = match batch {
+                    Some(id) => id,
+                    None => *batch.insert(new_batch(w, kind)?),
+                };
+                let key = (root, logical.clone());
                 let fid = match folders.get(&key) {
                     Some(id) => *id,
                     None => {
@@ -1317,22 +1565,78 @@ impl Catalog {
                     }
                 };
                 let file = photo.file.clone();
-                let (_, read) = writer.insert(w, photo, fid, batch)?;
+                let (id, read) = writer.insert(w, photo, fid, batch_id)?;
+                if let Some((jpeg_path, ext)) = paired_jpeg
+                    && !defaults.treat_jpeg_separate()
+                {
+                    let jpeg_reserved = reserved
+                        .contains(&super::sidecar::caseless(jpeg_path.as_os_str()))
+                        || jpeg_path.canonicalize().ok().is_some_and(|c| {
+                            reserved.contains(&super::sidecar::caseless(c.as_os_str()))
+                        });
+                    if !jpeg_reserved
+                        && !known_in_photos_or_sidecars(w, root, &logical, &jpeg_path, &[id])?
+                        && let Some(master_name) = file.file_name().and_then(|n| n.to_str())
+                    {
+                        super::paired_sidecars::attach_ext(w, id, master_name, &ext)?;
+                    }
+                }
                 report.add(read);
                 added.push(file);
             }
+            // Attach newly arrived paired JPEGs to existing catalog RAW masters
+            // without creating a new import batch.
+            for att in existing_attachments {
+                let jpeg_reserved = reserved
+                    .contains(&super::sidecar::caseless(att.jpeg_path.as_os_str()))
+                    || att.jpeg_path.canonicalize().ok().is_some_and(|c| {
+                        reserved.contains(&super::sidecar::caseless(c.as_os_str()))
+                    });
+                if jpeg_reserved {
+                    importing.push(att.jpeg_path);
+                    continue;
+                }
+                if known_in_photos_or_sidecars(w, att.root, &att.logical, &att.jpeg_path, &[])? {
+                    continue;
+                }
+                let master_id: Option<PhotoId> = w.read_optional(
+                    sql!(
+                        "SELECT id FROM photos WHERE master_id IS NULL AND filename=? AND folder IN
+                         (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+                          WHERE f.root=? AND p.path=?)
+                         ORDER BY id LIMIT 1"
+                    ),
+                    &[&att.master_filename, &att.root, &att.logical],
+                )?;
+                if let Some(master_id) = master_id
+                    && super::paired_sidecars::attach_ext(
+                        w,
+                        master_id,
+                        &att.master_filename,
+                        &att.ext,
+                    )?
+                {
+                    sidecars_attached.push(att.jpeg_path);
+                }
+            }
             // Its bursts are stacked once their files are read; asked with
             // the batch, so it is there with the photos or not at all.
-            if defaults.stack_bursts() && !added.is_empty() {
+            if defaults.stack_bursts()
+                && !added.is_empty()
+                && let Some(batch_id) = batch
+            {
                 w.execute(
                     sql!("INSERT INTO import_burst_stacks(batch, seconds) VALUES(?, ?)"),
-                    &[&batch, &IMPORT_BURST_SECONDS],
+                    &[&batch_id, &IMPORT_BURST_SECONDS],
                 )?;
             }
             Ok(Some(Inserted {
                 added,
+                sidecars_attached,
+                paired_to_master,
                 report,
                 importing,
+                skipped,
             }))
         })
     }
@@ -1736,6 +2040,93 @@ pub(in crate::catalog) fn folder_id(
     Ok(id)
 }
 
+/// Non-hidden regular photo filenames in `dir`, for RAW+JPEG stem-ambiguity
+/// checks.
+fn disk_photo_filenames(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let kind = e.file_type().ok()?;
+            let path = e.path();
+            if kind.is_symlink()
+                || !kind.is_file()
+                || crate::storage::is_hidden(&path)
+                || !crate::storage::is_photo(&path)
+            {
+                return None;
+            }
+            e.file_name().into_string().ok()
+        })
+        .collect()
+}
+
+/// Transaction-time non-aliasing and stem-ambiguity guard for attaching paired
+/// JPEG sidecars during `execute_add_import`.
+fn attach_add_import_sidecars(
+    w: &mut Write<'_>,
+    master_id: PhotoId,
+    root: RootId,
+    logical: &str,
+    master_path: &Path,
+    exts: &[String],
+    reserved: &std::collections::HashSet<String>,
+) -> Result<()> {
+    let Some(master_name) = master_path.file_name().and_then(|n| n.to_str()) else {
+        return Ok(());
+    };
+    let dir = crate::storage::parent_dir(master_path);
+    let existing_masters: Vec<String> = w.read(
+        sql!(
+            "SELECT filename FROM photos WHERE master_id IS NULL AND folder IN
+             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+              WHERE f.root=? AND p.path=?)"
+        ),
+        &[&root, &logical],
+    )?;
+    let disk_photos = disk_photo_filenames(dir);
+    for ext in exts {
+        if !super::paired_sidecars::is_jpeg_ext(ext) {
+            continue;
+        }
+        let Some(sidecar_name) = super::paired_sidecars::sidecar_filename(master_name, ext) else {
+            continue;
+        };
+        let sidecar_path = dir.join(&sidecar_name);
+        let on_disk = std::fs::symlink_metadata(&sidecar_path)
+            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
+        if !on_disk {
+            continue;
+        }
+        let is_reserved = reserved.contains(&super::sidecar::caseless(sidecar_path.as_os_str()))
+            || sidecar_path
+                .canonicalize()
+                .ok()
+                .is_some_and(|c| reserved.contains(&super::sidecar::caseless(c.as_os_str())));
+        if is_reserved {
+            continue;
+        }
+        if known_in_photos_or_sidecars(w, root, logical, &sidecar_path, &[master_id])? {
+            continue;
+        }
+        let pairing = super::paired_sidecars::pair_directory(
+            &existing_masters,
+            &disk_photos,
+            std::slice::from_ref(&sidecar_name),
+            false,
+        );
+        if pairing.existing_raw_jpegs.iter().any(|(raw, jpeg)| {
+            super::paired_sidecars::same_name_caseless(raw, master_name)
+                && super::paired_sidecars::same_name_caseless(jpeg, &sidecar_name)
+        }) {
+            super::paired_sidecars::attach_ext(w, master_id, master_name, ext)?;
+        }
+    }
+    Ok(())
+}
+
 /// The photo files below `folder` ([`crate::storage::is_photo`]), not hidden
 /// and not through a symbolic link.
 pub(in crate::catalog) fn walk(folder: &Path) -> Result<Vec<PathBuf>> {
@@ -1759,36 +2150,119 @@ fn walk_into(p: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// Whether the catalog has the photo at `file` in the folder at `logical`
-/// of `root`. A photo is the same one by root, folder and name; its virtual
-/// copies share them and stay as they are.
+/// Whether the catalog has a `photos` row at `file` in the folder at `logical`
+/// of `root` (matching `photos.filename` only, never `photo_sidecars`).
+pub(in crate::catalog) fn known_in_photos(
+    r: &impl Reads,
+    root: RootId,
+    logical: &str,
+    file: &Path,
+) -> Result<bool> {
+    Ok(known_photo_id_in_photos(r, root, logical, file, &[])?.is_some())
+}
+
+/// Alias for [`known_in_photos`] during migration of callers.
 pub(in crate::catalog) fn known(
     r: &impl Reads,
     root: RootId,
     logical: &str,
     file: &Path,
 ) -> Result<bool> {
-    Ok(known_photo_id(r, root, logical, file)?.is_some())
+    known_in_photos(r, root, logical, file)
+}
+
+/// Whether `file` in `(root, logical)` is already claimed by any `photos` row
+/// or any master's `photo_sidecars` row (matching sidecars by
+/// `sidecar::caseless`), excluding rows in `exclude_photos`.
+pub(in crate::catalog) fn known_in_photos_or_sidecars(
+    r: &impl Reads,
+    root: RootId,
+    logical: &str,
+    file: &Path,
+    exclude_photos: &[PhotoId],
+) -> Result<bool> {
+    Ok(known_in_photos_or_sidecars_id(r, root, logical, file, exclude_photos)?.is_some())
+}
+
+/// The master photo id claiming `file` in `(root, logical)` via `photos` or
+/// `photo_sidecars` (matching sidecars by `sidecar::caseless`), excluding
+/// `exclude_photos`.
+pub(in crate::catalog) fn known_in_photos_or_sidecars_id(
+    r: &impl Reads,
+    root: RootId,
+    logical: &str,
+    file: &Path,
+    exclude_photos: &[PhotoId],
+) -> Result<Option<PhotoId>> {
+    if let Some(id) = known_photo_id_in_photos(r, root, logical, file, exclude_photos)? {
+        return Ok(Some(id));
+    }
+    let Some(target) = file.file_name() else {
+        return Ok(None);
+    };
+    let want = super::sidecar::caseless(target);
+    row! {
+        struct SidecarRow {
+            id: PhotoId,
+            filename: String,
+            extension: String,
+        }
+    }
+    let rows: Vec<SidecarRow> = r.read(
+        sql!(
+            "SELECT p.id, p.filename, s.extension
+             FROM photos p
+             JOIN photo_sidecars s ON s.photo = p.id
+             WHERE p.master_id IS NULL AND p.folder IN
+             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+              WHERE f.root=? AND p.path=?)
+             ORDER BY p.id"
+        ),
+        &[&root, &logical],
+    )?;
+    Ok(rows
+        .into_iter()
+        .find(|row| {
+            !exclude_photos.contains(&row.id)
+                && super::paired_sidecars::sidecar_filename(&row.filename, &row.extension)
+                    .is_some_and(|name| {
+                        super::sidecar::caseless(std::ffi::OsStr::new(&name)) == want
+                    })
+        })
+        .map(|row| row.id))
+}
+
+/// The master photo id (or virtual copy if no master exists) in `photos` at
+/// `file` in the folder at `logical` of `root`, excluding `exclude_photos`.
+fn known_photo_id_in_photos(
+    r: &impl Reads,
+    root: RootId,
+    logical: &str,
+    file: &Path,
+    exclude_photos: &[PhotoId],
+) -> Result<Option<PhotoId>> {
+    let filename = file.file_name().unwrap_or_default().to_string_lossy();
+    let ids: Vec<PhotoId> = r.read(
+        sql!(
+            "SELECT id FROM photos WHERE filename=? AND folder IN
+             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
+              WHERE f.root=? AND p.path=?)
+             ORDER BY master_id IS NOT NULL, id"
+        ),
+        &[&filename, &root, &logical],
+    )?;
+    Ok(ids.into_iter().find(|id| !exclude_photos.contains(id)))
 }
 
 /// The master photo id (or virtual copy if no master exists) at `file` in the
-/// folder at `logical` of `root`, if the catalog has it.
+/// folder at `logical` of `root`, checking both `photos` and `photo_sidecars`.
 fn known_photo_id(
     r: &impl Reads,
     root: RootId,
     logical: &str,
     file: &Path,
 ) -> Result<Option<PhotoId>> {
-    let filename = file.file_name().unwrap_or_default().to_string_lossy();
-    r.read_optional(
-        sql!(
-            "SELECT id FROM photos WHERE filename=? AND folder IN
-             (SELECT f.id FROM folders f JOIN folder_paths p ON p.folder=f.id
-              WHERE f.root=? AND p.path=?)
-             ORDER BY master_id IS NOT NULL, id LIMIT 1"
-        ),
-        &[&filename, &root, &logical],
-    )
+    known_in_photos_or_sidecars_id(r, root, logical, file, &[])
 }
 
 /// `result`, unless the database failed: what one photo's files hold that
@@ -2341,6 +2815,7 @@ mod tests {
                 captured: Some("2026-05-01T12:00:00.000".into()),
                 size: Some(12),
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(archive.clone()),
             choices: Vec::new(),
@@ -2432,12 +2907,14 @@ mod tests {
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
                 super::AddImportFile {
                     path: b,
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
             ],
             root_folder: None,
@@ -2474,6 +2951,7 @@ mod tests {
                 captured: None,
                 size: None,
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(folder),
             choices: Vec::new(),
@@ -2594,6 +3072,7 @@ mod tests {
                 captured: None,
                 size: None,
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(archive.clone()),
             choices: Vec::new(),
@@ -2614,6 +3093,7 @@ mod tests {
                 captured: None,
                 size: None,
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: None,
             choices: Vec::new(),
@@ -2652,12 +3132,14 @@ mod tests {
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
                 super::AddImportFile {
                     path: nested,
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
             ],
             root_folder: None,
@@ -2716,12 +3198,14 @@ mod tests {
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
                 super::AddImportFile {
                     path: valid_sub,
                     captured: None,
                     size: None,
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
             ],
             root_folder: None,
@@ -2782,12 +3266,14 @@ mod tests {
                     captured: Some("2026:05:01 10:00:00".into()),
                     size: Some(15),
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
                 super::AddImportFile {
                     path: b_file,
                     captured: Some("2026:05:01 10:00:00".into()),
                     size: Some(15),
                     identity: None,
+                    paired_sidecars: Vec::new(),
                 },
             ],
             root_folder: None,
@@ -2826,6 +3312,7 @@ mod tests {
                 captured: Some("2020-01-01T00:00:00.000".into()),
                 size: Some(scanned_id.size),
                 identity: Some(scanned_id),
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(folder),
             choices: Vec::new(),

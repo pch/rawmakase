@@ -75,11 +75,25 @@ fn folder_import_reads_sidecars_by_digikams_names_and_the_jpegs_own_xmp() -> Res
         )
         .as_bytes(),
     )?;
-    // A malformed sidecar is reported, and the rest goes on.
+    // Malformed sidecar is reported, and the rest goes on.
     w("C.NEF", b"synthetic raw c")?;
     w("C.NEF.xmp", b"<x:xmpmeta><rdf:RDF>")?;
+    // With default RAW+JPEG pairing, B.JPG pairs onto B.NEF as a sidecar.
+    let mut paired_cat = Catalog::create(&dir.path().join("Paired.rawmakase"))?;
+    let (paired_added, _) = paired_cat.add_folder_with(&folder, &Default::default())?;
+    assert_eq!(paired_added, 3);
+    let b_paired = paired_cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "B.NEF")
+        .unwrap();
+    assert_eq!(b_paired.sidecars, ["JPG"]);
+    // With treat_jpeg_separate = true, B.JPG is imported as an independent
+    // photo and reads its own XMP and B.JPG.xmp field by field.
+    let separate_defaults =
+        crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
     let mut cat = Catalog::create(&dir.path().join("Photos.rawmakase"))?;
-    let (added, report) = cat.add_folder_with(&folder, &Default::default())?;
+    let (added, report) = cat.add_folder_with(&folder, &separate_defaults)?;
     // Photos are kept by their canonical paths.
     let folder = folder.canonicalize()?;
     assert_eq!(added, 4);
@@ -107,7 +121,7 @@ fn folder_import_reads_sidecars_by_digikams_names_and_the_jpegs_own_xmp() -> Res
     );
     // Adding the folder again reads nothing of photos already there.
     std::fs::write(folder.join("A.NEF.xmp"), xmp(r#"dc:title="Changed""#, ""))?;
-    cat.add_folder_with(&folder, &Default::default())?;
+    cat.add_folder_with(&folder, &separate_defaults)?;
     assert_eq!(title(&cat, a)?, set("From A.NEF.xmp"));
     Ok(())
 }

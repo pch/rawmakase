@@ -76,6 +76,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("face_rejections", Carried::Copied),
     ("face_scans", Carried::Copied),
     ("face_keywords", Carried::Copied),
+    ("photo_sidecars", Carried::Copied),
 ];
 
 #[test]
@@ -969,5 +970,72 @@ fn a_photo_imported_from_another_catalog_gets_no_camera_gps_in_the_background() 
     // Its import facts came as they were, still to read, and that read
     // completes them.
     assert!(!s.main.photos_to_read_exif_capture()?.contains(&t1));
+    Ok(())
+}
+
+#[test]
+fn import_catalog_copies_sidecars_with_bidirectional_non_aliasing_and_export_preserves()
+-> Result<()> {
+    let mut s = setup()?;
+    // Direction A: src master t1.ARW carries JPG + THM, while dest already has
+    // an independent t1.jpg photo in that folder -> JPG skipped, THM copied.
+    std::fs::write(s.dir.join("trip/t1.jpg"), b"independent jpeg")?;
+    // Direction B: dest master t2.ARW (in trip/day 2) carries JPG sidecar, while
+    // src imports an independent t2.jpg photo into that folder -> dest's JPG sidecar detached.
+    std::fs::write(s.dir.join("trip/day 2/t2.jpg"), b"independent jpeg 2")?;
+    let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+    s.main.import_files(
+        &s.dir.join("trip"),
+        &[s.dir.join("trip/t1.jpg"), s.dir.join("trip/day 2/t2.ARW")],
+        &separate,
+        || true,
+    )?;
+    let main_t2 = id_of(&s.main, "t2.ARW")?;
+    s.main.db_mut_for_tests().execute(
+        "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+        [main_t2.0],
+    )?;
+    {
+        let mut trip = Catalog::open(s.trip.as_path())?;
+        let trip_t1 = id_of(&trip, "t1.ARW")?;
+        trip.db_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'JPG'), ({}, 'THM');",
+            trip_t1.0, trip_t1.0
+        ))?;
+        trip.import_files(
+            &s.dir.join("trip"),
+            &[s.dir.join("trip/day 2/t2.jpg")],
+            &separate,
+            || true,
+        )?;
+    }
+
+    let report = s.main.import_catalog(&s.trip, || true)?.context("began")?;
+    assert_eq!(report.added, 2); // t1.ARW + t2.jpg
+
+    let main_t1 = id_of(&s.main, "t1.ARW")?;
+    let t1 = &s.main.photos_of(&[main_t1])?[0];
+    assert_eq!(t1.sidecars, ["THM"], "aliased JPG skipped, THM copied");
+
+    let t2 = &s.main.photos_of(&[main_t2])?[0];
+    assert!(
+        t2.sidecars.is_empty(),
+        "dest sidecar detached when independent t2.jpg imported"
+    );
+    assert!(id_of(&s.main, "t2.jpg").is_ok());
+
+    // export_catalog preserves photo_sidecars on exported masters.
+    let exported_path = s.dir.join("exported.rawmakase");
+    s.main.export_catalog(
+        &crate::catalog::ExportScope::Photos(vec![main_t1]),
+        &exported_path,
+    )?;
+    let exported = Catalog::open(&exported_path)?;
+    let exp_t1 = exported
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "t1.ARW")
+        .context("exported t1.ARW")?;
+    assert_eq!(exp_t1.sidecars, ["THM"]);
     Ok(())
 }

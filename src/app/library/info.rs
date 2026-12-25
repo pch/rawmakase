@@ -119,12 +119,17 @@ impl<
                     }
                     self.metadata_fields(ui);
                     let mut edit_time = false;
+                    let sidecars = photo
+                        .as_ref()
+                        .map(|p| p.sidecars.join(", "))
+                        .unwrap_or_default();
                     for (key, value, hover) in [
                         (
                             "Folder",
                             folder,
                             photo.as_ref().map(|p| p.path.display().to_string()),
                         ),
+                        ("Sidecar Files", sidecars, None),
                         (
                             "Capture Time",
                             photo.as_ref().map(Photo::capture_text).unwrap_or_default(),

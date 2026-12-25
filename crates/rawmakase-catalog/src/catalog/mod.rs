@@ -54,6 +54,7 @@ mod mask_assets;
 mod models;
 mod naming;
 mod opener;
+pub mod paired_sidecars;
 mod people;
 mod photo_ids;
 mod photo_uuids;
@@ -266,6 +267,12 @@ impl Catalog {
                 keyword: i64,
             }
         }
+        row! {
+            struct SidecarRow {
+                photo: PhotoId,
+                extension: String,
+            }
+        }
         let rows: Vec<PhotoRow> = match ids {
             None => self.db.read(
                 sql!(
@@ -325,38 +332,82 @@ impl Catalog {
         for k in tags {
             keywords.entry(k.photo).or_default().push(k.keyword);
         }
+        let mut sidecars_by_photo: std::collections::HashMap<PhotoId, Vec<String>> =
+            std::collections::HashMap::new();
+        let sidecar_rows: Vec<SidecarRow> = match ids {
+            None => self.db.read(
+                sql!(
+                    "SELECT p.id, s.extension
+                     FROM photos p
+                     JOIN photo_sidecars s ON s.photo = COALESCE(p.master_id, p.id)
+                     ORDER BY p.id, LOWER(s.extension), s.extension"
+                ),
+                &[],
+            )?,
+            Some(ids) => {
+                let mut out = Vec::new();
+                for id in ids {
+                    out.extend(self.db.read::<SidecarRow>(
+                        sql!(
+                            "SELECT p.id, s.extension
+                             FROM photos p
+                             JOIN photo_sidecars s ON s.photo = COALESCE(p.master_id, p.id)
+                             WHERE p.id=?
+                             ORDER BY LOWER(s.extension), s.extension"
+                        ),
+                        &[id],
+                    )?);
+                }
+                out
+            }
+        };
+        for s in sidecar_rows {
+            sidecars_by_photo
+                .entry(s.photo)
+                .or_default()
+                .push(s.extension);
+        }
         let labels = keywords::keyword_labels(&keywords::keyword_list(&self.db)?);
         Ok(rows
             .into_iter()
-            .map(|r| Photo {
-                id: r.id,
-                folder: r.folder,
-                // No path where its folder can't be on this computer.
-                path: paths
-                    .get(&r.folder)
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .map(|path| path.join(&r.filename))
-                    .unwrap_or_default(),
-                filename: r.filename,
-                captured: r.captured,
-                rating: r.rating,
-                flag: r.flag,
-                label: r.label,
-                format: r.format,
-                copy_name: r.copy_name,
-                master: r.master,
-                stack: stacks.get(&r.id).copied(),
-                keywords: keywords::labels_of(
-                    keywords.get(&r.id).map_or(&[][..], Vec::as_slice),
-                    &labels,
-                ),
-                keyword_ids: keywords.remove(&r.id).unwrap_or_default(),
-                orientation: r
-                    .orientation
-                    .as_deref()
-                    .and_then(crate::lr_develop::orientation),
-                has_lightroom_edits: r.has_lightroom_edits,
-                edited: r.edited,
+            .map(|r| {
+                let sidecars = sidecars_by_photo
+                    .remove(&r.id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|ext| paired_sidecars::is_valid_ext(&r.filename, ext))
+                    .collect();
+                Photo {
+                    id: r.id,
+                    folder: r.folder,
+                    // No path where its folder can't be on this computer.
+                    path: paths
+                        .get(&r.folder)
+                        .filter(|path| !path.as_os_str().is_empty())
+                        .map(|path| path.join(&r.filename))
+                        .unwrap_or_default(),
+                    filename: r.filename,
+                    captured: r.captured,
+                    rating: r.rating,
+                    flag: r.flag,
+                    label: r.label,
+                    format: r.format,
+                    copy_name: r.copy_name,
+                    master: r.master,
+                    stack: stacks.get(&r.id).copied(),
+                    keywords: keywords::labels_of(
+                        keywords.get(&r.id).map_or(&[][..], Vec::as_slice),
+                        &labels,
+                    ),
+                    keyword_ids: keywords.remove(&r.id).unwrap_or_default(),
+                    orientation: r
+                        .orientation
+                        .as_deref()
+                        .and_then(crate::lr_develop::orientation),
+                    has_lightroom_edits: r.has_lightroom_edits,
+                    edited: r.edited,
+                    sidecars,
+                }
             })
             .collect())
     }

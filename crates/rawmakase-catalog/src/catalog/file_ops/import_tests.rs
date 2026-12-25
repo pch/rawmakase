@@ -39,6 +39,7 @@ fn source(path: &Path, captured: Option<&str>) -> ImportSource {
             .iter()
             .map(|c| scan_file(c).unwrap())
             .collect(),
+        sidecars: Vec::new(),
         captured: captured.map(Into::into),
         modified: None,
         fields: NameFields::default(),
@@ -1447,7 +1448,16 @@ fn a_folder_that_can_t_be_listed_at_the_commit_adds_nothing() -> Result<()> {
     let (photos, _) = items(&fx);
     let disk = Faulty::default();
     disk.unlistable.borrow_mut().push(library.clone());
-    assert!(import::foreign_companion(&disk, &photos[0], &library).is_err());
+    let folders = fx
+        .cat
+        .db
+        .snapshot(|s| Ok(super::plan::Folders::index(&fx.cat.locate_folders(s)?)))?;
+    assert!(
+        fx.cat
+            .db
+            .snapshot(|s| import::foreign_companion(&disk, s, &folders, &photos[0], &library))
+            .is_err()
+    );
     Ok(())
 }
 
@@ -2630,5 +2640,66 @@ fn an_empty_folder_of_a_root_spelled_otherwise_is_made_again() -> Result<()> {
     assert_eq!((imported.len(), skipped.len()), (1, 0), "{skipped:?}");
     assert!(fx.root.join("2024/2024-05-01/DSCF0001.RAF").is_file());
     assert_eq!(count(&fx)?, before, "each folder once");
+    Ok(())
+}
+
+#[test]
+fn import_copy_carries_paired_jpeg_applies_extension_case_and_recovers() -> Result<()> {
+    let mut fx = fixture(&["keep.dng"]);
+    let dir = card(&fx, &["DSCF0001.RAF", "DSCF0001.JPG"]);
+    let mut photo = source(&dir.join("DSCF0001.RAF"), Some("2024-05-01T10:00:00.000"));
+    photo
+        .sidecars
+        .push(import::scan_file(&dir.join("DSCF0001.JPG"))?);
+    assert!(photo.has_jpeg_sidecar());
+    assert_eq!(
+        photo.bytes(),
+        photo.file.identity.size + photo.sidecars[0].identity.size
+    );
+
+    let library = fx.root.join("imports");
+    std::fs::create_dir(&library)?;
+    let mut req = request(&library, vec![photo], into_one());
+    req.naming = Some(NameTemplate::default());
+    req.extensions = ExtensionCase::Lowercase;
+    let (imported, skipped) = ran(import_on(&mut fx, &req, &Faulty::default()));
+    assert_eq!((imported.len(), skipped.len()), (1, 0), "{skipped:?}");
+    assert!(library.join("DSCF0001.raf").is_file());
+    assert!(library.join("DSCF0001.jpg").is_file());
+    let inserted = &fx.cat.photos_of(&imported)?[0];
+    assert_eq!(inserted.filename, "DSCF0001.raf");
+    assert_eq!(inserted.sidecars, ["jpg"]);
+
+    // Crash recovery after copy completes but before catalog commit finishes
+    // still records photo_sidecars via `sidecar_members`.
+    let dir2 = card(&fx, &["DSCF0002.RAF", "DSCF0002.JPG"]);
+    let mut photo2 = source(&dir2.join("DSCF0002.RAF"), Some("2024-05-01T10:05:00.000"));
+    photo2
+        .sidecars
+        .push(import::scan_file(&dir2.join("DSCF0002.JPG"))?);
+    let req2 = request(&library, vec![photo2], into_one());
+    let plan2 = import::plan_with(&fx.cat, &Faulty::default(), &req2)?;
+    fx.fail_journal_with("BEFORE INSERT ON photos BEGIN SELECT RAISE(FAIL, 'crash'); END");
+    let _ = import::execute_on(
+        &mut fx.cat,
+        &req2,
+        &plan2,
+        &NoTrash,
+        Cancel::NEVER,
+        &Faulty::default(),
+    );
+    fx.cat
+        .db_for_tests()
+        .execute("DROP TRIGGER IF EXISTS fail_journal", [])?;
+    fx.reopen();
+    let rec = fx.recover(&Faulty::default());
+    assert!(rec.unfinished.is_empty(), "{rec:?}");
+    let p2 = fx
+        .cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "DSCF0002.RAF")
+        .expect("recovered DSCF0002.RAF");
+    assert_eq!(p2.sidecars, ["JPG"]);
     Ok(())
 }

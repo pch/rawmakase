@@ -487,6 +487,7 @@ fn copy_tables(lr: &mut LightroomWrite<'_>) -> Result<()> {
     }
     super::info::copy_lightroom_info(lr)?;
     super::sidecar::copy_lightroom_metadata(lr)?;
+    copy_sidecars(lr)?;
     if lr.has_table("AgLibraryKeywordImage")? {
         lr.execute_sqlite(
             sqlite_sql!(
@@ -511,4 +512,73 @@ fn copy_tables(lr: &mut LightroomWrite<'_>) -> Result<()> {
     // Random, as every photo's: Lightroom's own `id_global` is not taken.
     // Here rather than on the next open, so the catalog published is whole.
     super::photo_uuids::give_missing(lr.write())
+}
+
+/// Copies `AgLibraryFile.sidecarExtensions` for master photos from a Lightroom
+/// catalog attached as `lr`, preserving valid non-XMP extensions with exact
+/// casing and skipping any extension that aliases an independent photo row in
+/// the same folder.
+fn copy_sidecars(lr: &mut LightroomWrite<'_>) -> Result<()> {
+    if !lr.has_column("AgLibraryFile", "sidecarExtensions")? {
+        return Ok(());
+    }
+    row! {
+        struct FolderPhoto {
+            folder: super::FolderId,
+            filename: String,
+        }
+    }
+    row! {
+        struct LrSidecar {
+            photo: super::PhotoId,
+            folder: super::FolderId,
+            filename: String,
+            extensions: String,
+        }
+    }
+    let photos: Vec<FolderPhoto> = lr
+        .write()
+        .read(sql!("SELECT folder, filename FROM photos"), &[])?;
+    let mut folder_photos: std::collections::HashMap<
+        super::FolderId,
+        std::collections::HashSet<String>,
+    > = std::collections::HashMap::new();
+    for p in photos {
+        folder_photos
+            .entry(p.folder)
+            .or_default()
+            .insert(super::sidecar::caseless(std::ffi::OsStr::new(&p.filename)));
+    }
+    let rows: Vec<LrSidecar> = lr.read_sqlite(
+        sqlite_sql!(concat!(
+            "SELECT i.id_local, f.folder, ",
+            lightroom_filename!(),
+            ", CAST(f.sidecarExtensions AS TEXT)
+             FROM lr.Adobe_images i
+             JOIN lr.AgLibraryFile f ON f.id_local = i.rootFile
+             WHERE i.masterImage IS NULL
+               AND f.sidecarExtensions IS NOT NULL
+               AND CAST(f.sidecarExtensions AS TEXT) <> ''"
+        )),
+        &[],
+    )?;
+    for row in rows {
+        let taken = folder_photos.get(&row.folder);
+        for ext in super::paired_sidecars::parse_lightroom_sidecars(&row.filename, &row.extensions)
+        {
+            let Some(sidecar_name) = super::paired_sidecars::sidecar_filename(&row.filename, &ext)
+            else {
+                continue;
+            };
+            if taken.is_some_and(|names| {
+                names.contains(&super::sidecar::caseless(std::ffi::OsStr::new(
+                    &sidecar_name,
+                )))
+            }) {
+                continue;
+            }
+            super::paired_sidecars::attach_ext(lr.write(), row.photo, &row.filename, &ext)?;
+        }
+    }
+    Ok(())
 }

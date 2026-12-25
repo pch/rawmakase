@@ -95,6 +95,9 @@ pub struct Source {
     /// files from multiple folders were opened or dropped together).
     pub folders: Vec<PathBuf>,
     pub subfolders: bool,
+    /// Whether JPEG files beside same-stem RAW files stay separate photos
+    /// rather than pairing as RAW sidecars.
+    pub treat_jpeg_separate: bool,
     /// When set (files opened from the file manager or dropped onto the
     /// window), only these files are read on disk and thumbnailed; top-level
     /// siblings in [`Self::folders`] are listed from `read_dir` as
@@ -224,6 +227,7 @@ fn scan(
     }
     files.sort();
     files.dedup();
+    let (files, sidecars_by_raw) = pair_folder_files(files, source.treat_jpeg_separate);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
     let _ = source.progress.listed.set(files.clone());
     listed(&files);
@@ -238,11 +242,14 @@ fn scan(
             .fetch_add(found.len(), Ordering::Relaxed);
         sources.extend(found.iter().filter_map(|f| match f {
             Found::Photo(s) => Some((**s).clone()),
-            Found::Listed(_) | Found::Unreadable { .. } => None,
+            Found::Listed(..) | Found::Unreadable { .. } => None,
         }));
         sent(found);
     };
-    let read = |path: &PathBuf| read_photo(path, &source.reader);
+    let read = |path: &PathBuf| {
+        let paired = sidecars_by_raw.get(path).map_or(&[][..], Vec::as_slice);
+        read_photo(path, paired, &source.reader)
+    };
     // The first photo alone: its read loads what every read then shares
     // (the imported lens profiles, read once and kept), which readers
     // starting together would each load at once. With 1,610 profiles
@@ -341,12 +348,19 @@ fn scan_selected_only(
     }
     files.sort();
     files.dedup();
+    let (files, mut sidecars_by_raw) = pair_folder_files(files, source.treat_jpeg_separate);
     folders.sort_by(|a, b| path_of(a).cmp(path_of(b)));
-    let is_selected = |p: &PathBuf| {
+    let matches_selected = |p: &PathBuf| {
         selected_exact.contains(p)
             || selected_canon.contains(p)
             || (!alias_pairs.is_empty()
                 && canon_sibling(p).is_some_and(|c| selected_canon.contains(&c)))
+    };
+    let is_selected = |p: &PathBuf| {
+        matches_selected(p)
+            || sidecars_by_raw
+                .get(p)
+                .is_some_and(|sidecars| sidecars.iter().any(matches_selected))
     };
     let to_read: Vec<PathBuf> = files.iter().filter(|p| is_selected(p)).cloned().collect();
     let _ = source.progress.listed.set(to_read.clone());
@@ -361,7 +375,8 @@ fn scan_selected_only(
     let mut read_results: HashMap<PathBuf, Found> = HashMap::new();
     let mut sources: Vec<ImportSource> = Vec::new();
     if let Some((first, rest)) = to_read.split_first() {
-        let r = read_photo(first, &source.reader);
+        let paired = sidecars_by_raw.get(first).map_or(&[][..], Vec::as_slice);
+        let r = read_photo(first, paired, &source.reader);
         source.progress.read.fetch_add(1, Ordering::Relaxed);
         read_results.insert(first.clone(), r);
         if cancelled() {
@@ -369,7 +384,10 @@ fn scan_selected_only(
         }
         if !rest.is_empty() {
             let n_readers = first.parent().map_or(1, readers);
-            let read = |path: &PathBuf| (path.clone(), read_photo(path, &source.reader));
+            let read = |path: &PathBuf| {
+                let paired = sidecars_by_raw.get(path).map_or(&[][..], Vec::as_slice);
+                (path.clone(), read_photo(path, paired, &source.reader))
+            };
             let all_read = in_order(rest, n_readers, &cancelled, read, |batch| {
                 source
                     .progress
@@ -395,7 +413,8 @@ fn scan_selected_only(
             ordered_found.push(found);
         } else {
             all_row_paths.push(path.clone());
-            ordered_found.push(Found::Listed(path));
+            let sidecars = sidecars_by_raw.remove(&path).unwrap_or_default();
+            ordered_found.push(Found::Listed(path, sidecars));
         }
     }
     if !ordered_found.is_empty() {
@@ -560,9 +579,51 @@ fn in_order<T: Sync, R: Send>(
 pub fn path_of(found: &Found) -> &Path {
     match found {
         Found::Photo(s) => &s.file.path,
-        Found::Listed(path) => path,
+        Found::Listed(path, _) => path,
         Found::Unreadable { path, .. } => path,
     }
+}
+
+/// Groups `files` by parent directory and pairs eligible RAW+JPEG siblings via
+/// [`crate::catalog::paired_sidecars::pair_directory`] when
+/// `!treat_jpeg_separate`. Returns the remaining primary photo paths in sorted
+/// order and a map from each paired RAW path to its paired sidecar paths.
+fn pair_folder_files(
+    files: Vec<PathBuf>,
+    treat_jpeg_separate: bool,
+) -> (Vec<PathBuf>, HashMap<PathBuf, Vec<PathBuf>>) {
+    if treat_jpeg_separate {
+        return (files, HashMap::new());
+    }
+    let mut by_dir: std::collections::BTreeMap<PathBuf, Vec<PathBuf>> =
+        std::collections::BTreeMap::new();
+    for path in files {
+        let dir = rawmakase_model::storage::parent_dir(&path).to_path_buf();
+        by_dir.entry(dir).or_default().push(path);
+    }
+    let mut primary = Vec::new();
+    let mut sidecars_by_raw: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for (dir, dir_files) in by_dir {
+        let names: Vec<String> = dir_files
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+            .collect();
+        let pairing = crate::catalog::paired_sidecars::pair_directory(&[], &names, &names, false);
+        for path in dir_files {
+            let name = path.file_name().and_then(|n| n.to_str());
+            if let Some(name) = name {
+                if pairing.paired_jpegs.contains(name) {
+                    continue;
+                }
+                if let Some(jpeg) = pairing.incoming_raw_jpegs.get(name) {
+                    sidecars_by_raw.insert(path.clone(), vec![dir.join(jpeg)]);
+                }
+            }
+            primary.push(path);
+        }
+    }
+    primary.sort();
+    (primary, sidecars_by_raw)
 }
 
 /// The photo files below `folder` (in it alone without `subfolders`), as
@@ -606,24 +667,29 @@ fn walk(
     }
 }
 
-/// Reads the photo file at `path` for the import: its identity and its
-/// companions' before and after what `reader` reads (its sidecar's title or
-/// rating among it), read again once if any of them changed meanwhile.
-fn read_photo(path: &Path, reader: &FileReader) -> Found {
+/// Reads the photo file at `path` for the import: its identity, its XMP
+/// companions', and its paired `sidecar_paths`' before and after what `reader`
+/// reads (its sidecar's title or rating among it), read again once if any of
+/// them changed meanwhile.
+fn read_photo(path: &Path, sidecar_paths: &[PathBuf], reader: &FileReader) -> Found {
     let unreadable = |why: String| Found::Unreadable {
         path: path.to_path_buf(),
         why,
     };
     let scanned = |path: &Path| file_ops::scan_file(path).map_err(|e| format!("{e:#}"));
-    // The photo, then each companion it reads, as they are now.
-    let stamp = || -> Result<(ScannedFile, Vec<ScannedFile>), String> {
+    // The photo, then each companion and paired sidecar it carries, as they are now.
+    let stamp = || -> Result<(ScannedFile, Vec<ScannedFile>, Vec<ScannedFile>), String> {
         let file = scanned(path)?;
         let companions = file_ops::import_companions(path)
             .map_err(|e| format!("A sidecar file can't be read: {e:#}"))?
             .iter()
             .map(|c| scanned(c).map_err(|why| format!("A sidecar file can't be read: {why}")))
             .collect::<Result<Vec<ScannedFile>, String>>()?;
-        Ok((file, companions))
+        let sidecars = sidecar_paths
+            .iter()
+            .map(|s| scanned(s).map_err(|why| format!("A sidecar file can't be read: {why}")))
+            .collect::<Result<Vec<ScannedFile>, String>>()?;
+        Ok((file, companions, sidecars))
     };
     let mut before = match stamp() {
         Ok(stamped) => stamped,
@@ -642,11 +708,12 @@ fn read_photo(path: &Path, reader: &FileReader) -> Found {
             before = after;
             continue;
         }
-        let (file, companions) = after;
+        let (file, companions, sidecars) = after;
         return Found::Photo(Box::new(ImportSource {
             modified: modified_time(&file.path),
             file,
             companions,
+            sidecars,
             captured: fields.captured.clone(),
             fields,
         }));
@@ -717,14 +784,15 @@ pub fn thumbnails(
 /// Sends [`Event::ImportFound`] batches for `generation` until `cancel` is set.
 pub fn read_listed(
     generation: u64,
-    photos: Vec<PathBuf>,
+    photos: Vec<(PathBuf, Vec<PathBuf>)>,
     reader: FileReader,
     cancel: Arc<AtomicBool>,
     events: Sender<Event>,
     wake: crate::app::shell::host::Wake,
 ) {
-    let remaining: Arc<std::sync::Mutex<Vec<PathBuf>>> =
-        Arc::new(std::sync::Mutex::new(photos.clone()));
+    let remaining: Arc<std::sync::Mutex<Vec<PathBuf>>> = Arc::new(std::sync::Mutex::new(
+        photos.iter().map(|(p, _)| p.clone()).collect(),
+    ));
     let remaining_ok = remaining.clone();
     let repaint = wake.clone();
     let failed_wake = wake.clone();
@@ -733,8 +801,12 @@ pub fn read_listed(
         wake,
         move |events| {
             let cancelled = || cancel.load(Ordering::Relaxed);
-            let n_readers = photos.first().and_then(|p| p.parent()).map_or(1, readers);
-            let read = |path: &PathBuf| read_photo(path, &reader);
+            let n_readers = photos
+                .first()
+                .and_then(|(p, _)| p.parent())
+                .map_or(1, readers);
+            let read =
+                |(path, sidecars): &(PathBuf, Vec<PathBuf>)| read_photo(path, sidecars, &reader);
             in_order(&photos, n_readers, &cancelled, read, |found| {
                 {
                     let mut left = remaining_ok
@@ -804,7 +876,7 @@ mod tests {
             }
             Ok(NameFields::default())
         });
-        let Found::Photo(source) = read_photo(&photo, &reader) else {
+        let Found::Photo(source) = read_photo(&photo, &[], &reader) else {
             panic!("not read");
         };
         assert_eq!(reads.load(Ordering::SeqCst), 2);
@@ -876,5 +948,55 @@ mod tests {
         });
         let panic = panicked.expect_err("not the caller's");
         assert_eq!(panic.downcast_ref::<&str>(), Some(&"photo 5 broke"));
+    }
+
+    #[test]
+    fn scan_selected_only_pairs_jpeg_selection_to_raw_tile() -> anyhow::Result<()> {
+        let d = tempfile::tempdir()?;
+        let photos_dir = d.path().join("card");
+        std::fs::create_dir(&photos_dir)?;
+        let raw = photos_dir.join("IMG_0001.CR3");
+        let jpg = photos_dir.join("IMG_0001.JPG");
+        let other = photos_dir.join("IMG_0002.JPG");
+        std::fs::write(&raw, b"raw-bytes")?;
+        std::fs::write(&jpg, b"jpeg-bytes-123")?;
+        std::fs::write(&other, b"standalone")?;
+        let cat_path = d.path().join("test.rawmakase");
+        crate::catalog::Catalog::create(&cat_path)?;
+
+        let reader: FileReader = Arc::new(|_| Ok(NameFields::default()));
+        let source = Source {
+            generation: 1,
+            folders: vec![photos_dir],
+            subfolders: false,
+            treat_jpeg_separate: false,
+            selected_only: Some(vec![jpg.clone()]),
+            catalog: CatalogLocation::File(cat_path),
+            reader,
+            cancel: Arc::new(AtomicBool::new(false)),
+            thumbnails: Arc::new(AtomicBool::new(false)),
+            progress: Progress::default(),
+        };
+        let mut found = Vec::new();
+        let _ = scan(&source, |_| {}, |batch| found.extend(batch));
+        let photo = found
+            .iter()
+            .find_map(|f| match f {
+                Found::Photo(p) => Some(p),
+                _ => None,
+            })
+            .expect("paired RAW read");
+        assert_eq!(photo.file.path, raw.canonicalize()?);
+        assert_eq!(photo.sidecars.len(), 1);
+        assert_eq!(photo.sidecars[0].path, jpg.canonicalize()?);
+        assert!(photo.has_jpeg_sidecar());
+        assert_eq!(photo.bytes(), 9 + 14);
+        assert!(
+            !found
+                .iter()
+                .any(|f| path_of(f) == jpg.canonicalize().unwrap()),
+            "paired JPEG must not appear as a separate tile"
+        );
+        Ok(())
     }
 }

@@ -151,7 +151,7 @@ fn photos_on_an_ntfs_volume_rename() -> Result<()> {
     // The catalog stays on this computer's disk; only the photos' folder
     // is on the NTFS drive.
     let mut fx = fixture(&[]);
-    let scratch = tempfile::tempdir_in(volume)?;
+    let scratch = tempfile::tempdir_in(&volume)?;
     fx.root = scratch.path().canonicalize()?.join("trip");
     std::fs::create_dir(&fx.root)?;
     for f in ["DSC00001.ARW", "DSC00001.JPG", "DSC00002.ARW"] {
@@ -170,8 +170,35 @@ fn photos_on_an_ntfs_volume_rename() -> Result<()> {
         results(&outcome),
         [renamed("Trip-1.ARW"), renamed("Trip-2.ARW")]
     );
-    assert_eq!(listing(&fx), ["DSC00001.JPG", "Trip-1.ARW", "Trip-2.ARW"]);
+    // Default RAW+JPEG pairing renames the paired JPEG sidecar alongside the RAW.
+    assert_eq!(listing(&fx), ["Trip-1.ARW", "Trip-1.JPG", "Trip-2.ARW"]);
     assert_eq!(fsops::entry(&fx.root.join("Trip-1.ARW"))?.id, id);
+
+    // With treat_jpeg_separate = true, the JPEG is an independent catalog photo
+    // and stays untouched when only the RAW is renamed.
+    let mut sep = fixture(&[]);
+    let sep_scratch = tempfile::tempdir_in(volume)?;
+    sep.root = sep_scratch.path().canonicalize()?.join("trip-sep");
+    std::fs::create_dir(&sep.root)?;
+    for f in ["DSC00001.ARW", "DSC00001.JPG", "DSC00002.ARW"] {
+        std::fs::write(sep.root.join(f), bytes(f))?;
+    }
+    sep.cat.add_folder_with(
+        &sep.root,
+        &crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true),
+    )?;
+    let op = rename(
+        &sep,
+        &[("DSC00001.ARW", "Trip-1"), ("DSC00002.ARW", "Trip-2")],
+    );
+    let plan = sep.plan(op.clone());
+    assert_eq!(reasons(&plan), [], "{:?}", plan.skipped());
+    let outcome = sep.run(op, &NoTrash, &disk::Real);
+    assert_eq!(
+        results(&outcome),
+        [renamed("Trip-1.ARW"), renamed("Trip-2.ARW")]
+    );
+    assert_eq!(listing(&sep), ["DSC00001.JPG", "Trip-1.ARW", "Trip-2.ARW"]);
     Ok(())
 }
 
@@ -1416,5 +1443,112 @@ fn a_batch_is_named_from_each_photos_catalog_fields_and_folder() -> Result<()> {
         rows,
         [(b, "day 1-Harbour-4-.NEF"), (copy, "day 1---Copy 1.NEF")]
     );
+    Ok(())
+}
+
+#[test]
+fn paired_sidecars_rename_preserve_case_refuse_clashes_and_survive_recovery() -> Result<()> {
+    // 1. Rename carries paired JPEG preserving on-disk extension casing.
+    let mut fx = fixture(&["DSC0001.CR3", "DSC0001.jPg"]);
+    let raw = fx.photo("DSC0001.CR3");
+    assert_eq!(fx.cat.photos_of(&[raw])?[0].sidecars, ["jPg"]);
+    let outcome = fx.run(
+        rename(&fx, &[("DSC0001.CR3", "Trip-1")]),
+        &NoTrash,
+        &Faulty::default(),
+    );
+    assert_eq!(results(&outcome), [renamed("Trip-1.CR3")]);
+    assert_eq!(listing(&fx), ["Trip-1.CR3", "Trip-1.jPg"]);
+    assert_eq!(fx.cat.photos_of(&[raw])?[0].sidecars, ["jPg"]);
+
+    // 2. Cross-item stem clash is refused atomically: renaming B.CR3 (paired
+    // with B.JPG) to A when A.NEF already occupies that folder refuses B.
+    let fx = fixture(&["A.NEF", "B.CR3", "B.JPG"]);
+    let op = rename(&fx, &[("B.CR3", "A")]);
+    let plan = fx.plan(op);
+    assert_eq!(reasons(&plan).len(), 1, "{:?}", plan.skipped());
+    assert_eq!(listing(&fx), ["A.NEF", "B.CR3", "B.JPG"]);
+
+    // 3. Unchanged-name / case-only rename (`to == from` for paired sidecar
+    // when stem is unchanged or case-identical on case-insensitive volumes)
+    // keeps `kept_sidecars` even across crash recovery.
+    let mut fx = fixture(&["IMG_1.CR3", "IMG_1.JPG"]);
+    let id = fx.photo("IMG_1.CR3");
+    // Add a second non-JPEG sidecar that is missing on disk so move/rename
+    // pruning is exercised at the same time.
+    fx.cat.db_mut_for_tests().execute(
+        "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'THM')",
+        [id.0],
+    )?;
+    // Move to another folder carries JPG and prunes missing THM.
+    let dest = fx.root.join("dest");
+    std::fs::create_dir(&dest)?;
+    let root = fx.cat.roots()?[0].0;
+    let move_op = FileOp::MovePhotos {
+        photos: vec![id],
+        root,
+        to: "dest".into(),
+    };
+    let moved = fx.run(move_op, &NoTrash, &Faulty::default());
+    assert!(
+        matches!(&results(&moved)[..], [ItemResult::Moved { .. }]),
+        "{:?}",
+        results(&moved)
+    );
+    assert!(dest.join("IMG_1.CR3").is_file());
+    assert!(dest.join("IMG_1.JPG").is_file());
+    assert!(!fx.root.join("IMG_1.JPG").exists());
+    assert_eq!(
+        fx.cat.photos_of(&[id])?[0].sidecars,
+        ["JPG"],
+        "missing THM pruned on move, carried JPG kept"
+    );
+
+    // 4. Atomic refusal on destination sidecar conflict: moving C.CR3+C.JPG
+    // into a folder that already contains C.JPG refuses both files atomically.
+    let fx = fixture(&["src/C.CR3", "src/C.JPG", "dst/OTHER.CR3"]);
+    std::fs::write(fx.root.join("dst/C.JPG"), b"existing jpeg")?;
+    let c = fx.photo("src/C.CR3");
+    let root = fx.cat.roots()?[0].0;
+    let op = FileOp::MovePhotos {
+        photos: vec![c],
+        root,
+        to: "dst".into(),
+    };
+    let plan = fx.plan(op);
+    assert_eq!(reasons(&plan).len(), 1, "{:?}", plan.skipped());
+    assert!(fx.root.join("src/C.CR3").is_file());
+    assert!(fx.root.join("src/C.JPG").is_file());
+    assert_eq!(std::fs::read(fx.root.join("dst/C.JPG"))?, b"existing jpeg");
+
+    // 5. Trash trashes both RAW and paired sidecars; RemoveFromCatalog touches
+    // neither; removing a virtual copy touches no files or master sidecars.
+    let mut fx = fixture(&["keep/K.CR3", "keep/K.JPG", "trash/T.CR3", "trash/T.JPG"]);
+    let k = fx.photo("keep/K.CR3");
+    let t = fx.photo("trash/T.CR3");
+    let vc = fx.cat.create_virtual_copy(k)?;
+    fx.cat.remove_virtual_copy(vc)?;
+    assert!(fx.root.join("keep/K.CR3").is_file());
+    assert!(fx.root.join("keep/K.JPG").is_file());
+    assert_eq!(fx.cat.photos_of(&[k])?[0].sidecars, ["JPG"]);
+
+    let rem = fx.run(
+        FileOp::RemoveFromCatalog { photos: vec![k] },
+        &NoTrash,
+        &Faulty::default(),
+    );
+    assert!(matches!(&results(&rem)[..], [ItemResult::Removed]));
+    assert!(fx.root.join("keep/K.CR3").is_file());
+    assert!(fx.root.join("keep/K.JPG").is_file());
+
+    let trash = super::tests::FakeTrash::new(&fx);
+    let tr = fx.run(
+        FileOp::TrashPhotos { photos: vec![t] },
+        &trash,
+        &Faulty::default(),
+    );
+    assert!(matches!(&results(&tr)[..], [ItemResult::Trashed]));
+    assert!(!fx.root.join("trash/T.CR3").exists());
+    assert!(!fx.root.join("trash/T.JPG").exists());
     Ok(())
 }

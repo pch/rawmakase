@@ -333,7 +333,7 @@ impl fmt::Display for Refusal {
             Self::NameTaken(n) => write!(f, "A file or folder named {n} is already there."),
             Self::NameTwice(n) => write!(f, "Two of the photos would be named {n} there."),
             Self::CompanionClash(n) => {
-                write!(f, "{n} there would share an XMP sidecar with it.")
+                write!(f, "{n} there would share a sidecar with it.")
             }
             Self::Unreadable(e) => write!(f, "Its file can't be read: {e}"),
             Self::BadName(p) => p.fmt(f),

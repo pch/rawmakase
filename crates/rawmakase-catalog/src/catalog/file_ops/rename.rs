@@ -18,7 +18,7 @@
 use super::super::db::{Reads, sql};
 use super::super::value::row;
 use super::super::{Catalog, FolderId, PhotoId};
-use super::companions::{self, Listing};
+use super::companions::{self, Listing, PairedContext, is_paired_sidecar};
 use super::conflicts::Names;
 use super::disk::parent;
 use super::names::{FileName, Stem};
@@ -139,6 +139,18 @@ fn renamed(files: &mut Files<'_>, mut item: Item, stem: &Stem) -> Result<Item, S
     }
     for i in stays.into_iter().rev() {
         let kept = item.members.remove(i);
+        if let Some(name) = kept.source.file_name()
+            && is_paired_sidecar(&old, name)
+            && let Some(text) = name.to_str()
+            && let Some((_, ext)) = super::super::paired_sidecars::stem_and_ext(text)
+            && !item
+                .preconditions
+                .kept_sidecars
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(ext))
+        {
+            item.preconditions.kept_sidecars.push(ext.to_string());
+        }
         item.kept.push(kept.source);
     }
     item.preconditions.to = item
@@ -168,9 +180,11 @@ struct Folder {
     /// by that.
     rules: Names,
     keys: HashMap<String, Vec<usize>>,
-    /// The catalog's photos there, through any folder over it, by
-    /// filename by `sidecar::caseless`.
+    /// The catalog's photos and paired sidecars there, through any folder over
+    /// it, by filename by `sidecar::caseless`.
     catalog: HashMap<String, Vec<PhotoId>>,
+    /// Each catalog master's `(id, filename, sidecar_exts)` in this folder.
+    master_sidecars: Vec<(PhotoId, String, Vec<String>)>,
     /// Its names, then every new name the rename gives there; the first
     /// `listed` are its names.
     projected: Listing,
@@ -190,6 +204,7 @@ impl Folder {
             struct Named {
                 id: PhotoId,
                 filename: String,
+                master: bool,
             }
         }
         let listing = files.listing(dir).map_err(FileOpError::Destination)?;
@@ -199,14 +214,33 @@ impl Folder {
             keys.entry(rules.key(n)).or_default().push(i);
         }
         let mut over = files.folders.over(dir);
-        over.push(own);
+        if !over.contains(&own) {
+            over.push(own);
+        }
         let mut catalog: HashMap<String, Vec<PhotoId>> = HashMap::new();
+        let mut master_sidecars: Vec<(PhotoId, String, Vec<String>)> = Vec::new();
         for folder in over {
             let named: Vec<Named> = files.catalog.db.read(
-                sql!("SELECT id, filename FROM photos WHERE folder=?"),
+                sql!("SELECT id, filename, master_id IS NULL AS master FROM photos WHERE folder=?"),
                 &[&folder],
             )?;
             for p in named {
+                if p.master {
+                    let exts = super::super::paired_sidecars::read_exts(&files.catalog.db, p.id)?;
+                    if !exts.is_empty() {
+                        for ext in &exts {
+                            if let Some(sidecar_name) =
+                                super::super::paired_sidecars::sidecar_filename(&p.filename, ext)
+                            {
+                                catalog
+                                    .entry(key(OsStr::new(&sidecar_name)))
+                                    .or_default()
+                                    .push(p.id);
+                            }
+                        }
+                        master_sidecars.push((p.id, p.filename.clone(), exts));
+                    }
+                }
                 catalog
                     .entry(key(OsStr::new(&p.filename)))
                     .or_default()
@@ -221,6 +255,7 @@ impl Folder {
             rules,
             keys,
             catalog,
+            master_sidecars,
             projected,
         })
     }
@@ -273,6 +308,37 @@ fn conflicts(
             e.insert(read);
         }
     }
+    let mut arriving_paired: HashMap<PathBuf, Vec<(PhotoId, Vec<OsString>)>> = HashMap::new();
+    for item in items.iter() {
+        let Some(dir) = dir_of(item) else {
+            continue;
+        };
+        let names: Vec<OsString> = item
+            .members
+            .iter()
+            .filter_map(|m| m.destination.as_deref()?.file_name().map(OsString::from))
+            .collect();
+        if let Some((photo, carried)) = names.split_first() {
+            let paired: Vec<OsString> = carried
+                .iter()
+                .chain(
+                    item.kept
+                        .iter()
+                        .filter_map(|k| k.file_name().map(OsString::from))
+                        .collect::<Vec<_>>()
+                        .iter(),
+                )
+                .filter(|c| is_paired_sidecar(photo, c))
+                .cloned()
+                .collect();
+            if !paired.is_empty() {
+                arriving_paired
+                    .entry(dir.to_path_buf())
+                    .or_default()
+                    .push((item.preconditions.master, paired));
+            }
+        }
+    }
     let mut refused = Vec::new();
     for (i, item) in items.iter().enumerate() {
         let Some(dir) = dir_of(item) else {
@@ -281,7 +347,8 @@ fn conflicts(
         let Some(folder) = folders.get(dir) else {
             continue;
         };
-        if let Some(r) = refusal(item, folder, &sources, &taken, &ids, &rows) {
+        let batch_paired = arriving_paired.get(dir).map_or(&[][..], Vec::as_slice);
+        if let Some(r) = refusal(item, folder, &sources, &taken, &ids, &rows, batch_paired) {
             refused.push((i, r));
         }
     }
@@ -305,6 +372,7 @@ fn refusal(
     taken: &HashMap<(PathBuf, String), usize>,
     ids: &HashSet<FileId>,
     rows: &HashSet<PhotoId>,
+    batch_paired: &[(PhotoId, Vec<OsString>)],
 ) -> Option<Refusal> {
     let text = |n: &OsStr| n.to_string_lossy().into_owned();
     let family = &item.preconditions.rows;
@@ -380,9 +448,30 @@ fn refusal(
         .collect();
     let names = folder.projected.names();
     let gone = |i: usize| i < folder.listed && own.contains(&names[i].as_os_str());
+    // Exclude only this item's own master from existing destination sidecars
+    // (never other items in batch `rows`), and include other batch items'
+    // arriving paired sidecars.
+    let mut paired_ctx = PairedContext::default();
+    for (master, filename, exts) in &folder.master_sidecars {
+        if *master != item.preconditions.master {
+            paired_ctx.insert_master_sidecars(filename, exts);
+        }
+    }
+    for (master, sidecars) in batch_paired {
+        if *master != item.preconditions.master {
+            for s in sidecars {
+                paired_ctx.insert_filename(s);
+            }
+        }
+    }
+    let paired_carried: Vec<OsString> = carried
+        .iter()
+        .filter(|c| is_paired_sidecar(photo, c))
+        .cloned()
+        .collect();
     folder
         .projected
-        .arrival_conflict(photo, &carried, &gone)
+        .arrival_conflict(photo, &carried, &paired_carried, &gone, &paired_ctx)
         .map(|n| Refusal::CompanionClash(text(&n)))
 }
 
