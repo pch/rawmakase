@@ -9,6 +9,7 @@ use crate::session::{PanelChange, WorkspacePanel};
 use serde::Serialize;
 
 pub use super::preset::PresetTarget;
+pub use super::profile::ProfileTarget;
 pub use crate::app::develop::ops::Param;
 pub use rawmakase_protocol::{CurveChannel, PROTOCOL};
 
@@ -222,6 +223,17 @@ pub enum Operation {
         group: Option<String>,
     },
     Preset(PresetTarget),
+    /// The camera profiles that fit the open photo in Develop, of one group or all.
+    Profiles {
+        group: Option<String>,
+    },
+    /// Sets the open photo's camera profile (and optional Profile Amount,
+    /// `0.0..=2.0`), or adjusts the active profile's amount when `target` is
+    /// [`ProfileTarget::Current`].
+    Profile {
+        target: ProfileTarget,
+        amount: Option<f32>,
+    },
     Set(Param, f32),
     Curve(CurveChannel, Vec<[f32; 2]>),
     Crop(CropCommand),

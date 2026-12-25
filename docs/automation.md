@@ -105,6 +105,26 @@ rawmakase control presets --group "My Presets"
 rawmakase control preset "Ett B&W New"
 ```
 
+Camera profiles and looks that fit the open photo in Develop are listed by
+`profiles` and chosen by `profile`, as the Develop Profile menu does: one
+History step (including white-balance/baseline sync and Color/B&W treatment
+transitions), with `state.profile` reporting the active profile's displayed name
+(`"Default (camera matrix)"` when none is chosen on a RAW) and
+`state.profile_amount` reporting Profile Amount in displayed percent (`0..=200`)
+when the active profile supports it (or `null` otherwise). A name matches in any
+case, or part of one when only one fitting profile has it; an ambiguous match
+fails and lists the matches, so add `--group` or use `--id`. Ids name profiles
+in the open photo's list only and are never read as file paths. Pass `--amount`
+(`0..=200`) to set Profile Amount in the same undo step, or omit the name to
+adjust only the current profile's amount; profiles without Profile Amount
+support refuse `--amount`.
+
+```bash
+rawmakase control profiles --group Fujifilm
+rawmakase control profile "Classic Chrome" --group Fujifilm --amount 75
+rawmakase control profile --amount 100
+```
+
 Point curves can be set on `rgb`, `red`, `green` or `blue` with `curve` (as well
 as the `curve` protocol command and MCP tools), changing one channel per undo
 step and leaving the others untouched. `state.tone_curve` includes RGB and

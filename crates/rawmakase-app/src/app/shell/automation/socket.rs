@@ -5,7 +5,7 @@ use super::mapping::{parse_action, resolve};
 use crate::app::shell::commands::reply::Reply;
 use crate::app::shell::commands::types::{
     self as commands, Command, CropCommand, Error, Operation, Param, PhotoTarget, PresetTarget,
-    Target, Until,
+    ProfileTarget, Target, Until,
 };
 use crate::app::shell::host::Wake;
 use crate::app::task::lifecycle::Stopping;
@@ -170,6 +170,25 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
             (None, Some(name)) => PresetTarget::Name { name, group },
             _ => return Err(invalid("preset requires id or name")),
         }),
+        Request::Profiles { group } => Operation::Profiles { group },
+        Request::Profile {
+            id,
+            name,
+            group,
+            amount,
+        } => {
+            let amount = amount.map(|a| (a / 100.).clamp(0., 2.) as f32);
+            let target = match (id, name, group, amount) {
+                (Some(id), _, _, _) => ProfileTarget::Id(id),
+                (None, Some(name), group, _) => ProfileTarget::Name { name, group },
+                (None, None, Some(_), _) => return Err(invalid("group requires name")),
+                (None, None, None, Some(_)) => ProfileTarget::Current,
+                (None, None, None, None) => {
+                    return Err(invalid("profile requires id, name or amount"));
+                }
+            };
+            Operation::Profile { target, amount }
+        }
         Request::Curve { channel, points } => Operation::Curve(channel, points),
         Request::Crop {
             rect,
@@ -980,5 +999,62 @@ mod tests {
             };
             assert_eq!(err.code, "invalid_request", "{bad}");
         }
+    }
+
+    #[test]
+    fn profile_socket_requests_validate_combinations_and_scale_amount() {
+        let ok = command(&json!({"cmd":"profiles","group":"Fujifilm"})).unwrap();
+        assert!(matches!(
+            ok.messages.as_slice(),
+            [Msg::Command(Command {
+                operation: Operation::Profiles { group: Some(g) },
+                ..
+            })] if g == "Fujifilm"
+        ));
+
+        let by_name = command(&json!({
+            "cmd": "profile",
+            "name": "Classic Chrome",
+            "group": "Fujifilm",
+            "amount": 75
+        }))
+        .unwrap();
+        assert!(matches!(
+            by_name.messages.as_slice(),
+            [Msg::Command(Command {
+                operation: Operation::Profile {
+                    target: ProfileTarget::Name { name, group: Some(g) },
+                    amount: Some(a),
+                },
+                ..
+            })] if name == "Classic Chrome" && g == "Fujifilm" && (*a - 0.75).abs() < 1e-6
+        ));
+
+        let amount_only = command(&json!({"cmd":"profile","amount":125})).unwrap();
+        assert!(matches!(
+            amount_only.messages.as_slice(),
+            [Msg::Command(Command {
+                operation: Operation::Profile {
+                    target: ProfileTarget::Current,
+                    amount: Some(a),
+                },
+                ..
+            })] if (*a - 1.25).abs() < 1e-6
+        ));
+
+        assert_eq!(
+            command(&json!({"cmd":"profile"}))
+                .err()
+                .expect("empty profile request must fail")
+                .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            command(&json!({"cmd":"profile","group":"Fujifilm","amount":50}))
+                .err()
+                .expect("group without name must fail")
+                .code,
+            "invalid_request"
+        );
     }
 }

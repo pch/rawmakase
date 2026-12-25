@@ -42,6 +42,13 @@ pub struct State {
     pub mixer_channel: &'static str,
     /// The develop preset last applied to the open photo, as the Presets panel names it.
     pub preset: Option<String>,
+    /// The open photo's camera profile, as the Develop Profile menu names it
+    /// (`"Default (camera matrix)"` when none is chosen on a RAW); `null` when
+    /// no photo is open in Develop.
+    pub profile: Option<String>,
+    /// The open photo's Profile Amount in displayed percent (0–200), when the
+    /// current profile supports Amount; `null` otherwise or when no photo is open.
+    pub profile_amount: Option<f64>,
     pub values: BTreeMap<String, f64>,
     /// Current crop rectangle `[left, top, right, bottom]` in normalized
     /// coordinates of the straightened photo (usually 0–1; an imported
@@ -126,6 +133,12 @@ pub enum Outcome {
     },
     Preset {
         applied: AppliedPreset,
+    },
+    Profiles {
+        profiles: Vec<super::profile::ProfileSummary>,
+    },
+    Profile {
+        profile: super::profile::AppliedProfile,
     },
     Opened {
         opened: PhotoIdentity,

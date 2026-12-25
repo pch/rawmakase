@@ -380,6 +380,307 @@ fn presets_are_listed_and_applied_by_name_as_one_history_step() {
     assert_eq!(e.core.document.edit.recipe().exposure, 0.25);
 }
 #[test]
+fn profiles_are_listed_reported_in_state_and_set_as_one_history_step() {
+    let (mut e, ctx) = editor();
+    let meta = crate::camera_data::Metadata {
+        width: 12,
+        height: 8,
+        wb: [1.; 3],
+        make: "Test".into(),
+        model: "Camera".into(),
+        cam_xyz: [[0.8, -0.2, -0.1], [-0.3, 1.1, 0.2], [-0.05, 0.15, 0.6]],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(meta.clone());
+    let listed = crate::camera_profiles::listed_from(&[], &meta);
+    e.core.document.profiles = listed.profiles;
+    e.core.document.profile_groups = listed.groups;
+
+    // Initial RAW state with no chosen profile reports Default (camera matrix) and null amount.
+    let initial_state = json(e.command_state());
+    assert_eq!(initial_state["profile"], "Default (camera matrix)");
+    assert_eq!(initial_state["profile_amount"], Value::Null);
+
+    // Listing profiles includes camera-matrix first (active) plus built-in profiles and film looks.
+    let all = json(
+        e.execute_command(Command::new(Operation::Profiles { group: None }), &ctx)
+            .unwrap(),
+    );
+    let profiles = all["profiles"].as_array().unwrap();
+    assert_eq!(profiles[0]["id"], "camera-matrix");
+    assert_eq!(profiles[0]["name"], "Default (camera matrix)");
+    assert_eq!(profiles[0]["active"], true);
+    assert_eq!(profiles[0]["supports_amount"], false);
+
+    // Group filter returns only matching group entries.
+    let film_group = crate::camera_profiles::film_looks::GROUP;
+    let grouped = json(
+        e.execute_command(
+            Command::new(Operation::Profiles {
+                group: Some(film_group.to_lowercase()),
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    let film_profiles = grouped["profiles"].as_array().unwrap();
+    assert!(!film_profiles.is_empty());
+    assert!(film_profiles.iter().all(|p| p["group"] == film_group));
+
+    // Set a look profile with explicit amount in one History step.
+    let look_id = film_profiles[0]["id"].as_str().unwrap().to_owned();
+    let look_name = film_profiles[0]["name"].as_str().unwrap().to_owned();
+    let applied = json(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id(look_id.clone()),
+                amount: Some(0.75),
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    assert_eq!(applied["profile"]["id"], look_id);
+    assert_eq!(applied["profile"]["name"], look_name);
+    assert_eq!(applied["profile"]["supports_amount"], true);
+    assert_eq!(applied["profile"]["amount"], 75.0);
+    assert_eq!(applied["profile"]["changed"], true);
+
+    let after = json(e.command_state());
+    assert_eq!(after["profile"], look_name);
+    assert_eq!(after["profile_amount"], 75.0);
+    let (steps, cursor) = e.core.document.edit.history().steps();
+    assert_eq!(steps[cursor - 1].name, "Profile");
+    let count_after_set = cursor;
+
+    // Re-selecting the active profile without amount is a no-op that preserves amount.
+    let noop = json(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Name {
+                    name: look_name.clone(),
+                    group: Some(film_group.into()),
+                },
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    assert_eq!(noop["profile"]["changed"], false);
+    assert_eq!(noop["profile"]["amount"], 75.0);
+    assert_eq!(e.core.document.edit.history().steps().1, count_after_set);
+
+    // Adjusting Profile Amount alone creates one Profile Amount History step.
+    let tuned = json(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Current,
+                amount: Some(1.25),
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    assert_eq!(tuned["profile"]["changed"], true);
+    assert_eq!(tuned["profile"]["amount"], 125.0);
+    assert_eq!(json(e.command_state())["profile_amount"], 125.0);
+    let (steps, cursor) = e.core.document.edit.history().steps();
+    assert_eq!(steps[cursor - 1].name, "Profile Amount");
+
+    // Undo reverts amount, then reverts the profile switch in one step each.
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(json(e.command_state())["profile"], look_name);
+    assert_eq!(json(e.command_state())["profile_amount"], 75.0);
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(
+        json(e.command_state())["profile"],
+        "Default (camera matrix)"
+    );
+    assert_eq!(json(e.command_state())["profile_amount"], Value::Null);
+
+    // Setting a monochrome profile transitions Treatment to B&W and Undo restores Color.
+    let mut mono = (*e
+        .core
+        .document
+        .profiles
+        .iter()
+        .find(|p| p.supports_amount())
+        .unwrap()
+        .as_ref())
+    .clone();
+    mono.name = "Test Monochrome".into();
+    let mono_enhanced = mono.enhanced.as_mut().unwrap();
+    mono_enhanced.uuid = "11111111222233334444555566667777".into();
+    mono_enhanced.monochrome = true;
+    e.core.document.profiles.push(Arc::new(mono));
+    let listed_with_mono = json(
+        e.execute_command(Command::new(Operation::Profiles { group: None }), &ctx)
+            .unwrap(),
+    );
+    let mono_entry = listed_with_mono["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Test Monochrome")
+        .expect("monochrome profile listed");
+    assert_eq!(mono_entry["monochrome"], true);
+    e.execute_command(
+        Command::new(Operation::Profile {
+            target: ProfileTarget::Name {
+                name: "Test Monochrome".into(),
+                group: None,
+            },
+            amount: None,
+        }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(json(e.command_state())["black_and_white"], true);
+    assert_eq!(json(e.command_state())["profile"], "Test Monochrome");
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(json(e.command_state())["black_and_white"], false);
+    assert_eq!(
+        json(e.command_state())["profile"],
+        "Default (camera matrix)"
+    );
+
+    // Passing amount on a profile that does not support Amount fails without mutating.
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Name {
+                    name: crate::camera_profiles::open::STANDARD.into(),
+                    group: None,
+                },
+                amount: Some(0.5),
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "unsupported_amount"
+    );
+    assert_eq!(
+        json(e.command_state())["profile"],
+        "Default (camera matrix)"
+    );
+
+    // Setting a non-amount profile reports null profile_amount and refuses Current amount updates.
+    e.execute_command(
+        Command::new(Operation::Profile {
+            target: ProfileTarget::Name {
+                name: crate::camera_profiles::open::STANDARD.into(),
+                group: None,
+            },
+            amount: None,
+        }),
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(
+        json(e.command_state())["profile"],
+        crate::camera_profiles::open::STANDARD
+    );
+    assert_eq!(json(e.command_state())["profile_amount"], Value::Null);
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Current,
+                amount: Some(0.5),
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "unsupported_amount"
+    );
+
+    // Mask scope, stale target, missing profile, and Library mode are refused cleanly.
+    let mut masked = Command::new(Operation::Profile {
+        target: ProfileTarget::Id("camera-matrix".into()),
+        amount: None,
+    });
+    masked.target.mask = Some(0);
+    masked.target.generation = Some(e.core.document.load_id());
+    masked.target.revision = Some(e.core.automation.revision);
+    assert_eq!(
+        e.execute_command(masked, &ctx).unwrap_err().code,
+        "unsupported_scope"
+    );
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id("/etc/hosts".into()),
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "not_found"
+    );
+
+    // Rendered photos do not offer camera-matrix.
+    let rendered = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        ..meta
+    };
+    e.core.document.metadata = Some(rendered.clone());
+    let rendered_listed = crate::camera_profiles::listed_from(&[], &rendered);
+    e.core.document.profiles = rendered_listed.profiles;
+    e.core.document.profile_groups = rendered_listed.groups;
+    let rendered_profiles = json(
+        e.execute_command(Command::new(Operation::Profiles { group: None }), &ctx)
+            .unwrap(),
+    );
+    assert!(
+        rendered_profiles["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["id"] != "camera-matrix")
+    );
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id("camera-matrix".into()),
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "not_found"
+    );
+
+    // Library mode reports null profile and refuses profiles/profile.
+    e.core.module = Module::Library;
+    assert_eq!(json(e.command_state())["profile"], Value::Null);
+    assert_eq!(json(e.command_state())["profile_amount"], Value::Null);
+    assert_eq!(
+        e.execute_command(Command::new(Operation::Profiles { group: None }), &ctx)
+            .unwrap_err()
+            .code,
+        "no_document"
+    );
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Profile {
+                target: ProfileTarget::Id(look_id),
+                amount: None,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "no_document"
+    );
+}
+#[test]
 fn edits_reject_library_loading_modal_and_stale_targets() {
     let (mut e, ctx) = editor();
     let original = e.core.document.edit.recipe().clone();

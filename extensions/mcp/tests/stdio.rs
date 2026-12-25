@@ -108,6 +108,10 @@ fn stdio_discovery_and_missing_app_return_useful_results() {
         "set_parameter",
         "set_tone_curve",
         "apply_curve_preset",
+        "list_presets",
+        "apply_preset",
+        "list_profiles",
+        "set_profile",
         "auto_tone",
         "auto_white_balance",
         "run_action",
@@ -268,6 +272,25 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
     assert!(curve.get("error").is_none(), "{curve}");
     client.tool("auto_tone", json!({"target":target}));
     client.tool("auto_white_balance", json!({"target":target}));
+    let listed_profiles = client.tool("list_profiles", json!({"group":"Fujifilm"}));
+    assert_ne!(
+        listed_profiles["result"]["isError"], true,
+        "{listed_profiles}"
+    );
+    let set_profile = client.tool(
+        "set_profile",
+        json!({"name":"Classic Chrome","group":"Fujifilm","amount":75,"target":target}),
+    );
+    assert_ne!(set_profile["result"]["isError"], true, "{set_profile}");
+    let bad_amount = client.tool(
+        "set_profile",
+        json!({"name":"Classic Chrome","amount":250,"target":target}),
+    );
+    assert_eq!(bad_amount["result"]["isError"], true);
+    assert_eq!(
+        bad_amount["result"]["structuredContent"]["code"],
+        "invalid_request"
+    );
     let opened = client.tool("open_photo", json!({"id":17}));
     assert_eq!(
         opened["result"]["structuredContent"]["state"]["loaded"],
@@ -310,6 +333,13 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
     );
     assert!(requests.iter().any(|r| r["action"] == "auto_tone"));
     assert!(requests.iter().any(|r| r["action"] == "auto_white_balance"));
+    let profiles_req = requests.iter().find(|r| r["cmd"] == "profiles").unwrap();
+    assert_eq!(profiles_req["group"], "Fujifilm");
+    let profile_req = requests.iter().find(|r| r["cmd"] == "profile").unwrap();
+    assert_eq!(profile_req["name"], "Classic Chrome");
+    assert_eq!(profile_req["group"], "Fujifilm");
+    assert_eq!(profile_req["amount"], 75.0);
+    assert_eq!(profile_req["target"]["revision"], 7);
     // A failed mutation was sent once; the adapter never retries it.
     assert_eq!(
         requests
