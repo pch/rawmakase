@@ -883,7 +883,7 @@ fn develop_local_edits_round_trip_and_skip_ai_only_items() {
                 hidden: false,
                 invert: false,
                 adjust: local_adj,
-                curves: local_curves.clone(),
+                curves: local_curves,
                 components: vec![
                     MaskComponent {
                         op: MaskOp::Add,
@@ -1152,7 +1152,7 @@ fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly(
     // Clearing Develop strips all crs/rawmakase/orientation and marks HasSettings="False".
     let cleared = SidecarMetadata {
         now: "2026-12-25T12:02:00Z".into(),
-        develop: Some(DevelopAction::Cleared),
+        develop: Some(DevelopAction::Cleared { orientation: None }),
         ..Default::default()
     };
     let MergeOutcome::Written(after_clear) = merge(
@@ -1203,13 +1203,46 @@ fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly(
         .unwrap(),
         MergeOutcome::Unchanged
     );
+
+    // Clearing with a surviving orientation override strips crs:* while keeping
+    // the target photo's tiff:Orientation (and stays idempotent on repeat).
+    let cleared_keep_orient = SidecarMetadata {
+        now: "2026-12-25T12:03:00Z".into(),
+        develop: Some(DevelopAction::Cleared {
+            orientation: Some(8),
+        }),
+        ..Default::default()
+    };
+    let MergeOutcome::Written(after_clear_orient) = merge(
+        &after_rating,
+        &cleared_keep_orient,
+        SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+    )
+    .unwrap() else {
+        panic!("expected Written on clear with surviving orientation");
+    };
+    assert!(!after_clear_orient.contains("Exposure2012"));
+    assert!(after_clear_orient.contains("tiff:Orientation=\"8\""));
+    assert_eq!(
+        crate::xmp::extract_develop_xmp(&after_clear_orient).unwrap(),
+        crate::xmp::DevelopXmp::Suppressed
+    );
+    assert_eq!(
+        merge(
+            &after_clear_orient,
+            &cleared_keep_orient,
+            SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+        )
+        .unwrap(),
+        MergeOutcome::Unchanged
+    );
 }
 
 #[test]
 fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_chars() {
     use crate::camera_data::Metadata;
     use crate::model::masks::{
-        BitmapMask, LocalAdjust, MaskComponent, MaskGroup, MaskOp, MaskShape,
+        BitmapMask, BrushStroke, LocalAdjust, MaskComponent, MaskGroup, MaskOp, MaskShape,
     };
     use crate::model::recipe::Recipe;
     use std::path::Path;
@@ -1294,6 +1327,61 @@ fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_cha
                 op: MaskOp::Subtract,
                 ..MaskComponent::new(linear(0.2))
             }],
+            ..Default::default()
+        },
+        // Brush with auto_mask=true depends on image colors -> skipped whole.
+        MaskGroup {
+            name: "Auto Mask Brush".into(),
+            components: vec![MaskComponent::new(MaskShape::Brush {
+                strokes: vec![BrushStroke {
+                    points: vec![[0.5, 0.5]].into(),
+                    radius: 0.05,
+                    feather: 0.5,
+                    flow: 1.0,
+                    density: 1.0,
+                    erase: false,
+                    auto_mask: true,
+                }],
+            })],
+            ..Default::default()
+        },
+        // Adjacent same-op/invert Brush components would coalesce on read-back -> skipped whole.
+        MaskGroup {
+            name: "Adjacent Brushes".into(),
+            components: vec![
+                MaskComponent::new(MaskShape::Brush {
+                    strokes: vec![BrushStroke {
+                        points: vec![[0.4, 0.4]].into(),
+                        radius: 0.05,
+                        feather: 0.5,
+                        flow: 0.5,
+                        density: 1.0,
+                        erase: false,
+                        auto_mask: false,
+                    }],
+                }),
+                MaskComponent::new(MaskShape::Brush {
+                    strokes: vec![BrushStroke {
+                        points: vec![[0.4, 0.4]].into(),
+                        radius: 0.05,
+                        feather: 0.5,
+                        flow: 0.5,
+                        density: 1.0,
+                        erase: false,
+                        auto_mask: false,
+                    }],
+                }),
+            ],
+            ..Default::default()
+        },
+        // LuminanceRange falloff extending past 0 would be shortened by clamping -> skipped whole.
+        MaskGroup {
+            name: "Clipped Lum Falloff".into(),
+            components: vec![MaskComponent::new(MaskShape::LuminanceRange {
+                low: 0.125,
+                high: 0.75,
+                falloff: [0.25, 0.25],
+            })],
             ..Default::default()
         },
         // Exact De Morgan Add + Intersect chain + XML control char in name -> kept & cleaned!

@@ -120,9 +120,15 @@ pub enum DevelopAction {
     /// with these resolved develop settings.
     Settings(SidecarDevelop),
     /// The photo's edit was explicitly cleared: strip `crs:*` / `rawmakase:*`
-    /// and `tiff:Orientation` from an existing sidecar and mark
-    /// `crs:HasSettings="False"` so any embedded XMP is suppressed.
-    Cleared,
+    /// and `tiff:Orientation` from an existing sidecar, mark
+    /// `crs:HasSettings="False"` when active develop settings were present, and
+    /// optionally preserve `orientation` (`1..=8`) if the catalog still carries
+    /// an orientation override for the photo.
+    Cleared {
+        /// Surviving EXIF orientation (`1..=8`) to keep in `tiff:Orientation`,
+        /// or `None` to remove `tiff:Orientation` with the cleared edit.
+        orientation: Option<u8>,
+    },
 }
 
 /// Catalog metadata snapshot to write or merge into a photo's XMP sidecar.
@@ -427,6 +433,9 @@ const EMPTY_SIDECAR: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
 pub fn write_new(data: &SidecarMetadata) -> String {
     let fields = match &data.develop {
         Some(DevelopAction::Settings(_)) => SidecarFields::ALL_WITH_DEVELOP,
+        Some(DevelopAction::Cleared {
+            orientation: Some(_),
+        }) => SidecarFields::ALL_WITH_DEVELOP | SidecarFields::REVERT_DEVELOP,
         _ => SidecarFields::ALL,
     };
     match merge(EMPTY_SIDECAR, data, fields) {
@@ -748,15 +757,29 @@ pub fn merge(
                     develop_elements = Some(dev);
                 }
             }
-            Some(DevelopAction::Cleared) if fields.contains(SidecarFields::REVERT_DEVELOP) => {
-                if !develop_is_cleared(&descriptions) {
+            Some(DevelopAction::Cleared { orientation })
+                if fields.contains(SidecarFields::REVERT_DEVELOP) =>
+            {
+                let has_active = !develop_is_cleared(&descriptions);
+                if has_active {
                     strip_namespaces.insert(CRS);
                     strip_namespaces.insert(RAWMAKASE);
                     strip_props.insert((TIFF, "Orientation"));
                     new_attrs.push((CRS, "HasSettings".into(), "False".into()));
+                    if let Some(code) = orientation {
+                        new_attrs.push((TIFF, "Orientation".into(), code.to_string()));
+                    }
+                } else if let Some(code) = orientation {
+                    let wanted = code.to_string();
+                    if raw_text(&descriptions, TIFF, "Orientation").as_deref()
+                        != Some(wanted.as_str())
+                    {
+                        strip_props.insert((TIFF, "Orientation"));
+                        new_attrs.push((TIFF, "Orientation".into(), wanted));
+                    }
                 }
             }
-            Some(DevelopAction::Cleared) | None => {}
+            Some(DevelopAction::Cleared { .. }) | None => {}
         }
     }
 
@@ -1053,7 +1076,11 @@ fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool 
 fn develop_is_cleared(descriptions: &[Node<'_, '_>]) -> bool {
     // Only clear when the sidecar actually carries active `crs:*` or
     // `rawmakase:*` properties; a foreign sidecar with `tiff:Orientation` alone
-    // (for example digiKam's) is left untouched.
+    // (for example digiKam's) or an already-applied export packet is left untouched.
+    if raw_text(descriptions, CRS, "AlreadyApplied").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return true;
+    }
     for d in descriptions {
         for a in d.attributes() {
             match (a.namespace(), a.name()) {

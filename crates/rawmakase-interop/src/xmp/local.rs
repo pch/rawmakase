@@ -1063,10 +1063,15 @@ fn escape_attr_clean(s: &str) -> String {
 /// Rejects any group containing:
 /// - an empty component list or a leading component whose op is not `Add`
 ///   (the XMP reader always treats the first component as `Add`),
-/// - non-XMP components (AI `Bitmap`, `ColorRange`, or empty `Brush`),
-/// - `invert_after` or partial component `opacity < 1`, or
+/// - non-XMP components (AI `Bitmap`, `ColorRange`, empty `Brush`, or `Brush`
+///   strokes using `auto_mask`, which depends on image colors),
+/// - `LuminanceRange` falloffs extending past `[0, 1]` where Camera Raw's
+///   clamped `LumRange` endpoints would shorten the falloff,
+/// - `invert_after` or partial component `opacity < 1`,
 /// - `group.invert == true` on a chain containing `Subtract` (which cannot be
-///   rewritten via De Morgan's law without inverting the wrong region).
+///   rewritten via De Morgan's law without inverting the wrong region), or
+/// - adjacent `Brush` components with identical emitted `(op, invert)` that
+///   the XMP reader would coalesce into one brush.
 fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
     if group.components.is_empty() || group.components[0].op != MaskOp::Add {
         return None;
@@ -1075,27 +1080,62 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
         !c.invert_after
             && (c.opacity - 1.).abs() <= 1e-6
             && match &c.shape {
-                MaskShape::Brush { strokes } => strokes.iter().any(|s| !s.points.is_empty()),
-                MaskShape::Linear { .. }
-                | MaskShape::Radial { .. }
-                | MaskShape::LuminanceRange { .. } => true,
+                MaskShape::Brush { strokes } => {
+                    strokes.iter().any(|s| !s.points.is_empty())
+                        && strokes.iter().all(|s| !s.auto_mask)
+                }
+                MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+                MaskShape::LuminanceRange { low, high, falloff } => {
+                    (*low <= 0. || *low - falloff[0] >= -1e-6)
+                        && (*high >= 1. || *high + falloff[1] <= 1. + 1e-6)
+                }
                 MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => false,
             }
     });
     if !all_components_exact {
         return None;
     }
-    if !group.invert {
-        return Some(false);
+    let de_morgan_invert = if !group.invert {
+        false
+    } else {
+        // Same exact De Morgan rule as `MaskGroup::absorb_invert` in `model/masks.rs`:
+        // full-opacity Add/Intersect chains invert by toggling each component's
+        // `invert` and swapping Add <-> Intersect after the first component.
+        let can_demorgan = group
+            .components
+            .iter()
+            .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect));
+        if !can_demorgan {
+            return None;
+        }
+        true
+    };
+    // The XMP reader coalesces adjacent `Mask/Paint` entries sharing `(op, invert)`
+    // into one brush component, which changes flow/erase accumulation across
+    // separate brush components. Skip groups that would be coalesced.
+    let emitted_op = |idx: usize, op: MaskOp| {
+        if de_morgan_invert && idx > 0 {
+            match op {
+                MaskOp::Add => MaskOp::Intersect,
+                MaskOp::Intersect => MaskOp::Add,
+                MaskOp::Subtract => MaskOp::Subtract,
+            }
+        } else {
+            op
+        }
+    };
+    for idx in 1..group.components.len() {
+        let prev = &group.components[idx - 1];
+        let curr = &group.components[idx];
+        if matches!(prev.shape, MaskShape::Brush { .. })
+            && matches!(curr.shape, MaskShape::Brush { .. })
+            && emitted_op(idx - 1, prev.op) == emitted_op(idx, curr.op)
+            && (prev.invert ^ de_morgan_invert) == (curr.invert ^ de_morgan_invert)
+        {
+            return None;
+        }
     }
-    // Same exact De Morgan rule as `MaskGroup::absorb_invert` in `model/masks.rs`:
-    // full-opacity Add/Intersect chains invert by toggling each component's
-    // `invert` and swapping Add <-> Intersect after the first component.
-    let can_demorgan = group
-        .components
-        .iter()
-        .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect));
-    can_demorgan.then_some(true)
+    Some(de_morgan_invert)
 }
 
 /// Serializes procedural masks (Brush, Linear, Radial, Luminance Range) and

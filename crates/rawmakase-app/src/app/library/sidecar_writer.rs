@@ -952,7 +952,11 @@ fn resolve_develop(
         if crate::catalog::sidecar_has_external_develop(path, naming, None) {
             return Ok(None);
         }
-        return Ok(Some(DevelopAction::Cleared));
+        return Ok(Some(DevelopAction::Cleared {
+            orientation: edit
+                .orientation
+                .map(crate::model::orientation::Orientation::exif),
+        }));
     }
     if let Some(lr_text) = edit.lightroom() {
         // Never degrade an existing sidecar's original Lightroom `crs:*` with
@@ -1220,7 +1224,7 @@ fn run_manual_save(
                     let online = volume_online_for(&snap.path, &roots);
                     let write_develop = snap.write_develop;
                     let base = if write_develop {
-                        SidecarFields::ALL_WITH_DEVELOP
+                        SidecarFields::ALL_WITH_DEVELOP | SidecarFields::REVERT_DEVELOP
                     } else {
                         SidecarFields::ALL
                     };

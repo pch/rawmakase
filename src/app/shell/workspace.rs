@@ -27,12 +27,24 @@ impl Editor {
             .library
             .as_ref()
             .is_some_and(|l| l.session.sidecar_settings().write_develop);
-        let touches_open = self
-            .core
-            .document
-            .catalog_photo
-            .is_some_and(|open| ids.contains(&open));
-        if write_develop && (touches_open || self.core.autosave.busy()) && !self.flush_open_only() {
+        let open_needs_flush = self.core.document.catalog_photo.is_some_and(|open| {
+            ids.contains(&open)
+                && (self.core.document.edit.save_state().needs_save()
+                    || self.core.has_unsaved_autosave_for(open))
+        });
+        let departed_needs_flush = ids.iter().any(|&id| {
+            self.core.document.catalog_photo != Some(id) && self.core.has_unsaved_autosave_for(id)
+        });
+        let flushed = if !write_develop {
+            true
+        } else if departed_needs_flush {
+            self.flush()
+        } else if open_needs_flush {
+            self.flush_open_only()
+        } else {
+            true
+        };
+        if !flushed {
             if self.core.activity.holds_catalog_writes() {
                 self.core
                     .messages
