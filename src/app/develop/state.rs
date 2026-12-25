@@ -551,12 +551,6 @@ pub(in crate::app) struct ViewState {
     /// [`crate::app::Editor::reconcile_view`] to schedule a re-render only when
     /// view-only state changed.
     pub(in crate::app) last_scheduled_view: (RenderModes, crate::app::worker::Overlay),
-    /// Whether the window had room for Develop's side tab panel beside the
-    /// photo as last laid out.
-    pub(in crate::app) develop_tabs_room: bool,
-    /// Whether a Develop side tab was explicitly opened while the window had no
-    /// room for it beside the photo.
-    pub(in crate::app) develop_tabs_peek: bool,
 }
 impl Default for ViewState {
     fn default() -> Self {
@@ -622,8 +616,6 @@ impl Default for ViewState {
             viewport_rect: None,
             glide: None,
             last_scheduled_view: Default::default(),
-            develop_tabs_room: true,
-            develop_tabs_peek: false,
         }
     }
 }

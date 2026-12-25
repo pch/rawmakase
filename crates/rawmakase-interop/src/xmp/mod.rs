@@ -182,7 +182,7 @@ impl Preset {
     /// `ToneCurvePV2012` whenever present. Before process version 2012,
     /// Lightroom renders the `ToneCurve` set and ignores the `ToneCurvePV2012`
     /// set that Lightroom 5 stores beside it (#1079).
-    pub(crate) fn point_curve_keys(&self) -> [&'static str; 3] {
+    pub fn point_curve_keys(&self) -> [&'static str; 3] {
         let legacy = self
             .settings
             .get("ProcessVersion")

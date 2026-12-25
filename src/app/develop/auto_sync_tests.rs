@@ -1605,13 +1605,9 @@ fn with_auto_sync_on_sync_catches_up_a_photo_selected_later() -> anyhow::Result<
 /// the button's, its bottom on the button's top.
 #[test]
 fn the_switch_label_turns_auto_sync_and_the_popover_joins_its_button() -> anyhow::Result<()> {
-    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
     let (_d, mut e, _photos) = three_selected()?;
     e.context.enable_accesskit();
     e.context.all_styles_mut(|s| s.animation_time = 0.);
-    // Keep the middle canvas column wide enough for the labelled filmstrip bar
-    // (the filmstrip is scoped to the middle column between the sidebars).
-    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets)));
     let tree = window(&mut e, Vec::new());
     let switch = labelled(&tree, "Auto Sync")
         .and_then(|n| n.bounds())

@@ -111,101 +111,118 @@ impl Editor {
         let mut manage = false;
         let mut view_chosen = None;
         ui.spacing_mut().item_spacing.y = 0.;
+        // Pinned header matching Edit's section headers, with Grid/List and
+        // Manage icons at its right, followed by the pinned search field.
+        let caption = crate::app::ui::widgets::panel_caption(ui, "Presets");
+        let add = egui::Rect::from_center_size(
+            egui::pos2(caption.right() - 14., caption.center().y),
+            Vec2::splat(22.),
+        );
+        let response = ui.interact(add, ui.id().with("preset-import"), Sense::click());
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(add, radius::CONTROL, palette.tone(Tone::RAISED));
+        }
+        let tint = palette.tone(if response.hovered() {
+            Tone::STRONG
+        } else {
+            Tone::SECONDARY
+        });
+        crate::app::ui::icons::paint_at(
+            ui.painter(),
+            crate::app::ui::icons::Icon::Add,
+            add.center(),
+            13.,
+            tint,
+        );
+        if response
+            .on_hover_text("Manage presets: order, hide, delete and import")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
+            manage = true;
+        }
+        for (k, view, icon, tip) in [
+            (
+                1.,
+                PresetView::List,
+                crate::app::ui::icons::Icon::ListView,
+                "List",
+            ),
+            (
+                2.,
+                PresetView::Grid,
+                crate::app::ui::icons::Icon::GridView,
+                "Grid",
+            ),
+        ] {
+            let rect = add.translate(Vec2::new(-(k * 24. + space::M), 0.));
+            let response = ui.interact(rect, ui.id().with(("preset-view", tip)), Sense::click());
+            let on = self.core.presets.view == view;
+            if on || response.hovered() {
+                ui.painter()
+                    .rect_filled(rect, radius::CONTROL, palette.tone(Tone::RAISED));
+            }
+            let tint = palette.tone(if on || response.hovered() {
+                Tone::STRONG
+            } else {
+                Tone::SECONDARY
+            });
+            crate::app::ui::icons::paint_at(ui.painter(), icon, rect.center(), 14., tint);
+            let response = crate::app::ui::widgets::named(response, tip)
+                .on_hover_text(match view {
+                    PresetView::Grid => "Show presets as thumbnails of this photo",
+                    PresetView::List => "Show presets as a list",
+                })
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() && !on {
+                view_chosen = Some(view);
+            }
+        }
+        ui.add_space(space::M);
+        egui::Frame::new()
+            .inner_margin(design::margin(inset::ADJUSTMENT_CONTENT, 0.))
+            .show(ui, |ui| {
+                crate::app::ui::widgets::search_field(
+                    ui,
+                    &mut self.core.presets.filter,
+                    "Search presets",
+                );
+            });
+        ui.add_space(space::M);
+        let prev_hover = self.core.presets.hover.as_ref().map(|(i, _)| *i);
+        let hint_preset = prev_hover.and_then(|i| library.presets.get(i)).or_else(|| {
+            (!self.core.presets.selected.is_empty())
+                .then(|| {
+                    library
+                        .presets
+                        .iter()
+                        .find(|p| p.id == self.core.presets.selected)
+                })
+                .flatten()
+        });
+        let fp = hint_preset.and_then(fingerprint::PresetFingerprint::from_preset);
+        let panel_w = ui.available_width();
+        let avail_h = ui.available_height();
+        let slot_h = fingerprint::slot_height(panel_w);
+        let show_card = avail_h >= slot_h + fingerprint::MIN_LIST_HEIGHT;
+        let list_height = if show_card {
+            (avail_h - slot_h).max(0.)
+        } else {
+            avail_h
+        };
         egui::ScrollArea::vertical()
             .id_salt("preset-list")
+            .max_height(list_height)
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(space::XS, space::M);
-                    // The caption names the tab, with how many presets fit
-                    // this camera and the import menu at its right.
-                    let caption = crate::app::ui::widgets::panel_caption(ui, "Presets");
-                    let add = egui::Rect::from_center_size(
-                        egui::pos2(caption.right() - 14., caption.center().y),
-                        Vec2::splat(22.),
-                    );
-                    let response = ui.interact(add, ui.id().with("preset-import"), Sense::click());
-                    if response.hovered() {
-                        ui.painter()
-                            .rect_filled(add, radius::CONTROL, palette.tone(Tone::RAISED));
-                    }
-                    let tint = palette.tone(if response.hovered() {
-                        Tone::STRONG
-                    } else {
-                        Tone::SECONDARY
-                    });
-                    crate::app::ui::icons::paint_at(
-                        ui.painter(),
-                        crate::app::ui::icons::Icon::Add,
-                        add.center(),
-                        13.,
-                        tint,
-                    );
-                    if response
-                        .on_hover_text("Manage presets: order, hide, delete and import")
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        manage = true;
-                    }
-                    // Grid or List, left of the manage icon and apart from it.
-                    for (k, view, icon, tip) in [
-                        (
-                            1.,
-                            PresetView::List,
-                            crate::app::ui::icons::Icon::ListView,
-                            "List",
-                        ),
-                        (
-                            2.,
-                            PresetView::Grid,
-                            crate::app::ui::icons::Icon::GridView,
-                            "Grid",
-                        ),
-                    ] {
-                        let rect = add.translate(Vec2::new(-(k * 24. + space::M), 0.));
-                        let response =
-                            ui.interact(rect, ui.id().with(("preset-view", tip)), Sense::click());
-                        let on = self.core.presets.view == view;
-                        if on || response.hovered() {
-                            ui.painter().rect_filled(
-                                rect,
-                                radius::CONTROL,
-                                palette.tone(Tone::RAISED),
-                            );
-                        }
-                        let tint = palette.tone(if on || response.hovered() {
-                            Tone::STRONG
-                        } else {
-                            Tone::SECONDARY
-                        });
-                        crate::app::ui::icons::paint_at(
-                            ui.painter(),
-                            icon,
-                            rect.center(),
-                            14.,
-                            tint,
-                        );
-                        let response = crate::app::ui::widgets::named(response, tip)
-                            .on_hover_text(match view {
-                                PresetView::Grid => "Show presets as thumbnails of this photo",
-                                PresetView::List => "Show presets as a list",
-                            })
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if response.clicked() && !on {
-                            view_chosen = Some(view);
-                        }
-                    }
                     // The rest at Develop's adjustments' margins, clear of the
                     // scroll bar that floats over the panel's right edge.
                     egui::Frame::new()
                         .inner_margin(design::margin(inset::ADJUSTMENT_CONTENT, 0.))
                         .show(ui, |ui| {
-                            crate::app::ui::widgets::search_field(
-                                ui,
-                                &mut self.core.presets.filter,
-                                "Search presets",
-                            );
                             let mut show = match (
                                 self.core.presets.favorites_only,
                                 self.core.presets.compatible_only,
@@ -489,6 +506,10 @@ impl Editor {
                         });
                 });
             });
+        let jump_to_edit = show_card && fingerprint::draw_card(ui, fp.as_ref(), panel_w);
+        if jump_to_edit {
+            self.show_develop_edit();
+        }
         if manage {
             self.modal = Some(crate::app::Modal::ManagePresets(Default::default()));
         }
@@ -554,6 +575,9 @@ impl Editor {
             }
         } else {
             self.end_preset_hover();
+        }
+        if self.core.presets.hover.as_ref().map(|(i, _)| *i) != prev_hover {
+            ui.ctx().request_repaint();
         }
     }
     /// Ends a hover over a preset, rendering the edit again if it was previewed.
@@ -1333,6 +1357,7 @@ mod editor_tests;
 pub(in crate::app) mod thumbnails_editor_tests;
 
 pub(in crate::app) mod bulk_import;
+pub(in crate::app) mod fingerprint;
 pub(in crate::app) use rawmakase_app::app::presets::bulk_import_state;
 pub(in crate::app) use rawmakase_app::app::presets::data;
 pub(in crate::app) mod lut_import;

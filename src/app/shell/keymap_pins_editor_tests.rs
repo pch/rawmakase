@@ -448,39 +448,39 @@ fn panel_keys_change_panels_unless_a_control_has_the_focus() {
         (
             Key::Tab,
             NONE,
-            panels("lRFPA", "lrFPA"),
-            panels("lrFpA", "lRFPA"),
+            panels("lRFpA", "lrFpA"),
+            panels("lrFpA", "lRFpA"),
         ),
         (
             Key::Tab,
             SHIFT,
-            panels("lRfPA", "lrfPA"),
-            panels("lrfpA", "lRfPA"),
+            panels("lRfpA", "lrfpA"),
+            panels("lrfpA", "lRfpA"),
         ),
         (
             Key::F7,
             NONE,
-            panels("lRFPA", "lRFPA"),
-            panels("lRFPA", "lRFPA"),
+            panels("lRFpA", "lRFpA"),
+            panels("lRFpA", "lRFpA"),
         ),
         (
             Key::F8,
             NONE,
-            panels("LRFPA", "LrFPA"),
-            panels("LrFPA", "LRFPA"),
+            panels("LRFpA", "LrFpA"),
+            panels("LrFpA", "LRFpA"),
         ),
-        // The Library has no Presets panel: Shift+F8 there hides Develop's.
+        // The Library has no Presets panel: Shift+F8 there toggles Develop's.
         (
             Key::F8,
             SHIFT,
-            panels("LRFpA", "LRFPA"),
-            panels("LRFpA", "LRFPA"),
+            panels("LRFPA", "LRFpA"),
+            panels("LRFPA", "LRFpA"),
         ),
         (
             Key::F6,
             NONE,
-            panels("LRfPA", "LRfPA"),
-            panels("LRfPA", "LRfPA"),
+            panels("LRfpA", "LRfpA"),
+            panels("LRfpA", "LRfpA"),
         ),
     ] {
         let o = tap(Place::Grid, key, m);
@@ -488,8 +488,8 @@ fn panel_keys_change_panels_unless_a_control_has_the_focus() {
             o.is("panels", &in_library) && o.taken,
             "{key:?} {m:?} {o:?}"
         );
-        // In a window too narrow for it, Shift+F8 in Develop shows the tab
-        // panel over the photo rather than changing the layout.
+        // Shift+F8 toggles Develop's Presets/Looks/History view inside the
+        // single right panel.
         let changes = |o: &Outcome| {
             if key == Key::F8 && m == SHIFT {
                 o.is("tab panel", "true")
@@ -1813,7 +1813,7 @@ fn several_presses_in_one_frame() {
     // F7 then Tab: Tab wins.
     let o = taps(Place::Develop, &[(Key::F7, NONE), (Key::Tab, NONE)]);
     assert!(
-        o.is("panels", "develop lrFpA library lRFPA tab Presets"),
+        o.is("panels", "develop lrFpA library lRFpA tab Presets"),
         "{o:?}"
     );
     // F twice: the chrome changes once.
@@ -2062,7 +2062,7 @@ fn kept_aliases_and_variants_still_run_their_command() {
         assert!(tap(Remove, key, NONE).get("recipe").is_some(), "{key:?}");
         assert!(tap(Develop, key, NONE).get("dialog").is_some(), "{key:?}");
     }
-    assert!(tap(Grid, Key::Tab, SHIFT).is("panels", "develop lRfPA library lrfPA tab Presets"));
+    assert!(tap(Grid, Key::Tab, SHIFT).is("panels", "develop lRfpA library lrfpA tab Presets"));
     // Shift goes on to the next photo, extends the Grid's selection and
     // feathers a brush; Shift and Alt pick the Basic slider's step.
     let o = tap(Develop, Key::CloseBracket, SHIFT);
