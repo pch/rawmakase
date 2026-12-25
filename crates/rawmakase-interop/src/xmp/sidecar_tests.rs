@@ -1408,9 +1408,19 @@ fn matches_develop_and_is_external_develop_distinguish_echo_vs_external() {
     assert!(is_external_develop(lr_xmp, None));
 
     // A synthetic sidecar without crs:Version is still recognized as external
-    // when its crs:* properties match lr_text verbatim.
-    let synthetic_lr = lr_xmp.replace("crs:Version=\"17.2\"", "");
+    // when its crs:* properties and tiff:Orientation match lr_text verbatim,
+    // but a rotated sidecar no longer matches so REVERT_DEVELOP can restore it.
+    let synthetic_lr = lr_xmp.replace(
+        "crs:Version=\"17.2\"",
+        "xmlns:tiff=\"http://ns.adobe.com/tiff/1.0/\" tiff:Orientation=\"1\"",
+    );
     assert!(is_external_develop(&synthetic_lr, Some(&synthetic_lr)));
+    let rotated_synthetic =
+        synthetic_lr.replace("tiff:Orientation=\"1\"", "tiff:Orientation=\"6\"");
+    assert!(!is_external_develop(
+        &rotated_synthetic,
+        Some(&synthetic_lr)
+    ));
 
     // RAWmakase's own rewritten sidecar (no crs:Version, different settings) is
     // NOT external, so REVERT_DEVELOP can safely replace it.

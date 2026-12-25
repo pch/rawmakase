@@ -1209,5 +1209,64 @@ fn sync_undo_preserves_untouched_lightroom_sidecar_when_sync_never_flushed() -> 
         final_xml.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
         "untouched Lightroom sidecar must keep Lightroom-only keys: {final_xml}"
     );
+
+    // Also verify the `edit.lightroom().is_none()` branch: a second photo added
+    // before Lightroom wrote its external sidecar (so catalog has no
+    // `lightroom_develop`) must NOT have its external sidecar wiped by
+    // REVERT_DEVELOP after an unflushed Sync + Undo.
+    let dng2 = photos_dir.join("lr_later.dng");
+    std::fs::copy(&chart, &dng2)?;
+    let xmp2 = photos_dir.join("lr_later.xmp");
+    let mut cat = crate::catalog::Catalog::open(&catalog_path)?;
+    cat.add_folder(&photos_dir)?;
+    let id2 = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "lr_later.dng")
+        .unwrap()
+        .id;
+    drop(cat);
+    // Lightroom writes a sidecar AFTER Add Folder (catalog has no lightroom_develop).
+    std::fs::write(&xmp2, rich_lr)?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: false,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    let source2 = crate::storage::Identity::read(&dng2)?;
+    lib.session.save_edit(
+        id2,
+        &dng2,
+        &source2,
+        &sync_recipe,
+        &export,
+        crate::catalog::HistoryUpdate::Keep,
+    )?;
+    lib.set_sidecar_settings(SidecarSettings {
+        auto_write: true,
+        write_develop: true,
+        naming: SidecarNaming::StemForRaw,
+    })?;
+    lib.session
+        .change_edits(&[crate::catalog::EditChange::Clear(
+            crate::catalog::EditToClear {
+                id: id2,
+                original: (&dng2).into(),
+                source: &source2,
+            },
+        )])?;
+    wait_until(
+        || {
+            lib.poll_sidecar_writer();
+            lib.session.pending_sidecar_count().unwrap() == 0 && !lib.sidecar_writer_busy()
+        },
+        "undo clear flush on photo with post-import LR sidecar did not complete",
+    );
+    let final_xml2 = std::fs::read_to_string(&xmp2)?;
+    assert!(
+        final_xml2.contains("crs:Version=\"17.2\"")
+            && final_xml2.contains("crs:CustomLightroomOnlyTag=\"keep-me\""),
+        "REVERT_DEVELOP with no lightroom_develop must not wipe an untouched external LR sidecar: {final_xml2}"
+    );
     Ok(())
 }

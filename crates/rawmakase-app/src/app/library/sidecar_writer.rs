@@ -949,6 +949,9 @@ fn resolve_develop(
         )));
     }
     if fields.contains(SidecarFields::REVERT_DEVELOP) && edit.lightroom().is_none() {
+        if crate::catalog::sidecar_has_external_develop(path, naming, None) {
+            return Ok(None);
+        }
         return Ok(Some(DevelopAction::Cleared));
     }
     if let Some(lr_text) = edit.lightroom() {
@@ -969,6 +972,14 @@ fn resolve_develop(
         }
         let metadata = read_metadata()?;
         let (profiles, _) = libraries.profiles.installed(&metadata);
+        let profiles = crate::camera_look::with_default(
+            path,
+            &libraries.lenses,
+            &libraries.fits,
+            &metadata,
+            profiles,
+            cancel,
+        );
         let (mut recipe, _) = crate::edits::lightroom_edit(lr_text, &metadata, &profiles)?;
         crate::edits::orient(&mut recipe, &metadata, edit.orientation);
         let crop = recipe

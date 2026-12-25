@@ -192,7 +192,10 @@ fn convert(
     } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
-    if record.recipe.is_some() && before.origin == crate::edits::Origin::Saved {
+    if matches!(
+        before.origin,
+        crate::edits::Origin::Saved | crate::edits::Origin::Lightroom
+    ) {
         let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         let crop = before
             .recipe
@@ -200,7 +203,9 @@ fn convert(
             .then(|| crate::develop::rendered_crop(&before.recipe, &metadata));
         let current_dev =
             crate::xmp::write::sidecar_develop(&before.recipe, &metadata, raw_name, crop);
-        if crate::xmp::sidecar::matches_develop(packet, &current_dev) {
+        let orientation_matches =
+            xmp_orientation.is_none_or(|o| o.exif() == current_dev.orientation());
+        if orientation_matches && crate::xmp::sidecar::matches_develop(packet, &current_dev) {
             return Ok(ConvertOutcome::UnchangedEcho);
         }
     }

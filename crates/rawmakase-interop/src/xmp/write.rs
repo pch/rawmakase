@@ -663,6 +663,13 @@ pub struct SidecarDevelop {
     pub(crate) image_frame: ImageFrame,
 }
 
+impl SidecarDevelop {
+    /// Final displayed EXIF orientation (`1..=8`) written to `tiff:Orientation`.
+    pub fn orientation(&self) -> u8 {
+        self.orientation
+    }
+}
+
 /// Builds the full [`SidecarDevelop`] payload (global settings, look, curves,
 /// point color, `tiff:Orientation`, and local edits) for `r` on photo `m`.
 ///

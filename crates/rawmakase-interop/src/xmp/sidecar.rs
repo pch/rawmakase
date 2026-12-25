@@ -997,6 +997,8 @@ pub fn is_external_develop(existing_xml: &str, lr_text: Option<&str>) -> bool {
     {
         let lr_descriptions = top_descriptions(&lr_doc);
         if !lr_descriptions.is_empty()
+            && raw_text(&descriptions, TIFF, "Orientation")
+                == raw_text(&lr_descriptions, TIFF, "Orientation")
             && collect_develop_props(&descriptions) == collect_develop_props(&lr_descriptions)
         {
             return true;
