@@ -63,6 +63,7 @@ fn the_switch_is_an_edit_and_a_result_is_not() {
     }
     let ctx = egui::Context::default();
     let mut editor = community_editor(&ctx, "X-T20", false);
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let plain = fixture(Provider::Cpu, Behaviour::default()).plain();
     editor.core.document.set_image(plain.clone());
     let tree = controls_frame(&ctx, &mut editor, vec![]);

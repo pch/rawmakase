@@ -122,6 +122,11 @@ pub(super) const GENERAL: &[Shortcut] = &[
     ("Cmd+/", "These shortcuts"),
 ];
 pub(super) const DEVELOP: &[Shortcut] = &[
+    (
+        "Option+1 / 2 / 3 / 4 / 5",
+        "Edit: Basic / Color / Detail / Optics / Effects",
+    ),
+    ("Option+↑ / ↓", "Previous / next Edit category"),
     ("R", "Crop & Straighten"),
     ("Return / double-click", "Finish the crop"),
     ("X", "Swap the crop's orientation"),

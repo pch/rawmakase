@@ -94,8 +94,9 @@ pub static FIXED_KEYS: &[FixedKey] = &[
         context: Context::Develop,
         keys: &[Key::ArrowUp, Key::ArrowDown],
         mods: &[Mods::NONE, Mods::SHIFT],
-        // `count_and_consume_key` matches logically: extra Shift and Alt pass.
-        ignores: Mods::SHIFT.with(Mods::ALT),
+        // Plain and Shift+Up/Down nudge the hovered slider; Alt+Up/Down
+        // switches Develop's Edit categories instead.
+        ignores: Mods::SHIFT,
     },
     // Lightroom's Space, which it doesn't let a shortcut take either: the
     // views read it in place (`FrameKeys::is_space`).

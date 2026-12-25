@@ -886,12 +886,12 @@ fn negative_panel_sits_at_the_bottom_and_starts_collapsed() {
     let ctx = egui::Context::default();
     let mut editor = editor_with_scan_collapsed(&ctx, false, true);
     let collapsed = controls_frame(&ctx, &mut editor, vec![]);
-    // Negative's Reset button sits below Calibration's Reset button.
-    let cal_y = node(&collapsed, "Reset Calibration").bounds().unwrap().y0;
+    // Negative's Reset button sits below Tone Curve's Reset button at the bottom of Basic.
+    let curve_y = node(&collapsed, "Reset Tone Curve").bounds().unwrap().y0;
     let neg_y = node(&collapsed, "Reset Negative").bounds().unwrap().y0;
     assert!(
-        neg_y > cal_y,
-        "Negative ({neg_y}) should sit below Calibration ({cal_y})"
+        neg_y > curve_y,
+        "Negative ({neg_y}) should sit below Tone Curve ({curve_y})"
     );
     // Collapsed by default: the Film switch's "Off" option is not shown below Calibration.
     let off_below_neg = collapsed

@@ -268,6 +268,22 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
     ),
     (
         "View",
+        Some("Edit Panels"),
+        &[
+            command("develop:category:basic", "Basic"),
+            command("develop:category:color", "Color"),
+            command("develop:category:detail", "Detail"),
+            command("develop:category:optics", "Optics"),
+            command("develop:category:effects", "Effects"),
+            command("develop:category:prev", "Previous Category"),
+            command("develop:category:next", "Next Category"),
+            command("develop:presets", "Presets"),
+            command("develop:looks", "Looks"),
+            command("develop:history", "History"),
+        ],
+    ),
+    (
+        "View",
         None,
         &[
             (Action::Sidebar, "Show Sidebar"),
@@ -322,6 +338,8 @@ pub(crate) fn separated(action: Action) -> bool {
                     | "reset_crop"
                     | "mask:new_brush"
                     | "guided_upright"
+                    | "develop:category:prev"
+                    | "develop:presets"
             )
     )
 }

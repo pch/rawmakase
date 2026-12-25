@@ -388,10 +388,26 @@ fn library_views_name_every_control() {
 fn develop_panels_name_every_control() {
     let (_dir, mut e, ids) = catalog_editor(2);
     open_in_develop(&mut e, ids[0]);
-    // Develop opens on Edit sliders; audit them first, then open the right
-    // panel's Presets (with a deterministic fixture preset selected so the
-    // Visual Fingerprint card is always audited), Looks, and History views.
-    let mut found = audit("Develop, Edit sliders", &settled(&mut e), None);
+    // Develop opens on Basic; audit every Edit category (including Optics
+    // Manual and B&W Color Mixer), then open Presets, Looks, and History.
+    let mut found = Vec::new();
+    for category in crate::model::panels::EditCategory::ALL {
+        e.set_edit_category(category);
+        found.extend(audit(
+            &format!("Develop, Edit {}", category.label()),
+            &settled(&mut e),
+            None,
+        ));
+    }
+    e.set_edit_category(crate::model::panels::EditCategory::Optics);
+    e.view.lens_manual = true;
+    found.extend(audit(
+        "Develop, Edit Optics (Manual)",
+        &settled(&mut e),
+        None,
+    ));
+    e.view.lens_manual = false;
+    e.set_edit_category(crate::model::panels::EditCategory::Basic);
     let _ = e.core.presets.next_scan();
     let mut settings = std::collections::BTreeMap::new();
     settings.insert("Exposure2012".into(), "+0.35".into());

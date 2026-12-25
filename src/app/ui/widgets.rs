@@ -224,6 +224,12 @@ pub(in crate::app) fn expanded_sections_id() -> egui::Id {
 fn default_collapsed_sections_id() -> egui::Id {
     egui::Id::new("rawmakase-default-collapsed-sections")
 }
+/// Section keys in [`SectionGroup::DevelopRight`] whose current recipe values
+/// differ from the open photo's defaults, used to paint an edited dot and tune
+/// the Reset icon's resting contrast.
+pub(in crate::app) fn edited_sections_id() -> egui::Id {
+    egui::Id::new("rawmakase-edited-sections")
+}
 /// The panel or sub-panel being drawn ("Detail", then "Sharpening"), so a
 /// slider's step reads "Sharpening Amount" rather than "Amount".
 pub(in crate::app) fn set_edit_context(ui: &egui::Ui, title: &str) {
@@ -680,23 +686,47 @@ fn section_header(
         ui.painter()
             .rect_filled(rect, radius::CONTROL, palette.tone(fill));
     }
+    let develop_right = group == Some(SectionGroup::DevelopRight.key());
+    let edited = develop_right
+        && ui.ctx().data(|d| {
+            d.get_temp::<std::collections::BTreeSet<String>>(edited_sections_id())
+                .is_some_and(|set| set.contains(key))
+        });
     // Over the sidebar rows' text at their 10 px inset; elsewhere over the
     // contents' labels. In a narrow panel a long title ends in an ellipsis
     // short of the header's buttons rather than running under them.
     let title_left = rect.left() + if sidebar { 10. } else { content_inset };
     let title_color = palette.tone(if enabled { Tone::TEXT } else { Tone::DISABLED });
+    const EDITED_DOT_RADIUS: f32 = 2.25;
+    let dot_reserve = if edited {
+        space::XS + EDITED_DOT_RADIUS * 2.
+    } else {
+        0.
+    };
     let mut job = egui::text::LayoutJob::single_section(
         title.to_uppercase(),
         egui::TextFormat::simple(egui::FontId::proportional(text::SMALL), title_color),
     );
-    job.wrap =
-        egui::text::TextWrapping::truncate_at_width((toggle_right - space::S - title_left).max(0.));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(
+        (toggle_right - space::S - dot_reserve - title_left).max(0.),
+    );
     let galley = ui.painter().layout_job(job);
+    let title_width = galley.size().x;
     ui.painter().galley(
         Pos2::new(title_left, rect.center().y - galley.size().y / 2.),
         galley,
         title_color,
     );
+    if edited {
+        let dot_x = title_left + title_width + space::XS + EDITED_DOT_RADIUS;
+        if dot_x + EDITED_DOT_RADIUS <= toggle_right - space::XS {
+            ui.painter().circle_filled(
+                Pos2::new(dot_x, rect.center().y),
+                EDITED_DOT_RADIUS,
+                palette.edited_dot(),
+            );
+        }
+    }
     if !sidebar || hovered || !open {
         let chevron = if open {
             Icon::ChevronDown
@@ -729,7 +759,13 @@ fn section_header(
             ui.painter()
                 .rect_filled(reset_rect, radius::CONTROL, palette.tone(Tone::RAISED));
         }
-        let color = palette.tone(if lit { Tone::STRONG } else { Tone::SECONDARY });
+        let color = palette.tone(if lit {
+            Tone::STRONG
+        } else if develop_right && matches!(button, HeaderButton::Reset) && !edited {
+            Tone::DISABLED
+        } else {
+            Tone::SECONDARY
+        });
         let icon = if matches!(button, HeaderButton::Add(_)) {
             Icon::Add
         } else {
@@ -3063,12 +3099,29 @@ fn hovered_nudge(ui: &egui::Ui, row: Rect) -> Option<f32> {
     }
     let nudge = ui.input_mut(|i| {
         let mut nudge = 0.;
-        // Shift first: the plain pattern would also take Shift's presses.
-        for (modifiers, size) in [(egui::Modifiers::SHIFT, 10.), (egui::Modifiers::NONE, 1.)] {
-            nudge += size
-                * (i.count_and_consume_key(modifiers, egui::Key::ArrowUp) as f32
-                    - i.count_and_consume_key(modifiers, egui::Key::ArrowDown) as f32);
-        }
+        // Only plain and Shift+Up/Down nudge a hovered slider; Alt+Up/Down is
+        // reserved for switching Develop's Edit categories.
+        i.events.retain(|event| {
+            if let egui::Event::Key {
+                key: key @ (egui::Key::ArrowUp | egui::Key::ArrowDown),
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+                && !modifiers.alt
+                && !modifiers.command
+                && !modifiers.ctrl
+            {
+                let size = if modifiers.shift { 10. } else { 1. };
+                nudge += if *key == egui::Key::ArrowUp {
+                    size
+                } else {
+                    -size
+                };
+                return false;
+            }
+            true
+        });
         nudge
     });
     (nudge != 0.).then_some(nudge)

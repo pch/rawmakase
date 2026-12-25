@@ -254,16 +254,50 @@ impl Editor {
             }
             Action::Command(id) if self.core.module == Module::Develop => {
                 use crate::app::develop::before_after::{Axis, Compare};
-                match self.view.compare {
-                    Compare::Off => false,
-                    Compare::BeforeOnly => id == "compare",
-                    Compare::CameraThumbnail => id == "camera_thumbnail",
-                    Compare::SideBySide(Axis::LeftRight) => id == "before_after:left_right",
-                    Compare::SideBySide(Axis::TopBottom) => id == "before_after:top_bottom",
-                    Compare::Split(Axis::LeftRight) => id == "before_after:split",
-                    // Only the toolbar's: Left/Right Split would show the
-                    // other split, not turn this one off.
-                    Compare::Split(Axis::TopBottom) => false,
+                use crate::app::shell::panels::{DevelopTab, EditCategory};
+                let showing_edit = self.panel_shown(WorkspacePanel::Right)
+                    && self.panel_shown(WorkspacePanel::Adjustments)
+                    && !self.panel_shown(WorkspacePanel::Presets)
+                    && !crate::app::develop::panels::inspector::has_drawer(self.view.tool());
+                let showing_tabs = self.panel_shown(WorkspacePanel::Right)
+                    && self.panel_shown(WorkspacePanel::Presets)
+                    && !crate::app::develop::panels::inspector::has_drawer(self.view.tool());
+                match id {
+                    "develop:category:basic" => {
+                        showing_edit && self.core.panels.edit_category == EditCategory::Basic
+                    }
+                    "develop:category:color" => {
+                        showing_edit && self.core.panels.edit_category == EditCategory::Color
+                    }
+                    "develop:category:detail" => {
+                        showing_edit && self.core.panels.edit_category == EditCategory::Detail
+                    }
+                    "develop:category:optics" => {
+                        showing_edit && self.core.panels.edit_category == EditCategory::Optics
+                    }
+                    "develop:category:effects" => {
+                        showing_edit && self.core.panels.edit_category == EditCategory::Effects
+                    }
+                    "develop:presets" => {
+                        showing_tabs && self.core.panels.develop_tab == DevelopTab::Presets
+                    }
+                    "develop:looks" => {
+                        showing_tabs && self.core.panels.develop_tab == DevelopTab::Looks
+                    }
+                    "develop:history" => {
+                        showing_tabs && self.core.panels.develop_tab == DevelopTab::History
+                    }
+                    _ => match self.view.compare {
+                        Compare::Off => false,
+                        Compare::BeforeOnly => id == "compare",
+                        Compare::CameraThumbnail => id == "camera_thumbnail",
+                        Compare::SideBySide(Axis::LeftRight) => id == "before_after:left_right",
+                        Compare::SideBySide(Axis::TopBottom) => id == "before_after:top_bottom",
+                        Compare::Split(Axis::LeftRight) => id == "before_after:split",
+                        // Only the toolbar's: Left/Right Split would show the
+                        // other split, not turn this one off.
+                        Compare::Split(Axis::TopBottom) => false,
+                    },
                 }
             }
             _ => false,

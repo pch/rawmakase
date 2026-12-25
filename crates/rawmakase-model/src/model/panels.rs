@@ -8,6 +8,253 @@ use super::recipe::Recipe;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Which adjustment category Develop's right rail shows inside Edit.
+/// Saved by name in `session.json`; any unrecognized value reads as
+/// [`Self::Basic`].
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case", from = "String")]
+pub enum EditCategory {
+    #[default]
+    Basic,
+    Color,
+    Detail,
+    Optics,
+    Effects,
+}
+
+impl From<String> for EditCategory {
+    fn from(name: String) -> Self {
+        match name.as_str() {
+            "color" => Self::Color,
+            "detail" => Self::Detail,
+            "optics" => Self::Optics,
+            "effects" => Self::Effects,
+            _ => Self::Basic,
+        }
+    }
+}
+
+impl EditCategory {
+    /// Every category in its top-to-bottom order on Develop's right rail.
+    pub const ALL: [Self; 5] = [
+        Self::Basic,
+        Self::Color,
+        Self::Detail,
+        Self::Optics,
+        Self::Effects,
+    ];
+    /// Display name for tooltips, screen readers and the shortcut card.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::Color => "Color",
+            Self::Detail => "Detail",
+            Self::Optics => "Optics",
+            Self::Effects => "Effects",
+        }
+    }
+    /// Next category down the rail, wrapping from [`Self::Effects`] to [`Self::Basic`].
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Basic => Self::Color,
+            Self::Color => Self::Detail,
+            Self::Detail => Self::Optics,
+            Self::Optics => Self::Effects,
+            Self::Effects => Self::Basic,
+        }
+    }
+    /// Previous category up the rail, wrapping from [`Self::Basic`] to [`Self::Effects`].
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::Basic => Self::Effects,
+            Self::Color => Self::Basic,
+            Self::Detail => Self::Color,
+            Self::Optics => Self::Detail,
+            Self::Effects => Self::Optics,
+        }
+    }
+    /// Whether any adjustment section in this category differs from `defaults`.
+    pub fn is_edited(self, r: &Recipe, defaults: &Recipe) -> bool {
+        EditSection::ALL
+            .into_iter()
+            .filter(|section| section.category() == self)
+            .any(|section| section.is_edited(r, defaults))
+    }
+}
+
+/// One adjustment section drawn inside Develop's inspector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EditSection {
+    Basic,
+    ToneCurve,
+    Negative,
+    ColorMixer,
+    ColorGrading,
+    Calibration,
+    Detail,
+    LensCorrections,
+    Transform,
+    Effects,
+    ExtensionFilters,
+}
+
+impl EditSection {
+    pub const ALL: [Self; 11] = [
+        Self::Basic,
+        Self::ToneCurve,
+        Self::Negative,
+        Self::ColorMixer,
+        Self::ColorGrading,
+        Self::Calibration,
+        Self::Detail,
+        Self::LensCorrections,
+        Self::Transform,
+        Self::Effects,
+        Self::ExtensionFilters,
+    ];
+    /// The right-rail category that owns this section.
+    pub const fn category(self) -> EditCategory {
+        match self {
+            Self::Basic | Self::ToneCurve | Self::Negative => EditCategory::Basic,
+            Self::ColorMixer | Self::ColorGrading | Self::Calibration => EditCategory::Color,
+            Self::Detail => EditCategory::Detail,
+            Self::LensCorrections | Self::Transform => EditCategory::Optics,
+            Self::Effects | Self::ExtensionFilters => EditCategory::Effects,
+        }
+    }
+    /// The section key used by the UI's collapsible section headers (`B&W` shares
+    /// `"Color Mixer"`).
+    pub const fn section_key(self) -> &'static str {
+        match self {
+            Self::Basic => "Basic",
+            Self::ToneCurve => "Tone Curve",
+            Self::Negative => "Negative",
+            Self::ColorMixer => "Color Mixer",
+            Self::ColorGrading => "Color Grading",
+            Self::Calibration => "Calibration",
+            Self::Detail => "Detail",
+            Self::LensCorrections => "Lens Corrections",
+            Self::Transform => "Transform",
+            Self::Effects => "Effects",
+            Self::ExtensionFilters => "Filters",
+        }
+    }
+    /// Whether this section's stored settings in `r` differ from `defaults`.
+    pub fn is_edited(self, r: &Recipe, d: &Recipe) -> bool {
+        let (e, de) = (&r.effects, &d.effects);
+        match self {
+            Self::Basic => {
+                r.profile != d.profile
+                    || (r.profile.as_ref().is_some_and(|p| p.supports_amount())
+                        && r.profile_amount != d.profile_amount)
+                    || e.monochrome != de.monochrome
+                    || r.hdr != d.hdr
+                    || r.temperature != d.temperature
+                    || r.tint != d.tint
+                    || r.incremental_temperature != d.incremental_temperature
+                    || r.incremental_tint != d.incremental_tint
+                    || r.wb != d.wb
+                    || r.exposure != d.exposure
+                    || r.contrast != d.contrast
+                    || r.highlights != d.highlights
+                    || r.shadows != d.shadows
+                    || r.whites != d.whites
+                    || r.blacks != d.blacks
+                    || e.texture != de.texture
+                    || e.clarity != de.clarity
+                    || e.dehaze != de.dehaze
+                    || r.vibrance != d.vibrance
+                    || r.saturation != d.saturation
+            }
+            Self::ToneCurve => {
+                r.curve != d.curve
+                    || r.curve_saturation != d.curve_saturation
+                    || e.channels != de.channels
+                    || e.parametric != de.parametric
+                    || e.splits != de.splits
+                    || r.black_point != d.black_point
+                    || r.white_point != d.white_point
+                    || r.midtone != d.midtone
+            }
+            Self::Negative => r.negative != d.negative,
+            Self::ColorMixer => {
+                if r.treatment() == super::recipe::Treatment::BlackWhite {
+                    e.gray_mix != de.gray_mix
+                } else {
+                    r.hsl != d.hsl || r.point_colors != d.point_colors
+                }
+            }
+            Self::ColorGrading => {
+                r.grading != d.grading
+                    || e.global_grade != de.global_grade
+                    || e.blending != de.blending
+                    || e.balance != de.balance
+            }
+            Self::Calibration => {
+                e.calibration != de.calibration
+                    || e.shadow_tint != de.shadow_tint
+                    || r.camera_exposure != d.camera_exposure
+            }
+            Self::Detail => {
+                r.sharpening != d.sharpening
+                    || r.sharpening_radius != d.sharpening_radius
+                    || r.sharpening_detail != d.sharpening_detail
+                    || r.sharpening_masking != d.sharpening_masking
+                    || r.noise_luma != d.noise_luma
+                    || r.noise_chroma != d.noise_chroma
+                    || e.luma_detail != de.luma_detail
+                    || e.luma_contrast != de.luma_contrast
+                    || e.chroma_detail != de.chroma_detail
+                    || e.chroma_smoothness != de.chroma_smoothness
+                    || r.ai_denoise != d.ai_denoise
+            }
+            Self::LensCorrections => {
+                r.lens_ca != d.lens_ca
+                    || r.lens_builtin != d.lens_builtin
+                    || r.lens_profile != d.lens_profile
+                    || r.lens_profile_choice != d.lens_profile_choice
+                    || r.lens_file_correction != d.lens_file_correction
+                    || r.lens_distortion != d.lens_distortion
+                    || r.lens_vignetting != d.lens_vignetting
+                    || r.lens_manual_distortion != d.lens_manual_distortion
+                    || e.defringe != de.defringe
+                    || e.defringe_ranges != de.defringe_ranges
+                    || e.lens_vignette != de.lens_vignette
+                    || e.lens_vignette_midpoint != de.lens_vignette_midpoint
+            }
+            Self::Transform => {
+                r.transform != d.transform
+                    || r.upright != d.upright
+                    || r.constrain_crop != d.constrain_crop
+            }
+            Self::Effects => {
+                e.vignette != de.vignette
+                    || e.vignette_midpoint != de.vignette_midpoint
+                    || e.vignette_roundness != de.vignette_roundness
+                    || e.vignette_feather != de.vignette_feather
+                    || e.vignette_highlights != de.vignette_highlights
+                    || e.vignette_style != de.vignette_style
+                    || e.grain != de.grain
+                    || e.grain_size != de.grain_size
+                    || e.grain_roughness != de.grain_roughness
+            }
+            Self::ExtensionFilters => r.filters != d.filters,
+        }
+    }
+}
+
+/// The section keys (`"Basic"`, `"Color Mixer"`, …) whose stored settings in `r`
+/// differ from `defaults`.
+pub fn edited_section_keys(r: &Recipe, defaults: &Recipe) -> BTreeSet<String> {
+    EditSection::ALL
+        .into_iter()
+        .filter(|s| s.is_edited(r, defaults))
+        .map(|s| s.section_key().to_owned())
+        .collect()
+}
+
 /// A Develop panel with a switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -270,5 +517,54 @@ mod tests {
         let mut after = before.clone();
         after.set_sharpening_defaults();
         assert!(Panel::Detail.holds_change(&before, &after));
+    }
+
+    #[test]
+    fn edit_category_navigation_wraps_and_deserializes_leniently() {
+        assert_eq!(EditCategory::Basic.next(), EditCategory::Color);
+        assert_eq!(EditCategory::Effects.next(), EditCategory::Basic);
+        assert_eq!(EditCategory::Basic.prev(), EditCategory::Effects);
+        assert_eq!(EditCategory::Optics.prev(), EditCategory::Detail);
+
+        for cat in EditCategory::ALL {
+            let json = serde_json::to_string(&cat).unwrap();
+            let roundtrip: EditCategory = serde_json::from_str(&json).unwrap();
+            assert_eq!(roundtrip, cat);
+        }
+        let unknown: EditCategory = serde_json::from_str("\"future_tab\"").unwrap();
+        assert_eq!(unknown, EditCategory::Basic);
+    }
+
+    #[test]
+    fn edit_category_reports_only_modified_sections_relative_to_defaults() {
+        let mut defaults = Recipe::default();
+        defaults.set_sharpening_defaults();
+        defaults.set_color_noise_defaults();
+        let mut r = defaults.clone();
+        for cat in EditCategory::ALL {
+            assert!(!cat.is_edited(&r, &defaults), "fresh default: {cat:?}");
+        }
+        assert!(edited_section_keys(&r, &defaults).is_empty());
+
+        r.exposure = 0.25;
+        assert!(EditCategory::Basic.is_edited(&r, &defaults));
+        assert!(!EditCategory::Color.is_edited(&r, &defaults));
+        assert!(edited_section_keys(&r, &defaults).contains("Basic"));
+
+        r.hsl[0][1] = 0.3;
+        assert!(EditCategory::Color.is_edited(&r, &defaults));
+        assert!(edited_section_keys(&r, &defaults).contains("Color Mixer"));
+
+        r.sharpening = 0.7;
+        assert!(EditCategory::Detail.is_edited(&r, &defaults));
+        assert!(edited_section_keys(&r, &defaults).contains("Detail"));
+
+        r.lens_ca = true;
+        assert!(EditCategory::Optics.is_edited(&r, &defaults));
+        assert!(edited_section_keys(&r, &defaults).contains("Lens Corrections"));
+
+        r.effects.grain = 0.2;
+        assert!(EditCategory::Effects.is_edited(&r, &defaults));
+        assert!(edited_section_keys(&r, &defaults).contains("Effects"));
     }
 }

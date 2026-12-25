@@ -1412,7 +1412,9 @@ fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
     );
     e.core.module = Module::Develop;
     e.onboarding.visible = false;
-    e.core.document.set_image(blue_image());
+    let img = blue_image();
+    e.core.document.metadata = Some(img.metadata.clone());
+    e.core.document.set_image(img);
     e.core.presets.view = crate::app::presets::PresetView::List;
     let _ = e.core.presets.next_scan();
     let presets: Vec<_> = (0..25)
@@ -1498,4 +1500,574 @@ fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
             stable_hover = hovered;
         }
     }
+}
+
+/// Clicking each of the 5 Edit categories on Develop's 44 pt right rail switches
+/// the single right panel 1:1, clicking the active category folds Adjustments,
+/// and switching between categories, tools, and Presets keeps strictly one active.
+#[test]
+fn edit_category_rail_switches_1_to_1_and_active_click_folds() {
+    use crate::app::develop::panels::side_tabs::{category_id, rail_id, tool_id};
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::panels::{DevelopTab, EditCategory, WorkspacePanel};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    let img = blue_image();
+    e.core.document.metadata = Some(img.metadata.clone());
+    e.core.document.set_image(img);
+
+    let click_id = |e: &mut Editor, id: egui::Id| {
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+        let at = ctx
+            .read_response(id)
+            .unwrap_or_else(|| panic!("missing rail button {id:?}"))
+            .rect
+            .center();
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        panel_frame(e, vec![egui::Event::PointerMoved(at)], FocusedButton::No);
+        panel_frame(e, vec![btn(true)], FocusedButton::No);
+        panel_frame(e, vec![btn(false)], FocusedButton::No);
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+    };
+
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+    for cat in [
+        EditCategory::Color,
+        EditCategory::Detail,
+        EditCategory::Optics,
+        EditCategory::Effects,
+        EditCategory::Basic,
+    ] {
+        click_id(&mut e, category_id(cat));
+        assert_eq!(e.core.panels.edit_category, cat);
+        assert!(e.panel_shown(WorkspacePanel::Adjustments));
+        assert!(!e.panel_shown(WorkspacePanel::Presets));
+        assert_eq!(e.view.tool(), Tool::None);
+    }
+
+    // Clicking the already-active category folds Adjustments.
+    click_id(&mut e, category_id(EditCategory::Basic));
+    assert!(!e.panel_shown(WorkspacePanel::Adjustments));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+
+    // Clicking another category while folded unfolds straight into that category.
+    click_id(&mut e, category_id(EditCategory::Optics));
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Optics);
+
+    // Opening Crop displaces Edit; clicking Detail closes Crop and opens Detail.
+    click_id(&mut e, tool_id(Tool::Crop));
+    assert_eq!(e.view.tool(), Tool::Crop);
+    click_id(&mut e, category_id(EditCategory::Detail));
+    assert_eq!(e.view.tool(), Tool::None);
+    assert_eq!(e.core.panels.edit_category, EditCategory::Detail);
+
+    // Opening Presets displaces Edit; clicking Effects closes Presets and opens Effects.
+    click_id(&mut e, rail_id(DevelopTab::Presets));
+    assert!(e.panel_shown(WorkspacePanel::Presets));
+    click_id(&mut e, category_id(EditCategory::Effects));
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Effects);
+}
+
+/// `Option+1..5` switches idempotently to each Edit category (unfolding if
+/// needed, never folding on repeat), `Option+Up`/`Option+Down` wraps cleanly,
+/// existing tool shortcuts (`R`, `Q`, `Shift+W`) stay intact, and `.` auto-switches
+/// back to Basic when another Edit category is showing.
+#[test]
+fn edit_category_shortcuts_are_idempotent_and_cycle_cleanly() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::panels::{EditCategory, PanelChange, WorkspacePanel};
+    use eframe::egui::{Event, Key, Modifiers};
+
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    let img = blue_image();
+    e.core.document.metadata = Some(img.metadata.clone());
+    e.core.document.set_image(img);
+
+    let tap = |e: &mut Editor, key: Key, mods: Modifiers| {
+        panel_frame(
+            e,
+            vec![
+                Event::ModifiersChanged(mods),
+                Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                },
+                Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: mods,
+                },
+                Event::ModifiersChanged(Modifiers::NONE),
+            ],
+            FocusedButton::No,
+        );
+    };
+
+    // Option+1..5 jump directly to each category.
+    for (key, expected) in [
+        (Key::Num2, EditCategory::Color),
+        (Key::Num3, EditCategory::Detail),
+        (Key::Num4, EditCategory::Optics),
+        (Key::Num5, EditCategory::Effects),
+        (Key::Num1, EditCategory::Basic),
+    ] {
+        tap(&mut e, key, Modifiers::ALT);
+        assert_eq!(e.core.panels.edit_category, expected);
+        assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    }
+
+    // Repeat press on active category is idempotent (does NOT fold).
+    tap(&mut e, Key::Num1, Modifiers::ALT);
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+
+    // Option+2 unfolds Adjustments and closes an open Crop tool.
+    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments)));
+    tap(&mut e, Key::R, Modifiers::NONE);
+    assert_eq!(e.view.tool(), Tool::Crop);
+    tap(&mut e, Key::Num2, Modifiers::ALT);
+    assert_eq!(e.view.tool(), Tool::None);
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Color);
+
+    // Option+Up / Option+Down wrap across all 5 categories.
+    tap(&mut e, Key::ArrowUp, Modifiers::ALT);
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+    tap(&mut e, Key::ArrowUp, Modifiers::ALT);
+    assert_eq!(e.core.panels.edit_category, EditCategory::Effects);
+    tap(&mut e, Key::ArrowDown, Modifiers::ALT);
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+
+    // Basic slider stepping (`.`): auto-switches back to Basic when another
+    // Edit category is showing, but leaves an open tool alone.
+    tap(&mut e, Key::Num4, Modifiers::ALT);
+    assert_eq!(e.core.panels.edit_category, EditCategory::Optics);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1440., 900.))),
+            events: vec![
+                Event::Key {
+                    key: Key::Period,
+                    physical_key: Some(Key::Period),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::Key {
+                    key: Key::Period,
+                    physical_key: Some(Key::Period),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ui| {
+            e.draw(ui);
+            e.develop_key_steps(ui.ctx(), false);
+        },
+    );
+    out.textures_delta.clear();
+    assert_eq!(e.core.panels.edit_category, EditCategory::Basic);
+
+    // Existing shortcuts (Q for Spot Removal, Shift+W for Masking) still work.
+    tap(&mut e, Key::Q, Modifiers::NONE);
+    assert_eq!(e.view.tool(), Tool::Remove);
+    tap(&mut e, Key::W, Modifiers::SHIFT);
+    assert_eq!(e.view.tool(), Tool::Mask);
+}
+
+/// Clicking module chips inside the Visual Fingerprint card jumps straight to
+/// the matching Edit category (or opens Masking for `Masks`), while `+N more`
+/// stays non-clickable.
+#[test]
+fn fingerprint_module_chips_jump_to_matching_category_and_masking() {
+    use crate::app::develop::state::Tool;
+    use crate::app::presets::fingerprint::{FingerprintJump, chip_id, chip_jump};
+    use crate::app::shell::panels::{DevelopTab, EditCategory, WorkspacePanel};
+
+    assert_eq!(
+        chip_jump("Color Mixer"),
+        Some(FingerprintJump::Category(EditCategory::Color))
+    );
+    assert_eq!(
+        chip_jump("Noise Reduction"),
+        Some(FingerprintJump::Category(EditCategory::Detail))
+    );
+    assert_eq!(
+        chip_jump("Lens"),
+        Some(FingerprintJump::Category(EditCategory::Optics))
+    );
+    assert_eq!(chip_jump("Masks"), Some(FingerprintJump::Mask));
+    assert_eq!(chip_jump("+3 more"), None);
+
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    let img = blue_image();
+    e.core.document.metadata = Some(img.metadata.clone());
+    e.core.document.set_image(img);
+    let mut settings = std::collections::BTreeMap::new();
+    settings.insert("Exposure2012".into(), "+0.25".into());
+    settings.insert("HueAdjustmentRed".into(), "+10".into());
+    settings.insert("LensProfileEnable".into(), "1".into());
+    let mut local = std::collections::BTreeMap::new();
+    local.insert(
+        "MaskGroupBasedCorrections".into(),
+        crate::xmp::local::Node::List(Vec::new()),
+    );
+    let preset = crate::xmp::Preset {
+        id: "test/rich".into(),
+        name: "Rich".into(),
+        group: "Test".into(),
+        path: Default::default(),
+        settings,
+        curves: Default::default(),
+        look: String::new(),
+        blockers: Vec::new(),
+        notes: Vec::new(),
+        photo_settings: false,
+        local,
+        builtin: false,
+    };
+    let _ = e.core.presets.next_scan();
+    e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
+        presets: vec![preset],
+        errors: Vec::new(),
+    });
+    e.core.presets.selected = "test/rich".into();
+
+    let click_chip = |e: &mut Editor, label: &str| {
+        e.set_develop_tab(DevelopTab::Presets);
+        assert!(e.open_develop_tabs());
+        for _ in 0..3 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+        let at = ctx
+            .read_response(chip_id(label))
+            .unwrap_or_else(|| panic!("missing chip {label}"))
+            .rect
+            .center();
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        panel_frame(e, vec![egui::Event::PointerMoved(at)], FocusedButton::No);
+        panel_frame(e, vec![btn(true)], FocusedButton::No);
+        panel_frame(e, vec![btn(false)], FocusedButton::No);
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+    };
+
+    click_chip(&mut e, "Color Mixer");
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Color);
+
+    click_chip(&mut e, "Lens");
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert_eq!(e.core.panels.edit_category, EditCategory::Optics);
+
+    click_chip(&mut e, "Masks");
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert_eq!(e.view.tool(), Tool::Mask);
+}
+
+/// Tone Curve's Levels disclosure starts collapsed when untouched, expands on
+/// click, and auto-opens when a photo carries non-default Levels values.
+#[test]
+fn tone_curve_levels_starts_collapsed_and_auto_opens_when_edited() {
+    let run = |black_point: f32, click_levels: bool| {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+        e.core.document.edit.setup_mut().black_point = black_point;
+        let frame = |e: &mut Editor, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 3000.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let _side = crate::app::ui::widgets::SectionSide::enter(
+                        ui,
+                        crate::app::ui::widgets::SectionGroup::DevelopRight,
+                    );
+                    e.controls(ui);
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let tree = frame(&mut e, vec![]);
+        if click_levels {
+            let btn = labelled(&tree, "Levels").expect("Levels disclosure button");
+            let [down, up] = press_and_release(centre(btn));
+            frame(&mut e, down);
+            frame(&mut e, up);
+            frame(&mut e, vec![])
+        } else {
+            tree
+        }
+    };
+
+    let untouched = run(0., false);
+    assert!(
+        labelled(&untouched, "Black point").is_none(),
+        "Levels sliders stay collapsed when untouched"
+    );
+    let clicked = run(0., true);
+    assert!(
+        labelled(&clicked, "Black point").is_some(),
+        "clicking Levels expands its sliders"
+    );
+    let edited = run(0.12, false);
+    assert!(
+        labelled(&edited, "Black point").is_some(),
+        "non-default Levels auto-opens on first draw"
+    );
+}
+
+/// Visual shots of all 5 Edit categories, Optics Profile vs Manual, edited dots
+/// on the 44 pt right rail, Presets with clickable Visual Fingerprint chips, and
+/// narrow width (`ADJUSTMENTS_MIN`).
+#[test]
+fn shots_of_develop_edit_categories() -> anyhow::Result<()> {
+    use crate::app::shell::panels::{DevelopTab, EditCategory, PanelChange, WorkspacePanel};
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let root = dir.path().join("Edit Categories RAW");
+    std::fs::create_dir_all(&root)?;
+    for name in ["DSCF0201.RAF", "DSCF0202.RAF", "DSCF0203.RAF"] {
+        std::fs::write(root.join(name), b"fixture")?;
+    }
+    let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+    catalog.add_folder(&root)?;
+    drop(catalog);
+
+    let setup_window = |e: &mut Editor,
+                        ctx: &egui::Context,
+                        category: EditCategory,
+                        lens_manual: bool,
+                        presets_open: bool| {
+        let lib = library::Library::load(&catalog_path, ctx.clone()).expect("catalog");
+        lib.volumes.wait();
+        let first = lib.session.photos().first().map(|p| p.id);
+        e.set_library(lib);
+        if let Some(id) = first {
+            e.core.library.as_mut().unwrap().select(Some(id));
+            e.core.document.catalog_photo = Some(id);
+        }
+        e.core.module = Module::Develop;
+        e.onboarding.visible = false;
+        let mut image = (*blue_image()).clone();
+        image.metadata.iso = 800.;
+        image.metadata.focal = 35.;
+        image.metadata.aperture = 2.0;
+        image.metadata.shutter = 1. / 250.;
+        image.metadata.width = 6000;
+        image.metadata.height = 4000;
+        image.metadata.lens_model = "XF35mmF1.4 R".into();
+        e.core.document.metadata = Some(image.metadata.clone());
+        e.core.document.set_image(std::sync::Arc::new(image));
+        let (pw, ph) = (480usize, 320usize);
+        let mut rgba = Vec::with_capacity(pw * ph * 4);
+        for y in 0..ph {
+            for x in 0..pw {
+                let fx = x as f32 / pw as f32;
+                let fy = y as f32 / ph as f32;
+                let r = (36. + 185. * (1. - fy) * (0.35 + 0.65 * fx)) as u8;
+                let g = (46. + 145. * (1. - (fy - 0.38).abs() * 1.35).max(0.)) as u8;
+                let b = (68. + 148. * fy * (1. - 0.35 * fx)) as u8;
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        e.preview.texture = Some(
+            ctx.load_texture(
+                "edit-categories-shot-photo",
+                egui::ColorImage::from_rgba_unmultiplied([pw, ph], &rgba),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        e.preview.histogram.bins = {
+            let mut bins = [[0u32; 256]; 3];
+            for (ch, center, spread, peak, base) in [
+                (0usize, 0.58f32, 0.22f32, 420.0f32, 20u32),
+                (1, 0.48, 0.24, 460.0, 24),
+                (2, 0.38, 0.21, 390.0, 18),
+            ] {
+                for (i, slot) in bins[ch].iter_mut().enumerate() {
+                    let t = i as f32 / 255.;
+                    *slot = (peak * (-((t - center) / spread).powi(2)).exp()) as u32 + base;
+                }
+            }
+            bins
+        };
+        // Seed defaults and apply realistic edits across Basic, Color, and
+        // Effects so edited dots show on those three rail buttons and headers.
+        let defaults = e.core.document.edit.recipe().clone();
+        e.core.document.defaults = Some(crate::raw_defaults::Resolved {
+            recipe: defaults,
+            name: String::new(),
+            note: None,
+        });
+        e.core
+            .document
+            .edit
+            .change(Some(crate::app::history::Step::new("Adjust", "")), |r| {
+                r.exposure = 0.35;
+                r.contrast = 0.14;
+                r.highlights = -0.22;
+                r.shadows = 0.28;
+                r.vibrance = 0.12;
+                r.effects.shadow_tint = 0.12;
+                r.effects.grain = 0.22;
+                r.effects.vignette = -0.18;
+            });
+        e.set_edit_category(category);
+        e.view.lens_manual = lens_manual;
+        let _ = e.core.presets.next_scan();
+        let mut settings = std::collections::BTreeMap::new();
+        settings.insert("Exposure2012".into(), "+0.35".into());
+        settings.insert("Contrast2012".into(), "+14".into());
+        settings.insert("Highlights2012".into(), "-22".into());
+        settings.insert("Shadows2012".into(), "+28".into());
+        settings.insert("GrainAmount".into(), "22".into());
+        settings.insert("HueAdjustmentRed".into(), "+12".into());
+        settings.insert("LensProfileEnable".into(), "1".into());
+        let mut curves = std::collections::BTreeMap::new();
+        curves.insert(
+            "ToneCurvePV2012".into(),
+            crate::color::curve::ToneCurve {
+                points: vec![[0., 0.04], [0.25, 0.21], [0.75, 0.80], [1., 0.97]],
+                smooth: true,
+                natural: true,
+            },
+        );
+        e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
+            presets: vec![crate::xmp::Preset {
+                id: "Film/Portra 400".into(),
+                name: "Portra 400".into(),
+                group: "Film".into(),
+                path: std::path::PathBuf::from("Portra 400.xmp"),
+                settings,
+                curves,
+                look: String::new(),
+                blockers: Vec::new(),
+                notes: Vec::new(),
+                photo_settings: false,
+                local: std::collections::BTreeMap::from([(
+                    "MaskGroupBasedCorrections".into(),
+                    crate::xmp::local::Node::List(Vec::new()),
+                )]),
+                builtin: false,
+            }],
+            errors: Vec::new(),
+        });
+        e.refresh_preset_support();
+        e.core.presets.selected = "Film/Portra 400".into();
+        e.set_develop_tab(DevelopTab::Presets);
+        if e.panel_shown(WorkspacePanel::Presets) != presets_open {
+            e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
+        }
+    };
+
+    let draw_window = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("edit-categories-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+
+    for (name, cat, manual, presets) in [
+        ("edit-cat-basic-1440", EditCategory::Basic, false, false),
+        ("edit-cat-color-1440", EditCategory::Color, false, false),
+        ("edit-cat-detail-1440", EditCategory::Detail, false, false),
+        (
+            "edit-cat-optics-profile-1440",
+            EditCategory::Optics,
+            false,
+            false,
+        ),
+        (
+            "edit-cat-optics-manual-1440",
+            EditCategory::Optics,
+            true,
+            false,
+        ),
+        ("edit-cat-effects-1440", EditCategory::Effects, false, false),
+        ("edit-cat-presets-1440", EditCategory::Basic, false, true),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(1440., 900.),
+            move |e, ctx| setup_window(e, ctx, cat, manual, presets),
+            draw_window,
+        );
+    }
+    crate::app::ui::shots::shot(
+        "edit-cat-tone-curve-1440",
+        egui::vec2(1440., 900.),
+        move |e, ctx| {
+            setup_window(e, ctx, EditCategory::Basic, false, false);
+            ctx.data_mut(|d| {
+                d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                    crate::app::ui::widgets::collapsed_sections_id(),
+                )
+                .insert("Basic".into());
+            });
+        },
+        draw_window,
+    );
+    Ok(())
 }

@@ -253,6 +253,7 @@ fn extension_filters_card_alignment_and_bounds() {
         crate::app::preferences::session::Session::default(),
         None,
     );
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Effects;
     let look = sample_film_look_descriptor();
     let grain = sample_grain_descriptor();
     editor

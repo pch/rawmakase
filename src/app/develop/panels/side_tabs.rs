@@ -1,22 +1,65 @@
 //! Develop's right-edge rail and Presets / Looks / History views inside the
-//! single right panel. A slim rail at the window's right edge switches the
-//! single right panel 1:1 between Edit sliders, the tool drawers (Crop, Remove,
-//! Red Eye, Masking and extensions), and the Presets, Looks, and History tabs,
-//! with the Histogram pinned above all of them.
+//! single right panel. A 44 pt rail at the window's right edge switches the
+//! single right panel 1:1 between the five Edit categories (Basic, Color,
+//! Detail, Optics, Effects), the tool drawers (Crop, Remove, Red Eye, Masking
+//! and extensions), and the Presets, Looks, and History views, with the
+//! Histogram pinned above all of them.
 use crate::app::Editor;
 use crate::app::develop::panels::inspector::{DRAWER_TOOLS, has_drawer, tool_icon};
 use crate::app::develop::state::Tool;
-use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+use crate::app::shell::panels::{DevelopTab, EditCategory, PanelChange, WorkspacePanel};
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{SectionGroup, SectionSide};
-use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
-/// The rail's width.
-const RAIL_WIDTH: f32 = 36.;
+/// The rail's width, wide enough for 34×34 pt buttons with 20 pt icons.
+const RAIL_WIDTH: f32 = 44.;
+/// Size of each square rail button.
+const BUTTON_SIZE: f32 = 34.;
+/// Size of each icon painted inside a rail button.
+const ICON_SIZE: f32 = 20.;
+/// Vertical spacing between adjacent rail button centres.
+const ROW_PITCH: f32 = 40.;
+/// Vertical gap (including the hairline divider) between the three rail groups.
+const GROUP_GAP: f32 = 16.;
 
-/// The tabs, top to bottom on the rail.
+/// The five Edit adjustment categories, top to bottom on the rail.
+const CATEGORIES: [(EditCategory, Icon, &str, &str); 5] = [
+    (
+        EditCategory::Basic,
+        Icon::Edit,
+        "Basic",
+        "Basic, Tone Curve & Negative",
+    ),
+    (
+        EditCategory::Color,
+        Icon::ColorWheels,
+        "Color",
+        "Color Mixer, Color Grading & Calibration",
+    ),
+    (
+        EditCategory::Detail,
+        Icon::DetailTriangle,
+        "Detail",
+        "Sharpening, Noise Reduction & AI Denoise",
+    ),
+    (
+        EditCategory::Optics,
+        Icon::Aperture,
+        "Optics",
+        "Lens Corrections & Transform",
+    ),
+    (
+        EditCategory::Effects,
+        Icon::Vignette,
+        "Effects",
+        "Post-Crop Vignetting, Grain & Filters",
+    ),
+];
+
+/// The tabs, top to bottom in the rail's bottom group.
 const TABS: [(DevelopTab, Icon, &str); 3] = [
     (DevelopTab::Presets, Icon::Presets, "Presets"),
     (DevelopTab::Looks, Icon::Looks, "Looks"),
@@ -29,9 +72,9 @@ enum TabClick {
     Open(DevelopTab),
     /// Close the open tab, returning to Edit sliders (or folding if Edit is folded).
     Fold,
-    /// Show Edit sliders (closing any open tool drawer or tab), or fold them if
-    /// Edit sliders are already showing.
-    Edit,
+    /// Show this Edit category (closing any open tool drawer or tab), or fold
+    /// adjustments when this category is already showing.
+    Category(EditCategory),
     /// Open or close this tool, its drawer taking the right panel.
     Tool(Tool),
     /// Open or close this generator's tool, by its provenance.
@@ -42,9 +85,14 @@ enum TabClick {
 pub(in crate::app) fn rail_id(tab: DevelopTab) -> egui::Id {
     egui::Id::new(("develop-rail", tab))
 }
-/// The rail's Edit button's id.
+/// An Edit category's rail button's id.
+pub(in crate::app) fn category_id(category: EditCategory) -> egui::Id {
+    egui::Id::new(("develop-rail-category", category))
+}
+/// The rail's primary Edit (Basic) button's id, kept for tests.
+#[cfg(test)]
 pub(in crate::app) fn edit_id() -> egui::Id {
-    egui::Id::new("develop-rail-edit")
+    category_id(EditCategory::Basic)
 }
 /// A generator's rail button's id, by its provenance.
 pub(in crate::app) fn generator_id(provenance: &str) -> egui::Id {
@@ -60,11 +108,26 @@ pub(in crate::app) fn tray_id() -> egui::Id {
     egui::Id::new("develop-tray")
 }
 
+/// Shortcut label shown in an Edit category's rail tooltip.
+fn category_shortcut(index: usize) -> String {
+    let digit = index + 1;
+    if cfg!(target_os = "macos") {
+        format!("⌥{digit}")
+    } else {
+        format!("Alt+{digit}")
+    }
+}
+
+/// Accent dot color tuned for legibility on dark and light palettes alike.
+pub(in crate::app) fn edited_dot_color(palette: &theme::Palette) -> Color32 {
+    palette.edited_dot()
+}
+
 impl Editor {
     /// The rail, drawn first so it takes the window's right edge, outside the
     /// single right panel. The right panel's toggle (F8) hides the rail and the
     /// right panel together; the rail switches the single right panel 1:1
-    /// between Edit, tools, and Presets / Looks / History.
+    /// between Edit categories, tools, and Presets / Looks / History.
     /// Returns whether a Presets / Looks / History tab should be drawn.
     pub(in crate::app) fn develop_rail_edge(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.panel_shown(WorkspacePanel::Right) {
@@ -82,20 +145,15 @@ impl Editor {
             Some(TabClick::Fold) => {
                 self.fold_develop_tabs();
             }
-            Some(TabClick::Edit) => {
-                if has_drawer(self.view.tool()) {
-                    self.view.toggle(self.view.tool());
-                    self.fold_develop_tabs();
-                    if !self.panel_shown(WorkspacePanel::Adjustments) {
-                        self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
-                    }
-                } else if self.panel_shown(WorkspacePanel::Presets) {
-                    self.fold_develop_tabs();
-                    if !self.panel_shown(WorkspacePanel::Adjustments) {
-                        self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
-                    }
-                } else {
+            Some(TabClick::Category(category)) => {
+                let showing_this = !has_drawer(self.view.tool())
+                    && !self.panel_shown(WorkspacePanel::Presets)
+                    && self.panel_shown(WorkspacePanel::Adjustments)
+                    && self.core.panels.edit_category == category;
+                if showing_this {
                     self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
+                } else {
+                    self.show_develop_edit_category(category);
                 }
             }
             Some(TabClick::Tool(tool)) => {
@@ -158,16 +216,28 @@ impl Editor {
         }
         self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
     }
-    /// Switches the right panel directly to Edit sliders (closing any open tool
-    /// drawer or Presets / Looks / History tab and unfolding Adjustments).
+    /// Switches the right panel directly to Edit sliders on the active category
+    /// (closing any open tool drawer or Presets / Looks / History view and
+    /// unfolding the right panel and Adjustments).
     pub(in crate::app) fn show_develop_edit(&mut self) {
+        self.show_develop_edit_category(self.core.panels.edit_category);
+    }
+    /// Switches the right panel directly to Edit sliders on `category`
+    /// (idempotent: shows the right panel if hidden, closes any open tool
+    /// drawer or Presets / Looks / History view, unfolds Adjustments, and
+    /// activates `category`).
+    pub(in crate::app) fn show_develop_edit_category(&mut self, category: EditCategory) {
         if has_drawer(self.view.tool()) {
             self.view.toggle(self.view.tool());
+        }
+        if !self.panel_shown(WorkspacePanel::Right) {
+            self.change_panels(PanelChange::Toggle(WorkspacePanel::Right));
         }
         self.fold_develop_tabs();
         if !self.panel_shown(WorkspacePanel::Adjustments) {
             self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
         }
+        self.set_edit_category(category);
     }
     /// Toggles the Presets / Looks / History tab inside the right panel, for
     /// `panels:presets` and Shift+F8. False if the layout could not be saved.
@@ -231,9 +301,16 @@ impl Editor {
     }
     fn develop_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
         let palette = theme::palette(ui.ctx());
+        let dot_color = edited_dot_color(&palette);
         let mut click = None;
         let tool = self.view.tool();
         let photo = self.core.document.full().is_some() && !self.view.compare.before_only();
+        let recipe = self.core.document.edit.recipe().clone();
+        let defaults = self.core.document.defaults.as_ref().map(|d| &d.recipe);
+        let edited_cats: [bool; 5] =
+            EditCategory::ALL.map(|cat| defaults.is_some_and(|d| cat.is_edited(&recipe, d)));
+        let editing = !has_drawer(tool) && !open && self.panel_shown(WorkspacePanel::Adjustments);
+        let active_cat = self.core.panels.edit_category;
         egui::Panel::right("develop-rail")
             .resizable(false)
             .exact_size(RAIL_WIDTH)
@@ -241,8 +318,15 @@ impl Editor {
             .show(ui, |ui| {
                 // Taller than the window when many generators are offered:
                 // the rail then scrolls, without a bar it is too narrow for.
-                let rows = 1 + DRAWER_TOOLS.len() + self.rail_generators().len() + TABS.len();
-                let height = 24. + 36. * rows as f32 + 32.;
+                let offered = self.rail_tools();
+                let generators = self.rail_generators();
+                let tool_count = DRAWER_TOOLS
+                    .iter()
+                    .filter(|(t, ..)| offered.contains(t))
+                    .count()
+                    + generators.len();
+                let rows = CATEGORIES.len() + tool_count + TABS.len();
+                let height = 27. + ROW_PITCH * rows as f32 + GROUP_GAP * 2. + 16.;
                 egui::ScrollArea::vertical()
                     .id_salt("develop-rail-scroll")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -260,10 +344,12 @@ impl Editor {
                      id: egui::Id,
                      active: bool,
                      enabled: bool,
+                     edited: bool,
+                     a11y_name: &str,
                      tip: String,
                      paint: &dyn Fn(&egui::Painter, Pos2, egui::Color32)| {
                         let center = Pos2::new(rail.center().x, rail.top() + y);
-                        let rect = Rect::from_center_size(center, Vec2::splat(28.));
+                        let rect = Rect::from_center_size(center, Vec2::splat(BUTTON_SIZE));
                         let sense = if enabled {
                             Sense::click()
                         } else {
@@ -273,6 +359,14 @@ impl Editor {
                             .interact(rect, id, sense)
                             .on_hover_text(tip)
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::WidgetType::Button,
+                                enabled,
+                                active,
+                                a11y_name,
+                            )
+                        });
                         let hovered = enabled && response.hovered();
                         if active || hovered {
                             let fill =
@@ -282,10 +376,10 @@ impl Editor {
                         if active {
                             ui.painter().rect_filled(
                                 Rect::from_min_size(
-                                    Pos2::new(rail.right() - 2., rect.top() + 7.),
-                                    Vec2::new(2., rect.height() - 14.),
+                                    Pos2::new(rail.right() - 2.5, rect.top() + 7.),
+                                    Vec2::new(2.5, rect.height() - 14.),
                                 ),
-                                1.,
+                                1.25,
                                 palette.accent(),
                             );
                         }
@@ -296,46 +390,95 @@ impl Editor {
                             _ => Tone::MUTED,
                         });
                         paint(ui.painter(), center, tint);
+                        if edited {
+                            ui.painter().circle_filled(
+                                Pos2::new(rect.right() - 4.5, rect.top() + 4.5),
+                                2.25,
+                                dot_color,
+                            );
+                        }
                         response.clicked()
                     };
-                        // Edit and the tools first: strictly one rail button is
-                        // active at a time across the whole right panel.
-                        let mut y = 24.;
-                        let edit = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                            icons::paint_at(p, Icon::Edit, c, 16., tint)
+                        let divider = |ui: &egui::Ui, y: f32| {
+                            let sep_y = rail.top() + y - ROW_PITCH * 0.5 + GROUP_GAP * 0.5;
+                            ui.painter().line_segment(
+                                [
+                                    Pos2::new(rail.left() + 10., sep_y),
+                                    Pos2::new(rail.right() - 10., sep_y),
+                                ],
+                                Stroke::new(space::HAIR, palette.tone(Tone::OUTLINE_STRONG)),
+                            );
                         };
-                        let editing = !has_drawer(tool)
-                            && !open
-                            && self.panel_shown(WorkspacePanel::Adjustments);
-                        let tip = if editing { "Hide Edit" } else { "Show Edit" };
-                        if button(ui, y, edit_id(), editing, true, tip.into(), &edit) {
-                            click = Some(TabClick::Edit);
+                        // Group 1: the five Edit adjustment categories. Strictly
+                        // one rail button is active at a time across the rail.
+                        let mut y = 27.;
+                        for (index, (cat, icon, name, desc)) in CATEGORIES.into_iter().enumerate() {
+                            let active = editing && active_cat == cat;
+                            let edited = edited_cats[index];
+                            let shortcut = category_shortcut(index);
+                            let state = if edited { " (edited)" } else { "" };
+                            let tip = if active {
+                                format!("Hide {name}{state} · {desc} · {shortcut}")
+                            } else {
+                                format!("{name}{state} · {desc} · {shortcut}")
+                            };
+                            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
+                                icons::paint_at(p, icon, c, ICON_SIZE, tint)
+                            };
+                            if button(
+                                ui,
+                                y,
+                                category_id(cat),
+                                active,
+                                true,
+                                edited,
+                                name,
+                                tip,
+                                &paint,
+                            ) {
+                                click = Some(TabClick::Category(cat));
+                            }
+                            y += ROW_PITCH;
                         }
-                        y += 36.;
-                        let offered = self.rail_tools();
+                        // Group 2: interactive canvas tools and extension generators.
+                        divider(ui, y);
+                        y += GROUP_GAP;
                         for (t, tip, _) in DRAWER_TOOLS {
                             if !offered.contains(&t) {
                                 continue;
                             }
                             let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, tool_icon(t), c, 16., tint)
+                                icons::paint_at(p, tool_icon(t), c, ICON_SIZE, tint)
                             };
-                            if button(ui, y, tool_id(t), tool == t, photo, tip.to_string(), &paint)
-                            {
+                            if button(
+                                ui,
+                                y,
+                                tool_id(t),
+                                tool == t,
+                                photo,
+                                false,
+                                tip,
+                                tip.to_string(),
+                                &paint,
+                            ) {
                                 click = Some(TabClick::Tool(t));
                             }
-                            y += 36.;
+                            y += ROW_PITCH;
                         }
                         let open_on = self.open_rail_generator().map(|o| o.provenance);
-                        for offer in self.rail_generators() {
-                            let broken = self.generator_icon_broken(&offer, 16.);
+                        for offer in generators {
+                            let broken = self.generator_icon_broken(&offer, ICON_SIZE);
                             let icon = self.generator_icon(&offer).filter(|_| !broken);
                             let paint =
                                 |p: &egui::Painter, c: Pos2, tint: egui::Color32| match &icon {
-                                    Some(uri) => icons::paint_uri_at(p, uri, c, 16., tint),
-                                    None => {
-                                        icons::paint_at(p, Icon::Failed, c, 16., palette.warning())
-                                    }
+                                    Some(uri) => icons::paint_uri_at(p, uri, c, ICON_SIZE, tint),
+                                    None => icons::paint_at(
+                                        p,
+                                        Icon::Failed,
+                                        c,
+                                        ICON_SIZE,
+                                        palette.warning(),
+                                    ),
                                 };
                             let tip = if broken {
                                 format!("{} · its icon can't be shown", offer.name)
@@ -344,20 +487,14 @@ impl Editor {
                             };
                             let active = open_on.as_deref() == Some(offer.provenance.as_str());
                             let id = generator_id(&offer.provenance);
-                            if button(ui, y, id, active, photo, tip, &paint) {
+                            if button(ui, y, id, active, photo, false, &offer.name, tip, &paint) {
                                 click = Some(TabClick::Generator(offer.provenance));
                             }
-                            y += 36.;
+                            y += ROW_PITCH;
                         }
-                        let sep_y = rail.top() + y - 9.;
-                        ui.painter().line_segment(
-                            [
-                                Pos2::new(rail.left() + 8., sep_y),
-                                Pos2::new(rail.right() - 8., sep_y),
-                            ],
-                            Stroke::new(space::HAIR, palette.tone(Tone::OUTLINE)),
-                        );
-                        y += 18.;
+                        // Group 3: Presets, Looks and History.
+                        divider(ui, y);
+                        y += GROUP_GAP;
                         for (tab, icon, name) in TABS {
                             let active = open && self.core.panels.develop_tab == tab;
                             let tip = if active {
@@ -366,16 +503,16 @@ impl Editor {
                                 format!("Show {name}")
                             };
                             let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, icon, c, 16., tint)
+                                icons::paint_at(p, icon, c, ICON_SIZE, tint)
                             };
-                            if button(ui, y, rail_id(tab), active, true, tip, &paint) {
+                            if button(ui, y, rail_id(tab), active, true, false, name, tip, &paint) {
                                 click = Some(if active {
                                     TabClick::Fold
                                 } else {
                                     TabClick::Open(tab)
                                 });
                             }
-                            y += 36.;
+                            y += ROW_PITCH;
                         }
                     });
             });

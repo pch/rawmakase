@@ -37,7 +37,7 @@ shown under the row:
   these shortcuts, the filters, dismissing the messages): it needs Cmd, or an F
   key;
 - a key a control keeps where the command works: Up or Down in Develop, alone or
-  with Shift or Alt, which nudge the slider under the pointer; Space, which opens
+  with Shift, which nudge the slider under the pointer; Space, which opens
   the Loupe from the grid and toggles the zoom in the Loupe and Develop, as in
   Lightroom; and in Develop Space with any modifier, which pans while it is held
   with a tool open;
@@ -198,7 +198,8 @@ Tools' Crop, Spot Removal, White Balance Selector, Masking (Create New Mask),
 Targeted Adjustment and Guided Upright; Edit's Select None, Deselect Active
 Photo and Select Flagged Photos; and View's Grid, Compare, Survey, the zoom
 items, Magnifier, Before/After, Reference View, Camera Thumbnail, Show
-Clipping, Loupe Info, Grid View Style, Toggle Side Panels,
+Clipping, Loupe Info, Grid View Style, Edit Panels (Basic, Color, Detail,
+Optics, Effects, Previous/Next Category, Presets, Looks, History), Toggle Side Panels,
 Toggle All Panels and Hide All but the Photo, with a check mark on the
 views that are on. An item runs its command as its key
 does and is on wherever the key would run it (never over the People view).
@@ -433,3 +434,13 @@ names where they have one. Fixed commands keep their keys.
 | `keyword_set:9` | Keyword Set slot 9 |
 | `keyword_set:next` | Next Keyword Set |
 | `keyword_set:previous` | Previous Keyword Set |
+| `develop:category:basic` | Edit: Basic (Option+1) |
+| `develop:category:color` | Edit: Color (Option+2) |
+| `develop:category:detail` | Edit: Detail (Option+3) |
+| `develop:category:optics` | Edit: Optics (Option+4) |
+| `develop:category:effects` | Edit: Effects (Option+5) |
+| `develop:category:prev` | Previous Edit category (Option+Up) |
+| `develop:category:next` | Next Edit category (Option+Down) |
+| `develop:presets` | Open Presets (no key by default) |
+| `develop:looks` | Open Looks (no key by default) |
+| `develop:history` | Open History (no key by default) |

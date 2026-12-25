@@ -370,6 +370,23 @@ static GENERAL: &[Row] = &[
     row(&[Keys(&b::SHORTCUTS)], "These shortcuts"),
 ];
 static DEVELOP: &[Row] = &[
+    option_short(
+        &[
+            Keys(&b::DEVELOP_CATEGORY_BASIC),
+            Keys(&b::DEVELOP_CATEGORY_COLOR),
+            Keys(&b::DEVELOP_CATEGORY_DETAIL),
+            Keys(&b::DEVELOP_CATEGORY_OPTICS),
+            Keys(&b::DEVELOP_CATEGORY_EFFECTS),
+        ],
+        "Edit: Basic / Color / Detail / Optics / Effects",
+    ),
+    option_arrows(
+        &[
+            Keys(&b::DEVELOP_CATEGORY_PREV),
+            Keys(&b::DEVELOP_CATEGORY_NEXT),
+        ],
+        "Previous / next Edit category",
+    ),
     row(&[Keys(&b::CROP)], "Crop & Straighten"),
     row(
         &[Keys(&b::FINISH_CROP), Text("double-click")],

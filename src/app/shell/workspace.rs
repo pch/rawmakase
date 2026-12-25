@@ -2597,6 +2597,39 @@ impl Editor {
             if self.keys(ctx).take(&b::CLIPPING).is_some() {
                 self.view.toggle_clipping_both();
             }
+            // Develop right-rail Edit categories (Option+1..5, Option+Up/Down)
+            // and direct tab commands (Presets, Looks, History).
+            {
+                use crate::app::shell::panels::{DevelopTab, EditCategory};
+                for (binding, category) in [
+                    (&b::DEVELOP_CATEGORY_BASIC, EditCategory::Basic),
+                    (&b::DEVELOP_CATEGORY_COLOR, EditCategory::Color),
+                    (&b::DEVELOP_CATEGORY_DETAIL, EditCategory::Detail),
+                    (&b::DEVELOP_CATEGORY_OPTICS, EditCategory::Optics),
+                    (&b::DEVELOP_CATEGORY_EFFECTS, EditCategory::Effects),
+                ] {
+                    if self.keys(ctx).take(binding).is_some() {
+                        self.show_develop_edit_category(category);
+                    }
+                }
+                if self.keys(ctx).take(&b::DEVELOP_CATEGORY_PREV).is_some() {
+                    let prev = self.core.panels.edit_category.prev();
+                    self.show_develop_edit_category(prev);
+                } else if self.keys(ctx).take(&b::DEVELOP_CATEGORY_NEXT).is_some() {
+                    let next = self.core.panels.edit_category.next();
+                    self.show_develop_edit_category(next);
+                }
+                for (binding, tab) in [
+                    (&b::DEVELOP_PRESETS, DevelopTab::Presets),
+                    (&b::DEVELOP_LOOKS, DevelopTab::Looks),
+                    (&b::DEVELOP_HISTORY, DevelopTab::History),
+                ] {
+                    if self.keys(ctx).take(binding).is_some() {
+                        self.set_develop_tab(tab);
+                        self.open_develop_tabs();
+                    }
+                }
+            }
             if self.keys(ctx).take(&b::SLIDER_KEYS).is_some() {
                 self.toggle_slider_keys();
             }
@@ -3162,9 +3195,13 @@ impl Editor {
                             });
                     }
                 } else {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.add_enabled_ui(enabled, |ui| self.with_peek(ui, |e, ui| e.controls(ui)));
-                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt(("adjustments-scroll", self.core.panels.edit_category))
+                        .show(ui, |ui| {
+                            ui.add_enabled_ui(enabled, |ui| {
+                                self.with_peek(ui, |e, ui| e.controls(ui))
+                            });
+                        });
                 }
             });
     }

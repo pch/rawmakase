@@ -521,6 +521,8 @@ pub(in crate::app) struct ViewState {
     /// part of an edit.
     pub(in crate::app) copied_curve: Option<(usize, crate::color::curve::ToneCurve)>,
     pub(in crate::app) parametric_curve: bool,
+    /// Lens Corrections sub-tab: `false` = Profile, `true` = Manual.
+    pub(in crate::app) lens_manual: bool,
     pub(in crate::app) mixer_color: bool,
     pub(in crate::app) mixer_adjust: usize,
     /// The Color Mixer's tab: the mixer or Point Color.
@@ -605,6 +607,7 @@ impl Default for ViewState {
             selected_curve: 0,
             copied_curve: None,
             parametric_curve: false,
+            lens_manual: false,
             mixer_color: true,
             mixer_adjust: 0,
             mixer_tab: MixerTab::Mixer,

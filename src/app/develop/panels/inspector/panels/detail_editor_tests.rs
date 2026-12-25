@@ -69,6 +69,7 @@ pub(in crate::app) fn button(
 fn a_sharpening_slider_held_with_alt_shows_its_view_while_held() {
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let alt = egui::Modifiers::ALT;
     let none = egui::Modifiers::NONE;
     let tree = frame(&ctx, &mut e, none, vec![]);
@@ -140,6 +141,7 @@ fn the_loupe_never_shows_a_sharpening_view() -> anyhow::Result<()> {
 fn a_sharpening_view_ends_on_focus_loss_and_ignores_other_buttons() {
     let ctx = egui::Context::default();
     let mut e = community_editor(&ctx, "X-T20", false);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let alt = egui::Modifiers::ALT;
     let none = egui::Modifiers::NONE;
     let tree = frame(&ctx, &mut e, none, vec![]);

@@ -158,6 +158,18 @@ impl Editor {
                 Action::Select { forward } => {
                     self.view.selected_setting =
                         next(self.view.selected_setting, forward, photo.as_ref());
+                    // When viewing another Edit category, bring Basic into view
+                    // so the highlighted slider is visible; leave folded panels
+                    // and open tools alone as documented above.
+                    if self.core.panels.edit_category
+                        != crate::app::shell::panels::EditCategory::Basic
+                        && self.panel_shown(crate::app::shell::panels::WorkspacePanel::Right)
+                        && self.panel_shown(crate::app::shell::panels::WorkspacePanel::Adjustments)
+                        && !self.panel_shown(crate::app::shell::panels::WorkspacePanel::Presets)
+                        && !crate::app::develop::panels::inspector::has_drawer(self.view.tool())
+                    {
+                        self.set_edit_category(crate::app::shell::panels::EditCategory::Basic);
+                    }
                     self.schedule_frame();
                 }
                 Action::Step { size, up } => {

@@ -855,15 +855,26 @@ fn profile_distortion_slider_is_disabled_when_already_applied() {
         "profile Vignetting slider must remain enabled"
     );
     assert!(
-        !find_slider("Amount").is_disabled(),
-        "manual Distortion slider must remain enabled"
-    );
-    assert!(
         harness
             .query_by_label(
                 "Distortion correction is already applied to this file, so profile distortion is skipped."
             )
             .is_some()
+    );
+    // Switch to the Manual tab and verify manual Distortion ("Amount") stays enabled.
+    harness.get_by_label("Manual").click();
+    harness.run();
+    let manual_sliders: Vec<_> = harness
+        .query_all_by_role(egui::accesskit::Role::SpinButton)
+        .collect();
+    let manual_distortion = manual_sliders
+        .iter()
+        .find(|n| n.accesskit_node().label().as_deref() == Some("Amount"))
+        .expect("missing manual Distortion slider Amount")
+        .accesskit_node();
+    assert!(
+        !manual_distortion.is_disabled(),
+        "manual Distortion slider must remain enabled"
     );
 }
 
@@ -2396,6 +2407,7 @@ fn color_grading_fields_stay_apart_at_every_panel_width() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     // H 180 and S 100: three digits each.
     e.core.document.edit.setup_mut().grading = [[0.5, 1., 0.]; 3];
     for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
@@ -2638,6 +2650,7 @@ fn rail_button_and_profile_errors_stay_inside_section_margins() {
         let identity = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
         let profile = crate::camera_profiles::fitted::matrix_base(&m, identity).unwrap();
         e.core.document.metadata = Some(m);
+        e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
         let r = e.core.document.edit.setup_mut();
         r.profile = Some(std::sync::Arc::new(profile));
         r.camera_exposure = 0.;
@@ -2812,33 +2825,36 @@ fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
 
     for panel in ADJUSTMENTS_MIN as u32..=ADJUSTMENTS_DEFAULT as u32 {
         let width = panel as f32 - 2. * 8.;
-        let mut output = None;
-        let mut caption_end = 0.;
-        for _ in 0..3 {
-            let mut out = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
-                    ..Default::default()
-                },
-                |ui| {
-                    let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
-                    let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                        caption_end = crate::app::ui::widgets::label_column(ui) - LABEL_GAP;
-                        for name in ["Basic", "Tone Curve", "Color Grading", "B&W"] {
-                            set_section_open(ui, name, false);
-                        }
-                        set_section_open(ui, "Color Mixer", true);
-                        set_section_open(ui, "Lens Corrections", true);
-                        e.controls(ui);
-                    });
-                },
-            );
-            out.textures_delta.clear();
-            output = Some(out);
-        }
-        let output = output.unwrap();
-        let painted = |text: &str| {
+        let run_category = |e: &mut Editor, category: crate::model::panels::EditCategory| {
+            e.core.panels.edit_category = category;
+            let mut output = None;
+            let mut caption_end = 0.;
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800., 4000.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                        let column = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                            caption_end = crate::app::ui::widgets::label_column(ui) - LABEL_GAP;
+                            for name in ["Basic", "Tone Curve", "Color Grading", "B&W"] {
+                                set_section_open(ui, name, false);
+                            }
+                            set_section_open(ui, "Color Mixer", true);
+                            set_section_open(ui, "Lens Corrections", true);
+                            e.controls(ui);
+                        });
+                    },
+                );
+                out.textures_delta.clear();
+                output = Some(out);
+            }
+            (output.unwrap(), caption_end)
+        };
+        let painted = |output: &egui::FullOutput, text: &str| {
             output
                 .shapes
                 .iter()
@@ -2850,29 +2866,37 @@ fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
                 })
                 .unwrap_or_else(|| panic!("no {text:?} painted at {panel} pt"))
         };
-        let tree = output
+        let (optics_out, _) = run_category(&mut e, crate::model::panels::EditCategory::Optics);
+        let optics_tree = optics_out
             .platform_output
             .accesskit_update
             .as_ref()
             .expect("accessibility is on");
-        let switch = labelled(tree, SWITCH_CAPTION)
+        let switch = labelled(optics_tree, SWITCH_CAPTION)
             .and_then(|n| n.bounds())
             .expect("the file's correction has a switch");
-        let caption = painted(SWITCH_CAPTION);
+        let caption = painted(&optics_out, SWITCH_CAPTION);
         assert!(
             f64::from(caption.right()) <= switch.x0,
             "the switch caption ends at {:.1}, past its switch at {:.1}, in a {panel} pt panel",
             caption.right(),
             switch.x0
         );
+        let (color_out, caption_end) =
+            run_category(&mut e, crate::model::panels::EditCategory::Color);
+        let color_tree = color_out
+            .platform_output
+            .accesskit_update
+            .as_ref()
+            .expect("accessibility is on");
         // From the section's contents' left, where Visualize Range starts.
-        let left = labelled(tree, "Visualize Range")
+        let left = labelled(color_tree, "Visualize Range")
             .and_then(|n| n.bounds())
             .expect("Point Color shows Visualize Range")
             .x0 as f32;
         let caption_end = left + caption_end;
         for range in ["Hue Range", "Sat Range", "Lum Range"] {
-            let caption = painted(range);
+            let caption = painted(&color_out, range);
             assert!(
                 (caption.right() - caption_end).abs() <= 1.,
                 "{range} ends at {:.1}, not on the label column's {caption_end:.1}, \
@@ -3133,6 +3157,7 @@ fn first_item_subheading_omits_hairline_and_mid_section_draws_it() {
 
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(&ctx, None, Default::default(), None);
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Detail;
     let width = ADJUSTMENTS_DEFAULT - 2. * 8.;
     let mut output = ctx.run_ui(
         egui::RawInput {
@@ -3523,6 +3548,7 @@ fn crop_drawer_and_color_mixer_declutter_invariants() {
         out.textures_delta.clear();
         out.platform_output.accesskit_update.unwrap()
     };
+    e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
     mixer_frame(&mut e, vec![]);
     let color_tree = mixer_frame(&mut e, vec![]);
     fn find_radio<'a>(
