@@ -2315,6 +2315,59 @@ fn crop_commands_report_state_fit_aspect_validate_and_undo() {
     );
     assert!(e.view.aspect_read);
 
+    // An invalid crop command does not finalize an active dial turn.
+    let turn_steps = e.core.document.edit.history().steps().0.len();
+    e.execute_command(
+        Command::new(Operation::Adjust(Param::Setting(ParameterId::Exposure), 1)),
+        &ctx,
+    )
+    .unwrap();
+    assert!(e.core.automation.has_turn());
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::Crop(CropCommand::Aspect {
+                aspect: 1000.,
+                center: None,
+            })),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "invalid_crop"
+    );
+    assert!(e.core.automation.has_turn());
+    e.execute_command(
+        Command::new(Operation::Adjust(Param::Setting(ParameterId::Exposure), 1)),
+        &ctx,
+    )
+    .unwrap();
+    assert!(e.core.document.edit.history().in_gesture());
+    assert_eq!(e.core.document.edit.history().steps().0.len(), turn_steps);
+    e.finish_gesture();
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        turn_steps + 1
+    );
+
+    // A valid crop command clears any held crop drag or turn so the next frame
+    // cannot overwrite the accepted crop.
+    e.view.crop_drag = Some(crate::edit_session::crop::CropDrag::new(
+        e.core.document.edit.recipe().crop,
+        None,
+        false,
+        false,
+    ));
+    e.view.crop_turn = Some(crate::edit_session::crop::CropTurn::new(
+        e.core.document.edit.recipe().crop,
+        0.,
+        [0., 0.],
+        [10., 0.],
+    ));
+    e.execute_command(Command::new(Operation::Crop(CropCommand::Reset)), &ctx)
+        .unwrap();
+    assert!(e.view.crop_drag.is_none());
+    assert!(e.view.crop_turn.is_none());
+
     // Outside Develop, state.crop is null and crop commands fail with no_document.
     e.core.module = Module::Library;
     assert_eq!(json(e.command_state())["crop"], Value::Null);

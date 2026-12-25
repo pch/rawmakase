@@ -134,9 +134,12 @@ and fits the largest rectangle of that ratio inside the full straightened frame,
 centered at `[0.5, 0.5]` by default or clamped inside the frame around `--center`.
 `--rect` sets `[left, top, right, bottom]` directly in 0–1 with each side at
 least 0.01. `--reset` restores `[0, 0, 1, 1]` while keeping `straighten` and
-orientation unchanged. Invalid rectangles or extreme aspect ratios fail with
-`invalid_crop` without changing the recipe. Crop commands are global only;
-masks do not support crop.
+orientation unchanged. Malformed, out-of-range, or undersized rectangles and
+invalid aspect or center inputs are rejected locally by `rawmakase control` and
+fail with `invalid_request` over the JSON socket; photo-dependent aspect-fit
+failures (such as an aspect ratio too extreme for the minimum crop size) fail
+with `invalid_crop`, leaving the recipe unchanged. Crop commands are global
+only; masks do not support crop.
 
 Actions include `undo`, `redo`, `rating:3`, `pick`, `reject`, `label:red`,
 `treatment:bw`, `treatment:color`, `copy`, `paste`, `auto_tone`, `auto_white_balance`, `export_dialog`

@@ -820,7 +820,7 @@ pub fn fit_aspect_in_frame(
     } else {
         (norm_ratio, 1.)
     };
-    if (w as f32) < MIN_SIZE || (h as f32) < MIN_SIZE {
+    if w < f64::from(MIN_SIZE) || h < f64::from(MIN_SIZE) {
         return Err("Aspect ratio is too extreme for the minimum crop size");
     }
     let span = |center: f64, size: f64| -> (f32, f32) {
@@ -829,8 +829,21 @@ pub fn fit_aspect_in_frame(
         }
         let half = size / 2.;
         let c = center.clamp(half, 1. - half);
-        let lo = (c - half).max(0.) as f32;
-        let hi = (c + half).min(1.) as f32;
+        let mut lo = (c - half).max(0.) as f32;
+        let mut hi = (c + half).min(1.) as f32;
+        // Rounding both endpoints to `f32` can lose 1–2 ULPs when `size` sits right at
+        // `MIN_SIZE` (e.g. `0.505_f32 - 0.495_f32 < 0.01_f32`); widen outward to keep it.
+        while hi - lo < MIN_SIZE {
+            let can_up = hi < 1.;
+            let can_down = lo > 0.;
+            if can_up && (!can_down || f64::from(hi) - c <= c - f64::from(lo)) {
+                hi = hi.next_up();
+            } else if can_down {
+                lo = lo.next_down();
+            } else {
+                break;
+            }
+        }
         (lo, hi)
     };
     let (left, right) = span(cx, w);
@@ -1666,6 +1679,14 @@ mod tests {
         assert_near(left_square[2], 2. / 3., "left-clamped square right");
         assert_eq!(left_square[1], 0.);
         assert_eq!(left_square[3], 1.);
+
+        // Exact minimum-size boundary (aspect 150 on 3:2 -> height 0.01) survives f32
+        // endpoint rounding at the default center, while genuinely undersized fits fail.
+        let min_height = fit_aspect_in_frame(150., landscape, None).unwrap();
+        assert_eq!(min_height[0], 0.);
+        assert_eq!(min_height[2], 1.);
+        assert!(min_height[3] - min_height[1] >= MIN_SIZE, "{min_height:?}");
+        assert!(fit_aspect_in_frame(151., landscape, None).is_err());
 
         // Invalid inputs and extreme aspect ratios are rejected.
         assert!(fit_aspect_in_frame(0., landscape, None).is_err());

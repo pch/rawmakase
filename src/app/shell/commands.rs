@@ -285,11 +285,15 @@ impl Editor {
         }
         // Only after read-only commands and target/busy refusals have returned:
         // a remembered crop aspect is an edit of its own before the command runs.
-        // An explicit crop command replaces the crop itself, so skip the
-        // remembered-aspect edit to avoid an extra undo step or mutating on error.
-        if !matches!(operation, Operation::Crop(_)) {
-            self.ensure_aspect_read();
-        }
+        // An explicit crop command replaces the crop itself, so validate it
+        // first before finalizing any active gesture or touching aspect_read.
+        let resolved_crop = match operation {
+            Operation::Crop(cmd) => Some(self.resolve_crop(cmd)?),
+            _ => {
+                self.ensure_aspect_read();
+                None
+            }
+        };
         let turn = match operation {
             Operation::Adjust(param, _) | Operation::ControlValue(param, _) => Some(TurnScope(
                 source,
@@ -320,7 +324,7 @@ impl Editor {
             }
         };
         let save = matches!(operation, Operation::Save);
-        let result = self.apply_command(operation, &target, turn_gesture, ctx);
+        let result = self.apply_command(operation, &target, turn_gesture, resolved_crop, ctx);
         // If a turn command failed before registering its timed lease, clear
         // the turn state so it never stays stranded without a lease.
         if let Some(id) = turn_gesture
@@ -341,11 +345,27 @@ impl Editor {
         }
         result
     }
+    fn resolve_crop(&self, cmd: CropCommand) -> Result<[f32; 4]> {
+        self.require_develop()?;
+        match cmd {
+            CropCommand::Rect(rect) => crate::edit_session::crop::validate_rect(rect)
+                .map_err(|e| Error::new("invalid_crop", e)),
+            CropCommand::Aspect { aspect, center } => {
+                let frame = self
+                    .crop_frame()
+                    .ok_or_else(|| Error::new("not_ready", "The photo is still loading"))?;
+                crate::edit_session::crop::fit_aspect_in_frame(aspect, frame.into(), center)
+                    .map_err(|e| Error::new("invalid_crop", e))
+            }
+            CropCommand::Reset => Ok([0., 0., 1., 1.]),
+        }
+    }
     fn apply_command(
         &mut self,
         operation: Operation,
         target: &Target,
         turn_gesture: Option<crate::edit_session::GestureId>,
+        resolved_crop: Option<[f32; 4]>,
         _ctx: &egui::Context,
     ) -> Result<Outcome> {
         match operation {
@@ -379,19 +399,10 @@ impl Editor {
                 }
             }
             Operation::Crop(cmd) => {
-                self.require_develop()?;
-                let next = match cmd {
-                    CropCommand::Rect(rect) => crate::edit_session::crop::validate_rect(rect)
-                        .map_err(|e| Error::new("invalid_crop", e))?,
-                    CropCommand::Aspect { aspect, center } => {
-                        let frame = self
-                            .crop_frame()
-                            .ok_or_else(|| Error::new("not_ready", "The photo is still loading"))?;
-                        crate::edit_session::crop::fit_aspect_in_frame(aspect, frame.into(), center)
-                            .map_err(|e| Error::new("invalid_crop", e))?
-                    }
-                    CropCommand::Reset => [0., 0., 1., 1.],
-                };
+                let next = resolved_crop.unwrap_or([0., 0., 1., 1.]);
+                // A held drag or turn would overwrite the crop from where it started.
+                self.view.crop_drag = None;
+                self.view.crop_turn = None;
                 let step = matches!(cmd, CropCommand::Reset)
                     .then(|| crate::app::history::Step::new("Reset Crop", ""));
                 let crop_tool = self.view.is(Tool::Crop);
