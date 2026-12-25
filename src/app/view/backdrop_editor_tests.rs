@@ -32,10 +32,7 @@ fn develop_frame(
         },
         |ui| {
             editor.ensure_aspect_read();
-            let area = editor.backdrop_stage(ui, ui.max_rect());
-            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                editor.viewport_ui(ui)
-            });
+            editor.viewport_ui_in(ui, crate::app::shell::workspace::PHOTO_MARGIN);
             editor.reconcile_view();
         },
     );

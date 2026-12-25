@@ -50,6 +50,12 @@ fn embedded_frame(
 /// How long, in seconds, a pinch rests before the level it reached renders.
 const PINCH_REST: f64 = 0.12;
 
+/// Insets `area` by `pad` on each side without ever collapsing it.
+fn inset_stage(area: Rect, pad: f32) -> Rect {
+    let pad = pad.clamp(0., (area.width().min(area.height()) - 1.).max(0.) / 2.);
+    area.shrink(pad)
+}
+
 /// A preview Develop draws while the open photo loads, before its first
 /// render ([`Editor::loading_placeholder`]) or before its full-size decode,
 /// for the parked loupe to enlarge in its place.
@@ -423,12 +429,47 @@ impl Editor {
         ))
     }
     pub(in crate::app) fn viewport_ui(&mut self, ui: &mut egui::Ui) -> egui::Response {
-        let (whole, response) =
-            ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.viewport_ui_in(ui, 0.)
+    }
+    /// Draws Develop's photo viewport over the full available area, inset by
+    /// `margin` points around the photo stage while keeping the outer margin
+    /// (inside the panels' edge-resize rim) interactive for the backdrop menu
+    /// and Crop's turn drags.
+    pub(in crate::app) fn viewport_ui_in(
+        &mut self,
+        ui: &mut egui::Ui,
+        margin: f32,
+    ) -> egui::Response {
+        let (outer, rim) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
         let backdrop =
             crate::app::view::backdrop::fill(self.view.backdrop, &theme::palette(ui.ctx()));
-        ui.painter().rect_filled(whole, 0., backdrop);
-        self.view.magnifier.note_backdrop(ui, whole, backdrop);
+        ui.painter().rect_filled(outer, 0., backdrop);
+        self.view.magnifier.note_backdrop(ui, outer, backdrop);
+        // Leave the side panels' horizontal resize-grab rim click-only so
+        // neighboring side panels keep their edge-resize drags, while the rest
+        // of the margin (including the full top and bottom margins) stays
+        // interactive for Crop's turn drags and clicks.
+        let grab = if margin > 0. {
+            ui.style().interaction.resize_grab_radius_side.min(margin)
+        } else {
+            0.
+        };
+        if grab > 0. {
+            let rim_click = ui.interact(outer, rim.id.with("rim"), Sense::click());
+            self.backdrop_menu(&rim_click);
+        }
+        let interactive = if grab > 0. {
+            let pad = grab.clamp(0., (outer.width() - 1.).max(0.) / 2.);
+            outer.shrink2(Vec2::new(pad, 0.))
+        } else {
+            outer
+        };
+        let response = ui.interact(interactive, rim.id.with("stage"), Sense::click_and_drag());
+        let whole = if margin > 0. {
+            inset_stage(outer, margin)
+        } else {
+            outer
+        };
         // As in Lightroom, a right click around the photo chooses the backdrop.
         // On the photo too while no tool is open: nothing else takes it there,
         // and the margin alone is a small target.
@@ -436,9 +477,7 @@ impl Editor {
             .interact_pointer_pos()
             .zip(self.view.shown_rect)
             .is_some_and(|(pos, photo)| photo.contains(pos));
-        if self.view.is(Tool::None) || !on_photo {
-            self.backdrop_menu(&response);
-        }
+        self.backdrop_menu_if(&response, self.view.is(Tool::None) || !on_photo);
         if self.core.module == Module::Develop
             && self.view.compare == before_after::Compare::CameraThumbnail
         {
@@ -929,7 +968,9 @@ impl Editor {
                     .request_repaint_after(std::time::Duration::from_secs_f64(PINCH_REST));
             }
         }
-        if response.hovered() && hand && !self.view.is(Tool::Crop) {
+        let in_stage =
+            response.dragged() || response.hover_pos().is_some_and(|p| whole.contains(p));
+        if response.hovered() && in_stage && hand && !self.view.is(Tool::Crop) {
             ui.ctx().set_cursor_icon(if zoomed_in {
                 if response.dragged() {
                     egui::CursorIcon::Grabbing
@@ -1227,7 +1268,7 @@ impl Editor {
                 && let Some(p) = pointer
             {
                 let angle = self.core.document.edit.recipe().straighten;
-                overlay::readout(ui.painter(), p, area, &format!("{angle:+.2}°"));
+                overlay::readout(ui.painter(), p, outer, &format!("{angle:+.2}°"));
             }
             if response.drag_stopped() {
                 self.view.crop_drag = None;

@@ -4,15 +4,29 @@
 pub(in crate::app) use crate::edit_session::crop::{CropDrag, CropTurn, Grip, Handle};
 use eframe::egui::Pos2;
 
-/// Farthest from a handle, in points, that a press still takes it rather than the crop.
-pub(in crate::app) const HANDLE_REACH: f32 = 25.;
-/// Farthest from a side, in points, that a press anywhere along it takes that side
-/// rather than the crop inside it or the photo's angle outside it.
-pub(in crate::app) const EDGE_REACH: f32 = 8.;
+/// Farthest from a handle, in points, that a press on or inside the crop still takes
+/// it rather than moving the crop.
+pub(in crate::app) const HANDLE_REACH: f32 = 10.;
+/// Farthest from a handle, in points, that a press outside the crop still takes it
+/// rather than turning the photo: just past the hovered handle's visual edge, as in
+/// Lightroom, so turning starts immediately outside the frame.
+pub(in crate::app) const OUTSIDE_HANDLE_REACH: f32 = 5.;
+/// Farthest from a side, in points, that a press inside the crop along it takes that
+/// side rather than moving the crop.
+pub(in crate::app) const EDGE_REACH: f32 = 6.;
+/// Farthest from a side, in points, that a press outside the crop along it takes that
+/// side rather than turning the photo.
+pub(in crate::app) const OUTSIDE_EDGE_REACH: f32 = 3.;
 
 /// What a press at `p` takes on `crop`, a crop on screen in points.
 pub(in crate::app) fn grip_at(crop: [f32; 4], p: eframe::egui::Pos2) -> Grip {
-    Grip::pressed(crop, p.into(), HANDLE_REACH, EDGE_REACH)
+    let inside = (crop[0]..=crop[2]).contains(&p.x) && (crop[1]..=crop[3]).contains(&p.y);
+    let (handle, edge) = if inside {
+        (HANDLE_REACH, EDGE_REACH)
+    } else {
+        (OUTSIDE_HANDLE_REACH, OUTSIDE_EDGE_REACH)
+    };
+    Grip::pressed(crop, p.into(), handle, edge)
 }
 
 /// The pointer over `grip`, as Lightroom shows it: a corner's diagonal arrows, a
