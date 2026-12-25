@@ -237,7 +237,7 @@ pub fn check(recipe: &Recipe, settings: &ExportSettings, target: &Path) -> Resul
     if let Some(output) = settings.hdr_output()? {
         let format = format.ok_or_else(|| {
             rawmakase_model::error::Invalid::new(if output.gain_map {
-                "A gain-map export is a JPEG or JPEG XL: name it .jpg, .jpeg or .jxl"
+                "A gain-map export is a JPEG or JPEG XL: name it .jpg, .jpeg, .jpe or .jxl"
             } else {
                 "An HDR export is a TIFF or JPEG XL: name it .tif, .tiff or .jxl"
             })

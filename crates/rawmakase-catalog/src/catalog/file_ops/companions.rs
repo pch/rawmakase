@@ -8,11 +8,15 @@
 //! Two comparisons, for two questions. Whether another file reads a
 //! companion, or the photo would read one already there, is asked loosely
 //! (`sidecar::caseless`), so the answer errs towards leaving a companion in
-//! place or refusing. Which files are the photo's companions at all is
-//! asked strictly: a name lookup would find (one of its candidate names,
-//! in another case or normalisation form), or one the volume itself takes
-//! for a candidate (the same file object), never a name only alike in a
-//! looser sense.
+//! place or refusing. Which XMP and legacy edit files are the photo's
+//! companions is asked strictly: a name lookup would find (one of its
+//! candidate names, in another case or normalisation form), or one the
+//! volume itself takes for a candidate (the same file object), never a name
+//! only alike in a looser sense. Recorded paired sidecars (`extra_exts`)
+//! try the same strict lookup first and fall back to `sidecar::caseless`
+//! when nothing matches strictly, so carrying agrees with
+//! `paired_sidecars::pair_directory`, with more than one match counted as
+//! `shared`.
 use super::super::folder_sync::folded;
 use super::super::legacy_sidecar::companion_paths;
 use super::super::paired_sidecars::{is_valid_ext, sidecar_filename, stem_and_ext};
@@ -270,7 +274,10 @@ impl Listing {
     /// case-variant on a case-sensitive volume (when multiple entries match
     /// `folded`, at most the exact-case `<photo_stem>.<ext>` is carried when
     /// safe; otherwise `shared`), and missing-on-disk sidecars are omitted
-    /// without blocking.
+    /// without blocking. When no folded or same-file entry matches a paired
+    /// sidecar extension, lookup falls back to `sidecar::caseless` so carrying
+    /// agrees with `paired_sidecars::pair_directory`, counting more than one
+    /// match as `shared`.
     pub(super) fn companions(
         &self,
         photo: &OsStr,

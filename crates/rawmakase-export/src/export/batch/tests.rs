@@ -2064,3 +2064,31 @@ fn same_folder_overwrite_protects_paired_jpeg_sidecar_with_differing_stem_case()
     );
     Ok(())
 }
+
+#[test]
+fn originals_protects_unicode_equivalent_paired_sidecars_without_ui_scan() -> Result<()> {
+    let f = fixture(&["caf\u{00e9}.dng", "Stra\u{00df}e.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let dir = photos[0].source.parent().unwrap().to_path_buf();
+
+    // Expected sidecar paths derived purely from `<master_stem>.<ext>` (no UI-side
+    // `read_dir`), while on disk the paired JPEGs use NFD (`cafe\u{0301}.JPG`) and
+    // full Unicode case folding (`STRASSE.JPG`).
+    let on_disk_nfd = dir.join("cafe\u{0301}.JPG");
+    let on_disk_strasse = dir.join("STRASSE.JPG");
+    std::fs::write(&on_disk_nfd, b"nfd-camera-jpeg")?;
+    std::fs::write(&on_disk_strasse, b"strasse-camera-jpeg")?;
+    photos[0].sidecars.push(dir.join("caf\u{00e9}.JPG"));
+    photos[1].sidecars.push(dir.join("Stra\u{00df}e.JPG"));
+
+    let originals = super::Originals::new(&photos);
+    assert!(
+        originals.contains(&on_disk_nfd)?,
+        "Originals::contains must protect NFD paired JPEG matching NFC expected sidecar"
+    );
+    assert!(
+        originals.contains(&on_disk_strasse)?,
+        "Originals::contains must protect STRASSE.JPG matching Straße.JPG"
+    );
+    Ok(())
+}

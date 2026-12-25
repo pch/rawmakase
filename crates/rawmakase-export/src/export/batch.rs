@@ -1182,6 +1182,16 @@ fn spelled_otherwise(path: &Path) -> Option<PathBuf> {
         .map(|other| dir.join(other))
 }
 
+/// Folds a filename for paired-sidecar overwrite protection: NFKC-normalized
+/// then upper- and lower-cased, matching `paired_sidecars::caseless_name` so
+/// NFC/NFD, NFKC, and full Unicode case equivalents (`ß`/`SS`, `Σ`/`σ`/`ς`)
+/// are protected off the UI thread.
+fn fold_sidecar_name(name: &std::ffi::OsStr) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let normalized: String = name.to_string_lossy().nfkc().collect();
+    normalized.to_uppercase().to_lowercase()
+}
+
 /// The files a batch exports from, which it never replaces: a photo's own, and
 /// another's, whose name a template can give a photo (a JPEG exported earlier
 /// with the same template, say). Resolved once, as the first file is replaced.
@@ -1202,10 +1212,12 @@ impl<'a> Originals<'a> {
         let resolved = self.resolved.get_or_init(|| {
             // A source or paired sidecar that can't be found isn't a file that
             // could be replaced. On case-sensitive volumes, a paired sidecar
-            // may live under a different stem/extension case than
-            // `<master_stem>.<ext>` (e.g. `img_0001.CR3` + `IMG_0001.JPG`), and
-            // `spelled_otherwise` may target any case-folded sibling; protect
-            // every case-folded match in the sidecar's directory.
+            // may live under a different stem/extension case or Unicode form
+            // than `<master_stem>.<ext>` (e.g. `img_0001.CR3` + `IMG_0001.JPG`,
+            // `Straße.CR3` + `STRASSE.JPG`, or NFC master + NFD JPEG), and
+            // `spelled_otherwise` may target a case-folded sibling; protect
+            // every Unicode-normalized, case-folded match in the sidecar's
+            // directory.
             let mut set = HashSet::new();
             let mut dir_entries: HashMap<PathBuf, HashMap<String, Vec<PathBuf>>> = HashMap::new();
             for p in self.photos {
@@ -1218,12 +1230,12 @@ impl<'a> Originals<'a> {
                     }
                     if let Some(name) = sidecar.file_name() {
                         let dir = crate::storage::parent_dir(sidecar).to_path_buf();
-                        let folded = fold(name);
+                        let folded = fold_sidecar_name(name);
                         let by_folded = dir_entries.entry(dir.clone()).or_insert_with(|| {
                             let mut map: HashMap<String, Vec<PathBuf>> = HashMap::new();
                             if let Ok(entries) = std::fs::read_dir(&dir) {
                                 for entry in entries.flatten() {
-                                    map.entry(fold(&entry.file_name()))
+                                    map.entry(fold_sidecar_name(&entry.file_name()))
                                         .or_default()
                                         .push(entry.path());
                                 }
