@@ -855,3 +855,222 @@ fn serve_answers_health_and_exits_on_sigterm() -> Result<()> {
     }
     Ok(())
 }
+
+/// `inspect` keeps its legacy two-part output by default, and `inspect --json`
+/// emits a single valid JSON object on stdout with empty stderr, including
+/// capture time and camera burst sequence metadata when present.
+#[test]
+fn inspect_default_and_json_mode() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let data = temp.path().join("data");
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photo = temp.path().join("chart.dng");
+    std::fs::copy(chart_path(), &photo)?;
+
+    // Legacy text+JSON mode remains backwards-compatible.
+    let plain = cli(&data, &cache, &local)
+        .args(["inspect", photo.to_str().unwrap()])
+        .output()?;
+    assert!(
+        plain.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&plain.stderr)
+    );
+    let plain_stdout = String::from_utf8(plain.stdout)?;
+    let plain_stderr = String::from_utf8(plain.stderr)?;
+    assert!(plain_stderr.contains("Available profiles:"));
+    let (first_line, rest) = plain_stdout.split_once('\n').expect("version line");
+    assert!(!first_line.trim().is_empty());
+    let plain_meta: serde_json::Value = serde_json::from_str(rest)?;
+    assert!(plain_meta["width"].as_u64().unwrap_or(0) > 0);
+
+    // `--json` emits a single parseable JSON object on stdout and quiet stderr.
+    let json_out = cli(&data, &cache, &local)
+        .args(["inspect", "--json", photo.to_str().unwrap()])
+        .output()?;
+    assert!(
+        json_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&json_out.stdout),
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    assert!(
+        json_out.stderr.is_empty(),
+        "expected empty stderr in --json mode, got: {}",
+        String::from_utf8_lossy(&json_out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&json_out.stdout)?;
+    assert_eq!(doc["decoder_version"], first_line);
+    assert_eq!(doc["metadata"]["width"], plain_meta["width"]);
+    assert_eq!(doc.get("capture_time"), Some(&serde_json::Value::Null));
+    assert_eq!(doc.get("location"), Some(&serde_json::Value::Null));
+    assert_eq!(doc.get("sequence"), Some(&serde_json::Value::Null));
+    assert!(doc["available_profiles"].is_array());
+    assert!(doc["profile_dirs"].is_array());
+    assert!(doc["profile_errors"].is_array());
+
+    // Clone `synthetic-d65.dng` and append a rewritten IFD0 carrying Make="SONY",
+    // Model="ILCE-7M4", an ExifIFD with DateTimeOriginal, SubSecTimeOriginal,
+    // and a Sony MakerNote holding SequenceNumber (0xb04a) = 3, plus a GPS IFD.
+    let burst_dng = temp.path().join("burst.dng");
+    let mut bytes = std::fs::read(chart_path())?;
+    assert_eq!(
+        &bytes[..4],
+        b"II\x2a\x00",
+        "chart fixture must be little-endian TIFF"
+    );
+    let orig_ifd0 = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let orig_count =
+        u16::from_le_bytes(bytes[orig_ifd0..orig_ifd0 + 2].try_into().unwrap()) as usize;
+    let mut entries: Vec<(u16, [u8; 12])> = Vec::with_capacity(orig_count + 4);
+    for i in 0..orig_count {
+        let off = orig_ifd0 + 2 + i * 12;
+        let raw: [u8; 12] = bytes[off..off + 12].try_into().unwrap();
+        let tag = u16::from_le_bytes([raw[0], raw[1]]);
+        // Replace Make, Model, ExifIFD, and GPSInfoIFD with our test values.
+        if !matches!(tag, 0x010f | 0x0110 | 0x8769 | 0x8825) {
+            entries.push((tag, raw));
+        }
+    }
+    let make_entry = |tag: u16, kind: u16, count: u32, val: u32| -> (u16, [u8; 12]) {
+        let mut e = [0u8; 12];
+        e[0..2].copy_from_slice(&tag.to_le_bytes());
+        e[2..4].copy_from_slice(&kind.to_le_bytes());
+        e[4..8].copy_from_slice(&count.to_le_bytes());
+        e[8..12].copy_from_slice(&val.to_le_bytes());
+        (tag, e)
+    };
+    if bytes.len() % 2 == 1 {
+        bytes.push(0);
+    }
+    let make = b"SONY\0";
+    let model = b"ILCE-7M4\0";
+    let dt = b"2026:12:25 10:15:30\0";
+    let subsec = b"42\0";
+    let make_off = bytes.len() as u32;
+    bytes.extend_from_slice(make);
+    let model_off = bytes.len() as u32;
+    bytes.extend_from_slice(model);
+    let dt_off = bytes.len() as u32;
+    bytes.extend_from_slice(dt);
+    if bytes.len() % 2 == 1 {
+        bytes.push(0);
+    }
+    let maker_off = bytes.len() as u32;
+    // Sony MakerNote (no header, 1 entry: 0xb04a SHORT count=1 value=3).
+    bytes.extend_from_slice(&1u16.to_le_bytes());
+    bytes.extend_from_slice(&make_entry(0xb04a, 3, 1, 3).1);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    let exif_ifd_off = bytes.len() as u32;
+    bytes.extend_from_slice(&3u16.to_le_bytes());
+    bytes.extend_from_slice(&make_entry(0x9003, 2, dt.len() as u32, dt_off).1);
+    bytes.extend_from_slice(&make_entry(0x927c, 7, 18, maker_off).1);
+    let subsec_inline = u32::from_le_bytes([subsec[0], subsec[1], subsec[2], 0]);
+    bytes.extend_from_slice(&make_entry(0x9291, 2, subsec.len() as u32, subsec_inline).1);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+
+    // GPS IFD: 37°30'0"N (37.5), 122°15'0"W (-122.25), 15.5 m above sea level.
+    let push_rational = |buf: &mut Vec<u8>, num: u32, den: u32| {
+        buf.extend_from_slice(&num.to_le_bytes());
+        buf.extend_from_slice(&den.to_le_bytes());
+    };
+    let gps_lat_off = bytes.len() as u32;
+    push_rational(&mut bytes, 37, 1);
+    push_rational(&mut bytes, 30, 1);
+    push_rational(&mut bytes, 0, 1);
+    let gps_lon_off = bytes.len() as u32;
+    push_rational(&mut bytes, 122, 1);
+    push_rational(&mut bytes, 15, 1);
+    push_rational(&mut bytes, 0, 1);
+    let gps_alt_off = bytes.len() as u32;
+    push_rational(&mut bytes, 31, 2);
+    let gps_ifd_off = bytes.len() as u32;
+    bytes.extend_from_slice(&6u16.to_le_bytes());
+    bytes.extend_from_slice(&make_entry(0x0001, 2, 2, u32::from_le_bytes(*b"N\0\0\0")).1);
+    bytes.extend_from_slice(&make_entry(0x0002, 5, 3, gps_lat_off).1);
+    bytes.extend_from_slice(&make_entry(0x0003, 2, 2, u32::from_le_bytes(*b"W\0\0\0")).1);
+    bytes.extend_from_slice(&make_entry(0x0004, 5, 3, gps_lon_off).1);
+    bytes.extend_from_slice(&make_entry(0x0005, 1, 1, 0).1);
+    bytes.extend_from_slice(&make_entry(0x0006, 5, 1, gps_alt_off).1);
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+
+    entries.push(make_entry(0x010f, 2, make.len() as u32, make_off));
+    entries.push(make_entry(0x0110, 2, model.len() as u32, model_off));
+    entries.push(make_entry(0x8769, 4, 1, exif_ifd_off));
+    entries.push(make_entry(0x8825, 4, 1, gps_ifd_off));
+    entries.sort_by_key(|(tag, _)| *tag);
+
+    let new_ifd0_off = bytes.len() as u32;
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (_, raw) in entries {
+        bytes.extend_from_slice(&raw);
+    }
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes[4..8].copy_from_slice(&new_ifd0_off.to_le_bytes());
+    std::fs::write(&burst_dng, &bytes)?;
+
+    let burst_out = cli(&data, &cache, &local)
+        .args(["inspect", "--json", burst_dng.to_str().unwrap()])
+        .output()?;
+    assert!(
+        burst_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&burst_out.stdout),
+        String::from_utf8_lossy(&burst_out.stderr)
+    );
+    let burst_doc: serde_json::Value = serde_json::from_slice(&burst_out.stdout)?;
+    assert_eq!(burst_doc["capture_time"], "2026-12-25T10:15:30.420");
+    assert_eq!(
+        burst_doc["location"],
+        serde_json::json!({"lat": 37.5, "lon": -122.25, "alt": 15.5})
+    );
+    assert_eq!(
+        burst_doc["sequence"]["camera"],
+        serde_json::json!({"make": "SONY", "model": "ILCE-7M4", "serial": null})
+    );
+    assert_eq!(burst_doc["sequence"]["mark"]["kind"], "frame");
+    assert_eq!(burst_doc["sequence"]["mark"]["frame"], 3);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn inspect_json_handles_non_utf8_profile_dir() -> Result<()> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let temp = tempfile::tempdir()?;
+    let mut bad_bytes = temp.path().as_os_str().as_encoded_bytes().to_vec();
+    bad_bytes.extend_from_slice(b"/data-\xff");
+    let bad_data = PathBuf::from(OsString::from_vec(bad_bytes));
+    let cache = temp.path().join("cache");
+    let local = temp.path().join("local");
+    let photo = temp.path().join("chart.dng");
+    std::fs::copy(chart_path(), &photo)?;
+
+    let out = cli(&bad_data, &cache, &local)
+        .args(["inspect", "--json", photo.to_str().unwrap()])
+        .output()?;
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stderr.is_empty(),
+        "expected empty stderr in --json mode, got: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let dirs = doc["profile_dirs"].as_array().expect("profile_dirs array");
+    assert!(
+        dirs.iter()
+            .filter_map(|v| v.as_str())
+            .any(|s| s.contains("data-\u{FFFD}")),
+        "expected lossy non-UTF-8 data dir in profile_dirs, got: {dirs:?}"
+    );
+    Ok(())
+}

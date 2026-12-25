@@ -43,6 +43,22 @@ pub struct Sequence {
     pub mark: Mark,
 }
 
+impl Sequence {
+    /// Make, model and body serial number as read from EXIF, each `None` when
+    /// absent.
+    pub fn camera_parts(&self) -> (Option<&str>, Option<&str>, Option<&str>) {
+        let mut parts = self
+            .camera
+            .splitn(3, '\n')
+            .map(|s| (!s.is_empty()).then_some(s));
+        (
+            parts.next().flatten(),
+            parts.next().flatten(),
+            parts.next().flatten(),
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Mark {
     /// One of the photos of a burst, which share this id.
@@ -1565,5 +1581,43 @@ mod tests {
         let exif = super::super::read(&path).unwrap();
         assert!(exif.get(super::MAKER_NOTE).is_none());
         assert!(sequence(&path).is_some());
+    }
+
+    #[test]
+    fn camera_parts_unpacks_make_model_and_optional_serial() {
+        let dir = tempfile::tempdir().unwrap();
+        let no_serial = dir.path().join("no-serial.arw");
+        std::fs::write(
+            &no_serial,
+            tiff(true, "SONY", "ILCE-7M4", "", &sony_note(false, true, 1)),
+        )
+        .unwrap();
+        assert_eq!(
+            sequence(&no_serial).unwrap().camera_parts(),
+            (Some("SONY"), Some("ILCE-7M4"), None)
+        );
+
+        let with_serial = dir.path().join("with-serial.arw");
+        std::fs::write(
+            &with_serial,
+            tiff(
+                true,
+                "SONY",
+                "ILCE-7M4",
+                "1234567",
+                &sony_note(false, true, 2),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            sequence(&with_serial).unwrap().camera_parts(),
+            (Some("SONY"), Some("ILCE-7M4"), Some("1234567"))
+        );
+
+        let partial = Sequence {
+            camera: "SONY\n\n99999".into(),
+            mark: Mark::Single,
+        };
+        assert_eq!(partial.camera_parts(), (Some("SONY"), None, Some("99999")));
     }
 }

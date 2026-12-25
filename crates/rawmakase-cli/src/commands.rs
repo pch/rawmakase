@@ -50,6 +50,92 @@ pub enum LensfunCommand {
     Remove,
 }
 
+/// `inspect` options: opens a photo without developing it and prints its
+/// decoder metadata, EXIF capture time/location, camera burst sequence mark,
+/// and matched profiles.
+#[derive(Clone, Debug, Default, clap::Args)]
+pub struct Inspect {
+    pub input: PathBuf,
+    /// Print a single JSON object on stdout (with capture time, GPS location,
+    /// burst sequence mark, and matched profiles) and nothing on stderr.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(serde::Serialize)]
+struct InspectLocation {
+    lat: f64,
+    lon: f64,
+    alt: Option<f64>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InspectSequenceMark {
+    Burst { id: String },
+    Frame { frame: u32 },
+    Continuous,
+    Single,
+}
+
+#[derive(serde::Serialize)]
+struct InspectSequenceCamera {
+    make: Option<String>,
+    model: Option<String>,
+    serial: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct InspectSequence {
+    camera: InspectSequenceCamera,
+    mark: InspectSequenceMark,
+}
+
+#[derive(serde::Serialize)]
+struct InspectJson<'a> {
+    decoder_version: String,
+    metadata: &'a rawmakase_model::camera_data::Metadata,
+    capture_time: Option<String>,
+    location: Option<InspectLocation>,
+    sequence: Option<InspectSequence>,
+    profile_dirs: Vec<String>,
+    available_profiles: Vec<&'a str>,
+    profile_errors: Vec<String>,
+}
+
+fn inspect_location(
+    location: Option<rawmakase_model::metadata::Location>,
+) -> Option<InspectLocation> {
+    match location {
+        Some(rawmakase_model::metadata::Location::At { lat, lon, alt }) => {
+            Some(InspectLocation { lat, lon, alt })
+        }
+        Some(rawmakase_model::metadata::Location::Cleared) | None => None,
+    }
+}
+
+fn inspect_sequence(
+    sequence: Option<rawmakase_interop::exif::Sequence>,
+) -> Option<InspectSequence> {
+    use rawmakase_interop::exif::Mark;
+    sequence.map(|seq| {
+        let (make, model, serial) = seq.camera_parts();
+        InspectSequence {
+            camera: InspectSequenceCamera {
+                make: make.map(str::to_owned),
+                model: model.map(str::to_owned),
+                serial: serial.map(str::to_owned),
+            },
+            mark: match seq.mark {
+                Mark::Burst(id) => InspectSequenceMark::Burst { id },
+                Mark::Frame(frame) => InspectSequenceMark::Frame { frame },
+                Mark::Continuous => InspectSequenceMark::Continuous,
+                Mark::Single => InspectSequenceMark::Single,
+            },
+        }
+    })
+}
+
 /// Which AI model pack `install-model` manages.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum ModelPack {
@@ -260,10 +346,35 @@ pub fn lensfun(
 }
 
 /// `inspect`: opens a photo without developing it and prints the decoder
-/// version, parsed metadata as JSON, and matched camera profiles on stderr.
-pub fn inspect(input: &Path, libraries: &Libraries, console: &mut Console<'_>) -> Result<()> {
-    let r = rawmakase_decode::photo::open(input, &libraries.lenses)?;
+/// version, parsed metadata, and matched camera profiles. With `--json`,
+/// writes a single JSON object on stdout (including capture time, GPS
+/// location, camera burst sequence mark, and matched profiles) and nothing on
+/// stderr.
+pub fn inspect(options: &Inspect, libraries: &Libraries, console: &mut Console<'_>) -> Result<()> {
+    let r = rawmakase_decode::photo::open(&options.input, &libraries.lenses)?;
     let (profiles, errors) = libraries.profiles.installed(&r.metadata);
+    if options.json {
+        let (capture_time, location) =
+            rawmakase_decode::file_info::capture_time_and_location(&options.input);
+        let sequence = rawmakase_interop::exif::sequence(&options.input);
+        let payload = InspectJson {
+            decoder_version: rawmakase_decode::raw::version(),
+            metadata: &r.metadata,
+            capture_time,
+            location: inspect_location(location),
+            sequence: inspect_sequence(sequence),
+            profile_dirs: libraries
+                .profiles
+                .dirs()
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            available_profiles: profiles.iter().map(|p| p.name.as_str()).collect(),
+            profile_errors: errors,
+        };
+        writeln!(console.out, "{}", serde_json::to_string_pretty(&payload)?)?;
+        return Ok(());
+    }
     writeln!(
         console.err,
         "Profile folders: {:?}\nAvailable profiles: {:?}\nProfile errors: {:?}",
@@ -614,5 +725,61 @@ mod tests {
         assert!(res.is_ok(), "{res:?}");
         assert!(out.contains("Not installed"), "{out}");
         assert!(out.contains("SPAN"), "{out}");
+    }
+
+    #[test]
+    fn inspect_location_and_sequence_serialize_expected_shapes() {
+        use rawmakase_interop::exif::{Mark, Sequence};
+        use rawmakase_model::metadata::Location;
+
+        let loc = inspect_location(Some(Location::At {
+            lat: 37.7749,
+            lon: -122.4194,
+            alt: Some(15.5),
+        }));
+        let loc_json = serde_json::to_value(loc).unwrap();
+        assert_eq!(
+            loc_json,
+            serde_json::json!({"lat": 37.7749, "lon": -122.4194, "alt": 15.5})
+        );
+        assert!(inspect_location(Some(Location::Cleared)).is_none());
+        assert!(inspect_location(None).is_none());
+
+        for (camera, expected_camera, mark, expected_mark) in [
+            (
+                "Apple\niPhone 15 Pro\n",
+                serde_json::json!({"make": "Apple", "model": "iPhone 15 Pro", "serial": null}),
+                Mark::Burst("abc-123".into()),
+                serde_json::json!({"kind": "burst", "id": "abc-123"}),
+            ),
+            (
+                "SONY\nILCE-7M4\n1234567",
+                serde_json::json!({"make": "SONY", "model": "ILCE-7M4", "serial": "1234567"}),
+                Mark::Frame(4),
+                serde_json::json!({"kind": "frame", "frame": 4}),
+            ),
+            (
+                "Canon\nEOS R5\n",
+                serde_json::json!({"make": "Canon", "model": "EOS R5", "serial": null}),
+                Mark::Continuous,
+                serde_json::json!({"kind": "continuous"}),
+            ),
+            (
+                "SONY\nILCE-7M4\n",
+                serde_json::json!({"make": "SONY", "model": "ILCE-7M4", "serial": null}),
+                Mark::Single,
+                serde_json::json!({"kind": "single"}),
+            ),
+        ] {
+            let seq = inspect_sequence(Some(Sequence {
+                camera: camera.into(),
+                mark,
+            }));
+            assert_eq!(
+                serde_json::to_value(seq).unwrap(),
+                serde_json::json!({"camera": expected_camera, "mark": expected_mark})
+            );
+        }
+        assert!(inspect_sequence(None).is_none());
     }
 }
