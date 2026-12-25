@@ -136,7 +136,7 @@ def trim_version_block(data: bytearray, block_off: int, block_size: int) -> dict
                             new_bytes = (stripped + "\x00").encode("utf-16-le")
                             if len(new_bytes) <= max_bytes:
                                 data[val_pos : val_pos + max_bytes] = new_bytes + b"\x00" * (max_bytes - len(new_bytes))
-                                struct.pack_into("<H", data, s_pos + 2, len(stripped) + 1)
+                                struct.pack_into("<H", data, s_pos + 2, len(new_bytes) // 2)
                                 trimmed[s_key] = stripped
                     s_pos = align4(s_end)
                 t_pos = align4(t_end)

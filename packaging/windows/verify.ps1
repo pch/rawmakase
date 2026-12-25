@@ -32,10 +32,10 @@ function Assert-PeVersionMetadata {
         throw "Cannot verify PE metadata; file does not exist: $Path"
     }
     $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
-    if ($info.ProductName -ne $ExpectedProduct) {
+    if ($info.ProductName -cne $ExpectedProduct) {
         throw "$Path ProductName is '$($info.ProductName)', expected '$ExpectedProduct'"
     }
-    if ($info.ProductVersion -ne $ExpectedVersion) {
+    if ($info.ProductVersion -cne $ExpectedVersion) {
         throw "$Path ProductVersion is '$($info.ProductVersion)', expected '$ExpectedVersion'"
     }
 }
