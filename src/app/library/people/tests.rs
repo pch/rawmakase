@@ -559,6 +559,114 @@ fn shots_of_the_people_view() -> Result<()> {
     Ok(())
 }
 
+/// Naming people after an import: the Library's offer over the grid, the People view
+/// with the import's faces alone (the overview and a person's page), and the setting
+/// in Preferences.
+#[test]
+fn shots_of_naming_people_after_an_import() -> Result<()> {
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let (_d, path) = crowd()?;
+    let models = tempfile::tempdir()?;
+    // Ada's, Bo's and Carla's photos and two unnamed groups' were imported last.
+    let imported = |library: &mut LibraryCore| -> Vec<PhotoId> {
+        let data = library.people_data();
+        let named: Vec<PersonId> = data
+            .people
+            .iter()
+            .filter(|p| ["Ada", "Bo", "Carla"].contains(&p.name.as_str()))
+            .map(|p| p.id)
+            .collect();
+        let groups: std::collections::BTreeSet<i64> = data
+            .faces
+            .iter()
+            .filter(|f| f.state != FaceState::Confirmed)
+            .filter_map(|f| f.cluster)
+            .take(2)
+            .collect();
+        data.faces
+            .iter()
+            .filter(|f| {
+                f.person.is_some_and(|p| named.contains(&p))
+                    || f.cluster.is_some_and(|g| groups.contains(&g))
+                        && f.state != FaceState::Confirmed
+            })
+            .map(|f| f.photo)
+            .collect()
+    };
+    let open = |e: &mut Editor, ctx: &egui::Context| {
+        let mut library = crate::app::library::Library::load(&path, ctx.clone()).unwrap();
+        library.stop_finding_people();
+        e.core.faces_model = fake_models(models.path());
+        wait_for_crops(&mut library, ctx);
+        e.set_library(library);
+        e.core.module = crate::app::Module::Library;
+        e.core.panels.library.right = crate::session::Visibility::Hidden;
+        let library = e.core.library.as_mut().unwrap();
+        library.set_names_people_after_import(true).unwrap();
+        let photos = imported(library);
+        let with_faces = photos.len();
+        library.offer_people_for_tests(&photos, with_faces);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-offer",
+        egui::vec2(1400., 800.),
+        open,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let overview = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        let mut library = e.library_host().unwrap();
+        library.name_imported_people();
+        wait_for_crops(&mut library, ctx);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-overview",
+        egui::vec2(1400., 800.),
+        overview,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let person = |e: &mut Editor, ctx: &egui::Context| {
+        overview(e, ctx);
+        let library = e.core.library.as_mut().unwrap();
+        let carla = library
+            .people_data()
+            .people
+            .iter()
+            .find(|p| p.name == "Carla")
+            .unwrap()
+            .id;
+        e.library_ui.as_mut().unwrap().people.view.person = Some(carla);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-person",
+        egui::vec2(1400., 800.),
+        person,
+        |e, ctx| {
+            whole_window(ctx, |ui| e.draw(ui));
+        },
+    );
+    let preferences = |e: &mut Editor, ctx: &egui::Context| {
+        open(e, ctx);
+        e.onboarding.visible = false;
+        e.open_preferences(crate::app::preferences::Tab::Catalog);
+        // Scrolled down to the People group.
+        e.preferences.scroll_for_tests = Some(1800.);
+    };
+    crate::app::ui::shots::shot(
+        "people-import-preferences",
+        egui::vec2(1100., 900.),
+        preferences,
+        |e, ctx| e.preferences_window(ctx),
+    );
+    Ok(())
+}
+
 /// A naming saved while the catalog's keyword lists can't be read again is still a
 /// step for Undo: only listing the photos again failed.
 #[test]
@@ -889,6 +997,674 @@ fn a_people_redo_from_before_face_data_was_deleted_elsewhere_is_let_go_of() -> R
         assert_eq!(rating, 3, "headless: {headless}");
         assert_eq!(e.core.undo_log.len(), (1, 0));
     }
+    Ok(())
+}
+
+/// The faces of an import are offered for naming once none of its photos is left to
+/// scan and grouping has answered, with how many of its photos have faces; only
+/// while naming after an import is on. Name People… shows the import's people and
+/// groups alone, until Show Everyone.
+#[test]
+fn an_imports_faces_are_offered_once_found() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Photos 0 to 2 of one person, 3 to 5 of another.
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    // Off: nothing is offered.
+    library.people_imported(&ids[..2]);
+    assert_eq!(library.people_offer_photos(), None);
+    library.set_names_people_after_import(true)?;
+    // Photo 1 not scanned yet: the offer waits for it.
+    let db = library.session.catalog_mut_for_tests().db_for_tests();
+    db.execute(
+        "CREATE TEMP TABLE kept AS SELECT * FROM face_scans WHERE photo=?",
+        [ids[1].0],
+    )?;
+    db.execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    library.resume_finding_people();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert!(library.people_offer_photos().is_some());
+    // Scanned: offered, with both photos having faces.
+    let db = library.session.catalog_mut_for_tests().db_for_tests();
+    db.execute_batch("INSERT INTO face_scans SELECT * FROM kept")?;
+    library.resume_finding_people();
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(2));
+
+    // Name People…: the first person's group alone, the import being theirs.
+    let mut host = e.library_host().unwrap();
+    host.name_imported_people();
+    assert!(host.people_open());
+    assert_eq!(host.people_offer_photos(), None);
+    let shown = host.overview_groups_for_tests();
+    let all: std::collections::BTreeSet<i64> = host
+        .people_data()
+        .faces
+        .iter()
+        .filter_map(|f| f.cluster)
+        .collect();
+    assert_eq!(all.len(), 2, "two groups in the catalog");
+    assert_eq!(shown.len(), 1, "one in the import: {shown:?}");
+    host.ui.people.view.show_everyone();
+    assert_eq!(host.overview_groups_for_tests().len(), 2);
+
+    // Not Now, or turning it off, ends an offer.
+    let library = e.core.library.as_mut().unwrap();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(2));
+    library.set_names_people_after_import(false)?;
+    assert_eq!(library.people_offer(), None);
+    Ok(())
+}
+
+/// An offer waits while the catalog can't say which of the import's photos are
+/// scanned, rather than take that for none left to scan.
+#[test]
+fn an_offer_waits_while_the_photos_to_scan_cant_be_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    library.resume_finding_people();
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    library.people.fail_scan_reads = true;
+    library.resume_finding_people();
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None, "settled on a failed read");
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped on a failed read"
+    );
+    Ok(())
+}
+
+/// Only faces the People view shows for an import are counted: a face in no group
+/// and suggested for no one has nothing to name there, so it offers nothing.
+#[test]
+fn an_import_whose_faces_show_nowhere_offers_nothing() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Three photos of one person, and one of another alone: in no group.
+    let (_d, path, ids) = catalog_of_faces(4, |i| if i < 3 { 0 } else { 1 })?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[3..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert_eq!(library.people_offer_photos(), None);
+    // With a group among them, only the photos with a face to show count.
+    library.people_imported(&ids[2..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), Some(1));
+    Ok(())
+}
+
+/// An import that added nothing leaves an offer as it was.
+#[test]
+fn an_import_of_nothing_keeps_the_offer() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.offer_people_for_tests(&ids, 3);
+    library.people_imported(&[]);
+    assert_eq!(library.people_offer(), Some(3));
+    Ok(())
+}
+
+/// Leaving the People view however it is left, by the grid a Find Missing Photos
+/// shows too, shows everyone when it opens again.
+#[test]
+fn the_people_view_shows_everyone_again_however_it_is_left() -> Result<()> {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.offer_people_for_tests(&ids[..1], 1);
+    {
+        let mut host = e.library_host().unwrap();
+        host.name_imported_people();
+        assert_eq!(host.overview_groups_for_tests().len(), 1);
+        host.show_grid_view();
+    }
+    window(&mut e, vec![]);
+    let mut host = e.library_host().unwrap();
+    host.open_people();
+    assert_eq!(host.overview_groups_for_tests().len(), 2);
+    // A search left typed doesn't hide the import's groups from Name People….
+    host.ui.people.view.search_for_tests("Ann");
+    host.close_people_view();
+    host.offer_people_for_tests(&ids[..1], 1);
+    host.name_imported_people();
+    assert_eq!(host.overview_groups_for_tests().len(), 1);
+    Ok(())
+}
+
+/// An offer comes once the import's own photos are scanned and grouped, while a
+/// scan of older photos goes on.
+#[test]
+fn an_offer_doesnt_wait_for_older_photos_being_scanned() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    let generation = library.session.generation();
+    library.people.scan_running_for_tests(generation);
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(
+        library.people.scanning_for_tests(),
+        "the older scan goes on"
+    );
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
+/// An offer comes once the scan under way is done with the import's photos, while
+/// it goes on with older ones: the photos it has read count as scanned before the
+/// list of photos to scan is read again.
+#[test]
+fn an_offer_comes_while_the_scan_that_read_the_import_goes_on() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    // Every photo is still to scan when the scan starts: the import's first.
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute_batch("DELETE FROM face_scans")?;
+    library.resume_finding_people();
+    assert_eq!(library.people_todo_for_tests().len(), 6);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_skipped_and_running_for_tests(ids[..2].to_vec(), generation);
+    library.people_imported(&ids[..2]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(library.people.scanning_for_tests(), "the scan goes on");
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
+/// An offer waits while one of the import's photos couldn't be saved, even once a
+/// later batch saves: that photo is counted as tried without its faces.
+#[test]
+fn an_offer_waits_while_a_photo_of_the_import_isnt_saved() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let found = |photo: PhotoId, bbox: [f32; 4]| -> Result<FaceScan> {
+        let face = faces.iter().find(|f| f.photo == photo).expect("a face");
+        let n = ids
+            .iter()
+            .position(|p| *p == photo)
+            .expect("one of the photos");
+        let file = d.path().join("photos").join(format!("face-{n:03}.jpg"));
+        Ok(FaceScan {
+            photo,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&file)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox,
+                score: face.score,
+                pixels: face.pixels,
+                landmarks: face.landmarks,
+                embedding: face.embedding.clone(),
+            }],
+        })
+    };
+    let broken = found(ids[0], [f32::NAN; 4])?;
+    let good = found(ids[1], faces[1].bbox)?;
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..1]);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_found_for_tests(vec![broken], generation);
+    library.poll_people(None, false, false);
+    assert!(library.people.save_failing_for_tests(), "the save failed");
+    library.people.scan_found_for_tests(vec![good], generation);
+    library.poll_people(None, false, false);
+    assert!(
+        !library.people.save_failing_for_tests(),
+        "a later save went through"
+    );
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped without its faces"
+    );
+    Ok(())
+}
+
+/// A photo whose faces couldn't be saved holds the offer only while it is in
+/// the catalog: removed, no scan will ever save it.
+#[test]
+fn a_removed_photo_that_couldnt_be_saved_doesnt_hold_the_offer() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(6, |_| 0)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces = library.session.catalog().faces(&FACES.key())?;
+    let found = |photo: PhotoId, bbox: Option<[f32; 4]>| -> Result<FaceScan> {
+        let face = faces.iter().find(|f| f.photo == photo).expect("a face");
+        let n = ids
+            .iter()
+            .position(|p| *p == photo)
+            .expect("one of the photos");
+        let file = d.path().join("photos").join(format!("face-{n:03}.jpg"));
+        Ok(FaceScan {
+            photo,
+            model: FACES.key(),
+            identity: crate::storage::Identity::read(&file)?,
+            size: (800, 600),
+            orientation: Some(1),
+            faces: vec![FoundFace {
+                bbox: bbox.unwrap_or(face.bbox),
+                score: face.score,
+                pixels: face.pixels,
+                landmarks: face.landmarks,
+                embedding: face.embedding.clone(),
+            }],
+        })
+    };
+    let broken = found(ids[0], Some([f32::NAN; 4]))?;
+    let good = (ids[1..].iter())
+        .map(|id| found(*id, None))
+        .collect::<Result<Vec<_>>>()?;
+    library.session.catalog_mut_for_tests().delete_face_data()?;
+    library.set_finds_people(true)?;
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..3]);
+    let generation = library.session.generation();
+    library
+        .people
+        .scan_found_for_tests(vec![broken], generation);
+    library.poll_people(None, false, false);
+    assert!(library.people.save_failing_for_tests(), "the save failed");
+    library.people.scan_found_for_tests(good, generation);
+    library.poll_people(None, false, false);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_ref().unwrap();
+    assert_eq!(library.people_offer(), None, "held by the photo not saved");
+    assert!(library.people_offer_photos().is_some(), "not dropped");
+    e.request_photo_delete(vec![ids[0]], false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        e.events(&ctx);
+        if e.file_ops.confirming() {
+            e.confirm_file_op();
+        }
+        let library = e.core.library.as_ref().unwrap();
+        if library.photo(ids[0]).is_none() && !e.core.activity.is_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        e.core.library.as_ref().unwrap().photo(ids[0]).is_none(),
+        "removed"
+    );
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
+/// An offer waits while grouping can't write its answer, rather than take the
+/// import's faces, not grouped yet, for faces with nothing to name.
+#[test]
+fn an_offer_waits_while_grouping_fails() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    // The import's faces as a scan just found them: not grouped yet.
+    library
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute(
+            "UPDATE faces SET cluster=NULL WHERE photo IN (?, ?, ?)",
+            [ids[3].0, ids[4].0, ids[5].0],
+        )?;
+    library.people.forget_data_for_tests();
+    library.people.fail_grouping_writes = true;
+    library.reload_grouping_for_tests();
+    library.people_imported(&ids[3..]);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert!(library.people.reloads_for_tests() > 0, "grouping failed");
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped while grouping failed"
+    );
+    Ok(())
+}
+
+/// An offer waits while the catalog can't give the import's faces, rather than
+/// take a failed read for none.
+#[test]
+fn an_offer_waits_while_the_faces_cant_be_read() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people.forget_data_for_tests();
+    library.people.fail_face_reads = true;
+    library.people_imported(&ids[..2]);
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None);
+    assert!(
+        library.people_offer_photos().is_some(),
+        "dropped on a failed read"
+    );
+    // Read again after a while, not on every frame.
+    library.people.fail_face_reads = false;
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), None);
+    library.people.offer_read_again_now_for_tests();
+    library.poll_people(None, false, false);
+    assert_eq!(library.people_offer(), Some(2));
+    Ok(())
+}
+
+/// A ready offer recounts or disappears when a person with import faces is hidden,
+/// an imported photo is removed, or a face edit leaves no shown faces in the import.
+#[test]
+fn a_ready_offer_recounts_when_shown_faces_change() -> Result<()> {
+    let ctx = egui::Context::default();
+    // Photos 0..3 of one person, 3..6 of another.
+    let (_d, path, ids) = catalog_of_faces(6, |i| i / 3)?;
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+
+    // Name the first person "Ann" so hiding/unhiding and face rejection apply.
+    let ann_faces: Vec<FaceId> = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .faces
+        .iter()
+        .filter(|f| ids[..3].contains(&f.photo))
+        .map(|f| f.id)
+        .collect();
+    e.core.library.as_mut().unwrap().change_people(
+        crate::catalog_session::PeopleEdit::Name(ann_faces, "Ann".into()),
+        "Name Ann",
+    );
+    grouping_idle(&mut e);
+    let ann = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .people
+        .iter()
+        .find(|p| p.name == "Ann")
+        .expect("Ann")
+        .id;
+
+    // Import includes Ann's 3 photos plus 1 photo from the second unnamed group.
+    let library = e.core.library.as_mut().unwrap();
+    library.set_names_people_after_import(true)?;
+    library.people_imported(&ids[..4]);
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+
+    // A transient face-read failure during a ready-offer recount keeps the offer
+    // standing and retries once the backoff passes.
+    e.core.library.as_mut().unwrap().people.fail_face_reads = true;
+    e.core.library.as_mut().unwrap().hide_person(ann, true)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+    e.core.library.as_mut().unwrap().people.fail_face_reads = false;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .people
+        .offer_read_again_now_for_tests();
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(1));
+
+    // Unhiding Ann restores the count to 4, even if another photo of the import
+    // re-entered the scan todo (for example after retry_people or checksums).
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .session
+        .catalog_mut_for_tests()
+        .db_for_tests()
+        .execute("DELETE FROM face_scans WHERE photo=?", [ids[1].0])?;
+    e.core.library.as_mut().unwrap().retry_people();
+    e.core.library.as_mut().unwrap().hide_person(ann, false)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(4));
+
+    // Removing the unnamed-group photo drops the count to Ann's 3 photos.
+    e.request_photo_delete(vec![ids[3]], false);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < until {
+        e.events(&ctx);
+        if e.file_ops.confirming() {
+            e.confirm_file_op();
+        }
+        if e.core.library.as_ref().unwrap().photo(ids[3]).is_none() && !e.core.activity.is_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(3));
+
+    // Hiding Ann now leaves zero shown faces in the import, so the offer goes away.
+    e.core.library.as_mut().unwrap().hide_person(ann, true)?;
+    e.core
+        .library
+        .as_mut()
+        .unwrap()
+        .poll_people(None, false, false);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), None);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer_photos(), None);
+
+    // Rejecting the sole face of an import via Loupe/People edit also drops the offer.
+    e.core.library.as_mut().unwrap().hide_person(ann, false)?;
+    let one_face = e
+        .core
+        .library
+        .as_mut()
+        .unwrap()
+        .people_data()
+        .faces
+        .iter()
+        .find(|f| f.photo == ids[0])
+        .expect("face on ids[0]")
+        .id;
+    e.core.library.as_mut().unwrap().people_imported(&ids[..1]);
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), Some(1));
+    e.core.library.as_mut().unwrap().change_people(
+        crate::catalog_session::PeopleEdit::Reject(vec![one_face], ann),
+        "Not Ann",
+    );
+    grouping_idle(&mut e);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer(), None);
+    assert_eq!(e.core.library.as_ref().unwrap().people_offer_photos(), None);
+    Ok(())
+}
+
+/// The newest import's photos are scanned first, so their faces are offered soon.
+#[test]
+fn the_newest_import_is_scanned_first() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (d, path, ids) = catalog_of_faces(3, |_| 0)?;
+    let later = d.path().join("later");
+    std::fs::create_dir(&later)?;
+    std::fs::copy(d.path().join("photos/face-000.jpg"), later.join("new.jpg"))?;
+    {
+        let mut catalog = crate::catalog::Catalog::open(&path)?;
+        catalog.add_folder(&later)?;
+        catalog
+            .db_for_tests()
+            .execute("DELETE FROM face_scans WHERE photo=?", [ids[0].0])?;
+    }
+    let mut e = editor_of(&path, &ctx)?;
+    let library = e.core.library.as_mut().unwrap();
+    let new = *library
+        .session
+        .previous_import()
+        .iter()
+        .next()
+        .expect("the later folder");
+    let todo: Vec<PhotoId> = library
+        .people_todo_for_tests()
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(todo, [new, ids[0]]);
+    Ok(())
+}
+
+/// Not Ann said of one frame of a burst holds for its other frames: a face nearer the
+/// one rejected than to any of Ann's is no longer suggested for her, and goes to the
+/// person it is nearest instead.
+#[test]
+fn not_them_said_of_one_frame_holds_for_its_twin() -> Result<()> {
+    let ctx = egui::Context::default();
+    let (_d, path, _) = catalog_of_faces(6, |_| 0)?;
+    // In a plane: Ann at 0, 4 and 8 degrees, Ben at 90, and two frames of one burst
+    // at 30 and 31, nearer Ann than Ben.
+    let at = |degrees: f32| -> Vec<u8> {
+        let r = degrees.to_radians();
+        let mut v = vec![0.0f32; 16];
+        v[0] = r.cos();
+        v[1] = r.sin();
+        v.into_iter().flat_map(f32::to_le_bytes).collect()
+    };
+    {
+        let catalog = crate::catalog::Catalog::open(&path)?;
+        let ids: Vec<i64> = catalog
+            .faces(&FACES.key())?
+            .iter()
+            .map(|f| f.id.0)
+            .collect();
+        for (id, degrees) in ids.iter().zip([0.0, 4.0, 8.0, 90.0, 30.0, 31.0]) {
+            catalog.db_for_tests().execute(
+                "UPDATE faces SET embedding=? WHERE id=?",
+                rusqlite::params![at(degrees), id],
+            )?;
+        }
+    }
+    let mut e = editor_of(&path, &ctx)?;
+    settle_grouping(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let faces: Vec<FaceId> = library
+        .session
+        .catalog()
+        .faces(&FACES.key())?
+        .iter()
+        .map(|f| f.id)
+        .collect();
+    library.change_people(
+        PeopleEdit::Name(faces[..3].to_vec(), "Ann".into()),
+        "Name Ann",
+    );
+    library.change_people(PeopleEdit::Name(vec![faces[3]], "Ben".into()), "Name Ben");
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let people = library.session.catalog().people(&FACES.key())?;
+    let person = |name: &str| people.iter().find(|p| p.name == name).map(|p| p.id);
+    let (ann, ben) = (person("Ann").unwrap(), person("Ben").unwrap());
+    let suggested = |library: &mut LibraryCore, face: FaceId| -> Option<PersonId> {
+        library
+            .session
+            .catalog()
+            .faces(&FACES.key())
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == face && f.state == FaceState::Suggested)
+            .and_then(|f| f.person)
+    };
+    assert_eq!(suggested(library, faces[4]), Some(ann));
+    assert_eq!(suggested(library, faces[5]), Some(ann));
+
+    library.change_people(PeopleEdit::Reject(vec![faces[4]], ann), "Not Ann");
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    assert_eq!(suggested(library, faces[4]), Some(ben));
+    assert_eq!(suggested(library, faces[5]), Some(ben));
     Ok(())
 }
 
@@ -2644,6 +3420,39 @@ fn every_suggestion_chosen_is_confirmed_with_return() -> Result<()> {
     e.sync_undo();
     e.undo();
     assert_eq!(photos_of(&mut e, "Ann"), 5);
+    Ok(())
+}
+
+/// With the People view showing an import alone, Cmd+A chooses only the faces it
+/// shows: Return confirms the import's suggestion, not every one of the person's.
+#[test]
+fn cmd_a_over_an_import_chooses_only_what_it_shows() -> Result<()> {
+    let (_d, mut e, _ctx) = overview_of_groups()?;
+    let (ann, _, _) = ann_named(&mut e);
+    grouping_idle(&mut e);
+    let library = e.core.library.as_mut().unwrap();
+    let others: Vec<StoredFace> = library
+        .people_data()
+        .faces
+        .iter()
+        .filter(|f| f.person.is_none())
+        .cloned()
+        .collect();
+    assert_eq!(others.len(), 3);
+    library.session.catalog_mut_for_tests().save_face_grouping(
+        &FACES.key(),
+        &others.iter().map(|f| f.id).collect(),
+        &BTreeMap::new(),
+        &others.iter().map(|f| (f.id, ann)).collect(),
+    )?;
+    library.people.forget_data_for_tests();
+    // The last import holds one of the three photos suggested for Ann.
+    library.offer_people_for_tests(&[others[0].photo], 1);
+    e.library_host().unwrap().name_imported_people();
+    click_on(&mut e, "Ann, 5 Photos");
+    press_key(&mut e, egui::Key::A, egui::Modifiers::COMMAND);
+    press_key(&mut e, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(photos_of(&mut e, "Ann"), 6);
     Ok(())
 }
 

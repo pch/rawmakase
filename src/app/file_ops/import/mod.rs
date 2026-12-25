@@ -1933,7 +1933,13 @@ impl Editor {
         drop(dialog);
         // Before the message, which a catalog that can't be read would replace.
         match added {
-            Some(added) => self.show_imported(&added, !shown && imported > 0),
+            Some(added) => {
+                self.show_imported(&added, !shown && imported > 0);
+                // Their faces are offered for naming once found, when that is on.
+                if let Some(library) = &mut self.core.library {
+                    library.people_imported(&added);
+                }
+            }
             // Whatever the run said, the catalog says what it added.
             None => self.reread_all(),
         }
@@ -2112,6 +2118,10 @@ impl Editor {
                         }
                     }
                     self.show_imported(&outcome.added, open_id.is_none());
+                    // Their faces are offered for naming once found, when that is on.
+                    if let Some(library) = &mut self.core.library {
+                        library.people_imported(&outcome.added);
+                    }
                 }
                 let mut text = if outcome.stopped {
                     "Import stopped; nothing was added".to_string()

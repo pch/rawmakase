@@ -114,6 +114,9 @@ pub struct People {
     /// Saving what a scan found failed, and was said; said again only after a save
     /// succeeded.
     save_failing: bool,
+    /// Photos whose faces a save failed to keep, though tried: until they are saved
+    /// or tried again, they aren't done with for an import's offer.
+    unsaved: HashSet<PhotoId>,
     /// Reading faces back for grouping fails, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fail_face_reads: bool,
@@ -129,6 +132,22 @@ pub struct People {
     /// How many times the photos to scan were worked out, for the tests.
     #[cfg(any(test, feature = "test-support"))]
     pub todo_reads: usize,
+    /// The photos of the last Import Photos, while their faces are to be offered for
+    /// naming ([`LibraryCore::people_imported`]).
+    offer: Option<Offer>,
+}
+
+/// The faces of an import offered for naming: its photos, and once their faces are
+/// found and grouped, how many of them have any.
+#[derive(Debug)]
+struct Offer {
+    photos: HashSet<PhotoId>,
+    ready: Option<usize>,
+    /// Faces, people, or photos changed since `ready` was counted, so the offer
+    /// must recount once grouping is idle and drop when zero remain.
+    dirty: bool,
+    /// When the faces are read again after the catalog couldn't give them.
+    again_at: Option<std::time::Instant>,
 }
 
 /// How many times grouping is started again after its thread is lost.
@@ -183,11 +202,174 @@ impl LibraryCore {
             // Its thread ends after the step it is on; a load of every face stops
             // part way.
             self.people.worker = None;
+            self.people.offer = None;
         }
         if on {
             self.resume_finding_people();
         }
         Ok(())
+    }
+
+    /// Whether the faces of each Import Photos are offered for naming once found.
+    pub fn names_people_after_import(&self) -> bool {
+        self.session
+            .catalog()
+            .names_people_after_import()
+            .unwrap_or(false)
+    }
+
+    /// Turns offering the faces of each Import Photos for naming on or off; off, an
+    /// offer waiting or shown goes.
+    pub fn set_names_people_after_import(&mut self, on: bool) -> anyhow::Result<()> {
+        self.session.set_names_people_after_import(on)?;
+        if !on {
+            self.people.offer = None;
+        }
+        Ok(())
+    }
+
+    /// Import Photos added `photos`: with finding people and naming after an import
+    /// on, their faces are offered for naming once found and grouped
+    /// ([`LibraryCore::people_offer`]). A later import's offer takes this one's place.
+    pub fn people_imported(&mut self, photos: &[PhotoId]) {
+        // An import that added nothing leaves an offer as it was.
+        if photos.is_empty() {
+            return;
+        }
+        self.people.offer =
+            (self.finds_people() && self.names_people_after_import()).then(|| Offer {
+                photos: photos.iter().copied().collect(),
+                ready: None,
+                dirty: true,
+                again_at: None,
+            });
+        if self.people.offer.is_some() && self.people.scan.is_none() {
+            self.people.todo = None;
+        }
+    }
+
+    /// How many photos of the last import have faces to name, once they are all
+    /// scanned and grouped, while the offer stands.
+    pub fn people_offer(&self) -> Option<usize> {
+        self.people.offer.as_ref()?.ready
+    }
+
+    /// The photos of the import whose faces are offered, for the tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn people_offer_photos(&self) -> Option<&HashSet<PhotoId>> {
+        self.people.offer.as_ref().map(|o| &o.photos)
+    }
+
+    /// An offer of `photos`' faces, ready with `with_faces` photos, for the shots.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn offer_people_for_tests(&mut self, photos: &[PhotoId], with_faces: usize) {
+        self.people.offer = Some(Offer {
+            photos: photos.iter().copied().collect(),
+            ready: Some(with_faces),
+            dirty: false,
+            again_at: None,
+        });
+    }
+
+    /// The offer is taken or declined: it goes, with the photos of its import.
+    pub fn take_people_offer(&mut self) -> Option<HashSet<PhotoId>> {
+        self.people.offer.take().map(|o| o.photos)
+    }
+
+    /// Settles a waiting offer once none of its photos is left to scan and grouping
+    /// has answered everything, or recounts a ready offer after its shown faces may
+    /// have changed: ready with how many of its photos have faces, or gone when none
+    /// has. Photos that can't be read are tried no further this session and don't
+    /// hold it up.
+    fn settle_people_offer(&mut self, folder_change: bool) {
+        let Some((initial, later)) = self.people.offer.as_ref().and_then(|o| {
+            (o.ready.is_none() || o.dirty).then(|| {
+                (
+                    o.ready.is_none(),
+                    o.again_at.is_some_and(|at| std::time::Instant::now() < at),
+                )
+            })
+        }) else {
+            return;
+        };
+        // A scan of older photos may go on: the import's are scanned first, and the
+        // photos left to scan say whether they are. Grouping's last answer must
+        // have been written: faces it failed to group aren't faces with nothing to
+        // name.
+        if later
+            || folder_change
+            || self.people.reloads > 0
+            || self.people.worker.as_ref().is_none_or(worker::Worker::busy)
+        {
+            return;
+        }
+        if initial {
+            // Only once the catalog said which photos are left to scan: a read that
+            // failed isn't none left.
+            self.refresh_people_todo();
+            let (Some(todo), Some(offer)) = (&self.people.todo, &self.people.offer) else {
+                return;
+            };
+            // The list is read again only once a scan ends: a photo a scan under way
+            // has saved, or couldn't read, is done with. A photo not saved holds the
+            // offer only while it is in the catalog, where a scan can still save it.
+            let unsaved = &self.people.unsaved;
+            if (offer.photos.iter()).any(|id| unsaved.contains(id) && self.photo(*id).is_some())
+                || todo
+                    .iter()
+                    .any(|(id, _)| offer.photos.contains(id) && !self.people.tried.contains(id))
+            {
+                return;
+            }
+        }
+        let Some(photos) = self.people.offer.as_ref().map(|o| o.photos.clone()) else {
+            return;
+        };
+        let model = FACES.key();
+        // Read so a failure says so, rather than read as no faces: the offer waits.
+        let Ok((faces, people)) = self.read_offer_faces(&model) else {
+            if let Some(offer) = &mut self.people.offer {
+                offer.again_at = Some(std::time::Instant::now() + TODO_AGAIN);
+            }
+            return;
+        };
+        // The faces the People view shows for the import: one in a group, or a
+        // person's who isn't hidden. Another has nothing to name there.
+        let shown: HashSet<PersonId> = people.iter().filter(|p| !p.hidden).map(|p| p.id).collect();
+        let with_faces: HashSet<PhotoId> = faces
+            .iter()
+            .filter(|f| f.model == model && photos.contains(&f.photo))
+            .filter(|f| {
+                f.person.is_some_and(|p| shown.contains(&p))
+                    || f.state != FaceState::Confirmed && f.cluster.is_some()
+            })
+            .map(|f| f.photo)
+            .collect();
+        self.people.offer = (!with_faces.is_empty()).then(|| Offer {
+            photos,
+            ready: Some(with_faces.len()),
+            dirty: false,
+            again_at: None,
+        });
+    }
+
+    /// Forgets the cached faces and people, and marks any import offer to recount
+    /// once grouping is idle.
+    fn invalidate_people_data(&mut self) {
+        self.people.data = None;
+        if let Some(offer) = &mut self.people.offer {
+            offer.dirty = true;
+            offer.again_at = None;
+        }
+    }
+
+    /// The faces and people `model` found, as the People view reads them, for an
+    /// offer to settle on: an error rather than none when the catalog can't say.
+    fn read_offer_faces(&self, model: &str) -> anyhow::Result<(Vec<StoredFace>, Vec<Person>)> {
+        #[cfg(any(test, feature = "test-support"))]
+        anyhow::ensure!(!self.people.fail_face_reads, "the faces could not be read");
+        let catalog = self.session.catalog();
+        Ok((catalog.faces_shown(model)?, catalog.people(model)?))
     }
 
     /// Scans again what is still to scan, as after the face models were installed:
@@ -196,6 +378,7 @@ impl LibraryCore {
         self.people.stopped = false;
         self.people.failure = None;
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.todo = None;
         self.people.todo_again_at = None;
         self.people.restarts = 0;
@@ -221,7 +404,7 @@ impl LibraryCore {
     /// ([`LibraryCore::people_before`]): a person whose keyword is gone names no face,
     /// and one put back names their faces again; a rename changes no one.
     pub(crate) fn people_names_changed(&mut self, before: Option<Vec<PersonId>>) {
-        self.people.data = None;
+        self.invalidate_people_data();
         if self.people.worker.is_none() {
             return;
         }
@@ -236,7 +419,17 @@ impl LibraryCore {
     /// people than it was last told of. Photos added have no faces until scanned,
     /// and a virtual copy has none of its own.
     pub(crate) fn people_photos_changed(&mut self) {
-        self.people.data = None;
+        let session = &self.session;
+        self.people
+            .unsaved
+            .retain(|id| session.photo(*id).is_some());
+        if let Some(offer) = &mut self.people.offer {
+            offer.photos.retain(|id| session.photo(*id).is_some());
+            if offer.photos.is_empty() {
+                self.people.offer = None;
+            }
+        }
+        self.invalidate_people_data();
         if self.people.worker.is_some()
             && (self.people.held.is_none() || self.face_counts() != self.people.held)
         {
@@ -247,7 +440,7 @@ impl LibraryCore {
     /// Set Copy as Master moved the faces to another master: grouping reads every
     /// face again.
     pub(crate) fn people_master_changed(&mut self) {
-        self.people.data = None;
+        self.invalidate_people_data();
         self.reload_grouping();
     }
 
@@ -280,7 +473,7 @@ impl LibraryCore {
     /// read again either way.
     pub fn hide_person(&mut self, person: PersonId, hidden: bool) -> anyhow::Result<()> {
         let hid = self.session.set_person_hidden(person, hidden);
-        self.people.data = None;
+        self.invalidate_people_data();
         hid
     }
 
@@ -302,10 +495,16 @@ impl LibraryCore {
         // for one every frame meanwhile. One passing during the poll is still asked for.
         let now = std::time::Instant::now();
         self.poll_people_now(models, pause, folder_change);
+        if self.people.on == Some(true) {
+            self.settle_people_offer(folder_change);
+        } else {
+            self.people.offer = None;
+        }
         [
             self.people.read_again_at,
             self.people.todo_again_at,
             self.people.on_again_at,
+            self.people.offer.as_ref().and_then(|o| o.again_at),
         ]
         .into_iter()
         .flatten()
@@ -385,8 +584,14 @@ impl LibraryCore {
                     return;
                 };
                 let deletions = Some(deletions);
+                let priority = self.priority_scan_photos();
+                let flush_after = todo
+                    .iter()
+                    .take_while(|(id, _)| priority.contains(id))
+                    .count();
                 self.people.scan = Some(scan::Scan::start(
                     todo,
+                    flush_after,
                     models.dir.to_path_buf(),
                     models.runtime.to_vec(),
                     generation,
@@ -402,6 +607,14 @@ impl LibraryCore {
     /// change them: photos added or removed, files moved, scans saved, more photos
     /// online, checksums read, finding people turned on.
     pub(crate) fn people_todo(&mut self) -> Vec<(PhotoId, PathBuf)> {
+        self.refresh_people_todo();
+        self.people.todo.clone().unwrap_or_default()
+    }
+
+    /// Works out the photos to scan again when something changed that may change
+    /// them, unless a failed read waits to be tried again: `people.todo` is then
+    /// `None`.
+    fn refresh_people_todo(&mut self) {
         let now = (self.session.generation(), self.session.photos().len());
         if self.people.todo_for != now {
             self.people.todo = None;
@@ -429,7 +642,6 @@ impl LibraryCore {
                 }
             }
         }
-        self.people.todo.clone().unwrap_or_default()
     }
 
     /// Lets the photos to scan be worked out again: something may have changed them.
@@ -443,6 +655,7 @@ impl LibraryCore {
     pub(crate) fn people_files_checked(&mut self, photos: &[PhotoId]) {
         for photo in photos {
             self.people.tried.remove(photo);
+            self.people.unsaved.remove(photo);
         }
         self.people.todo = None;
         self.people.todo_again_at = None;
@@ -467,6 +680,17 @@ impl LibraryCore {
         self.session.catalog().face_data_deletions()
     }
 
+    /// The photos scanned first and flushed at their boundary: a waiting import
+    /// offer's photos while one waits, else the newest import.
+    fn priority_scan_photos(&self) -> &HashSet<PhotoId> {
+        self.people
+            .offer
+            .as_ref()
+            .filter(|o| o.ready.is_none())
+            .map(|o| &o.photos)
+            .unwrap_or_else(|| self.session.previous_import())
+    }
+
     /// The masters still to scan: online, not tried this session, and never scanned
     /// or scanned as another version of their file than the one checksummed since.
     fn read_people_todo(&self) -> anyhow::Result<Vec<(PhotoId, PathBuf)>> {
@@ -486,7 +710,13 @@ impl LibraryCore {
             })
             .filter(|p| self.is_available(&p.path))
             .map(|p| (p.id, p.path.clone()))
-            .collect())
+            .collect::<Vec<_>>())
+        .map(|mut todo| {
+            // The newest import first, so its faces are offered for naming soon.
+            let imported = self.priority_scan_photos();
+            todo.sort_by_key(|(id, _)| !imported.contains(id));
+            todo
+        })
     }
 
     /// Saves what the scan found, and hands the faces to grouping.
@@ -555,6 +785,7 @@ impl LibraryCore {
                             // photos saved before may have lost their faces with all
                             // face data, so every photo is tried again.
                             self.people.tried.clear();
+                            self.people.unsaved.clear();
                             self.people_turned_off();
                             return;
                         }
@@ -589,8 +820,11 @@ impl LibraryCore {
                                 // added: it reads them all again.
                                 Err(_) => self.reload_grouping(),
                             }
-                            self.people.data = None;
+                            self.invalidate_people_data();
                             self.people.save_failing = false;
+                            for scan in &scans {
+                                self.people.unsaved.remove(&scan.photo);
+                            }
                         }
                         Err(e) => {
                             // Left tried: scanned again after the next online check
@@ -600,6 +834,7 @@ impl LibraryCore {
                                     .warn(format!("Faces found could not be saved: {e:#}"));
                             }
                             self.people.save_failing = true;
+                            self.people.unsaved.extend(scans.iter().map(|s| s.photo));
                         }
                     }
                 }
@@ -622,6 +857,7 @@ impl LibraryCore {
         self.people.on = None;
         self.people.on_again_at = None;
         self.people.data = None;
+        self.people.offer = None;
         // What grouping holds may be deleted: as after Delete All Face Data here, it
         // stops, and a new one reads the faces once finding people is on again. The
         // frontend lets go of the face being named and of the cut-outs.
@@ -670,7 +906,7 @@ impl LibraryCore {
             // answers anew, as when it couldn't read them.
             Err(e) => self.grouping_failed(&format!("{e:#}")),
         }
-        self.people.data = None;
+        self.invalidate_people_data();
     }
 
     /// Writes grouping's answer ([`CatalogSession::save_face_grouping`]).
@@ -801,6 +1037,7 @@ impl LibraryCore {
     /// Lets more photos be tried, once more are online.
     pub fn retry_people(&mut self) {
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.todo = None;
         self.people.todo_again_at = None;
         // Cut-outs that couldn't be made are tried again too.
@@ -839,7 +1076,9 @@ impl LibraryCore {
         self.people.on_again_at = None;
         self.people.failure = None;
         self.people.tried.clear();
+        self.people.unsaved.clear();
         self.people.data = None;
+        self.people.offer = None;
         // Its thread ends after the step it is on.
         self.people.worker = None;
         Ok(())
@@ -899,7 +1138,7 @@ impl LibraryCore {
         was: &crate::catalog::PeopleRows,
         now: &crate::catalog::PeopleRows,
     ) {
-        self.people.data = None;
+        self.invalidate_people_data();
         self.filter();
         self.ui_signals.fields_reload = true;
         self.regroup_changed(was, now);
@@ -979,6 +1218,24 @@ impl People {
             vec![scan::Read::Scanned(found)],
             generation,
             Some(deletions),
+        ));
+    }
+    /// The offer's faces are read again at the next poll, its wait over.
+    pub fn offer_read_again_now_for_tests(&mut self) {
+        if let Some(offer) = &mut self.offer {
+            offer.again_at = None;
+        }
+    }
+    /// A scan still under way for `generation` that reads nothing.
+    pub fn scan_running_for_tests(&mut self, generation: u64) {
+        self.scan = Some(scan::Scan::running(generation, Vec::new()));
+    }
+    /// A scan still under way for `generation` that couldn't read `photos` and goes
+    /// on to others.
+    pub fn scan_skipped_and_running_for_tests(&mut self, photos: Vec<PhotoId>, generation: u64) {
+        self.scan = Some(scan::Scan::running(
+            generation,
+            vec![scan::Read::Skipped(photos)],
         ));
     }
     /// A scan that couldn't read `photos` and ended, as if it had run for

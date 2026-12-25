@@ -105,7 +105,7 @@ pub(in crate::app) struct Preferences {
     /// The Shortcuts page's search and the key it waits for.
     shortcuts: shortcuts::Page,
     #[cfg(test)]
-    scroll_for_tests: Option<f32>,
+    pub(in crate::app) scroll_for_tests: Option<f32>,
     /// Delete All Face Data was clicked, waiting for the confirmation; forgotten
     /// once the page, the window or the catalog is left.
     delete_faces: bool,
@@ -1020,6 +1020,30 @@ impl Editor {
             }
         }
         self.face_models_rows(ui, on);
+        let Some(library) = &mut self.core.library else {
+            return;
+        };
+        let mut after_import = library.names_people_after_import();
+        let mut asked = false;
+        form_row(ui, "", |ui| {
+            ui.add_enabled_ui(on, |ui| {
+                asked = ui
+                    .checkbox(&mut after_import, "Offer to name people after an import")
+                    .changed();
+            });
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "After Import Photos, once the new photos' faces are found, the Library \
+                 offers to show just those faces in the People view, ready to name.",
+            );
+        });
+        if asked && let Err(e) = library.set_names_people_after_import(after_import) {
+            self.core
+                .messages
+                .fail(format!("Preferences not saved: {e:#}"));
+        }
         let Some(library) = &mut self.core.library else {
             return;
         };

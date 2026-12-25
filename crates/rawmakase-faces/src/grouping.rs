@@ -17,7 +17,10 @@
 //! [`EXEMPLARS`] of them, chosen to cover how they look: [`exemplars_of`]) are each within
 //! [`GroupingParams::suggest`], and their mean distance is smaller by at least
 //! [`GroupingParams::margin`] than the next person's. A face rejected for a person is
-//! never suggested for them, nor do they stand in another's way for it.
+//! never suggested for them, nor do they stand in another's way for it. Nor is a face
+//! nearer one rejected for them than to any of their exemplars: the frames of a burst
+//! are faces of their own, so without this each frame of one person had to be said
+//! not to be another person on its own.
 //!
 //! [`Grouper`] keeps each unnamed face's nearest neighbours, so adding faces costs a
 //! distance to each face already there (shared between threads when there are many),
@@ -100,6 +103,10 @@ pub struct Grouper {
     exemplars: BTreeMap<i64, Vec<Vec<f32>>>,
     /// Face and person pairs a person said are not one.
     rejections: BTreeSet<(i64, i64)>,
+    /// Each person's faces said not to be them, at most [`EXEMPLARS`] chosen as
+    /// exemplars are: a face nearer one of these than to any of their exemplars isn't
+    /// suggested for them. Worked out again when those faces change.
+    negatives: BTreeMap<i64, Vec<Vec<f32>>>,
     /// Each grouped face's group as last read.
     groups: BTreeMap<i64, i64>,
     /// The highest group id given this session or stored with the faces.
@@ -110,6 +117,9 @@ pub struct Grouper {
     /// changed.
     stale: BTreeSet<i64>,
     dirty: BTreeSet<i64>,
+    /// People whose faces said not to be them changed: added, taken back, or their
+    /// face added or removed.
+    refuted: BTreeSet<i64>,
 }
 
 /// A confirmed face as exemplars are chosen from: its id, size and vector.
@@ -139,11 +149,13 @@ impl Grouper {
             confirmed: BTreeMap::new(),
             exemplars: BTreeMap::new(),
             rejections: BTreeSet::new(),
+            negatives: BTreeMap::new(),
             groups: previous,
             highest,
             ranks: BTreeMap::new(),
             stale: BTreeSet::new(),
             dirty: BTreeSet::new(),
+            refuted: BTreeSet::new(),
         }
     }
 
@@ -261,6 +273,13 @@ impl Grouper {
         // Only unnamed faces are among anyone's nearest.
         let mut gone = BTreeSet::new();
         for id in ids {
+            // A face said not to be someone, removed or about to be added again,
+            // changes whom it rules out.
+            let refuted = self
+                .rejections
+                .range((*id, i64::MIN)..=(*id, i64::MAX))
+                .map(|(_, person)| *person);
+            self.refuted.extend(refuted);
             if let Some((person, ..)) = self.confirmed.remove(id) {
                 self.dirty.insert(person);
             }
@@ -312,12 +331,14 @@ impl Grouper {
     pub fn reject(&mut self, face: i64, person: i64) {
         self.rejections.insert((face, person));
         self.stale.insert(face);
+        self.refuted.insert(person);
     }
 
     /// Forgets a rejection, as when it is undone.
     pub fn unreject(&mut self, face: i64, person: i64) {
         self.rejections.remove(&(face, person));
         self.stale.insert(face);
+        self.refuted.insert(person);
     }
 
     /// The groups and suggestions of the faces as they are now. Group ids are kept from
@@ -463,33 +484,88 @@ impl Grouper {
         self.exemplars.extend(chosen);
     }
 
-    /// Face `face`'s distance to a person with faces `faces`, as [`Rank`].
-    fn rank_of(&self, vector: &[f32], person: i64, faces: &[Vec<f32>]) -> Rank {
+    /// Works out again the faces said not to be the people in `refuted`
+    /// ([`Grouper::negatives`]), of those faces it holds.
+    fn refresh_negatives(&mut self, refuted: &[i64]) {
+        let wanted: BTreeSet<i64> = refuted.iter().copied().collect();
+        let mut by_person: BTreeMap<i64, Vec<Confirmed<'_>>> = BTreeMap::new();
+        // Every one counts the same: a face size weights is a confirmed one.
+        let whole = 2. * self.params.min_group_px;
+        for (face, person) in &self.rejections {
+            if !wanted.contains(person) {
+                continue;
+            }
+            let vector = match (self.unnamed.get(face), self.confirmed.get(face)) {
+                (Some(vector), _) => vector,
+                (None, Some((theirs, vector, _))) if theirs != person => vector,
+                _ => continue,
+            };
+            by_person
+                .entry(*person)
+                .or_default()
+                .push((*face, whole, vector.as_slice()));
+        }
+        let min = self.params.min_group_px;
+        let chosen: Vec<(i64, Vec<Vec<f32>>)> = by_person
+            .into_iter()
+            .map(|(person, faces)| (person, exemplars_of(&faces, min)))
+            .collect();
+        for person in refuted {
+            self.negatives.remove(person);
+        }
+        self.negatives.extend(chosen);
+    }
+
+    /// Face `face` (with `vector`) against person `person`, as [`Rank`]: `None` when
+    /// it is rejected for them, they have no exemplars, or it is nearer a face said not
+    /// to be them than to any of their exemplars. The one place either is decided, so
+    /// a grouping built a step at a time is the one built at once.
+    fn rank_for(&self, face: i64, vector: &[f32], person: i64) -> Option<Rank> {
+        if self.rejections.contains(&(face, person)) {
+            return None;
+        }
+        let faces = self.exemplars.get(&person)?;
         let mut distances: Vec<f32> = faces.iter().map(|v| cosine_distance(vector, v)).collect();
         distances.sort_by(f32::total_cmp);
+        let nearest = *distances.first()?;
+        if self
+            .negatives
+            .get(&person)
+            .is_some_and(|not| not.iter().any(|v| cosine_distance(vector, v) < nearest))
+        {
+            return None;
+        }
         let k = self.params.votes.clamp(1, distances.len());
         let mean = distances[..k].iter().sum::<f32>() / k as f32;
-        (mean, distances[k - 1] <= self.params.suggest, person)
+        Some((mean, distances[k - 1] <= self.params.suggest, person))
     }
 
     /// Works out again the two nearest people of the faces that may have changed: the
     /// faces added or rejected for someone against every person, and every face against
-    /// each person whose confirmed faces changed. Once `cancel` is raised the faces
-    /// left are given no ranks, and the grouper is to be dropped.
+    /// each person whose confirmed faces, or faces said not to be them, changed. Once
+    /// `cancel` is raised the faces left are given no ranks, and the grouper is to be
+    /// dropped.
     fn rank(&mut self, cancel: Cancel<'_>) {
         let stale: Vec<i64> = std::mem::take(&mut self.stale)
             .into_iter()
             .filter(|f| self.unnamed.contains_key(f))
             .collect();
-        let dirty: Vec<i64> = std::mem::take(&mut self.dirty).into_iter().collect();
-        self.refresh_exemplars(&dirty);
+        let exemplars: Vec<i64> = std::mem::take(&mut self.dirty).into_iter().collect();
+        let refuted: Vec<i64> = std::mem::take(&mut self.refuted).into_iter().collect();
+        self.refresh_exemplars(&exemplars);
+        self.refresh_negatives(&refuted);
+        let dirty: Vec<i64> = exemplars
+            .into_iter()
+            .chain(refuted)
+            .collect::<BTreeSet<i64>>()
+            .into_iter()
+            .collect();
         let people = &self.exemplars;
         let full = |grouper: &Self, face: i64| -> Vec<Rank> {
             let vector = &grouper.unnamed[&face];
             let mut ranked: Vec<Rank> = people
-                .iter()
-                .filter(|(person, _)| !grouper.rejections.contains(&(face, **person)))
-                .map(|(person, faces)| grouper.rank_of(vector, *person, faces))
+                .keys()
+                .filter_map(|person| grouper.rank_for(face, vector, *person))
                 .collect();
             ranked.sort_by(by_rank);
             ranked.truncate(2);
@@ -523,9 +599,7 @@ impl Grouper {
             let mut ranked = self.ranks.get(&face).cloned().unwrap_or_default();
             for person in &dirty {
                 let was = ranked.iter().position(|r| r.2 == *person);
-                let now = (!self.rejections.contains(&(face, *person)))
-                    .then(|| people.get(person).map(|f| self.rank_of(vector, *person, f)))
-                    .flatten();
+                let now = self.rank_for(face, vector, *person);
                 match (was, now) {
                     // Among the two and no nearer now: anyone may take its place.
                     (Some(i), now) if now.is_none_or(|n| by_rank(&n, &ranked[i]).is_gt()) => {

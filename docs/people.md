@@ -20,6 +20,25 @@ keywords stay, on the photos too. It is not undone, and the Undo steps of people
 go with it, in another window too (Undo there says all face data was deleted since,
 puts nothing back and lets go of the step), and a scan another window started before it keeps nothing, even once finding people is on again: the faces can be found again by turning finding people back on.
 
+## Naming people after an import
+
+Preferences › Catalog › People › **Offer to name people after an import**, off by
+default and kept in the catalog (`meta` `name_people_after_import`), means nothing while
+finding people is off. With it on, the photos an Import Photos added are remembered
+(`LibraryCore::people_imported`); the scan takes the newest import's photos first, and
+once none of them is left to scan (a scan of older photos may go on) and grouping's
+answer is written, a strip over the Library's
+photos says how many of them have faces, with **Name People…** and **Not Now**. A
+photo that can't be read doesn't hold it up, and an import with no faces offers
+nothing. Name People… opens the People view showing only the import: the named people
+with a face confirmed or suggested in it, and the unnamed groups with a face in it,
+whole; a person's page shows only their faces from it. **Show Everyone**, or leaving
+the view, shows everyone again. A later import's offer takes an earlier one's place;
+turning the setting off ends it. Faces are found once the copy ends, so the copy is no
+slower: measured on an M4 Pro (release build) with 100 CR3 files (2.5 GB) from a
+folder on the internal disk, the copy took 4.5 to 5.4 s with finding people off or on,
+and the offer came about 3 s after it ended.
+
 ## Models
 
 Two ONNX models from OpenCV Zoo, run through the ONNX Runtime the app bundles
@@ -194,7 +213,14 @@ times at most.
 - **Suggestions** are never names: a face is suggested for a person when its two
   nearest of their exemplars (one when they have one face) are each within 0.6, and
   their mean distance is smaller by 0.05 than the next person's. A face rejected for a
-  person is never suggested for them and doesn't stand in another's way.
+  person is never suggested for them and doesn't stand in another's way. Nor is a face
+  nearer one of the faces rejected for them than to any of their exemplars (of those,
+  256 at most, chosen as exemplars are): the frames of a burst are faces of their own,
+  and in an event catalog over half of 1,229 rejections were of a face nearly the same
+  as another rejected for that person. Counting rejections so would have caught 91% of
+  them there, and rules out 1.1% of the faces confirmed as the person. A rejection
+  works out every face against that person again: 46 ms on grouping's thread for
+  18,000 faces of 30 people on an M4 Pro, rather than 24 ms.
 - **Exemplars** are the confirmed faces a person is compared by: all of them up to
   256 (`EXEMPLARS`), else 256 chosen to cover how they look, so that someone with
   thousands of photos is still recognised at another age, with glasses or in other
@@ -269,7 +295,8 @@ Develop, Sync Settings) are drawn off over it too.
 
 Saying a face is not someone, from their page or the Loupe, whether it was confirmed
 or suggested, makes it nobody's (so it can join a group again), remembers that it is
-not them (never suggested for them again), and takes their keyword off its photo only
+not them (never suggested for them again, nor are the faces more like it than like
+them, as another frame of the same burst), and takes their keyword off its photo only
 where naming gave it there and no other face in the photo is theirs; a keyword the
 photo had before, or was given by hand, stays.
 
