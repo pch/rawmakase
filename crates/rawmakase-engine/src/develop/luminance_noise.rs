@@ -327,7 +327,9 @@ mod tests {
             .unwrap();
         let noise = |im: &CameraImage| {
             im.pixels
-                .chunks_exact(256)
+                .as_chunks::<256>()
+                .0
+                .iter()
                 .flat_map(|row| &row[16..96])
                 .map(|&p| (luma(p) - 0.4).powi(2))
                 .sum::<f32>()
