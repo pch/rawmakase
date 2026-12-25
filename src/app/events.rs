@@ -526,8 +526,17 @@ impl Editor {
                     if !region && request.measures {
                         self.preview.histogram = *histogram;
                     }
-                    if !region && !request.alt_view {
-                        self.keep_scope_frame(request.recipe.as_ref(), scope);
+                    if !region
+                        && !request.alt_view
+                        && (stage != worker::RenderStage::Draft
+                            || scope.is_some()
+                            || !self.view.vectorscope.shown)
+                    {
+                        self.keep_scope_frame(
+                            request.recipe.as_ref(),
+                            self.preview.sdr_rendition_for(id),
+                            scope,
+                        );
                     }
                     let orientation = request
                         .recipe
@@ -648,7 +657,11 @@ impl Editor {
                             self.preview.histogram = *histogram;
                         }
                         if !request.alt_view {
-                            self.keep_scope_frame(request.recipe.as_ref(), scope);
+                            self.keep_scope_frame(
+                                request.recipe.as_ref(),
+                                self.preview.sdr_rendition_for(id),
+                                scope,
+                            );
                         }
                     }
                 }

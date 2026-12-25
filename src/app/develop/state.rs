@@ -256,6 +256,9 @@ pub(in crate::app) struct PreviewState {
     /// (`thumbnail == true` without a photo-replacing overlay), used to avoid
     /// re-scheduling if a GPU `CachedHit::Lease` returns `thumbnail: None`.
     pub(in crate::app) thumbnail_requested: Option<u64>,
+    /// The SDR rendition mode submitted with each pending or overtaken render ID,
+    /// so vectorscope frames record the exact mode that produced their pixels.
+    pub(in crate::app) sdr_renditions: Vec<(u64, crate::model::hdr::SdrRenditionMode)>,
     /// What a held slider label shows in place of the edit.
     pub(in crate::app) peek: crate::app::develop::peek::Peek,
     /// Before's render, while it shows beside the edit.
@@ -317,6 +320,7 @@ impl Default for PreviewState {
             library_thumbnail: None,
             deferred_library_thumbnail: false,
             thumbnail_requested: None,
+            sdr_renditions: Vec::new(),
             peek: Default::default(),
             before: Default::default(),
             reference: Default::default(),
@@ -658,14 +662,33 @@ impl PreviewState {
                 .map(|(_, p)| p.clone())
         }
     }
+    /// Records the SDR rendition mode submitted with render `id`.
+    pub(in crate::app) fn note_sdr_rendition(
+        &mut self,
+        id: u64,
+        mode: crate::model::hdr::SdrRenditionMode,
+    ) {
+        self.sdr_renditions.push((id, mode));
+    }
+    /// Returns the SDR rendition mode recorded for render `id`, or `HdrOff` if unknown.
+    pub(in crate::app) fn sdr_rendition_for(&self, id: u64) -> crate::model::hdr::SdrRenditionMode {
+        self.sdr_renditions
+            .iter()
+            .rev()
+            .find(|(i, _)| *i == id)
+            .map(|(_, mode)| *mode)
+            .unwrap_or_default()
+    }
     /// Forgets render `id`, which the renderer replaced before taking it.
     pub(in crate::app) fn replaced(&mut self, id: u64) {
         self.overtaken.retain(|(i, _)| *i != id);
+        self.sdr_renditions.retain(|(i, _)| *i != id);
     }
     /// Notes that render `id`'s result is shown: earlier ones no longer are.
     pub(in crate::app) fn showing(&mut self, id: u64) {
         self.shown = id;
         self.overtaken.retain(|(i, _)| *i >= id);
+        self.sdr_renditions.retain(|(i, _)| *i >= id);
     }
     /// Lets go of the frames of a slider's Alt view, whole and region.
     pub(in crate::app) fn forget_alt_view_frames(&mut self) {
@@ -705,6 +728,7 @@ impl PreviewState {
         self.library_thumbnail = None;
         self.deferred_library_thumbnail = false;
         self.thumbnail_requested = None;
+        self.sdr_renditions.clear();
         self.peek = Default::default();
         self.before.clear();
         self.magnifier.clear();

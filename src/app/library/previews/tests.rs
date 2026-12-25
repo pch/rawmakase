@@ -1573,6 +1573,20 @@ fn hdr_sdr_rendition_invalidates_only_hdr_edits() {
         "XML child-element HDREditMode=0 must keep identical cache tag"
     );
 
+    // JSON/Lua unicode-escaped quoted values (`HDREditMode = "\u0031"`) are decoded.
+    let lr_esc_hdr = r#"s = { HDREditMode = "\u0031", Exposure2012 = 1.0 }"#;
+    let lr_esc_sdr = r#"s = { HDREditMode = "\u0030", Exposure2012 = 1.0 }"#;
+    assert_ne!(
+        EditSource::Lightroom(lr_esc_hdr.into(), None, SdrRenditionMode::HdrOff).tag(),
+        EditSource::Lightroom(lr_esc_hdr.into(), None, SdrRenditionMode::CameraRaw).tag(),
+        "quoted unicode-escaped HDREditMode=\\u0031 must invalidate on sdr_rendition change"
+    );
+    assert_eq!(
+        EditSource::Lightroom(lr_esc_sdr.into(), None, SdrRenditionMode::HdrOff).tag(),
+        EditSource::Lightroom(lr_esc_sdr.into(), None, SdrRenditionMode::CameraRaw).tag(),
+        "quoted unicode-escaped HDREditMode=\\u0030 must keep identical cache tag"
+    );
+
     // Picture-style preset defaults invalidate HDR-capable defaults even when camera_overrides is false.
     let mut style_defaults = crate::raw_defaults::RawDefaults::default();
     assert!(!style_defaults.camera_overrides);

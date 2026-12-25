@@ -204,7 +204,17 @@ fn preview_master_unlimited(
     runtime_notices: &mut Vec<crate::develop::filters::FilterNotice>,
     cancel: Cancel<'_>,
 ) -> Result<UnlimitedMaster> {
-    let reduce = max_edge.saturating_mul(2);
+    // Account for crop when reducing the source so tight crops keep available
+    // detail up to the full decoded resolution (`im.width.max(im.height)`).
+    let resolved = r.resolved_hdr(&im.metadata);
+    let full = Geometry::new(im, &resolved, 0);
+    let cropped_long = full.width.max(full.height).max(1) as u64;
+    let raw_long = im.width.max(im.height).max(1) as u64;
+    let reduce = (max_edge as u64)
+        .saturating_mul(2)
+        .saturating_mul(raw_long)
+        .div_ceil(cropped_long)
+        .min(raw_long) as u32;
     // A dust map fits the photo's own size, so AI Film Dust Removal heals before
     // the photo is reduced, as the full-size master heals it, and is left off for
     // the copy. An HDR file keeps its own path: its light is reduced with it.
@@ -862,9 +872,25 @@ fn master_unlimited(
         (im, ai)
     };
     let mut geometry = Geometry::new(im, &recipe, 0);
-    if let Part::Subrect { normalized, output } = part {
-        geometry.subrect(normalized, output.0, output.1);
-    }
+    let subrect_frame = match part {
+        Part::Subrect {
+            normalized: [nx0, ny0, nx1, ny1],
+            output: (pw, ph),
+        } => {
+            geometry.subrect([nx0, ny0, nx1, ny1], pw, ph);
+            let span_x = (nx1 - nx0).max(f32::EPSILON) as f64;
+            let span_y = (ny1 - ny0).max(f32::EPSILON) as f64;
+            let full_w = (pw as f64 / span_x).round().max(pw as f64) as u32;
+            let full_h = (ph as f64 / span_y).round().max(ph as f64) as u32;
+            let origin_x = (nx0 as f64 * full_w as f64).round().max(0.) as u32;
+            let origin_y = (ny0 as f64 * full_h as f64).round().max(0.) as u32;
+            Some((
+                [origin_x, origin_y],
+                [full_w.max(origin_x + pw), full_h.max(origin_y + ph)],
+            ))
+        }
+        _ => None,
+    };
     let [x, y, w, h] = part.region(&geometry)?;
     let resolved = Resolved { recipe, geometry };
     let source = resolved.source(im, ai, cancel, None)?;
@@ -884,6 +910,10 @@ fn master_unlimited(
     let (halo_x, halo_y, align) = pipeline_halo(r, filters, sigma, scale, defringe_halo);
     let base = expand_region([x, y, w, h], [g.width, g.height], halo_x, halo_y, align);
     let [left, top, _, _] = base;
+    let (finish_origin, finish_full) = match subrect_frame {
+        Some(([ox, oy], full)) => ([ox + left, oy + top], full),
+        None => ([left, top], [g.width, g.height]),
+    };
     let (toned, tonal_recipe) = local_stage(&source.image, &source, r, scale, cancel, None, None)?;
     let srgb = crate::color::OutputSpace::Srgb;
     let (mut out, weights) = develop::render_base(
@@ -891,7 +921,7 @@ fn master_unlimited(
         &tonal_recipe,
         &g,
         base,
-        ([base[0], base[1]], [g.width, g.height]),
+        (finish_origin, finish_full),
         photo_size,
         0.,
         scale,
@@ -907,8 +937,8 @@ fn master_unlimited(
             &mut out.pixels,
             out.width as usize,
             out.height as usize,
-            [left, top],
-            [g.width, g.height],
+            finish_origin,
+            finish_full,
             photo_size,
             scale,
             weights.as_deref(),
@@ -936,8 +966,8 @@ fn master_unlimited(
         crate::develop::effects::hdr_spatial_finish(
             out,
             r,
-            [left, top],
-            [g.width, g.height],
+            finish_origin,
+            finish_full,
             scale,
             &response,
         );
@@ -962,8 +992,8 @@ fn master_unlimited(
                     &mut out.pixels,
                     out.width as usize,
                     out.height as usize,
-                    [left, top],
-                    [g.width, g.height],
+                    finish_origin,
+                    finish_full,
                     photo_size,
                     scale,
                     weights.as_deref(),
@@ -989,8 +1019,8 @@ fn master_unlimited(
                 &mut out.pixels,
                 out.width as usize,
                 out.height as usize,
-                [left, top],
-                [g.width, g.height],
+                finish_origin,
+                finish_full,
                 photo_size,
                 scale,
                 weights.as_deref(),
@@ -3387,6 +3417,79 @@ mod tests {
             shift_px < 1.0,
             "Camera Raw region preview shifted sharp edge by {shift_px:.2} preview px \
              (full={full_edge:.4}, draft={draft_edge:.4})"
+        );
+
+        // Tight crop on a larger image must keep detail up to cropped dimensions rather
+        // than reducing before cropping and losing resolution.
+        let mut cropped_r = hdr_recipe(&im);
+        cropped_r.exposure = 1.5;
+        cropped_r.crop = [0.25, 0.25, 0.5, 0.5]; // 50x30 cropped region out of 200x120
+        let cropped_checked = cropped_r.checked()?;
+        let (cropped_prev, _) = render_camera_raw_sdr_preview_with_filters(
+            &im,
+            &cropped_checked,
+            None,
+            40,
+            &empty,
+            Cancel::NEVER,
+        )?;
+        assert_eq!(
+            cropped_prev.width, 40,
+            "tightly cropped Camera Raw preview must reach requested max_edge"
+        );
+
+        // Region draft preserves whole-photo vignette geometry: on the top-left
+        // quadrant of a uniform gray image with strong negative vignette, the outer
+        // photo corner (0, 0) must be noticeably darker than the photo-center corner
+        // (w-1, h-1), rather than centering the vignette on the subrect itself.
+        let uniform = CameraImage {
+            width: 160,
+            height: 160,
+            recovered: Default::default(),
+            pixels: vec![[0.35, 0.35, 0.35]; 160 * 160].into(),
+            metadata: Metadata {
+                width: 160,
+                height: 160,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let mut vig_r = hdr_recipe(&uniform);
+        vig_r.effects.vignette = -1.0;
+        let vig_checked = vig_r.checked()?;
+        let corner_draft = renderer.render_region_preview(
+            &uniform,
+            &vig_checked,
+            [0, 0, 80, 80],
+            Cancel::NEVER,
+        )?;
+        let outer_corner = corner_draft.pixels[0][1];
+        let photo_center =
+            corner_draft.pixels[(corner_draft.height * corner_draft.width - 1) as usize][1];
+        assert!(
+            outer_corner < photo_center - 0.1,
+            "region draft vignette must darken outer photo corner ({outer_corner:.3}) relative to photo center ({photo_center:.3})"
+        );
+
+        // ProPhoto-only `judge` / `judge_histogram` under Camera Raw strips Point Color
+        // `Visualize Range` rather than falling back to HDR-off.
+        let mut vis_r = r.clone();
+        let mut swatch = crate::model::point_color::PointColor::sampled([1.0, 0.5, 0.4]);
+        swatch.view = crate::model::point_color::SwatchView::VisualizeRange;
+        vis_r.point_colors.push(swatch);
+        let plain_hist = renderer.judge_histogram(&im, &r, 64, Cancel::NEVER)?;
+        let vis_hist = renderer.judge_histogram(&im, &vis_r, 64, Cancel::NEVER)?;
+        assert_eq!(
+            plain_hist, vis_hist,
+            "Visualize Range must not change Camera Raw histogram"
         );
         Ok(())
     }

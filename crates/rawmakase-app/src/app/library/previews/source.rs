@@ -61,12 +61,38 @@ pub(crate) fn lightroom_has_hdr(text: &str) -> bool {
         let Some(after_sep) = rest.strip_prefix('=').or_else(|| rest.strip_prefix('>')) else {
             continue;
         };
-        let value = after_sep
-            .trim_start()
-            .trim_start_matches(['"', '\''])
-            .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '+' && c != '-')
-            .next()
-            .unwrap_or("");
+        let after = after_sep.trim_start();
+        let decoded;
+        let value = if after.starts_with('"') {
+            // Decode quoted Lua/JSON string tokens (e.g. `HDREditMode = "\u0031"`)
+            // the same way `lr_develop` decodes them.
+            let mut end = None;
+            let mut escaped = false;
+            for (i, ch) in after.char_indices().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    end = Some(i + 1);
+                    break;
+                }
+            }
+            if let Some(end) = end
+                && let Ok(s) = serde_json::from_str::<String>(&after[..end])
+            {
+                decoded = s;
+                decoded.trim()
+            } else {
+                ""
+            }
+        } else {
+            after
+                .trim_start_matches('\'')
+                .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '+' && c != '-')
+                .next()
+                .unwrap_or("")
+        };
         if value.parse::<f32>().is_ok_and(|v| v != 0.) {
             return true;
         }

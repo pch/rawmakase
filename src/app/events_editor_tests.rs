@@ -1743,6 +1743,14 @@ fn the_vectorscope_follows_the_previews_frames() {
         e.vectorscope_due().unwrap().0 == whole,
         "the stale frame dropped"
     );
+    // While the scope is shown, a Draft render that omits `scope` (e.g. a Camera Raw
+    // GPU HDR draft) preserves the previous scope frame until Fit arrives.
+    e.core.tx.send(rendered(e.preview.task.id(), None)).unwrap();
+    e.events(&ctx);
+    assert!(
+        e.vectorscope_due().is_some_and(|(k, _)| k == whole),
+        "Draft without scope must preserve the previous vectorscope frame while visible"
+    );
     // The scope hidden, a whole render brings none, and none stays.
     e.toggle_vectorscope();
     e.core.tx.send(rendered(e.preview.task.id(), None)).unwrap();

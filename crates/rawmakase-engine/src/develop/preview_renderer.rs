@@ -965,14 +965,23 @@ impl PreviewRenderer {
         if !recipe.as_rendered().hdr.is_active() {
             return Ok(None);
         }
-        // Visualize Range draws its own sRGB range visualization; keep it on the normal SDR path.
-        if recipe
+        // Visualize Range draws its own sRGB range visualization; keep sRGB renders on
+        // the normal SDR path, while ProPhoto-only requests (`judge`, `judge_histogram`,
+        // SDR threshold views) strip visualization as `Self::shown` does so histograms
+        // and clipping warnings stay in Camera Raw SDR mode.
+        let visualized = recipe
             .point_colors
             .iter()
-            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
-        {
+            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+        if need_srgb && visualized {
             return Ok(None);
         }
+        let stripped = (!need_srgb && visualized).then(|| {
+            let mut r = recipe.clone();
+            crate::model::point_color::without_visualization(&mut r.point_colors);
+            r
+        });
+        let recipe = stripped.as_ref().unwrap_or(recipe);
         let checked = recipe.checked()?;
         if quality::check_hdr_master(image, &checked).is_err() {
             return Ok(None);

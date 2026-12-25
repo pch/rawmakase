@@ -2641,11 +2641,15 @@ impl LibraryCore {
         self.defaults.sdr_rendition = mode;
         // Inspect only photos actually tracked in the bounded in-memory preview
         // and screen caches rather than scanning the entire catalog on the UI
-        // thread (empty caches on catalog open cost O(1)).
-        let mut tracked: std::collections::HashSet<PhotoId> =
-            self.cache.tracked_edit_ids().into_iter().collect();
-        tracked.extend(self.screen.tracked_ids());
+        // thread (empty caches on catalog open cost O(1)). Confirmed-unedited
+        // photos only need checking when raw defaults may enable HDR.
         let defaults_hdr = super::previews::source::defaults_may_enable_hdr(&self.defaults.develop);
+        let mut tracked: std::collections::HashSet<PhotoId> = self
+            .cache
+            .tracked_edit_ids(defaults_hdr)
+            .into_iter()
+            .collect();
+        tracked.extend(self.screen.tracked_ids());
         let mut invalidated = false;
         for id in tracked {
             let is_hdr = match self.session.catalog().preview_edit(id) {

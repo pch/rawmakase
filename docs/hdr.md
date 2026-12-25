@@ -92,9 +92,10 @@ the preference refreshes HDR edits without invalidating ordinary SDR photos. HDR
 display on HDR displays, range-mask overlays/pickers, and Auto tone remain unaffected.
 
 When an HDR edit cannot render its HDR master (`develop::check_hdr_master` refuses it),
-Camera Raw SDR rendition falls back cleanly to `HDR-off`: exports report the refusal
-reason as a notice (`Notice::SdrRenditionFallback` / `Noted::sdr_fallback`), and Develop
-previews and the Basic panel's note fall back to `HDR-off`.
+plain SDR exports, Develop previews, Library previews, and the Basic panel's note fall
+back cleanly to `HDR-off`: plain SDR exports report the refusal reason as a notice
+(`Notice::SdrRenditionFallback` / `Noted::sdr_fallback`). Gain-map exports still require
+a renderable HDR master and fail with the master refusal rather than falling back.
 
 Develop shows the HDR master on a display with headroom ([Display](#display)) and
 the SDR rendition everywhere else, and says which under the Basic panel's HDR switch,

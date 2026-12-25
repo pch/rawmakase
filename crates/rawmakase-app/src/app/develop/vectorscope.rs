@@ -101,14 +101,21 @@ pub struct Frame {
     image: Weak<CameraImage>,
     recipe: Recipe,
     pixels: ScopeFrame,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
 }
 impl Frame {
-    /// The frame `pixels` of `image`, rendered with `recipe`.
-    pub fn new(image: &Arc<CameraImage>, recipe: Recipe, pixels: ScopeFrame) -> Self {
+    /// The frame `pixels` of `image`, rendered with `recipe` under `sdr_rendition`.
+    pub fn new(
+        image: &Arc<CameraImage>,
+        recipe: Recipe,
+        pixels: ScopeFrame,
+        sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    ) -> Self {
         Self {
             image: Arc::downgrade(image),
             recipe,
             pixels,
+            sdr_rendition,
         }
     }
     pub fn image(&self) -> &Weak<CameraImage> {
@@ -169,7 +176,7 @@ impl Key {
             ai: None,
             mask: None,
             filters: Arc::new(crate::develop::filters::ResolvedFilters::none()),
-            sdr_rendition: crate::model::hdr::SdrRenditionMode::HdrOff,
+            sdr_rendition: frame.sdr_rendition,
         }
     }
     /// Attaches resolved extension filters used if the worker renders the photo.
@@ -849,7 +856,12 @@ mod tests {
             rawmakase_cancel::Cancel::NEVER,
         )
         .unwrap();
-        let frame = Frame::new(&image, recipe.clone(), Arc::new(out.clone()));
+        let frame = Frame::new(
+            &image,
+            recipe.clone(),
+            Arc::new(out.clone()),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         let job = |mask| Job {
             key: Key::of_frame(&frame).of_mask(mask),
             attempt: 1,
@@ -866,7 +878,12 @@ mod tests {
         assert!(masked == Vectorscope::weighted(&out.pixels, weights.iter().copied()));
         assert!(kept.is_none(), "nothing rendered");
         // Another frame is another key, though of the same edit.
-        let again = Frame::new(&image, recipe, Arc::new(out));
+        let again = Frame::new(
+            &image,
+            recipe,
+            Arc::new(out),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         assert!(Key::of_frame(&frame) != Key::of_frame(&again));
         assert!(Key::of_frame(&frame) == Key::of_frame(&frame.clone()));
     }
@@ -898,7 +915,12 @@ mod tests {
             rawmakase_cancel::Cancel::NEVER,
         )
         .unwrap();
-        let frame = Frame::new(&image, recipe, Arc::new(out));
+        let frame = Frame::new(
+            &image,
+            recipe,
+            Arc::new(out),
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+        );
         let job = Job {
             key: Key::of_frame(&frame).of_mask(Some(0)),
             attempt: 1,

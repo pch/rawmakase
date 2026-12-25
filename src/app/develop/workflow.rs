@@ -701,6 +701,7 @@ impl Editor {
             } else {
                 self.core.session.sdr_rendition
             };
+            self.preview.note_sdr_rendition(id, sdr_rendition);
             let replaced = self.core.renderer.submit(RenderJob {
                 pane: crate::app::worker::Pane::After,
                 max_edge,

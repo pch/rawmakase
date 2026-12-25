@@ -702,15 +702,17 @@ impl PreviewTextures {
         self.kept.remove(&id);
         self.renewing.insert(id);
     }
-    /// Every photo that currently has a cached, requested, kept, unedited or
-    /// failed stand-in edit preview entry (bounded by in-memory cache size, not
-    /// total catalog size).
-    pub(crate) fn tracked_edit_ids(&self) -> Vec<PhotoId> {
+    /// Every photo that currently has a cached, requested, kept or failed
+    /// stand-in edit preview entry (and optionally confirmed-unedited photos
+    /// when raw defaults may enable HDR).
+    pub(crate) fn tracked_edit_ids(&self, include_unedited: bool) -> Vec<PhotoId> {
         let mut ids: HashSet<PhotoId> = HashSet::new();
         ids.extend(self.edited.keys().copied());
         ids.extend(self.edited_requested.keys().copied());
         ids.extend(self.kept.iter().copied());
-        ids.extend(self.unedited.iter().copied());
+        if include_unedited {
+            ids.extend(self.unedited.iter().copied());
+        }
         ids.extend(self.stand_ins_failed.keys().copied());
         ids.into_iter().collect()
     }
