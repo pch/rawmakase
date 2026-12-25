@@ -252,6 +252,10 @@ do not block on manual SignPath approval. It does not replace any existing relea
 tag push proceeds to publication after maintainer approval. To repair packaging
 for an existing tag without moving it, run **Release** from `main` with that
 tag and **publish** enabled, then approve `release-signing` after all checks pass.
+If `SIGNPATH_ENABLED` is `true` and the tag predates the extension PE metadata
+resources (older tags before SignPath onboarding), temporarily set
+`SIGNPATH_ENABLED` to `false` for that legacy rebuild and restore it to `true`
+afterward.
 Publishing to an existing release attaches
 the generated packages and refreshes assets with matching names, including
 `SHA256SUMS`; the reviewed notes replace the release description and unrelated

@@ -40,10 +40,28 @@ function Assert-PeVersionMetadata {
     }
 }
 
+function Get-CertificateOrganizations {
+    param(
+        [Parameter(Mandatory)][System.Security.Cryptography.X509Certificates.X509Certificate2]$Certificate
+    )
+    $orgs = @()
+    foreach ($line in ($Certificate.SubjectName.Format($true) -split "`r?`n")) {
+        $trimmed = $line.Trim()
+        if ($trimmed -cmatch '^O=(.+)$') {
+            $value = $Matches[1].Trim()
+            if ($value.Length -ge 2 -and $value.StartsWith('"') -and $value.EndsWith('"')) {
+                $value = $value.Substring(1, $value.Length - 2).Replace('""', '"')
+            }
+            $orgs += $value
+        }
+    }
+    return $orgs
+}
+
 function Assert-AuthenticodeSignature {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [Parameter(Mandatory)][string]$PublisherPattern,
+        [Parameter(Mandatory)][string]$ExpectedOrganization,
         [switch]$RequireTimestamp
     )
     if (-not (Test-Path $Path -PathType Leaf)) {
@@ -56,8 +74,9 @@ function Assert-AuthenticodeSignature {
     if (-not $sig.SignerCertificate) {
         throw "$Path has no signer certificate"
     }
-    if ($sig.SignerCertificate.Subject -notmatch $PublisherPattern) {
-        throw "$Path is signed by '$($sig.SignerCertificate.Subject)', expected match for '$PublisherPattern'"
+    $orgs = @(Get-CertificateOrganizations -Certificate $sig.SignerCertificate)
+    if (-not ($orgs | Where-Object { $_ -ceq $ExpectedOrganization })) {
+        throw "$Path is signed by '$($sig.SignerCertificate.Subject)' (O=$($orgs -join ', ')), expected organization '$ExpectedOrganization'"
     }
     if ($RequireTimestamp -and -not $sig.TimeStamperCertificate) {
         throw "$Path has no Authenticode timestamp"
@@ -65,11 +84,10 @@ function Assert-AuthenticodeSignature {
     "Verified signature on $(Split-Path $Path -Leaf): $($sig.SignerCertificate.Subject)"
 }
 
-$publisherPattern = [regex]::Escape($ExpectedPublisher)
-$microsoftPattern = 'O=Microsoft Corporation'
+$microsoftOrg = 'Microsoft Corporation'
 
 if ($RequireSigned) {
-    Assert-AuthenticodeSignature -Path $Setup -PublisherPattern $publisherPattern -RequireTimestamp
+    Assert-AuthenticodeSignature -Path $Setup -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
 }
 
 $directory = Join-Path ([System.IO.Path]::GetTempPath()) "rawmakase-verify-$PID"
@@ -91,8 +109,8 @@ if ((Get-Content (Join-Path $directory 'rawmakase-installer.txt')).Trim() -ne 'r
 
 # Third-party Microsoft DLLs are distributed unmodified, never re-signed by
 # SignPath. Verify their Microsoft Authenticode signatures on every build.
-Assert-AuthenticodeSignature -Path $ortDll -PublisherPattern $microsoftPattern
-Assert-AuthenticodeSignature -Path $dxcDll -PublisherPattern $microsoftPattern
+Assert-AuthenticodeSignature -Path $ortDll -ExpectedOrganization $microsoftOrg
+Assert-AuthenticodeSignature -Path $dxcDll -ExpectedOrganization $microsoftOrg
 
 # A windows-subsystem program still writes to redirected output.
 $reported = (& $exe --version | Out-String).Trim()
@@ -127,11 +145,11 @@ if ($CheckMetadata -or $RequireSigned) {
     }
 }
 if ($RequireSigned) {
-    Assert-AuthenticodeSignature -Path $exe -PublisherPattern $publisherPattern -RequireTimestamp
+    Assert-AuthenticodeSignature -Path $exe -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
     foreach ($program in $programs) {
-        Assert-AuthenticodeSignature -Path $program -PublisherPattern $publisherPattern -RequireTimestamp
+        Assert-AuthenticodeSignature -Path $program -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
     }
-    Assert-AuthenticodeSignature -Path $uninstaller -PublisherPattern $publisherPattern -RequireTimestamp
+    Assert-AuthenticodeSignature -Path $uninstaller -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
 }
 
 if ($PortableZip) {
@@ -140,12 +158,12 @@ if ($PortableZip) {
         Expand-Archive -Path $PortableZip -DestinationPath $zipDir -Force
         $roots = @(Get-ChildItem -Path $zipDir -Directory)
         $portableRoot = if ($roots.Count -eq 1) { $roots[0].FullName } else { $zipDir }
-        Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'onnxruntime.dll') -PublisherPattern $microsoftPattern
-        Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'dxcompiler.dll') -PublisherPattern $microsoftPattern
+        Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'onnxruntime.dll') -ExpectedOrganization $microsoftOrg
+        Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'dxcompiler.dll') -ExpectedOrganization $microsoftOrg
         if ($RequireSigned) {
-            Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'rawmakase.exe') -PublisherPattern $publisherPattern -RequireTimestamp
+            Assert-AuthenticodeSignature -Path (Join-Path $portableRoot 'rawmakase.exe') -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
             foreach ($name in $programNames) {
-                Assert-AuthenticodeSignature -Path (Join-Path $portableRoot $name) -PublisherPattern $publisherPattern -RequireTimestamp
+                Assert-AuthenticodeSignature -Path (Join-Path $portableRoot $name) -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
             }
         }
     } finally {
@@ -169,7 +187,7 @@ if ($RmextDir -and $RequireSigned) {
                     throw "$($rmext.Name) contains no .exe binary to verify"
                 }
                 foreach ($bin in $exes) {
-                    Assert-AuthenticodeSignature -Path $bin.FullName -PublisherPattern $publisherPattern -RequireTimestamp
+                    Assert-AuthenticodeSignature -Path $bin.FullName -ExpectedOrganization $ExpectedPublisher -RequireTimestamp
                 }
             } finally {
                 if (Test-Path $rmextExtract) { Remove-Item -Recurse -Force $rmextExtract }
