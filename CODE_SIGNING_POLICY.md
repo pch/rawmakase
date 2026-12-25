@@ -52,14 +52,15 @@ These third-party DLLs are **never** re-signed with the SignPath Foundation cert
 
 ## Privacy policy
 
-This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+RAWmakase collects **no telemetry, analytics, usage tracking, or automatic crash reports**, and does not transmit user photos, catalogs, edits, or personal data to external servers. All photo development, cataloging, and local AI inference stay on the user's computer.
 
-Specifically:
+Network connections made by RAWmakase are limited to:
 
-- RAWmakase collects **no telemetry, analytics, usage tracking, or automatic crash reports**. Your photos, catalogs, edits, previews, and local AI inference stay on your computer.
-- **Update checks:** By default, RAWmakase checks GitHub Releases (`github.com/pch/rawmakase`) for newer versions on launch and once an hour. This check sends no personal data and can be disabled in **Preferences**. Updates are only downloaded and installed when the user chooses to update, and the download manifest is verified against RAWmakase's embedded Ed25519 public key.
-- **On-demand model downloads:** Optional local AI models (AI Denoise, AI Masks, AI Film Dust Removal) are downloaded only when explicitly requested by the user in Preferences or via `rawmakase-cli install-model`.
-- **Optional user-configured remote features:** Features that communicate with remote services — such as a user-configured remote inference worker, the S3 Upload extension (writing to user-configured S3-compatible buckets), or experimental AI Retouch (using a user-supplied API key with a user-selected third-party service) — transmit data only when explicitly configured and triggered by the user, and are subject to the privacy policies of those respective services.
+- **Update checks (enabled by default, opt-out in Preferences):** On launch and once an hour, RAWmakase queries GitHub Releases (`github.com/pch/rawmakase`) to check whether a newer release is available. This request transmits no personal or photo data and can be turned off in **Preferences**. Updates are downloaded and installed only when explicitly initiated by the user, and every download manifest is verified against RAWmakase's embedded Ed25519 public key.
+- **On-demand local model downloads:** Optional local AI models (AI Denoise, AI Masks, AI Film Dust Removal, and People face detection) are downloaded only when explicitly requested by the user in Preferences or via `rawmakase install-model` / `rawmakase-cli install-model`.
+- **On-demand built-in data and extensions:** Downloading the Lensfun lens database (`lensfun.github.io`), community camera profiles, or browsing/installing extensions from the community extensions directory (`pch.github.io/rawmakase-extensions` and GitHub Releases) occurs only when explicitly triggered by the user.
+- **Map view tiles:** Opening Map view fetches map tiles from OpenStreetMap (`tile.openstreetmap.org`, or a user-configured tile URL) only while Map view is used, subject to OpenStreetMap's tile usage and privacy policies.
+- **Optional user-configured remote features:** Features that talk to remote services — such as a user-configured remote inference worker, the S3 Upload extension (writing to user-configured S3-compatible buckets), or experimental AI Retouch (using a user-supplied API key with a user-selected third-party service) — transmit data only when explicitly configured and invoked by the user, and are subject to those services' respective privacy policies.
 
 ## Uninstallation
 

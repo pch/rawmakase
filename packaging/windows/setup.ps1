@@ -97,3 +97,15 @@ $isccArgs += (Join-Path $PSScriptRoot 'rawmakase.iss')
 & $iscc @isccArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 if (-not (Test-Path $output)) { throw "Inno Setup did not create $output" }
+
+# Inno Setup pads StringFileInfo fields with trailing spaces in place; trim
+# them on the final setup .exe so SignPath metadata restrictions match exactly.
+python (Join-Path $PSScriptRoot 'trim_pe_version.py') $output
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($output)
+if ($info.ProductName -ne 'RAWmakase') {
+    throw "Installer ProductName is '$($info.ProductName)', expected 'RAWmakase'"
+}
+if ($info.ProductVersion -ne $Version) {
+    throw "Installer ProductVersion is '$($info.ProductVersion)', expected '$Version'"
+}

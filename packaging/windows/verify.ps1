@@ -14,12 +14,31 @@ param(
     [switch]$Midi,
     [switch]$AiMasks,
     [switch]$S3,
+    [switch]$CheckMetadata,
     [switch]$RequireSigned,
     [string]$ExpectedPublisher = 'SignPath Foundation',
     [string]$PortableZip,
     [string]$RmextDir
 )
 $ErrorActionPreference = 'Stop'
+
+function Assert-PeVersionMetadata {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$ExpectedProduct,
+        [Parameter(Mandatory)][string]$ExpectedVersion
+    )
+    if (-not (Test-Path $Path -PathType Leaf)) {
+        throw "Cannot verify PE metadata; file does not exist: $Path"
+    }
+    $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
+    if ($info.ProductName -ne $ExpectedProduct) {
+        throw "$Path ProductName is '$($info.ProductName)', expected '$ExpectedProduct'"
+    }
+    if ($info.ProductVersion -ne $ExpectedVersion) {
+        throw "$Path ProductVersion is '$($info.ProductVersion)', expected '$ExpectedVersion'"
+    }
+}
 
 function Assert-AuthenticodeSignature {
     param(
@@ -100,6 +119,13 @@ if ($programs.Count -gt 0) {
 }
 
 $uninstaller = Join-Path $directory 'unins000.exe'
+if ($CheckMetadata -or $RequireSigned) {
+    Assert-PeVersionMetadata -Path $Setup -ExpectedProduct 'RAWmakase' -ExpectedVersion $Version
+    Assert-PeVersionMetadata -Path $exe -ExpectedProduct 'RAWmakase' -ExpectedVersion $Version
+    foreach ($program in $programs) {
+        Assert-PeVersionMetadata -Path $program -ExpectedProduct 'RAWmakase' -ExpectedVersion $Version
+    }
+}
 if ($RequireSigned) {
     Assert-AuthenticodeSignature -Path $exe -PublisherPattern $publisherPattern -RequireTimestamp
     foreach ($program in $programs) {
@@ -129,8 +155,8 @@ if ($PortableZip) {
 
 if ($RmextDir -and $RequireSigned) {
     $rmexts = @(Get-ChildItem -Path $RmextDir -Filter '*.rmext' -File)
-    if ($programs.Count -gt 0 -and $rmexts.Count -eq 0) {
-        throw "Expected .rmext packages in $RmextDir"
+    if ($rmexts.Count -ne $programs.Count) {
+        throw "Expected $($programs.Count) .rmext package(s) in $RmextDir, found $($rmexts.Count): $($rmexts.Name -join ', ')"
     }
     if ($rmexts.Count -gt 0) {
         Add-Type -AssemblyName System.IO.Compression.FileSystem

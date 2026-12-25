@@ -123,7 +123,8 @@ five-stage Windows pipeline on GitHub-hosted runners:
 
 Because `windows-build` is separate from signing, **Re-run failed jobs** after
 an approval timeout or SignPath error retries only the signing and downstream
-jobs without recompiling Rust. If Inno Setup on the Windows runner upgrades
+jobs without recompiling Rust (note that SignPath caps policy evaluation at 3
+re-runs per workflow run). If Inno Setup on the Windows runner upgrades
 between `windows-build` and a later retry of `windows-package` (causing an
 uninstaller hash mismatch in Pass 2), re-run the workflow from the start.
 
@@ -157,12 +158,20 @@ Follow these steps once ready to apply and turn signing on:
    - Create Artifact Configuration slug `windows-installers` by pasting or
      uploading [`packaging/windows/signpath/windows-installers.xml`](windows/signpath/windows-installers.xml).
    - Confirm both enforce `product-name="RAWmakase"` and
-     `product-version="${version}"`.
+     `product-version="${version}"` on the Rust executables and trimmed
+     `-setup.exe` installers (`packaging/windows/trim_pe_version.py` strips Inno
+     Setup's trailing space padding from `-setup.exe`). Inno Setup's Pass 1
+     uninstaller stub (`unins000.exe`) cannot be modified before Pass 2 because
+     Inno Setup checks it byte-for-byte in memory, so it is declared in its own
+     `<pe-file path="unins000.exe">` element.
 5. **Configure the signing policy and submitter token:**
    - Create Signing Policy slug `release-signing` using the **SignPath
      Foundation** certificate, requiring manual approval by `@pch`, restricted
      to GitHub-hosted runners and `.github/workflows/release.yml` on
-     `pch/rawmakase`.
+     `pch/rawmakase`. Note: if you restrict the policy to `refs/tags/v*`,
+     dry-run rehearsals run via `workflow_dispatch` on `main` will require
+     either allowing `main` on that policy or temporarily overriding
+     `SIGNPATH_SIGNING_POLICY_SLUG` to `test-signing`.
    - Create a dedicated SignPath CI Submitter user (submit-only permissions on
      `rawmakase` / `release-signing`, never Approver) and generate its API
      token.

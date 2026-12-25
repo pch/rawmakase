@@ -601,6 +601,7 @@ jobs:
           name: windows-build-${{ matrix.target }}
           path: dist/artifact
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
   # Signs all self-authored Windows executables and the Inno Setup uninstaller
@@ -730,9 +731,10 @@ jobs:
     name: Windows package (${{ matrix.arch }})
     needs: [prepare, windows-build, windows-sign-binaries]
     if: >-
+      !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.windows-build.result == 'success' &&
-      (needs.windows-sign-binaries.result == 'success' || needs.windows-sign-binaries.result == 'skipped')
+      (needs.windows-sign-binaries.result == 'success' || (needs.prepare.outputs.sign_windows != 'true' && needs.windows-sign-binaries.result == 'skipped'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     # setup-ruby has no Ruby 3.3 for Windows on ARM64.
@@ -1094,6 +1096,7 @@ jobs:
     name: Publish verified packages
     needs: [prepare, ci, linux, linux-cli, arch, macos-sign, windows-package, windows-verify, packages]
     if: >-
+      !cancelled() &&
       (github.event_name == 'push' || inputs.publish) &&
       needs.prepare.result == 'success' &&
       needs.ci.result == 'success' &&

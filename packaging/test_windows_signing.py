@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -17,6 +19,9 @@ POLICY = ROOT / "CODE_SIGNING_POLICY.md"
 README = ROOT / "README.md"
 WEBSITE = ROOT / "website/layouts/index.html"
 NS = {"sp": "http://signpath.io/artifact-configuration/v1"}
+
+sys.path.insert(0, str(ROOT / "packaging/windows"))
+import trim_pe_version  # noqa: E402
 
 
 def extract_workflow_step_script(job_name: str, step_name: str) -> str:
@@ -33,6 +38,68 @@ def extract_workflow_step_script(job_name: str, step_name: str) -> str:
             break
         lines.append(line)
     return textwrap.dedent("\n".join(lines)) + "\n"
+
+
+def extract_job_block(job_name: str) -> str:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    after_job = text.split(f"\n  {job_name}:\n", 1)[1]
+    lines = []
+    for line in after_job.splitlines():
+        if line and not line.startswith("    "):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def build_synthetic_pe(strings: dict[str, str], pe64: bool = False, signed: bool = False, overlay: bytes = b"INNO_OVERLAY_PAYLOAD") -> bytes:
+    """Construct a minimal valid PE32/PE32+ binary with an RT_VERSION StringFileInfo block."""
+    def pad4(buf: bytes) -> bytes:
+        rem = len(buf) % 4
+        return buf + (b"\x00" * (4 - rem) if rem else b"")
+
+    def make_node(key: str, value: bytes, w_val_len: int, w_type: int, children: list[bytes] = ()) -> bytes:
+        header_and_key = pad4(struct.pack("<HHH", 0, w_val_len, w_type) + (key + "\x00").encode("utf-16-le"))
+        body = header_and_key + pad4(value) if value else header_and_key
+        for child in children:
+            body = pad4(body) + child
+        return struct.pack("<H", len(body)) + body[2:]
+
+    string_nodes = []
+    for k, v in strings.items():
+        val_bytes = (v + "\x00").encode("utf-16-le")
+        string_nodes.append(make_node(k, val_bytes, len(v) + 1, 1))
+    table = make_node("000004b0", b"", 0, 1, string_nodes)
+    sfi = make_node("StringFileInfo", b"", 0, 1, [table])
+    fixed = struct.pack("<13I", 0xFEEF04BD, 0x00010000, 0, 0, 0, 0, 0x3F, 0, 4, 1, 0, 0, 0)
+    version_block = make_node("VS_VERSION_INFO", fixed, len(fixed), 0, [sfi])
+
+    # Build a 3-level resource directory inside a single .rsrc section at RVA 0x1000, raw offset 0x200.
+    rsrc_rva = 0x1000
+    rsrc_raw = 0x200
+    # 3 directories (each 16 + 8 = 24 bytes) + 1 data entry (16 bytes) = 88 bytes -> align to 0x60.
+    dir1 = struct.pack("<IIHHHHII", 0, 0, 0, 0, 0, 1, 16, 0x80000000 | 24)
+    dir2 = struct.pack("<IIHHHHII", 0, 0, 0, 0, 0, 1, 1, 0x80000000 | 48)
+    dir3 = struct.pack("<IIHHHHII", 0, 0, 0, 0, 0, 1, 0x0409, 72)
+    data_entry = struct.pack("<IIII", rsrc_rva + 0x60, len(version_block), 0, 0)
+    rsrc_sec = (dir1 + dir2 + dir3 + data_entry).ljust(0x60, b"\x00") + version_block
+    rsrc_padded = rsrc_sec + b"\x00" * ((0x200 - len(rsrc_sec) % 0x200) % 0x200)
+
+    pe_off = 0x80
+    opt_size = 240 if pe64 else 224
+    dos = bytearray(pe_off)
+    dos[:2] = b"MZ"
+    struct.pack_into("<I", dos, 0x3C, pe_off)
+    coff = struct.pack("<HHIIIHH", 0x8664 if pe64 else 0x014C, 1, 0, 0, 0, opt_size, 0x0002)
+    opt = bytearray(opt_size)
+    struct.pack_into("<H", opt, 0, 0x20B if pe64 else 0x10B)
+    dd_off = 112 if pe64 else 96
+    struct.pack_into("<II", opt, dd_off + 2 * 8, rsrc_rva, len(rsrc_sec))
+    if signed:
+        struct.pack_into("<II", opt, dd_off + 4 * 8, rsrc_raw + len(rsrc_padded), 128)
+    sec_hdr = struct.pack("<8sIIIIIIHHI", b".rsrc\x00\x00\x00", len(rsrc_sec), rsrc_rva, len(rsrc_padded), rsrc_raw, 0, 0, 0, 0, 0x40000040)
+    headers = bytes(dos) + b"PE\0\0" + coff + bytes(opt) + sec_hdr
+    assert len(headers) <= rsrc_raw
+    return headers.ljust(rsrc_raw, b"\x00") + rsrc_padded + overlay
 
 
 class SignPathArtifactConfigTests(unittest.TestCase):
@@ -54,7 +121,7 @@ class SignPathArtifactConfigTests(unittest.TestCase):
 
         includes = {inc.attrib["path"]: inc.attrib for inc in pe_set.findall("./sp:include", NS)}
         self.assertIn("rawmakase.exe", includes)
-        self.assertIn("unins000.exe", includes)
+        self.assertNotIn("unins000.exe", includes)
         for optional_ext in (
             "rawmakase-mcp.exe",
             "rawmakase-midi.exe",
@@ -68,6 +135,10 @@ class SignPathArtifactConfigTests(unittest.TestCase):
             self.assertNotIn(forbidden, xml_path.read_text(encoding="utf-8").split("-->", 1)[-1])
 
         self.assertIsNotNone(pe_set.find("./sp:for-each/sp:authenticode-sign", NS))
+
+        unins = root.find("./sp:zip-file/sp:directory-set/sp:for-each/sp:pe-file[@path='unins000.exe']", NS)
+        self.assertIsNotNone(unins)
+        self.assertIsNotNone(unins.find("./sp:authenticode-sign", NS))
 
     def test_windows_installers_config_enforces_metadata_and_both_arches(self):
         xml_path = SIGNPATH_DIR / "windows-installers.xml"
@@ -96,6 +167,51 @@ class InnoSetupConfigTests(unittest.TestCase):
         self.assertIn("#ifdef SignedUninstallerDir\nSignedUninstaller=yes\nSignedUninstallerDir={#SignedUninstallerDir}\n#endif", iss)
 
 
+class TrimPeVersionTests(unittest.TestCase):
+    def test_trims_padded_strings_in_place_for_pe32_and_pe64_preserving_overlay(self):
+        overlay = b"INNO_SETUP_COMPRESSED_PAYLOAD_1234567890"
+        for pe64 in (False, True):
+            with self.subTest(pe64=pe64), tempfile.TemporaryDirectory() as td:
+                pe_path = Path(td) / "setup.exe"
+                raw = build_synthetic_pe(
+                    {
+                        "ProductName": "RAWmakase".ljust(60),
+                        "ProductVersion": "0.14.0".ljust(50),
+                        "CompanyName": "pch".ljust(60),
+                        "Comments": "This installation was built with Inno Setup.",
+                    },
+                    pe64=pe64,
+                    overlay=overlay,
+                )
+                pe_path.write_bytes(raw)
+                trimmed = trim_pe_version.trim_pe_file(pe_path)
+                self.assertEqual(
+                    trimmed,
+                    {
+                        "ProductName": "RAWmakase",
+                        "ProductVersion": "0.14.0",
+                        "CompanyName": "pch",
+                    },
+                )
+                after = pe_path.read_bytes()
+                self.assertEqual(len(after), len(raw))
+                self.assertTrue(after.endswith(overlay))
+                # Running a second time is a no-op.
+                self.assertEqual(trim_pe_version.trim_pe_file(pe_path), {})
+                # PE checksum matches CheckSumMappedFile.
+                pe_off = struct.unpack_from("<I", after, 0x3C)[0]
+                checksum_off = pe_off + 24 + 64
+                stored = struct.unpack_from("<I", after, checksum_off)[0]
+                self.assertEqual(stored, trim_pe_version.pe_checksum(bytearray(after), checksum_off))
+
+    def test_refuses_already_signed_pe(self):
+        with tempfile.TemporaryDirectory() as td:
+            pe_path = Path(td) / "signed.exe"
+            pe_path.write_bytes(build_synthetic_pe({"ProductName": "RAWmakase".ljust(60)}, signed=True))
+            with self.assertRaisesRegex(ValueError, "already Authenticode-signed"):
+                trim_pe_version.trim_pe_file(pe_path)
+
+
 class PolicyAndAttributionTests(unittest.TestCase):
     def test_required_signpath_attribution_and_policy_links_exist(self):
         policy = POLICY.read_text(encoding="utf-8")
@@ -103,7 +219,9 @@ class PolicyAndAttributionTests(unittest.TestCase):
             "Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)",
             policy,
         )
-        self.assertIn("This program will not transfer any information to other networked systems", policy)
+        self.assertIn("no telemetry, analytics, usage tracking, or automatic crash reports", policy)
+        self.assertIn("OpenStreetMap", policy)
+        self.assertIn("Lensfun", policy)
         self.assertIn("onnxruntime.dll", policy)
         self.assertIn("dxcompiler.dll", policy)
 
@@ -123,6 +241,21 @@ class PolicyAndAttributionTests(unittest.TestCase):
 
 
 class WorkflowSigningLogicTests(unittest.TestCase):
+    def test_jobs_tolerating_skipped_needs_include_status_check_function(self):
+        for job_name in ("windows-package", "publish"):
+            block = extract_job_block(job_name)
+            self.assertIn("== 'skipped'", block)
+            self.assertTrue(
+                "!cancelled()" in block or "always()" in block,
+                f"Job {job_name} checks for skipped needs without !cancelled() or always(), "
+                "so GitHub Actions' implicit success() would skip it!",
+            )
+
+    def test_windows_build_artifact_upload_allows_overwrite_on_rerun(self):
+        block = extract_job_block("windows-build")
+        upload_section = block.split("name: windows-build-${{ matrix.target }}", 1)[1]
+        self.assertIn("overwrite: true", upload_section)
+
     def run_signing_mode(self, enabled, event_name, publish, sign_windows_input):
         script = extract_workflow_step_script("prepare", "Determine Windows signing mode")
         with tempfile.TemporaryDirectory() as td:
