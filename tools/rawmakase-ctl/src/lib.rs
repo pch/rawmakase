@@ -173,6 +173,20 @@ enum Command {
         #[arg(allow_negative_numbers = true)]
         value: f64,
     },
+    /// Replace the RGB, red, green or blue point curve with 2–32 normalized
+    /// 0–1 `X,Y` points (strictly increasing inputs)
+    Curve {
+        #[arg(value_enum)]
+        channel: CurveChannel,
+        /// Normalized `input,output` pairs in 0–1, e.g. `0,0 0.25,0.2 0.75,0.8 1,1`
+        #[arg(
+            required = true,
+            num_args = 2..=32,
+            value_name = "X,Y",
+            value_parser = parse_curve_point,
+        )]
+        points: Vec<[f32; 2]>,
+    },
     /// Turn a slider by ticks (clockwise is positive), as a dial would
     Turn {
         slider: String,
@@ -225,6 +239,47 @@ enum Command {
     Develop,
     /// List the Loupedeck's dial and button names
     Controls,
+}
+
+/// Which tone curve `curve` replaces.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CurveChannel {
+    Rgb,
+    Red,
+    Green,
+    Blue,
+}
+
+impl From<CurveChannel> for rawmakase_protocol::CurveChannel {
+    fn from(channel: CurveChannel) -> Self {
+        match channel {
+            CurveChannel::Rgb => Self::Rgb,
+            CurveChannel::Red => Self::Red,
+            CurveChannel::Green => Self::Green,
+            CurveChannel::Blue => Self::Blue,
+        }
+    }
+}
+
+/// Parses one `X,Y` curve point: two finite numbers in 0..=1 separated by a comma.
+fn parse_curve_point(s: &str) -> Result<[f32; 2], String> {
+    let Some((x, y)) = s.split_once(',') else {
+        return Err(format!(
+            "\"{s}\" is not a curve point (expected X,Y, for example 0.25,0.2)"
+        ));
+    };
+    let parse_coord = |part: &str| -> Result<f32, String> {
+        let value: f32 = part
+            .parse()
+            .map_err(|_| format!("\"{s}\" is not a valid X,Y curve point"))?;
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(format!(
+                "\"{s}\" is outside 0–1 (curve inputs and outputs must be finite numbers in 0..=1)"
+            ));
+        }
+        Ok(if value == 0.0 { 0.0 } else { value })
+    };
+    Ok([parse_coord(x)?, parse_coord(y)?])
 }
 
 /// The color space `export` writes in.
@@ -523,6 +578,25 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
             param: slider.clone(),
             value: *value,
         }],
+        Command::Curve { channel, points } => {
+            let [min, max] = rawmakase_protocol::curve::POINT_COUNT;
+            if !(min..=max).contains(&points.len()) {
+                return Err(format!("curve needs {min}–{max} points"));
+            }
+            if !points
+                .windows(2)
+                .all(|w| w[1][0] - w[0][0] >= rawmakase_protocol::curve::MINIMUM_INPUT_SPACING)
+            {
+                return Err(format!(
+                    "curve inputs must increase by at least {}",
+                    rawmakase_protocol::curve::MINIMUM_INPUT_SPACING
+                ));
+            }
+            vec![Request::Curve {
+                channel: (*channel).into(),
+                points: points.clone(),
+            }]
+        }
         Command::Turn { slider, ticks } => vec![Request::Turn {
             param: slider.clone(),
             ticks: *ticks,
@@ -629,9 +703,10 @@ pub fn run(cli: Cli) -> Result<(), String> {
         }
         return Ok(());
     }
+    let pending = requests(&cli.command)?;
     let connection = Connection::read(&cli.data_dir.clone().unwrap_or_else(default_data_dir))?;
     let mut state = Value::Null;
-    for mut request in requests(&cli.command)? {
+    for mut request in pending {
         if cli.photo_id.is_some()
             || cli.generation.is_some()
             || cli.revision.is_some()
@@ -1044,5 +1119,112 @@ mod tests {
         assert!(
             Cli::try_parse_from(["rawmakase-ctl", "export", path, "--color-space", "p3"]).is_err()
         );
+    }
+
+    #[test]
+    fn curve_command_becomes_request_and_enforces_limits() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["rawmakase-ctl"];
+            all.extend_from_slice(args);
+            let cli = Cli::try_parse_from(all).unwrap();
+            let sent = requests(&cli.command).unwrap();
+            assert_eq!(sent.len(), 1);
+            serde_json::from_value::<Request>(sent[0].clone()).unwrap()
+        };
+
+        assert_eq!(
+            parse(&["curve", "rgb", "0,0", "0.25,0.2", "0.75,0.8", "1,1"]),
+            Request::Curve {
+                channel: rawmakase_protocol::CurveChannel::Rgb,
+                points: vec![[0.0, 0.0], [0.25, 0.2], [0.75, 0.8], [1.0, 1.0]],
+            }
+        );
+        for (name, channel) in [
+            ("rgb", rawmakase_protocol::CurveChannel::Rgb),
+            ("red", rawmakase_protocol::CurveChannel::Red),
+            ("green", rawmakase_protocol::CurveChannel::Green),
+            ("blue", rawmakase_protocol::CurveChannel::Blue),
+        ] {
+            assert_eq!(
+                parse(&["curve", name, "0.1,0", "0.9,1"]),
+                Request::Curve {
+                    channel,
+                    points: vec![[0.1, 0.0], [0.9, 1.0]],
+                }
+            );
+        }
+
+        // Global target guards and --state work before or after `curve`.
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--photo-id",
+            "17",
+            "--generation",
+            "8",
+            "--revision",
+            "23",
+            "curve",
+            "rgb",
+            "0,0",
+            "1,1",
+            "--state",
+        ])
+        .unwrap();
+        assert_eq!(cli.photo_id, Some(17));
+        assert_eq!(cli.generation, Some(8));
+        assert_eq!(cli.revision, Some(23));
+        assert!(cli.state);
+        assert_eq!(requests(&cli.command).unwrap()[0]["cmd"], "curve");
+
+        // Invalid channel, point count, syntax, or out-of-range coordinates are rejected.
+        for bad in [
+            vec!["rawmakase-ctl", "curve", "luma", "0,0", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,0"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0.5", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,0,0", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,1.1", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,-0.1", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "--", "-0.1,0", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "NaN,0", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,inf", "1,1"],
+        ] {
+            assert!(Cli::try_parse_from(&bad).is_err(), "{bad:?}");
+        }
+
+        // 32 points succeed; 33 points are rejected.
+        let mut max_args = vec!["rawmakase-ctl".to_owned(), "curve".into(), "rgb".into()];
+        for i in 0..32 {
+            let x = i as f32 / 31.0;
+            max_args.push(format!("{x:.6},{x:.6}"));
+        }
+        let cli = Cli::try_parse_from(&max_args).unwrap();
+        assert!(requests(&cli.command).is_ok());
+        max_args.push("1,1".into());
+        assert!(Cli::try_parse_from(&max_args).is_err());
+
+        // Non-increasing or too-close inputs fail validation before sending.
+        for bad in [
+            vec!["rawmakase-ctl", "curve", "rgb", "0.5,0", "0.5,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0.8,0.8", "0.2,0.2"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0.5,0", "0.5004,1"],
+        ] {
+            let cli = Cli::try_parse_from(&bad).unwrap();
+            assert!(requests(&cli.command).is_err(), "{bad:?}");
+        }
+
+        // Validation errors surface before attempting to connect to the app.
+        let bad_run = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            "/nonexistent-rawmakase-ctl-test-dir",
+            "curve",
+            "rgb",
+            "0.5,0",
+            "0.5,1",
+        ])
+        .unwrap();
+        let err = run(bad_run).unwrap_err();
+        assert!(err.contains("increase by at least"), "unexpected: {err}");
     }
 }

@@ -97,11 +97,18 @@ rawmakase control presets --group "My Presets"
 rawmakase control preset "Ett B&W New"
 ```
 
-Point curves are available through the `curve` protocol command and MCP tools.
-`state.tone_curve` includes RGB and individual color-channel points. Inputs and
-outputs range from 0 to 1; inputs must increase by at least 0.00049. Invalid curves
-fail without changing the recipe. Built-in presets are `curve:linear`,
-`curve:medium_contrast` and `curve:strong_contrast`.
+Point curves can be set on `rgb`, `red`, `green` or `blue` with `curve` (as well
+as the `curve` protocol command and MCP tools), changing one channel per undo
+step and leaving the others untouched. `state.tone_curve` includes RGB and
+individual color-channel points. Give 2 to 32 normalized `input,output` pairs in
+0 to 1; inputs must increase by at least 0.00049. Invalid curves fail without
+changing the recipe, and curves are global (they do not accept `--mask`).
+Built-in presets are `curve:linear`, `curve:medium_contrast` and
+`curve:strong_contrast`.
+
+```sh
+rawmakase control curve rgb 0,0 0.25,0.2 0.75,0.8 1,1
+```
 
 Actions include `undo`, `redo`, `rating:3`, `pick`, `reject`, `label:red`,
 `treatment:bw`, `treatment:color`, `copy`, `paste`, `auto_tone`, `auto_white_balance`, `export_dialog`

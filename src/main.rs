@@ -1590,6 +1590,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn desktop_control_accepts_curve_subcommand() {
+        let cli = Args::try_parse_from([
+            "rawmakase",
+            "control",
+            "curve",
+            "rgb",
+            "0,0",
+            "0.25,0.2",
+            "0.75,0.8",
+            "1,1",
+        ])
+        .unwrap();
+        assert!(matches!(cli.command, Some(Command::Control(_))));
+    }
+
     /// Launching the desktop binary accepts zero, one, or multiple positional
     /// paths (e.g. from `%F` in the desktop entry) without breaking subcommands.
     #[test]
