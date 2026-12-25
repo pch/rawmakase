@@ -107,8 +107,10 @@ rawmakase control preset "Ett B&W New"
 
 Camera profiles and looks that fit the open photo in Develop are listed by
 `profiles` and chosen by `profile`, as the Develop Profile menu does: one
-History step (including white-balance/baseline sync and Color/B&W treatment
-transitions), with `state.profile` reporting the active profile's displayed name
+History step when the profile or amount changes (including white-balance/baseline
+sync and Color/B&W treatment transitions; an unchanged selection returns
+`changed: false` and adds no History step, so scripts should check `changed`
+before undoing), with `state.profile` reporting the active profile's displayed name
 (`"Default (camera matrix)"` when none is chosen on a RAW) and
 `state.profile_amount` reporting Profile Amount in displayed percent (`0..=200`)
 when the active profile supports it (or `null` otherwise). A name matches in any
@@ -340,7 +342,7 @@ use target guards for a sequence that must refer to the same edit.
 | `presets` | optional `group` | Develop presets: `id`, `name`, `group`, `builtin`, `issue` |
 | `preset` | `id`, or `name` with optional `group`; optional `target` | `applied` preset and skipped settings |
 | `profiles` | optional `group` | Fitting camera profiles for the open Develop photo: `id`, `name`, `group`, optional `section`, `supports_amount`, `monochrome`, `active` |
-| `profile` | `id`, or `name` with optional `group`, and/or `amount` (0…200); optional `target` | `profile`: `id`, `name`, `group`, `supports_amount`, `amount`, `changed`; one undo step |
+| `profile` | `id`, or `name` with optional `group`, and/or `amount` (0…200); optional `target` | `profile`: `id`, `name`, `group`, `supports_amount`, `amount`, `changed`; one undo step when `changed` is true (no step when unchanged) |
 | `set` | `param`, finite `value`, optional `target` | Post-edit state |
 | `curve` | `channel`: `rgb`, `red`, `green` or `blue`; `points`: 2–32 normalized input/output pairs; optional `target` | Post-edit state |
 | `crop` | exactly one of `rect` (`[left, top, right, bottom]` in 0–1, width/height ≥ 0.01), `aspect` (positive number or `W:H` string, with optional `center`: `[x, y]` in 0–1), or `reset: true`; optional `target` | Post-edit state |
