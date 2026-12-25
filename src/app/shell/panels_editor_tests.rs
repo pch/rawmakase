@@ -37,6 +37,7 @@ fn the_left_panel_and_filmstrip_follow_into_the_other_module() -> anyhow::Result
 
 #[test]
 fn shift_f8_folds_develops_tab_panel_alone() {
+    use crate::app::develop::panels::side_tabs::tray_id;
     use crate::app::shell::panels::WorkspacePanel;
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(
@@ -47,30 +48,115 @@ fn shift_f8_folds_develops_tab_panel_alone() {
     );
     e.core.module = Module::Develop;
     e.onboarding.visible = false;
-    let drawn = |ctx: &egui::Context| {
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
-            .is_some()
-    };
+    let drawn = |ctx: &egui::Context| ctx.read_response(tray_id()).is_some();
     for _ in 0..2 {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
-    // 1200 points leave it folded by itself; Shift+F8 opens it, as its rail does.
+    // Develop starts on Edit sliders; Shift+F8 opens Presets and folds it back.
     assert!(!drawn(&ctx));
     let shift_f8 = || key_down(egui::Key::F8, egui::Modifiers::SHIFT);
     panel_frame(&mut e, shift_f8(), FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);
     assert!(drawn(&ctx));
-    // F8's plain pattern did not take it: the adjustments stay.
+    // F8's plain pattern did not take it: the right panel stays.
     assert!(e.panel_shown(WorkspacePanel::Right));
     panel_frame(&mut e, shift_f8(), FocusedButton::No);
-    panel_frame(&mut e, vec![], FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
     assert!(!drawn(&ctx));
     assert!(e.panel_shown(WorkspacePanel::Right));
+    // When the right panel is hidden (F8), Shift+F8 unhides it on Presets and
+    // a second Shift+F8 folds Presets cleanly back to Edit sliders.
+    panel_frame(
+        &mut e,
+        key_down(egui::Key::F8, egui::Modifiers::NONE),
+        FocusedButton::No,
+    );
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Right));
+    panel_frame(&mut e, shift_f8(), FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(drawn(&ctx));
+    panel_frame(&mut e, shift_f8(), FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(!drawn(&ctx));
+}
+
+#[test]
+fn tool_shortcut_while_right_panel_hidden_preserves_presets_and_tab_restore() {
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::panels::WorkspacePanel;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    // Start with Left hidden (F7) and Presets open inside Right.
+    panel_frame(
+        &mut e,
+        key_down(egui::Key::F7, egui::Modifiers::NONE),
+        FocusedButton::No,
+    );
+    assert!(e.open_develop_tabs());
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Left));
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Presets));
+
+    // Tab hides the right panel while remembering Left was hidden and Presets was open.
+    panel_frame(
+        &mut e,
+        key_down(egui::Key::Tab, egui::Modifiers::NONE),
+        FocusedButton::No,
+    );
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Presets));
+
+    // Open and close Crop while the right panel is hidden.
+    e.view.set_tool(Tool::Crop);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    e.view.set_tool(Tool::None);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+
+    // Tab restores the exact pre-Tab layout: Left still hidden, Right on Presets.
+    panel_frame(
+        &mut e,
+        key_down(egui::Key::Tab, egui::Modifiers::NONE),
+        FocusedButton::No,
+    );
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Left));
+    assert!(e.panel_shown(WorkspacePanel::Right));
+    assert!(e.panel_shown(WorkspacePanel::Presets));
 }
 
 #[test]
 fn hiding_develops_right_panel_takes_its_tab_panel_and_rail() {
-    use crate::app::develop::panels::side_tabs::rail_id;
+    use crate::app::develop::panels::side_tabs::{rail_id, tray_id};
     use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(
@@ -90,10 +176,7 @@ fn hiding_develops_right_panel_takes_its_tab_panel_and_rail() {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
     assert!(ctx.read_response(rail_id(DevelopTab::Presets)).is_none());
-    assert!(
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
-            .is_none()
-    );
+    assert!(ctx.read_response(tray_id()).is_none());
     // A tool's drawer keeps to the hidden side too.
     e.view.set_tool(crate::app::develop::state::Tool::Crop);
     panel_frame(&mut e, vec![], FocusedButton::No);

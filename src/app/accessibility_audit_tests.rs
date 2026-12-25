@@ -388,13 +388,59 @@ fn library_views_name_every_control() {
 fn develop_panels_name_every_control() {
     let (_dir, mut e, ids) = catalog_editor(2);
     open_in_develop(&mut e, ids[0]);
-    // Every panel starts expanded in a new session; the window is tall
-    // enough for the whole inspector.
-    let mut found = audit("Develop, Presets tab", &settled(&mut e), None);
+    // Develop opens on Edit sliders; audit them first, then open the right
+    // panel's Presets (with a deterministic fixture preset selected so the
+    // Visual Fingerprint card is always audited), Looks, and History views.
+    let mut found = audit("Develop, Edit sliders", &settled(&mut e), None);
+    let _ = e.core.presets.next_scan();
+    let mut settings = std::collections::BTreeMap::new();
+    settings.insert("Exposure2012".into(), "+0.35".into());
+    settings.insert("Contrast2012".into(), "-10".into());
+    settings.insert("CameraProfile".into(), "Film".into());
+    let mut curves = std::collections::BTreeMap::new();
+    curves.insert(
+        "ToneCurvePV2012".into(),
+        crate::color::curve::ToneCurve {
+            points: vec![[0., 0.06], [0.5, 0.52], [1., 0.96]],
+            smooth: true,
+            natural: true,
+        },
+    );
+    e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
+        presets: vec![crate::xmp::Preset {
+            id: "Audit/Film".into(),
+            name: "Film".into(),
+            group: "Audit".into(),
+            path: std::path::PathBuf::from("Film.xmp"),
+            settings,
+            curves,
+            look: String::new(),
+            blockers: Vec::new(),
+            notes: Vec::new(),
+            photo_settings: false,
+            local: Default::default(),
+            builtin: false,
+        }],
+        errors: Vec::new(),
+    });
+    e.refresh_preset_support();
+    e.core.presets.selected = "Audit/Film".into();
+    assert!(e.open_develop_tabs());
+    e.set_develop_tab(crate::app::shell::panels::DevelopTab::Presets);
+    let presets_tree = settled(&mut e);
+    assert!(
+        presets_tree
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Edit sliders")),
+        "Visual Fingerprint Edit → button was not audited in Develop, Presets tab"
+    );
+    found.extend(audit("Develop, Presets tab", &presets_tree, None));
     e.set_develop_tab(crate::app::shell::panels::DevelopTab::Looks);
     found.extend(audit("Develop, Looks tab", &settled(&mut e), None));
     e.set_develop_tab(crate::app::shell::panels::DevelopTab::History);
     found.extend(audit("Develop, History tab", &settled(&mut e), None));
+    e.show_develop_edit();
     e.core.document.edit.setup_mut().effects.monochrome = true;
     found.extend(audit("Develop, black and white", &settled(&mut e), None));
     // Over the Develop panels audited above.

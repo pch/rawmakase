@@ -5,11 +5,11 @@ use crate::camera_data::Metadata;
 use eframe::egui::{Pos2, Rect};
 
 #[test]
-fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
-    // The rail's first group (Edit and the tools) switches the adjustments
-    // panel; Presets and History keep their panel beside it.
-    use crate::app::develop::panels::side_tabs::{edit_id, rail_id};
-    use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+fn rail_switches_single_right_panel_one_to_one_between_edit_tools_and_tabs() {
+    // The right rail switches the single right panel 1:1 between Edit sliders,
+    // canvas tool drawers, and Presets / Looks / History.
+    use crate::app::develop::panels::side_tabs::{edit_id, rail_id, tray_id};
+    use crate::app::shell::panels::{DevelopTab, WorkspacePanel};
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(
         &ctx,
@@ -19,12 +19,7 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
     );
     e.core.module = Module::Develop;
     e.onboarding.visible = false;
-    // Room for the tab panel beside the photo.
-    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
-    let tabs_drawn = |ctx: &egui::Context| {
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
-            .is_some()
-    };
+    let tabs_drawn = |ctx: &egui::Context| ctx.read_response(tray_id()).is_some();
     let click = |e: &mut Editor, id: egui::Id| {
         let at = ctx
             .read_response(id)
@@ -40,30 +35,40 @@ fn a_tools_drawer_takes_the_adjustments_place_beside_the_tabs() {
         panel_frame(e, vec![egui::Event::PointerMoved(at)], FocusedButton::No);
         panel_frame(e, vec![button(true)], FocusedButton::No);
         panel_frame(e, vec![button(false)], FocusedButton::No);
-        panel_frame(e, vec![], FocusedButton::No);
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
     };
     for _ in 0..3 {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
+    // Develop starts on Edit sliders, not Presets.
+    assert!(!tabs_drawn(&ctx));
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    // Clicking Presets replaces Edit with Presets inside the single right panel.
+    click(&mut e, rail_id(DevelopTab::Presets));
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::Presets);
     assert!(tabs_drawn(&ctx));
-    // Crop's drawer leaves the Presets tab open.
-    e.view.set_tool(crate::app::develop::state::Tool::Crop);
-    panel_frame(&mut e, vec![], FocusedButton::No);
-    assert!(tabs_drawn(&ctx));
-    // Switching the tab keeps the tool.
+    // Clicking History switches tabs in place.
     click(&mut e, rail_id(DevelopTab::History));
     assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
-    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
     assert!(tabs_drawn(&ctx));
-    // Edit closes the drawer, the tab panel stays.
-    click(&mut e, edit_id());
-    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::None);
-    assert!(tabs_drawn(&ctx));
-    // Folding the tabs leaves a tool open.
-    e.view.set_tool(crate::app::develop::state::Tool::Mask);
-    click(&mut e, rail_id(DevelopTab::History));
+    // Opening a canvas tool replaces the tab with the tool drawer.
+    e.view.set_tool(crate::app::develop::state::Tool::Crop);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
     assert!(!tabs_drawn(&ctx));
-    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Mask);
+    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
+    // Clicking History on the rail closes Crop and shows History.
+    click(&mut e, rail_id(DevelopTab::History));
+    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::None);
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
+    assert!(tabs_drawn(&ctx));
+    // Clicking Edit returns cleanly from History back to Edit sliders.
+    click(&mut e, edit_id());
+    assert!(!tabs_drawn(&ctx));
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
 }
 
 /// Leaving Masking by the rail's Edit button drops the shape waiting to be
@@ -113,8 +118,8 @@ fn the_rails_edit_button_drops_a_waiting_gradient() {
 }
 
 #[test]
-fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
-    use crate::app::develop::panels::side_tabs::rail_id;
+fn presets_view_fits_inside_right_panel_without_crowding_the_photo() {
+    use crate::app::develop::panels::side_tabs::{edit_id, rail_id, tray_id};
     use crate::app::shell::panels::{DevelopTab, WorkspacePanel};
     let ctx = egui::Context::default();
     let mut e = Editor::with_context(
@@ -125,41 +130,79 @@ fn a_narrow_window_folds_develops_tabs_until_one_is_asked_for() {
     );
     e.core.module = Module::Develop;
     e.onboarding.visible = false;
-    let drawn = |ctx: &egui::Context| {
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
-            .is_some()
-    };
     for _ in 0..3 {
         panel_frame(&mut e, vec![], FocusedButton::No);
     }
-    // 1200 points leave no room for it beside the sidebar and adjustments:
-    // folded to its rail, the photo keeps its width.
-    assert!(e.panel_shown(WorkspacePanel::Presets));
-    assert!(!drawn(&ctx));
-    assert!(e.view.viewport.x > 400.);
-    let at = ctx
-        .read_response(rail_id(DevelopTab::History))
-        .expect("the rail's History button")
-        .rect
-        .center();
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
+    let btn = |pos, pressed| egui::Event::PointerButton {
+        pos,
         button: egui::PointerButton::Primary,
         pressed,
         modifiers: egui::Modifiers::NONE,
     };
+    // Open Presets on a 1200-point window with the universal left sidebar open.
+    let pre_at = ctx
+        .read_response(rail_id(DevelopTab::Presets))
+        .expect("Presets rail button")
+        .rect
+        .center();
     panel_frame(
         &mut e,
-        vec![egui::Event::PointerMoved(at)],
+        vec![egui::Event::PointerMoved(pre_at)],
         FocusedButton::No,
     );
-    panel_frame(&mut e, vec![button(true)], FocusedButton::No);
-    panel_frame(&mut e, vec![button(false)], FocusedButton::No);
-    panel_frame(&mut e, vec![], FocusedButton::No);
-    // Asked for, it opens on that tab; the layout saved is unchanged.
-    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
-    assert!(drawn(&ctx));
+    panel_frame(&mut e, vec![btn(pre_at, true)], FocusedButton::No);
+    panel_frame(&mut e, vec![btn(pre_at, false)], FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
     assert!(e.panel_shown(WorkspacePanel::Presets));
+    let tray = ctx.read_response(tray_id()).expect("Presets view").rect;
+    let adjustments = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("adjustments"))
+        .expect("adjustments panel")
+        .outer_rect;
+    assert!(tray.left() >= adjustments.left() - 1. && tray.right() <= adjustments.right() + 1.);
+    assert!(
+        e.view.viewport.x > 500.,
+        "photo width {}",
+        e.view.viewport.x
+    );
+
+    // Clicking History on the rail switches tabs cleanly inside the same right panel.
+    let history_at = ctx
+        .read_response(rail_id(DevelopTab::History))
+        .expect("History rail button")
+        .rect
+        .center();
+    panel_frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(history_at)],
+        FocusedButton::No,
+    );
+    panel_frame(&mut e, vec![btn(history_at, true)], FocusedButton::No);
+    panel_frame(&mut e, vec![btn(history_at, false)], FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert_eq!(e.core.panels.develop_tab, DevelopTab::History);
+
+    // Clicking Edit on the rail returns cleanly to Edit sliders.
+    let edit_at = ctx
+        .read_response(edit_id())
+        .expect("Edit rail button")
+        .rect
+        .center();
+    panel_frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(edit_at)],
+        FocusedButton::No,
+    );
+    panel_frame(&mut e, vec![btn(edit_at, true)], FocusedButton::No);
+    panel_frame(&mut e, vec![btn(edit_at, false)], FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert!(ctx.read_response(tray_id()).is_none());
 }
 
 #[test]
@@ -251,18 +294,11 @@ fn a_side_panels_edge_shows_the_resize_cursor() -> anyhow::Result<()> {
         output.textures_delta.clear();
         output.platform_output.cursor_icon
     };
-    // Develop's tab panel last, with room made for it by hiding the sidebar.
     for (module, panels) in [
         (Module::Library, &["library-sidebar", "library-info"][..]),
         (Module::Develop, &["library-sidebar", "adjustments"][..]),
-        (Module::Develop, &["presets"][..]),
     ] {
         e.core.module = module;
-        if panels == ["presets"] {
-            e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
-                crate::app::shell::panels::WorkspacePanel::Left,
-            ));
-        }
         for _ in 0..3 {
             frame(&mut e, vec![]);
         }
@@ -301,9 +337,7 @@ fn side_panels_stop_where_their_contents_stop() -> anyhow::Result<()> {
     // Dragged narrower than its contents, a panel was painted only that wide
     // but laid out as wide as them: the strip between showed the window's
     // black. Each one stops at its minimum, which its contents fit.
-    use crate::app::shell::workspace::{
-        ADJUSTMENTS_MIN, LIBRARY_INFO_MIN, LIBRARY_SIDEBAR_MIN, PRESETS_MIN,
-    };
+    use crate::app::shell::workspace::{ADJUSTMENTS_MIN, LIBRARY_INFO_MIN, LIBRARY_SIDEBAR_MIN};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("photos.rawmakase");
     let photos = dir.path().join("photos");
@@ -340,17 +374,9 @@ fn side_panels_stop_where_their_contents_stop() -> anyhow::Result<()> {
         (Module::Develop, "library-sidebar", 0., LIBRARY_SIDEBAR_MIN),
         (Module::Library, "library-sidebar", 0., LIBRARY_SIDEBAR_MIN),
         (Module::Library, "library-info", 1200., LIBRARY_INFO_MIN),
-        // Last: hiding the sidebar for it hides it in the Library too.
-        (Module::Develop, "presets", 1200., PRESETS_MIN),
         (Module::Develop, "adjustments", 1200., ADJUSTMENTS_MIN),
     ] {
         e.core.module = module;
-        // The window has room for Develop's tab panel without the sidebar.
-        if panel == "presets" {
-            e.change_panels(crate::app::shell::panels::PanelChange::Toggle(
-                crate::app::shell::panels::WorkspacePanel::Left,
-            ));
-        }
         for _ in 0..3 {
             frame(&mut e, vec![]);
         }
@@ -378,7 +404,6 @@ fn side_panels_stop_where_their_contents_stop() -> anyhow::Result<()> {
                 .left()
         };
         let stop = match (module, panel) {
-            (Module::Develop, "presets") => inner("adjustments"),
             (Module::Develop, "adjustments") => inner("develop-rail"),
             _ => outward,
         };
@@ -798,20 +823,19 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
     let filmstrip = panel_rect(&ctx, "filmstrip");
     let adjustments = panel_rect(&ctx, "adjustments");
     let rail = panel_rect(&ctx, "develop-rail");
-    let presets = panel_rect(&ctx, "presets");
 
     // Status bar and filmstrip stay bounded horizontally between the left
-    // sidebar and the leftmost right panel (Presets), while right panels & tool
-    // rail run full window height down to screen.bottom().
+    // sidebar and the single right adjustments panel, while the right panel &
+    // tool rail run full window height down to screen.bottom().
     assert!(
         (status.left() - sidebar.right()).abs() <= 1.,
         "status {status:?} vs sidebar {sidebar:?}"
     );
     assert!(
-        (status.right() - presets.left()).abs() <= 1.,
-        "status right {:.1} != presets left {:.1}",
+        (status.right() - adjustments.left()).abs() <= 1.,
+        "status right {:.1} != adjustments left {:.1}",
         status.right(),
-        presets.left()
+        adjustments.left()
     );
     assert!(
         (status.bottom() - screen.bottom()).abs() <= 1.,
@@ -819,11 +843,7 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
         status.bottom(),
         screen.bottom()
     );
-    for (name, r) in [
-        ("adjustments", adjustments),
-        ("rail", rail),
-        ("presets", presets),
-    ] {
+    for (name, r) in [("adjustments", adjustments), ("rail", rail)] {
         assert!(
             (r.bottom() - screen.bottom()).abs() <= 1.,
             "{name} bottom {:.1} should reach screen bottom {:.1} (status top {:.1})",
@@ -832,8 +852,8 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
             status.top()
         );
     }
-    // Filmstrip is bounded horizontally between left sidebar and leftmost right panel,
-    // and sits directly above the status bar.
+    // Filmstrip is bounded horizontally between left sidebar and the single
+    // right adjustments panel, and sits directly above the status bar.
     assert!(
         (filmstrip.left() - sidebar.right()).abs() <= 1.,
         "filmstrip left {:.1} != sidebar right {:.1}",
@@ -841,10 +861,10 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
         sidebar.right()
     );
     assert!(
-        (filmstrip.right() - presets.left()).abs() <= 1.,
-        "filmstrip right {:.1} != presets left {:.1}",
+        (filmstrip.right() - adjustments.left()).abs() <= 1.,
+        "filmstrip right {:.1} != adjustments left {:.1}",
         filmstrip.right(),
-        presets.left()
+        adjustments.left()
     );
     assert!(
         (filmstrip.bottom() - status.top()).abs() <= 1.,
@@ -1012,4 +1032,470 @@ fn shots_of_develop_center_filmstrip() -> anyhow::Result<()> {
         draw_window,
     );
     Ok(())
+}
+
+/// Visual shots of Develop's single right panel (1:1 rail swap with pinned
+/// Histogram across Edit, Presets, Looks, and History, plus the Visual
+/// Fingerprint card at the foot of Presets) while keeping the universal left
+/// Library sidebar open.
+#[test]
+fn shots_of_develop_single_right_panel() -> anyhow::Result<()> {
+    use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+    if std::env::var_os("RAWMAKASE_UI_SHOTS").is_none() {
+        return Ok(());
+    }
+    let dir = tempfile::tempdir()?;
+    let catalog_path = dir.path().join("Photos.rawmakase");
+    let root = dir.path().join("Julka 2026 RAW");
+    std::fs::create_dir_all(&root)?;
+    for name in [
+        "DSCF0101.RAF",
+        "DSCF0102.RAF",
+        "DSCF0103.RAF",
+        "DSCF0104.RAF",
+        "DSCF0105.RAF",
+    ] {
+        std::fs::write(root.join(name), b"fixture")?;
+    }
+    let mut catalog = crate::catalog::Catalog::create(&catalog_path)?;
+    catalog.add_folder(&root)?;
+    drop(catalog);
+
+    let make_presets = || {
+        let mut presets = Vec::new();
+        for (group, names) in [
+            (
+                "01 Portra 160",
+                &[
+                    "Portra 160 Warm",
+                    "Portra 160 Neutral",
+                    "Portra 160 +1 Push",
+                ][..],
+            ),
+            (
+                "GG Kodachrome",
+                &["Kodachrome 64 Vivid", "Kodachrome 25 Classic"][..],
+            ),
+            (
+                "VSCO Film 06 Cross Process",
+                &[
+                    "VSCO 06 Agfa Optima Cross",
+                    "VSCO 06 Fuji Provia 400X",
+                    "VSCO 06 Kodak Ektachrome",
+                ][..],
+            ),
+            (
+                "VSCO Film 06 Push & Pull",
+                &["VSCO 06 Tri-X 400 ++", "VSCO 06 HP5+ Pull"][..],
+            ),
+            ("Archipelago-LXC", &["LXC 01 Matte", "LXC 02 Clean"][..]),
+        ] {
+            for name in names {
+                let mut settings = std::collections::BTreeMap::new();
+                let mut curves = std::collections::BTreeMap::new();
+                if *name == "Portra 160 Warm" {
+                    settings.insert("Exposure2012".into(), "+0.25".into());
+                    settings.insert("Contrast2012".into(), "-8".into());
+                    settings.insert("Highlights2012".into(), "-24".into());
+                    settings.insert("Shadows2012".into(), "+32".into());
+                    settings.insert("GrainAmount".into(), "18".into());
+                    settings.insert("HueAdjustmentRed".into(), "+12".into());
+                    settings.insert("CameraProfile".into(), "Film".into());
+                    curves.insert(
+                        "ToneCurvePV2012".into(),
+                        crate::color::curve::ToneCurve {
+                            points: vec![[0., 0.06], [0.25, 0.22], [0.75, 0.79], [1., 0.96]],
+                            smooth: true,
+                            natural: true,
+                        },
+                    );
+                    curves.insert(
+                        "ToneCurvePV2012Red".into(),
+                        crate::color::curve::ToneCurve {
+                            points: vec![[0., 0.02], [0.5, 0.54], [1., 1.]],
+                            smooth: true,
+                            natural: true,
+                        },
+                    );
+                    curves.insert(
+                        "ToneCurvePV2012Green".into(),
+                        crate::color::curve::ToneCurve {
+                            points: vec![[0., 0.], [0.5, 0.5], [1., 1.]],
+                            smooth: true,
+                            natural: true,
+                        },
+                    );
+                    curves.insert(
+                        "ToneCurvePV2012Blue".into(),
+                        crate::color::curve::ToneCurve {
+                            points: vec![[0., 0.04], [0.5, 0.45], [1., 0.95]],
+                            smooth: true,
+                            natural: true,
+                        },
+                    );
+                }
+                presets.push(crate::xmp::Preset {
+                    id: format!("{group}/{name}"),
+                    name: (*name).into(),
+                    group: group.into(),
+                    path: std::path::PathBuf::from(format!("{name}.xmp")),
+                    settings,
+                    curves,
+                    look: String::new(),
+                    blockers: Vec::new(),
+                    notes: Vec::new(),
+                    photo_settings: false,
+                    local: Default::default(),
+                    builtin: false,
+                });
+            }
+        }
+        crate::presets::Library {
+            presets,
+            errors: Vec::new(),
+        }
+    };
+
+    let setup_window = |e: &mut Editor,
+                        ctx: &egui::Context,
+                        tab: DevelopTab,
+                        tray_open: bool,
+                        adjustments_open: bool| {
+        let lib = library::Library::load(&catalog_path, ctx.clone()).expect("catalog");
+        lib.volumes.wait();
+        let first = lib.session.photos().first().map(|p| p.id);
+        e.set_library(lib);
+        if let Some(id) = first {
+            e.core.library.as_mut().unwrap().select(Some(id));
+            e.core.document.catalog_photo = Some(id);
+        }
+        e.core.module = Module::Develop;
+        e.onboarding.visible = false;
+        let mut image = (*blue_image()).clone();
+        image.metadata.iso = 4000.;
+        image.metadata.focal = 23.;
+        image.metadata.aperture = 2.8;
+        image.metadata.shutter = 1. / 60.;
+        image.metadata.width = 6000;
+        image.metadata.height = 4000;
+        e.core.document.metadata = Some(image.metadata.clone());
+        e.core.document.set_image(std::sync::Arc::new(image));
+        // Synthetic 3:2 photo preview so the viewport shows realistic framing.
+        let (pw, ph) = (480usize, 320usize);
+        let mut rgba = Vec::with_capacity(pw * ph * 4);
+        for y in 0..ph {
+            for x in 0..pw {
+                let fx = x as f32 / pw as f32;
+                let fy = y as f32 / ph as f32;
+                let r = (38. + 175. * (1. - fy) * (0.4 + 0.6 * fx)) as u8;
+                let g = (48. + 140. * (1. - (fy - 0.35).abs() * 1.4).max(0.)) as u8;
+                let b = (62. + 150. * fy * (1. - 0.4 * fx)) as u8;
+                rgba.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+        e.preview.texture = Some(
+            ctx.load_texture(
+                "split-tray-shot-photo",
+                egui::ColorImage::from_rgba_unmultiplied([pw, ph], &rgba),
+                egui::TextureOptions::LINEAR,
+            )
+            .into(),
+        );
+        e.preview.histogram.bins = {
+            let mut bins = [[0u32; 256]; 3];
+            for (ch, center, spread, peak, base) in [
+                (0usize, 0.62f32, 0.22f32, 400.0f32, 20u32),
+                (1, 0.50, 0.24, 450.0, 25),
+                (2, 0.36, 0.20, 380.0, 18),
+            ] {
+                for (i, slot) in bins[ch].iter_mut().enumerate() {
+                    let t = i as f32 / 255.;
+                    *slot = (peak * (-((t - center) / spread).powi(2)).exp()) as u32 + base;
+                }
+            }
+            bins
+        };
+        // Prevent the startup background preset scan from overwriting the
+        // deterministic shot fixture.
+        let _ = e.core.presets.next_scan();
+        e.core.presets.library = std::sync::Arc::new(make_presets());
+        e.refresh_preset_support();
+        e.core.presets.selected = "01 Portra 160/Portra 160 Warm".into();
+        e.set_develop_tab(tab);
+        if e.panel_shown(WorkspacePanel::Presets) != tray_open {
+            e.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
+        }
+        if e.panel_shown(WorkspacePanel::Adjustments) != adjustments_open {
+            e.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
+        }
+        e.core.document.edit.change(
+            Some(crate::app::history::Step::new("Exposure", "+0.25")),
+            |r| {
+                r.exposure = 0.25;
+            },
+        );
+        e.core.document.edit.change(
+            Some(crate::app::history::Step::new(
+                "Preset: Portra 160 Warm",
+                "",
+            )),
+            |r| {
+                r.contrast = -0.08;
+                r.highlights = -0.24;
+                r.shadows = 0.32;
+                r.vibrance = 0.14;
+            },
+        );
+    };
+
+    let draw_window = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("split-right-tray-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+
+    crate::app::ui::shots::shot(
+        "rail-swap-edit-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::Presets, false, true),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "rail-swap-presets-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::Presets, true, true),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "rail-swap-presets-idle-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| {
+            setup_window(e, ctx, DevelopTab::Presets, true, true);
+            e.core.presets.selected.clear();
+        },
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "rail-swap-presets-1280",
+        egui::vec2(1280., 800.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::Presets, true, true),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "rail-swap-looks-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::Looks, true, true),
+        draw_window,
+    );
+    crate::app::ui::shots::shot(
+        "rail-swap-history-1440",
+        egui::vec2(1440., 900.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::History, true, true),
+        draw_window,
+    );
+    // Narrowest right panel (`ADJUSTMENTS_MIN = 224pt`) verifying the Visual
+    // Fingerprint card stacks the mini Tone Curve cleanly below the spark-bars.
+    let min_w = crate::app::shell::workspace::ADJUSTMENTS_MIN;
+    crate::app::ui::shots::shot(
+        "rail-swap-presets-narrow-224",
+        egui::vec2(min_w, 760.),
+        |e, ctx| setup_window(e, ctx, DevelopTab::Presets, true, true),
+        move |e, ctx| {
+            let fill =
+                crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+            egui::Area::new(egui::Id::new("narrow-presets-shot"))
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::side_top_panel(&ctx.global_style())
+                        .fill(fill)
+                        .show(ui, |ui| {
+                            let size = Vec2::new(min_w - 16., 744.);
+                            ui.set_min_size(size);
+                            ui.set_max_size(size);
+                            e.scope_cards(ui, true);
+                            e.develop_tray_pane(ui);
+                        });
+                });
+        },
+    );
+    Ok(())
+}
+
+/// Clicking `Edit →` inside the Visual Fingerprint card switches the right
+/// panel straight back to Edit sliders (even if Adjustments had been folded).
+#[test]
+fn fingerprint_edit_button_jumps_back_to_edit_sliders() {
+    use crate::app::develop::panels::side_tabs::tray_id;
+    use crate::app::presets::fingerprint::edit_button_id;
+    use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    let mut settings = std::collections::BTreeMap::new();
+    settings.insert("Exposure2012".into(), "+0.40".into());
+    let preset = crate::xmp::Preset {
+        id: "test/warm".into(),
+        name: "Warm Film".into(),
+        group: "Film".into(),
+        path: Default::default(),
+        settings,
+        curves: Default::default(),
+        look: String::new(),
+        blockers: Vec::new(),
+        notes: Vec::new(),
+        photo_settings: false,
+        local: Default::default(),
+        builtin: false,
+    };
+    // Bump the scan counter so the initial startup scan doesn't overwrite our fixture.
+    let _ = e.core.presets.next_scan();
+    e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
+        presets: vec![preset],
+        errors: Vec::new(),
+    });
+    e.core.presets.selected = "test/warm".into();
+    e.set_develop_tab(DevelopTab::Presets);
+    assert!(e.open_develop_tabs());
+    assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments)));
+    for _ in 0..3 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    let at = ctx
+        .read_response(edit_button_id())
+        .expect("Edit → button on Visual Fingerprint card")
+        .rect
+        .center();
+    let btn = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    panel_frame(
+        &mut e,
+        vec![egui::Event::PointerMoved(at)],
+        FocusedButton::No,
+    );
+    panel_frame(&mut e, vec![btn(true)], FocusedButton::No);
+    panel_frame(&mut e, vec![btn(false)], FocusedButton::No);
+    for _ in 0..2 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    assert!(e.panel_shown(WorkspacePanel::Adjustments));
+    assert!(ctx.read_response(tray_id()).is_none());
+}
+
+/// Hovering a preset near the bottom of the Presets panel must never shrink the
+/// scroll viewport out from under the pointer or oscillate `presets.hover`.
+#[test]
+fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
+    use crate::app::presets::fingerprint::card_id;
+    use crate::app::shell::panels::DevelopTab;
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    e.core.document.set_image(blue_image());
+    e.core.presets.view = crate::app::presets::PresetView::List;
+    let _ = e.core.presets.next_scan();
+    let presets: Vec<_> = (0..25)
+        .map(|i| {
+            let mut settings = std::collections::BTreeMap::new();
+            settings.insert(
+                "Exposure2012".into(),
+                format!("+{:.2}", 0.1 + i as f32 * 0.05),
+            );
+            settings.insert("Contrast2012".into(), "+15".into());
+            settings.insert("Highlights2012".into(), "-20".into());
+            settings.insert("Shadows2012".into(), "+25".into());
+            settings.insert("GrainAmount".into(), "18".into());
+            settings.insert("CameraProfile".into(), "Film".into());
+            let mut curves = std::collections::BTreeMap::new();
+            curves.insert(
+                "ToneCurvePV2012".into(),
+                crate::color::curve::ToneCurve {
+                    points: vec![[0., 0.06], [0.5, 0.52], [1., 0.96]],
+                    smooth: true,
+                    natural: true,
+                },
+            );
+            crate::xmp::Preset {
+                id: format!("Group/Preset {i:02}"),
+                name: format!("Preset {i:02}"),
+                group: "Group".into(),
+                path: Default::default(),
+                settings,
+                curves,
+                look: String::new(),
+                blockers: Vec::new(),
+                notes: Vec::new(),
+                photo_settings: false,
+                local: Default::default(),
+                builtin: false,
+            }
+        })
+        .collect();
+    e.core.presets.library = std::sync::Arc::new(crate::presets::Library {
+        presets,
+        errors: Vec::new(),
+    });
+    e.refresh_preset_support();
+    e.core.presets.selected.clear();
+    e.set_develop_tab(DevelopTab::Presets);
+    assert!(e.open_develop_tabs());
+    // Expand the preset group by setting a filter matching every preset.
+    e.core.presets.filter = "Preset".into();
+    for _ in 0..3 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    let card_before = ctx
+        .read_response(card_id())
+        .expect("fixed-height fingerprint card in idle state")
+        .rect;
+    // Place the pointer on a preset row just above the Visual Fingerprint card.
+    let probe = Pos2::new(card_before.center().x, card_before.top() - 22.);
+    let mut stable_hover = None;
+    for frame_idx in 0..6 {
+        panel_frame(
+            &mut e,
+            vec![egui::Event::PointerMoved(probe)],
+            FocusedButton::No,
+        );
+        let card_now = ctx
+            .read_response(card_id())
+            .expect("fixed-height fingerprint card while hovering")
+            .rect;
+        assert!(
+            (card_now.top() - card_before.top()).abs() <= 0.5
+                && (card_now.height() - card_before.height()).abs() <= 0.5,
+            "card shifted on frame {frame_idx}: before={card_before:?} now={card_now:?}"
+        );
+        let hovered = e.core.presets.hover.as_ref().map(|(i, _)| *i);
+        assert!(
+            hovered.is_some(),
+            "hover dropped on frame {frame_idx} under stationary pointer"
+        );
+        if let Some(prev) = stable_hover {
+            assert_eq!(hovered, Some(prev), "hover oscillated on frame {frame_idx}");
+        } else {
+            stable_hover = hovered;
+        }
+    }
 }

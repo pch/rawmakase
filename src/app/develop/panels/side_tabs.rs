@@ -1,26 +1,22 @@
-//! Develop's tab panel beside the adjustments: Presets, Looks, and Snapshots
-//! over History, one at a time. A slim rail at the window's right edge first
-//! switches the adjustments panel between Edit and the Crop, Remove, Red Eye
-//! and Masking drawers, then, under them, switches the tab; the open tab's
-//! button folds the panel and any brings it back. A window too narrow for it
-//! and the photo shows it folded until a tab is asked for.
+//! Develop's right-edge rail and Presets / Looks / History views inside the
+//! single right panel. A slim rail at the window's right edge switches the
+//! single right panel 1:1 between Edit sliders, the tool drawers (Crop, Remove,
+//! Red Eye, Masking and extensions), and the Presets, Looks, and History tabs,
+//! with the Histogram pinned above all of them.
 use crate::app::Editor;
 use crate::app::develop::panels::inspector::{DRAWER_TOOLS, has_drawer, tool_icon};
 use crate::app::develop::state::Tool;
 use crate::app::shell::panels::{DevelopTab, PanelChange, WorkspacePanel};
-use crate::app::ui::design::{Tone, radius, space, text};
+use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{SectionGroup, SectionSide};
-use eframe::egui::{self, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{self, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The rail's width.
 const RAIL_WIDTH: f32 = 36.;
-/// The tab panel's width until the user drags it.
-const PANEL_WIDTH: f32 = 245.;
-/// The photo's narrowest width before the tab panel folds by itself.
-const PHOTO_MIN: f32 = 400.;
-/// The tabs, top to bottom on the rail, with their icons and names.
+
+/// The tabs, top to bottom on the rail.
 const TABS: [(DevelopTab, Icon, &str); 3] = [
     (DevelopTab::Presets, Icon::Presets, "Presets"),
     (DevelopTab::Looks, Icon::Looks, "Looks"),
@@ -29,12 +25,14 @@ const TABS: [(DevelopTab, Icon, &str); 3] = [
 
 /// What a click on the rail asked for.
 enum TabClick {
-    /// Show this tab, opening the panel.
+    /// Show this tab inside the right panel (closing any open tool drawer).
     Open(DevelopTab),
+    /// Close the open tab, returning to Edit sliders (or folding if Edit is folded).
     Fold,
-    /// Show the adjustments, closing the open tool's drawer.
+    /// Show Edit sliders (closing any open tool drawer or tab), or fold them if
+    /// Edit sliders are already showing.
     Edit,
-    /// Open or close this tool, its drawer in place of the adjustments.
+    /// Open or close this tool, its drawer taking the right panel.
     Tool(Tool),
     /// Open or close this generator's tool, by its provenance.
     Generator(String),
@@ -56,37 +54,28 @@ pub(in crate::app) fn generator_id(provenance: &str) -> egui::Id {
 pub(in crate::app) fn tool_id(tool: Tool) -> egui::Id {
     egui::Id::new(("develop-rail-tool", format!("{tool:?}")))
 }
+/// The Presets / Looks / History view container's id, fixed so tests can check
+/// whether a tab is drawn inside the right panel.
+pub(in crate::app) fn tray_id() -> egui::Id {
+    egui::Id::new("develop-tray")
+}
 
 impl Editor {
-    /// The rail, drawn first so it takes the window's right edge, outside
-    /// the adjustments. The right panel's toggle (F8) hides it, the tab panel
-    /// and the adjustments together; the rail folds the adjustments or the
-    /// tab panel alone.
-    /// Returns whether the tab panel opens, for [`Self::develop_tab_panel`]
-    /// to draw once the adjustments are.
+    /// The rail, drawn first so it takes the window's right edge, outside the
+    /// single right panel. The right panel's toggle (F8) hides the rail and the
+    /// right panel together; the rail switches the single right panel 1:1
+    /// between Edit, tools, and Presets / Looks / History.
+    /// Returns whether a Presets / Looks / History tab should be drawn.
     pub(in crate::app) fn develop_rail_edge(&mut self, ui: &mut egui::Ui) -> bool {
-        let ctx = ui.ctx().clone();
         if !self.panel_shown(WorkspacePanel::Right) {
             return false;
         }
-        let width = |id: &str, default: f32| {
-            egui::containers::panel::PanelState::load(&ctx, egui::Id::new(id))
-                .map_or(default, |state| state.outer_rect.width())
-        };
-        let adjustments = if self.develop_adjustments_shown() {
-            width(
-                "adjustments",
-                crate::app::shell::workspace::ADJUSTMENTS_DEFAULT,
-            )
-        } else {
-            0.
-        };
-        let room = ui.available_width() - RAIL_WIDTH - adjustments - width("presets", PANEL_WIDTH)
-            >= PHOTO_MIN;
-        self.view.develop_tabs_room = room;
         let click = self.develop_rail(ui, self.develop_tabs_open());
         match click {
             Some(TabClick::Open(tab)) => {
+                if has_drawer(self.view.tool()) {
+                    self.view.toggle(self.view.tool());
+                }
                 self.set_develop_tab(tab);
                 self.open_develop_tabs();
             }
@@ -94,9 +83,14 @@ impl Editor {
                 self.fold_develop_tabs();
             }
             Some(TabClick::Edit) => {
-                // From a tool, back to the adjustments; on them, folds them.
                 if has_drawer(self.view.tool()) {
                     self.view.toggle(self.view.tool());
+                    self.fold_develop_tabs();
+                    if !self.panel_shown(WorkspacePanel::Adjustments) {
+                        self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
+                    }
+                } else if self.panel_shown(WorkspacePanel::Presets) {
+                    self.fold_develop_tabs();
                     if !self.panel_shown(WorkspacePanel::Adjustments) {
                         self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
                     }
@@ -104,53 +98,79 @@ impl Editor {
                     self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
                 }
             }
-            Some(TabClick::Tool(tool)) => self.view.toggle(tool),
-            Some(TabClick::Generator(provenance)) => self.toggle_generator(&provenance),
+            Some(TabClick::Tool(tool)) => {
+                if self.view.tool() != tool {
+                    self.fold_develop_tabs();
+                }
+                self.view.toggle(tool);
+            }
+            Some(TabClick::Generator(provenance)) => {
+                let already = self
+                    .open_rail_generator()
+                    .is_some_and(|o| o.provenance == provenance);
+                if !already {
+                    self.fold_develop_tabs();
+                }
+                self.toggle_generator(&provenance);
+            }
             None => {}
         }
         self.develop_tabs_open()
     }
-    /// Whether the adjustments panel shows, under a shown right panel: the
-    /// adjustments unless Edit folded them, or the open tool's drawer.
+    /// Whether the adjustments (or an open tool's drawer) are eligible to show
+    /// inside the right panel when no tab is taking its place.
     pub(in crate::app) fn develop_adjustments_shown(&self) -> bool {
         self.panel_shown(WorkspacePanel::Adjustments) || has_drawer(self.view.tool())
     }
-    /// Whether Develop's tab panel shows, peeking into a narrow window too, for
-    /// the keyboard shortcut pins.
-    // The pins don't run on Windows (`shell::workspace`).
+    /// Whether Develop's Presets / Looks / History tab shows, for the keyboard
+    /// shortcut pins and tests.
     #[cfg(all(test, not(target_os = "windows")))]
     pub(in crate::app) fn develop_tabs_shown(&self) -> bool {
         self.develop_tabs_open()
     }
-    /// Whether the tab panel shows its tab: not folded, and with room beside
-    /// the photo as last laid out, or asked for in a narrow window.
+    /// Whether Presets / Looks / History currently occupies the right panel:
+    /// visible under the shown right panel and not displaced by a tool drawer.
     fn develop_tabs_open(&self) -> bool {
-        self.panel_shown(WorkspacePanel::Presets)
-            && (self.view.develop_tabs_room || self.view.develop_tabs_peek)
+        self.panel_shown(WorkspacePanel::Right)
+            && self.panel_shown(WorkspacePanel::Presets)
+            && !has_drawer(self.view.tool())
     }
-    /// Opens the tab panel on its tab, in a narrow window too; false if the
-    /// layout could not be saved.
+    /// Opens the Presets / Looks / History tab inside the right panel (showing
+    /// the right panel if hidden and closing any open tool drawer); false if
+    /// the layout could not be saved.
     pub(in crate::app) fn open_develop_tabs(&mut self) -> bool {
-        let room = self.view.develop_tabs_room;
-        let shown = self.panel_shown(WorkspacePanel::Presets)
-            || self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets));
-        self.view.develop_tabs_peek = !room;
-        shown
+        if has_drawer(self.view.tool()) {
+            self.view.toggle(self.view.tool());
+        }
+        if !self.panel_shown(WorkspacePanel::Right)
+            && !self.change_panels(PanelChange::Toggle(WorkspacePanel::Right))
+        {
+            return false;
+        }
+        self.panel_shown(WorkspacePanel::Presets)
+            || self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
     }
-    /// Folds the tab panel. One asked for in a narrow window folds back to
-    /// fit and stays unfolded for a wider one; false if the layout could not
-    /// be saved.
-    fn fold_develop_tabs(&mut self) -> bool {
-        if self.view.develop_tabs_peek && !self.view.develop_tabs_room {
-            self.view.develop_tabs_peek = false;
-            true
-        } else {
-            self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
+    /// Closes the Presets / Looks / History tab, returning to Edit sliders if
+    /// they are open; false if the layout could not be saved.
+    pub(in crate::app) fn fold_develop_tabs(&mut self) -> bool {
+        if !self.panel_shown(WorkspacePanel::Presets) {
+            return true;
+        }
+        self.change_panels(PanelChange::Toggle(WorkspacePanel::Presets))
+    }
+    /// Switches the right panel directly to Edit sliders (closing any open tool
+    /// drawer or Presets / Looks / History tab and unfolding Adjustments).
+    pub(in crate::app) fn show_develop_edit(&mut self) {
+        if has_drawer(self.view.tool()) {
+            self.view.toggle(self.view.tool());
+        }
+        self.fold_develop_tabs();
+        if !self.panel_shown(WorkspacePanel::Adjustments) {
+            self.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments));
         }
     }
-    /// Folds the tab panel if its tab shows, or opens it, as its open tab's
-    /// rail button and the others do: for `panels:presets`. False if the
-    /// layout could not be saved.
+    /// Toggles the Presets / Looks / History tab inside the right panel, for
+    /// `panels:presets` and Shift+F8. False if the layout could not be saved.
     pub(in crate::app) fn toggle_develop_tabs(&mut self) -> bool {
         if self.develop_tabs_open() {
             self.fold_develop_tabs()
@@ -159,7 +179,7 @@ impl Editor {
         }
     }
     /// Basic's Browse looks: opens the Looks tab on the photo's look, or folds
-    /// the tab panel when it already shows Looks, as the tab's rail button does.
+    /// it back to Edit sliders when Looks is already showing.
     pub(in crate::app) fn toggle_browse_looks(&mut self) {
         if self.develop_tabs_open() && self.core.panels.develop_tab == DevelopTab::Looks {
             // Folding refuses only for a Library draft, which Develop has none of.
@@ -168,11 +188,9 @@ impl Editor {
             self.browse_looks();
         }
     }
-    /// The tab panel between the adjustments and the photo, if `open`.
-    pub(in crate::app) fn develop_tab_panel(&mut self, ui: &mut egui::Ui, open: bool) {
-        // A tab not drawn this frame (folded or too narrow) lets go of what
-        // it was doing: Presets and Looks end a preview they were showing,
-        // History saves a snapshot name being typed.
+    /// Ends hover previews or pending snapshot renames for any tab not drawn
+    /// this frame.
+    pub(in crate::app) fn cleanup_hidden_develop_tabs(&mut self, open: bool) {
         let drawn = open.then_some(self.core.panels.develop_tab);
         if drawn != Some(DevelopTab::Presets) && self.core.presets.hover.is_some() {
             self.end_preset_hover();
@@ -183,25 +201,33 @@ impl Editor {
         if drawn != Some(DevelopTab::History) {
             self.commit_snapshot_rename();
         }
+    }
+    /// Standalone wrapper kept for unit tests that drive the tab view directly
+    /// without the full workspace frame.
+    #[cfg(test)]
+    pub(in crate::app) fn develop_tab_panel(&mut self, ui: &mut egui::Ui, open: bool) {
+        self.cleanup_hidden_develop_tabs(open);
         if open {
-            self.tab_panel(ui);
+            let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
+            egui::Panel::right("presets")
+                .default_size(crate::app::shell::workspace::ADJUSTMENTS_DEFAULT)
+                .min_size(crate::app::shell::workspace::PRESETS_MIN)
+                .max_size(400.)
+                .frame(egui::Frame::side_top_panel(ui.style()).fill(fill))
+                .show(ui, |ui| self.develop_tray_pane(ui));
         }
     }
-    fn tab_panel(&mut self, ui: &mut egui::Ui) {
-        let fill = theme::palette(ui.ctx()).tone(Tone::WINDOW);
-        egui::Panel::right("presets")
-            .default_size(PANEL_WIDTH)
-            .min_size(crate::app::shell::workspace::PRESETS_MIN)
-            .max_size(400.)
-            .frame(egui::Frame::side_top_panel(ui.style()).fill(fill))
-            .show(ui, |ui| {
-                let _side = SectionSide::enter(ui, SectionGroup::DevelopLeft);
-                match self.core.panels.develop_tab {
-                    DevelopTab::Presets => self.presets_ui(ui),
-                    DevelopTab::Looks => self.looks_ui(ui),
-                    DevelopTab::History => self.history_tab(ui),
-                }
-            });
+    /// Draws the active Presets, Looks, or History view inside the right panel
+    /// below the pinned Histogram.
+    pub(in crate::app) fn develop_tray_pane(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.available_rect_before_wrap();
+        ui.interact(rect, tray_id(), Sense::hover());
+        let _side = SectionSide::enter(ui, SectionGroup::DevelopLeft);
+        match self.core.panels.develop_tab {
+            DevelopTab::Presets => self.presets_ui(ui),
+            DevelopTab::Looks => self.looks_ui(ui),
+            DevelopTab::History => self.history_tab(ui),
+        }
     }
     fn develop_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
         let palette = theme::palette(ui.ctx());
@@ -228,8 +254,6 @@ impl Editor {
                             Vec2::new(top.width(), height.max(ui.available_height())),
                         );
                         ui.allocate_rect(rail, Sense::hover());
-                        // A rail button: its fill, the open one's marker on the
-                        // window's edge, and whether it was clicked.
                         let button =
                     |ui: &mut egui::Ui,
                      y: f32,
@@ -274,13 +298,15 @@ impl Editor {
                         paint(ui.painter(), center, tint);
                         response.clicked()
                     };
-                        // Edit and the tools first, each in the adjustments' place.
+                        // Edit and the tools first: strictly one rail button is
+                        // active at a time across the whole right panel.
                         let mut y = 24.;
                         let edit = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
                             icons::paint_at(p, Icon::Edit, c, 16., tint)
                         };
-                        let editing =
-                            !has_drawer(tool) && self.panel_shown(WorkspacePanel::Adjustments);
+                        let editing = !has_drawer(tool)
+                            && !open
+                            && self.panel_shown(WorkspacePanel::Adjustments);
                         let tip = if editing { "Hide Edit" } else { "Show Edit" };
                         if button(ui, y, edit_id(), editing, true, tip.into(), &edit) {
                             click = Some(TabClick::Edit);
@@ -300,12 +326,8 @@ impl Editor {
                             }
                             y += 36.;
                         }
-                        // Then each extension's generators, one tool it names and
-                        // draws with its first; its drawer has a tab for each.
                         let open_on = self.open_rail_generator().map(|o| o.provenance);
                         for offer in self.rail_generators() {
-                            // Its extension's own icon: the app has none for it,
-                            // only a sign that it can't be shown.
                             let broken = self.generator_icon_broken(&offer, 16.);
                             let icon = self.generator_icon(&offer).filter(|_| !broken);
                             let paint =
@@ -327,8 +349,15 @@ impl Editor {
                             }
                             y += 36.;
                         }
-                        // The tabs after a gap, in the panel beside the adjustments.
-                        y += 32.;
+                        let sep_y = rail.top() + y - 9.;
+                        ui.painter().line_segment(
+                            [
+                                Pos2::new(rail.left() + 8., sep_y),
+                                Pos2::new(rail.right() - 8., sep_y),
+                            ],
+                            Stroke::new(space::HAIR, palette.tone(Tone::OUTLINE)),
+                        );
+                        y += 18.;
                         for (tab, icon, name) in TABS {
                             let active = open && self.core.panels.develop_tab == tab;
                             let tip = if active {
@@ -356,16 +385,20 @@ impl Editor {
     fn history_tab(&mut self, ui: &mut egui::Ui) {
         if self.core.document.metadata.is_none() {
             ui.add_space(space::M);
-            ui.label(
-                egui::RichText::new("Open a photo to see its snapshots and history.")
-                    .size(text::SMALL)
-                    .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
-            );
+            ui.horizontal(|ui| {
+                ui.add_space(inset::ADJUSTMENT_CONTENT);
+                ui.label(
+                    egui::RichText::new("Open a photo to see its snapshots and history.")
+                        .size(text::SMALL)
+                        .color(theme::palette(ui.ctx()).tone(Tone::FAINT)),
+                );
+            });
             return;
         }
         ui.spacing_mut().item_spacing.y = 0.;
         egui::ScrollArea::vertical()
             .id_salt("history-list")
+            .max_height(ui.available_height())
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 self.snapshots_section(ui);

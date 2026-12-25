@@ -1125,7 +1125,7 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
             );
             output.textures_delta.clear();
         }
-        ctx.read_response(egui::Id::new("presets").with("__resize"))
+        ctx.read_response(crate::app::develop::panels::side_tabs::tray_id())
             .is_some()
     };
     let run = |e: &mut Editor| {
@@ -1135,28 +1135,28 @@ fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does()
         )
         .unwrap();
     };
-    // 1200 points leave no room beside the sidebar and adjustments: folded.
+    // Develop opens on Edit sliders; panels:presets switches to Presets and back.
     assert!(!frame(&mut e));
     assert_eq!(e.core.panels.develop_tab, DevelopTab::Presets);
     run(&mut e);
     assert!(frame(&mut e), "panels:presets opens it");
     run(&mut e);
-    assert!(!frame(&mut e), "and folds it again");
-    assert!(e.panel_shown(WorkspacePanel::Presets));
-    // From the Library it folds Develop's, the only one there is.
+    assert!(!frame(&mut e), "and returns to Edit sliders");
+    assert!(!e.panel_shown(WorkspacePanel::Presets));
+    // From the Library it toggles Develop's presets state.
     e.core.module = Module::Library;
     run(&mut e);
-    assert!(!e.core.panels.develop.shown(WorkspacePanel::Presets));
-    run(&mut e);
     assert!(e.core.panels.develop.shown(WorkspacePanel::Presets));
-    e.core.module = Module::Develop;
-    // A tool's drawer is in the adjustments' place: it neither opens the
-    // panel nor ends when the tab opens.
-    e.view.set_tool(crate::app::develop::state::Tool::Crop);
-    assert!(!frame(&mut e), "Crop's drawer leaves the panel folded");
     run(&mut e);
-    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::Crop);
-    assert!(frame(&mut e), "the tab shows beside it");
+    assert!(!e.core.panels.develop.shown(WorkspacePanel::Presets));
+    e.core.module = Module::Develop;
+    // Opening Presets while a tool drawer is open switches the right panel to
+    // Presets cleanly (1:1 rail swap).
+    e.view.set_tool(crate::app::develop::state::Tool::Crop);
+    assert!(!frame(&mut e), "Crop's drawer does not open Presets");
+    run(&mut e);
+    assert_eq!(e.view.tool(), crate::app::develop::state::Tool::None);
+    assert!(frame(&mut e), "Presets takes the right panel");
 }
 #[test]
 fn panel_actions_hide_the_open_modules_panels_and_state_reports_them() {
