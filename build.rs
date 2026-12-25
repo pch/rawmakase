@@ -86,6 +86,7 @@ fn main() {
         let mut resource = winresource::WindowsResource::new();
         resource
             .set_icon("packaging/windows/rawmakase.ico")
+            .set("CompanyName", "pch")
             .set("ProductName", "RAWmakase")
             .set("FileDescription", "RAWmakase");
         if let Err(error) = resource.compile() {

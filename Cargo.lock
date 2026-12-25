@@ -4377,6 +4377,7 @@ dependencies = [
  "rawmakase-selection",
  "serde_json",
  "tempfile",
+ "winresource",
 ]
 
 [[package]]
@@ -4822,6 +4823,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "winresource",
 ]
 
 [[package]]
@@ -4833,6 +4835,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "winresource",
 ]
 
 [[package]]
@@ -4941,6 +4944,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unicode-normalization",
+ "winresource",
 ]
 
 [[package]]
