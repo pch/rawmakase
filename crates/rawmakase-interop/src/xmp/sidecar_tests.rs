@@ -1204,6 +1204,50 @@ fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly(
         MergeOutcome::Unchanged
     );
 
+    // Clearing on Lightroom Classic's unedited HasSettings="False" sidecar, a
+    // metadata-only crs:* sidecar, or an AlreadyApplied="True" sidecar is also
+    // a no-op so manual Cmd+S never strips or rewrites them.
+    for untouched in [
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:ProcessVersion="15.4"
+    crs:WhiteBalance="As Shot"
+    crs:HasSettings="False"
+    crs:AlreadyApplied="False"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:RawFileName="IMG_0001.ARW"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:AlreadyApplied="True"
+    crs:Exposure2012="+1.00"/>
+ </rdf:RDF>
+</x:xmpmeta>"#,
+    ] {
+        assert_eq!(
+            merge(
+                untouched,
+                &cleared,
+                SidecarFields::DEVELOP | SidecarFields::REVERT_DEVELOP,
+            )
+            .unwrap(),
+            MergeOutcome::Unchanged,
+            "expected untouched sidecar to stay unchanged: {untouched}"
+        );
+    }
+
     // Clearing with a surviving orientation override strips crs:* while keeping
     // the target photo's tiff:Orientation (and stays idempotent on repeat).
     let cleared_keep_orient = SidecarMetadata {

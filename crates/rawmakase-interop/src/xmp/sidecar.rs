@@ -1075,22 +1075,42 @@ fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool 
 
 fn develop_is_cleared(descriptions: &[Node<'_, '_>]) -> bool {
     // Only clear when the sidecar actually carries active `crs:*` or
-    // `rawmakase:*` properties; a foreign sidecar with `tiff:Orientation` alone
-    // (for example digiKam's) or an already-applied export packet is left untouched.
-    if raw_text(descriptions, CRS, "AlreadyApplied").is_some_and(|v| v.eq_ignore_ascii_case("true"))
-    {
+    // `rawmakase:*` develop settings; leave foreign orientation-only sidecars,
+    // already-applied export packets, Lightroom unedited `HasSettings="False"`
+    // sidecars, and metadata-only `crs:*` sidecars untouched.
+    let parse_bool = |name: &str| -> Option<bool> {
+        match raw_text(descriptions, CRS, name)?
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => None,
+        }
+    };
+    for d in descriptions {
+        if d.attributes().any(|a| a.namespace() == Some(RAWMAKASE))
+            || d.children()
+                .any(|c| c.is_element() && c.tag_name().namespace() == Some(RAWMAKASE))
+        {
+            return false;
+        }
+    }
+    if parse_bool("AlreadyApplied") == Some(true) || parse_bool("HasSettings") == Some(false) {
         return true;
+    }
+    if parse_bool("HasSettings") == Some(true) || parse_bool("HasCrop") == Some(true) {
+        return false;
     }
     for d in descriptions {
         for a in d.attributes() {
-            match (a.namespace(), a.name()) {
-                (Some(CRS), "HasSettings") if a.value().eq_ignore_ascii_case("false") => {}
-                (Some(CRS) | Some(RAWMAKASE), _) => return false,
-                _ => {}
+            if a.namespace() == Some(CRS) && !super::is_metadata_key(a.name()) {
+                return false;
             }
         }
         for c in d.children().filter(|c| c.is_element()) {
-            if matches!(c.tag_name().namespace(), Some(CRS) | Some(RAWMAKASE)) {
+            if c.tag_name().namespace() == Some(CRS) && !super::is_metadata_key(c.tag_name().name())
+            {
                 return false;
             }
         }

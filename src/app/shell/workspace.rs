@@ -35,12 +35,18 @@ impl Editor {
         let departed_needs_flush = ids.iter().any(|&id| {
             self.core.document.catalog_photo != Some(id) && self.core.has_unsaved_autosave_for(id)
         });
+        let auto_sync_needs_flush = self.auto_sync_coming().any(|id| ids.contains(&id));
         let flushed = if !write_develop {
             true
         } else if departed_needs_flush {
             self.flush()
         } else if open_needs_flush {
             self.flush_open_only()
+                && (!self.core.document.catalog_photo.is_some_and(|open| {
+                    ids.contains(&open) && self.core.has_unsaved_autosave_for(open)
+                }) || self.flush())
+        } else if auto_sync_needs_flush {
+            self.settle_auto_sync()
         } else {
             true
         };
