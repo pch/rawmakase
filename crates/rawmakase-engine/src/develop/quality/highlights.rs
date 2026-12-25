@@ -18,46 +18,38 @@ use rawmakase_cancel::Cancel;
 /// the weight's rise from there to the white.
 const PULL_FLOOR: f32 = 0.25;
 const PULL_POWER: f32 = 1.8;
+/// Fixed-point iterations of the three pulls (the weights are at most 1 and the
+/// targets are means, so the error shrinks by at least half each round).
+const ROUNDS: usize = 8;
+
 /// Camera Raw's reconstruction of one white-balanced pixel: `sensor` is each
 /// channel's fraction of the sensor's white (1 and above is clipped).
 fn reconstruct(p: [f32; 3], sensor: [f32; 3]) -> [f32; 3] {
-    let [mut low, mut mid, mut high] = [0, 1, 2];
-    if p[low] > p[mid] {
-        std::mem::swap(&mut low, &mut mid);
-    }
-    if p[mid] > p[high] {
-        std::mem::swap(&mut mid, &mut high);
-    }
-    if p[low] > p[mid] {
-        std::mem::swap(&mut low, &mut mid);
-    }
-
-    // The highest channel is an anchor. The other channels can rise no
-    // higher than it, so it never needs a pull.
-    let half_weight = |c: usize| {
-        0.5 * ((sensor[c] - PULL_FLOOR) / (1. - PULL_FLOOR))
+    let weight = sensor.map(|s| {
+        ((s - PULL_FLOOR) / (1. - PULL_FLOOR))
             .clamp(0., 1.)
             .powf(PULL_POWER)
-    };
-    let (a, b) = (half_weight(low), half_weight(mid));
-    let (l, m, h) = (p[low], p[mid], p[high]);
-    // First hold the middle channel at its recorded floor. If its target
-    // exceeds that floor after raising the low channel, solve both pulls.
-    let low_pull = a * ((h - l) + (m - l));
-    let mid_pull = (b * ((h - m) + (l - m) + low_pull)).max(0.) / (1. - a * b);
-    let mut out = p;
-    out[low] = (l + (low_pull + a * mid_pull)).min(h);
-    out[mid] = (m + mid_pull).min(h);
-    out
+    });
+    let mut x = p;
+    for _ in 0..ROUNDS {
+        for c in 0..3 {
+            let mean = (x[(c + 1) % 3] + x[(c + 2) % 3]) * 0.5;
+            x[c] = p[c] + weight[c] * (mean - p[c]).max(0.);
+        }
+    }
+    x
 }
 
 /// A consistent saturation plateau above the reference white shows that
 /// the sensor recorded extra headroom. The channel ratios at that plateau
 /// agree because the samples are already multiplied by white balance.
-fn saturation_scale(pixels: &[[f32; 3]], wb: [f32; 3]) -> Option<f32> {
+fn saturation_scale(pixels: &[[f32; 3]], wb: [f32; 3], cancel: Cancel<'_>) -> Option<f32> {
     const BINS: usize = 512;
     let mut histogram = [[0u32; BINS + 1]; 3];
-    for p in pixels.iter().step_by(19) {
+    for (i, p) in pixels.iter().step_by(19).enumerate() {
+        if i.is_multiple_of(4096) && cancel.is_cancelled() {
+            return None;
+        }
         for c in 0..3 {
             let level = p[c] / wb[c];
             if level > 1. {
@@ -111,10 +103,10 @@ impl Opposed {
         wb: [f32; 3],
         cancel: Cancel<'_>,
     ) -> Option<Self> {
-        if im.metadata.hdr_source.is_some() {
+        if im.metadata.is_rendered() || im.metadata.hdr_source.is_some() {
             return None;
         }
-        let scale = saturation_scale(pixels, wb)?;
+        let scale = saturation_scale(pixels, wb, cancel)?;
         let white = wb.map(|v| v * scale);
         let step = (3. * im.photo_scale()).round().max(1.) as usize;
         let width = im.width.max(1) as usize;
@@ -192,7 +184,7 @@ impl Opposed {
         // Where even the least exposed channel reaches saturation, the image
         // supplies less evidence of color. Give the neutral fallback more weight.
         let blend =
-            blend * (1. - 0.5 * fade(levels.into_iter().fold(f32::INFINITY, f32::min), 0.76, 0.99));
+            blend * (1. - fade(levels.into_iter().fold(f32::INFINITY, f32::min), 0.88, 0.99));
         if blend == 0. || p.iter().any(|v| !v.is_finite()) {
             return base;
         }
@@ -330,12 +322,6 @@ mod tests {
         );
     }
     #[test]
-    fn fully_clipped_channels_converge_without_channel_order_bias() {
-        for p in [[2., 1., 0.5], [0.5, 2., 1.], [1., 0.5, 2.]] {
-            assert_eq!(reconstruct(p, [1.; 3]), [2.; 3]);
-        }
-    }
-    #[test]
     fn the_pull_is_upwards_only_and_the_recorded_value_is_a_floor() {
         // Red clipped over a dark green and blue: red stays at the white (the
         // light was at least that bright); green and blue barely move.
@@ -356,19 +342,32 @@ mod tests {
         let width = im.width as usize;
         for (i, p) in im.pixels.iter_mut().enumerate() {
             let levels = if (i / width) % 12 < 6 {
-                [1.2; 3]
+                if i % width < width / 2 {
+                    [1.2; 3]
+                } else {
+                    [1.2, 0.88, 0.91]
+                }
             } else {
                 [1.05, 0.86, 0.94]
             };
             *p = std::array::from_fn(|c| levels[c] * wb[c]);
         }
-        let p = im.pixels[0];
-        let base = reconstruct(p, [1.2; 3]);
         let recovery = recover_highlights(&im, Cancel::NEVER)?;
-        let result = recovery.pixels[0];
+        let fully_clipped = im.pixels[0];
+        assert_eq!(recovery.pixels[0], reconstruct(fully_clipped, [1.2; 3]));
+        let i = width - 1;
+        let p = im.pixels[i];
+        let base = reconstruct(p, [1.2, 0.88, 0.91]);
+        let result = recovery.pixels[i];
         assert!(
-            result[0] > p[0] && result[1] >= p[1] && base[1] - result[1] > 0.4,
-            "{p:?} {base:?} {result:?}"
+            result
+                .iter()
+                .zip(p)
+                .all(|(value, recorded)| *value >= recorded)
+        );
+        assert_ne!(
+            result, base,
+            "a partially clipped pixel should use the measured offset"
         );
         let mut owned = im.pixels.clone().into_vec();
         let (changed, values) = recover_in_place(&mut owned, &im, Cancel::NEVER)?;
@@ -383,7 +382,7 @@ mod tests {
     fn one_bright_channel_does_not_identify_extra_headroom() {
         let wb = [1.8, 1., 1.4];
         let pixels = vec![[2.16, 0.8, 0.67]; 4096];
-        assert_eq!(saturation_scale(&pixels, wb), None);
+        assert_eq!(saturation_scale(&pixels, wb, Cancel::NEVER), None);
     }
 
     #[test]

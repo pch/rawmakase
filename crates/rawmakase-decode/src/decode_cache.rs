@@ -45,7 +45,7 @@ const MAX_PIXELS: u64 = 150_000_000;
 /// Bumped when highlight recovery or the decode cache payload changes its
 /// output. Changes to RAW decoding or demosaicing bump [`crate::raw::developed`],
 /// which is also included in [`decode_version`].
-pub const DECODE_VERSION: u32 = 2;
+pub const DECODE_VERSION: u32 = 3;
 /// Cache scope shared by release builds of the desktop app and CLI.
 pub const RELEASE_BUILD: &str = "release";
 /// Prefix of cache scopes used by debug/development builds, so dev and release

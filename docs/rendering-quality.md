@@ -251,7 +251,7 @@ agree on a narrow saturation plateau above nominal white, the renderer can use
 an approach inspired by darktable's Inpaint Opposed. It estimates one correction
 per channel from samples near saturation and uses the other two channels to
 fill a clipped channel. Smooth weights cover the transition into saturation.
-The neutral fallback gains more weight as all three channels clip. The
+Fully clipped pixels use the per-pixel fallback. The
 per-pixel fallback is also used when the RAW lacks a clear plateau or the
 neighboring samples give inconsistent estimates.
 
@@ -260,8 +260,7 @@ linear profile and an As Shot neutral (`scripts/corpus/probe_dng.py`).
 In white-balanced camera RGB, each channel is pulled toward the mean of the
 other two by `clamp((s − 0.25) / 0.75, 0, 1)^1.8`, where `s` is the channel's
 fraction of sensor white. The pull runs upward from the recorded value. The
-renderer solves the pulls together and keeps the highest recorded channel
-as the anchor. Before the display shoulder, this fit within 0.005 RMS per
+renderer solves the pulls by iteration, starting at what the sensor recorded. Before the display shoulder, this fit within 0.005 RMS per
 channel over 136 flat patches under two white balances. Cancellation discards
 the recovered image.
 
