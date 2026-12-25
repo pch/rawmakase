@@ -22,6 +22,7 @@ rawmakase control photos DSCF0042
 rawmakase control open --id 17
 rawmakase control state
 rawmakase control set exposure 0.5
+rawmakase control set exposure=0.85 contrast=5 highlights=-65 shadows=38
 rawmakase control action treatment:bw
 rawmakase control save
 rawmakase control preview /absolute/path/preview.jpg
@@ -81,9 +82,14 @@ degrees from −45 to 45, `sharpening_amount` in Lightroom's 0 to 150 scale,
 `sharpening_radius` in pixels from 0.5 to 3, and the other basic, Detail
 (`sharpening_detail`, `sharpening_masking`, `luminance_noise`,
 `luminance_detail`, `luminance_contrast`, `color_noise`, `color_noise_detail`,
-`color_noise_smoothness`) and mixer parameters in percent. `turn` moves
-Straighten 0.1° per tick and `sharpening_radius` 0.1 px per tick; Straighten
-and Detail parameters have no mask scope. Values are
+`color_noise_smoothness`) and mixer parameters in percent. Pass one slider and
+value (`set exposure 0.5`) or several `name=value` assignments
+(`set exposure=0.85 contrast=5 highlights=-65 shadows=38`) to apply them
+together in one History step and one revision when the recipe changes (an
+unchanged recipe adds no step or revision); every name, value and target guard
+is checked first, so nothing changes if any part is invalid or stale. `turn`
+moves Straighten 0.1° per tick and `sharpening_radius` 0.1 px per tick;
+Straighten and Detail parameters have no mask scope. Values are
 clamped to their supported ranges. `capabilities` lists these ranges and whether
 a parameter supports masks. Global Exposure is the exception: `set` accepts
 ±8 EV, the most a saved edit may hold, while its listed range is the slider's
@@ -364,6 +370,7 @@ use target guards for a sequence that must refer to the same edit.
 | `profiles` | optional `group` | Fitting camera profiles for the open Develop photo: `id`, `name`, `group`, optional `section`, `supports_amount`, `monochrome`, `active` |
 | `profile` | `id`, or `name` with optional `group`, and/or `amount` (0…200); optional `target` | `profile`: `id`, `name`, `group`, `supports_amount`, `amount`, `changed`; one undo step when `changed` is true (no step when unchanged) |
 | `set` | `param`, finite `value`, optional `target` | Post-edit state |
+| `set_parameters` | `values` (object of 1–128 parameter names to finite floats, no duplicates/aliases), optional `target` (including `mask` when all parameters support masks) | Post-edit state; one undo step and one revision when the recipe changes |
 | `curve` | `channel`: `rgb`, `red`, `green` or `blue`; `points`: 2–32 normalized input/output pairs; optional `target` | Post-edit state |
 | `crop` | exactly one of `rect` (`[left, top, right, bottom]` in 0–1, width/height ≥ 0.01), `aspect` (positive number or `W:H` string, with optional `center`: `[x, y]` in 0–1), or `reset: true`; optional `target` | Post-edit state |
 | `turn` | `param`, integer `ticks` (−1000…1000), optional `target` | Post-edit state; grouped gesture |

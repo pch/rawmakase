@@ -1159,32 +1159,21 @@ fn prepare_record(
                 masks: Vec::new(),
             }
         }
-        // As `set` changes the open photo's settings (see `command_parameter`).
+        // As `set` changes the open photo's settings (see `apply_open_settings`).
         BatchChange::Proposed(p) => {
+            use crate::app::develop::ops::{Param, apply_param_batch};
+            let settings: Vec<(Param, f32)> = p
+                .settings
+                .iter()
+                .map(|(name, value)| {
+                    Param::parse(name)
+                        .map(|param| (param, *value))
+                        .ok_or_else(|| anyhow::anyhow!("{name} is not a setting"))
+                })
+                .collect::<anyhow::Result<_>>()?;
             let mut recipe = start.clone();
-            for (name, value) in &p.settings {
-                use crate::app::shell::commands::types::Param;
-                let param = match Param::parse(name) {
-                    // A JPEG's Temp and Tint are relative, as the open photo's.
-                    Some(Param::Setting(id)) => Param::Setting(id.for_photo(Some(&metadata))),
-                    Some(param) => param,
-                    None => anyhow::bail!("{name} is not a setting"),
-                };
-                let change = |r: &mut Recipe| param.set(r, *value, 0);
-                match param {
-                    Param::Setting(id) => {
-                        crate::model::edit::change_setting(
-                            &mut recipe,
-                            id,
-                            Some(&metadata),
-                            change,
-                        );
-                    }
-                    _ => {
-                        change(&mut recipe);
-                    }
-                }
-            }
+            apply_param_batch(&mut recipe, &settings, None, 0, &p.name, Some(&metadata))
+                .map_err(|e| anyhow::anyhow!("{}", e.message()))?;
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
@@ -2562,6 +2551,50 @@ mod tests {
             progress,
             deadline,
         )
+    }
+
+    #[test]
+    fn a_mixed_proposal_turns_on_each_switched_off_panel_it_edits() -> Result<()> {
+        use crate::model::panels::{Panel, PanelState};
+
+        let Fixture {
+            _dir,
+            catalog: mut c,
+            photos,
+        } = catalog()?;
+        let (id, path) = photos[0].clone();
+        let metadata = crate::photo::open(&path, &crate::photo::LensProfiles::none())?.metadata;
+        let (profiles, _) = crate::camera_profiles::ProfileLibrary::none().installed(&metadata);
+        let mut before = Recipe::with_profiles(&metadata, &profiles);
+        before.panels.set(Panel::Detail, PanelState::Off);
+        before.panels.set(Panel::ColorMixer, PanelState::Off);
+        let identity = crate::storage::Identity::read(&path)?;
+        c.save_edit(
+            id,
+            &path,
+            &identity,
+            &before,
+            &ExportOptions::default(),
+            HistoryUpdate::Keep,
+        )?;
+        let expected = c.photo_fingerprint(id)?.unwrap();
+        let proposed = [ProposedPhoto {
+            target: target(id, &path),
+            expected,
+            identity,
+            change: BatchChange::Proposed(Box::new(ProposedSettings {
+                name: "Mixed".into(),
+                settings: vec![("exposure".into(), 0.5), ("sharpening_amount".into(), 90.0)],
+            })),
+        }];
+        let outcome = propose(&mut c, &proposed, &BatchProgress::new("Mixed", 1), None);
+        assert!(outcome.admitted, "{outcome:?}");
+        let saved = c.load_edit(id, &path)?.unwrap().recipe;
+        assert!((saved.exposure - 0.5).abs() < 1e-6);
+        assert!((saved.sharpening - 0.6).abs() < 1e-6);
+        assert_eq!(saved.panels.state(Panel::Detail), PanelState::On);
+        assert_eq!(saved.panels.state(Panel::ColorMixer), PanelState::Off);
+        Ok(())
     }
 
     /// A proposal stopped between photos or before it writes, or no longer

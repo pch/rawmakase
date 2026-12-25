@@ -133,6 +133,7 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `set_photo_metadata` | Sets a photo's title, caption or note (at least one) as one undo step, on the `photo_id` given and never the selection; the note stays in the catalog and is never exported |
 | `open_photo` | Opens a catalog ID and waits up to 30 seconds for decoding |
 | `set_parameter` | Sets Basic, Detail (sharpening and manual noise reduction), `straighten`, or Color Mixer parameters |
+| `set_parameters` | Sets several parameters in one guarded edit (one undo step and one revision when the recipe changes); all names and values are validated before anything changes |
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |
 | `set_crop` | Sets an explicit normalized `[left, top, right, bottom]` crop rectangle (`rect`) or fits the largest crop of a literal width/height ratio (`aspect`, with optional `center`), as one undo step |
 | `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
@@ -151,12 +152,13 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `get_job` | Reports export progress, completion or failure |
 | `build_previews` | Queues Standard-Sized (or, with `kind: one_to_one`, 1:1) previews of the selected photos; `get_state`'s `building_previews` shows progress |
 
-`set_parameter` uses displayed units: Exposure in EV, Temperature in kelvin,
-Tint in tint units, Straighten in degrees, `sharpening_amount` in 0–150,
-`sharpening_radius` in pixels (0.5–3), and other basic, Detail and mixer
-controls in percent. Explicit masks use local units listed by
-`get_capabilities`; Straighten and Detail parameters are global only. Parameter
-values clamp to the allowed range.
+`set_parameter` and `set_parameters` use displayed units: Exposure in EV,
+Temperature in kelvin, Tint in tint units, Straighten in degrees,
+`sharpening_amount` in 0–150, `sharpening_radius` in pixels (0.5–3), and other
+basic, Detail and mixer controls in percent. Explicit masks use local units
+listed by `get_capabilities`; Straighten and Detail parameters are global only
+(for `set_parameters`, every parameter in the batch must support masks).
+Parameter values clamp to the allowed range.
 Curve points instead reject invalid coordinates: 2–32 `[input, output]` pairs,
 both values in 0–1, inputs increasing by at least 0.00049. Curves use the editor's
 natural cubic interpolation. They are global; masks do not support curves.

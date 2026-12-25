@@ -404,28 +404,66 @@ pub fn apply_param(
     Ok((*recipe != before).then(|| Step::new(label, shown)))
 }
 
-/// Applies a batch of global parameter values in one edit, returning `Some(Step)`
-/// named `name` when the recipe changed.
+/// Applies a batch of parameter values to `recipe` (or `recipe.masks[mask]`)
+/// atomically, checking every value and mask scope before mutating `recipe`.
+/// Each changed parameter re-enables its switched-off panel just as sequential
+/// edits do. Returns `Some(Step)` named `name` (prefixed with the mask's
+/// display name when `mask` is `Some`) when the recipe changed.
 pub fn apply_param_batch(
     recipe: &mut Recipe,
     settings: &[(Param, f32)],
+    mask: Option<usize>,
+    channel: usize,
     name: &str,
     photo: Option<&Metadata>,
-) -> Option<Step> {
-    let before = recipe.clone();
-    for (param, value) in settings {
-        let param = param.for_photo(photo, None);
-        let change = |r: &mut Recipe| param.set(r, *value, 0);
-        match param {
-            Param::Setting(id) => {
-                change_setting(recipe, id, photo, change);
-            }
-            _ => {
-                change(recipe);
-            }
+) -> Result<Option<Step>, ParamError> {
+    if settings.is_empty() {
+        return Ok(None);
+    }
+    for &(_, value) in settings {
+        if !value.is_finite() {
+            return Err(ParamError::InvalidValue);
         }
     }
-    (*recipe != before).then(|| Step::new(name.to_string(), String::new()))
+    let channel = channel.min(2);
+    let mut draft = recipe.clone();
+    let label = if let Some(index) = mask {
+        if index >= draft.masks.len() {
+            return Err(ParamError::UnknownMask);
+        }
+        let mask_name = crate::model::masks::display_name(&draft.masks, index);
+        let adjust = &mut draft.masks[index].adjust;
+        for &(param, value) in settings {
+            param.local_set(adjust, Some(value), 0)?;
+        }
+        if !draft.panels.all_on() {
+            crate::model::edit::turn_on_edited_panel(recipe, &mut draft);
+        }
+        format!("{mask_name} {name}")
+    } else {
+        for &(param, value) in settings {
+            let step_before = (!draft.panels.all_on()).then(|| draft.clone());
+            let param = param.for_photo(photo, None);
+            let change = |r: &mut Recipe| param.set(r, value, channel);
+            match param {
+                Param::Setting(id) => {
+                    change_setting(&mut draft, id, photo, change);
+                }
+                _ => {
+                    change(&mut draft);
+                }
+            }
+            if let Some(step_before) = step_before {
+                crate::model::edit::turn_on_edited_panel(&step_before, &mut draft);
+            }
+        }
+        name.to_string()
+    };
+    if draft == *recipe {
+        return Ok(None);
+    }
+    *recipe = draft;
+    Ok(Some(Step::new(label, String::new())))
 }
 
 /// Applies one or more slider deltas (in signed multiples of `KeyStep`) to a
@@ -612,5 +650,192 @@ mod tests {
         assert_eq!(step.name, "Point Curve");
         assert_eq!(step.value, "Red");
         assert_eq!(apply_curve(&mut recipe, CurveChannel::Red, curve), None);
+    }
+
+    #[test]
+    fn apply_param_batch_sets_global_and_mask_batches_atomically() {
+        let mut recipe = Recipe::default();
+        // Single-entry batch keeps the caller's step name (used by extension proposals).
+        let single = apply_param_batch(
+            &mut recipe,
+            &[(Param::Setting(Exposure), 0.5)],
+            None,
+            0,
+            "Brighten",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(single.name, "Brighten");
+        assert_eq!(single.value, "");
+
+        // Multiple global parameters apply together as one step.
+        let batch = [
+            (Param::Setting(Exposure), 0.85),
+            (Param::Setting(Contrast), 5.0),
+            (Param::Setting(Highlights), -65.0),
+            (Param::Setting(Shadows), 38.0),
+        ];
+        let step = apply_param_batch(&mut recipe, &batch, None, 0, "Set Parameters", None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.name, "Set Parameters");
+        assert_eq!(step.value, "");
+        assert!((recipe.exposure - 0.85).abs() < 1e-6);
+        assert!((recipe.contrast - 0.05).abs() < 1e-6);
+        assert!((recipe.highlights + 0.65).abs() < 1e-6);
+        assert!((recipe.shadows - 0.38).abs() < 1e-6);
+
+        // Re-applying identical values produces no step.
+        assert_eq!(
+            apply_param_batch(&mut recipe, &batch, None, 0, "Set Parameters", None).unwrap(),
+            None
+        );
+
+        // Any non-finite value fails without mutating the recipe.
+        let snapshot = recipe.clone();
+        assert_eq!(
+            apply_param_batch(
+                &mut recipe,
+                &[
+                    (Param::Setting(Exposure), 2.0),
+                    (Param::Setting(Contrast), f32::NAN),
+                ],
+                None,
+                0,
+                "Set Parameters",
+                None,
+            ),
+            Err(ParamError::InvalidValue)
+        );
+        assert_eq!(recipe, snapshot);
+
+        // Mask batching: unknown mask and unsupported parameter fail atomically.
+        assert_eq!(
+            apply_param_batch(
+                &mut recipe,
+                &[
+                    (Param::Setting(Exposure), 0.5),
+                    (Param::Setting(Contrast), 10.0),
+                ],
+                Some(0),
+                0,
+                "Set Parameters",
+                None,
+            ),
+            Err(ParamError::UnknownMask)
+        );
+        recipe.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.0],
+                to: [1.0, 1.0],
+            })],
+            ..Default::default()
+        });
+        let before_mask = recipe.clone();
+        assert_eq!(
+            apply_param_batch(
+                &mut recipe,
+                &[
+                    (Param::Setting(Exposure), 1.0),
+                    (Param::Setting(Vibrance), 25.0),
+                ],
+                Some(0),
+                0,
+                "Set Parameters",
+                None,
+            ),
+            Err(ParamError::UnsupportedMaskParameter)
+        );
+        assert_eq!(recipe, before_mask);
+
+        let mask_step = apply_param_batch(
+            &mut recipe,
+            &[
+                (Param::Setting(Exposure), 0.5),
+                (Param::Setting(Temperature), 35.0),
+            ],
+            Some(0),
+            0,
+            "Set Parameters",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(mask_step.name, "Linear Gradient Set Parameters");
+        assert!((recipe.masks[0].adjust.exposure - 0.5).abs() < 1e-6);
+        assert!((recipe.masks[0].adjust.temperature - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
+    fn apply_param_batch_enables_each_switched_off_panel_it_changes() {
+        use crate::model::panels::{Panel, PanelState};
+
+        let mut recipe = Recipe::default();
+        recipe.panels.set(Panel::Detail, PanelState::Off);
+        recipe.panels.set(Panel::ColorMixer, PanelState::Off);
+
+        // Unchanged Detail setting alongside an Exposure edit leaves Detail Off.
+        let unchanged_sharpening = Param::Setting(SharpeningAmount).shown(&mut recipe, 0) as f32;
+        apply_param_batch(
+            &mut recipe,
+            &[
+                (Param::Setting(Exposure), 0.5),
+                (Param::Setting(SharpeningAmount), unchanged_sharpening),
+            ],
+            None,
+            0,
+            "Set Parameters",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(recipe.panels.state(Panel::Detail), PanelState::Off);
+        assert_eq!(recipe.panels.state(Panel::ColorMixer), PanelState::Off);
+
+        // Mixed batch changing Basic + Detail + ColorMixer turns on both switched-off panels.
+        apply_param_batch(
+            &mut recipe,
+            &[
+                (Param::Setting(Exposure), 0.75),
+                (Param::Setting(SharpeningAmount), 60.0),
+                (Param::Hsl(0, 1), 20.0),
+            ],
+            None,
+            0,
+            "Set Parameters",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(recipe.panels.state(Panel::Detail), PanelState::On);
+        assert_eq!(recipe.panels.state(Panel::ColorMixer), PanelState::On);
+        assert!((recipe.exposure - 0.75).abs() < 1e-6);
+        assert!((recipe.sharpening - 0.4).abs() < 1e-6);
+        assert!((recipe.hsl[0][1] - 0.2).abs() < 1e-6);
+
+        // Mask batch turns on a switched-off Masks panel when a mask changes.
+        recipe.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.0],
+                to: [1.0, 1.0],
+            })],
+            ..Default::default()
+        });
+        recipe.panels.set(Panel::Masks, PanelState::Off);
+        apply_param_batch(
+            &mut recipe,
+            &[
+                (Param::Setting(Exposure), 0.4),
+                (Param::Setting(Contrast), 10.0),
+            ],
+            Some(0),
+            0,
+            "Set Parameters",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(recipe.panels.state(Panel::Masks), PanelState::On);
     }
 }

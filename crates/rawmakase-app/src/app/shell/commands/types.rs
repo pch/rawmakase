@@ -235,6 +235,7 @@ pub enum Operation {
         amount: Option<f32>,
     },
     Set(Param, f32),
+    SetParameters(Vec<(Param, f32)>),
     Curve(CurveChannel, Vec<[f32; 2]>),
     Crop(CropCommand),
     Adjust(Param, i32),

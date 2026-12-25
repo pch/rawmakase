@@ -61,7 +61,7 @@ struct Parsed {
     adapter: Option<String>,
 }
 
-fn command(request: &Value) -> commands::Result<Parsed> {
+fn command_from(request: &Value, raw: Option<&str>) -> commands::Result<Parsed> {
     let adapter = match request.get("adapter") {
         None | Some(Value::Null) => None,
         Some(Value::String(name)) => Some(name.clone()),
@@ -71,12 +71,22 @@ fn command(request: &Value) -> commands::Result<Parsed> {
             ));
         }
     };
-    let messages = messages(request)?;
+    let messages = messages_from(request, raw)?;
     Ok(Parsed { messages, adapter })
 }
 
-/// The messages a request's command asks for.
+#[cfg(test)]
+fn command(request: &Value) -> commands::Result<Parsed> {
+    command_from(request, None)
+}
+
+#[cfg(test)]
 fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
+    messages_from(request, None)
+}
+
+/// The messages a request's command asks for.
+fn messages_from(request: &Value, raw: Option<&str>) -> commands::Result<Vec<Msg>> {
     use crate::color::OutputSpace;
     use rawmakase_protocol::request::{self as wire, Press, Request, Until as WireUntil};
     if request
@@ -95,7 +105,14 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
         None => Target::default(),
     };
     // The envelope's fields sit beside the command's, which ignores them.
-    let parsed = Request::deserialize(request).map_err(|e| invalid(e.to_string()))?;
+    // Deserialize directly from the raw JSON line when available so duplicate
+    // keys (and invalid earlier values overwritten by later duplicates) inside
+    // maps like `set_parameters.values` are not collapsed by `serde_json::Value`.
+    let parsed = match raw {
+        Some(line) => serde_json::from_str::<Request>(line),
+        None => Request::deserialize(request),
+    }
+    .map_err(|e| invalid(e.to_string()))?;
     // A parameter for set or turn: one value, never a whole band.
     let param = |name: &str| match Param::parse(name) {
         None => Err(invalid("Unknown parameter")),
@@ -214,6 +231,17 @@ fn messages(request: &Value) -> commands::Result<Vec<Msg>> {
             })
         }
         Request::Set { param: name, value } => Operation::Set(param(&name)?, value as f32),
+        Request::SetParameters { values } => {
+            let mut entries = Vec::with_capacity(values.len());
+            for (name, value) in values {
+                let p = param(&name)?;
+                if entries.iter().any(|(existing, _)| *existing == p) {
+                    return Err(invalid(format!("Duplicate parameter: {}", p.spec())));
+                }
+                entries.push((p, value as f32));
+            }
+            Operation::SetParameters(entries)
+        }
         Request::Turn { param: name, ticks } => Operation::Adjust(param(&name)?, ticks),
         // An extension's command: `<extension>/<command>`, which no built-in
         // action's name contains.
@@ -451,7 +479,7 @@ pub fn handle(
     if stop.load(Ordering::SeqCst) {
         return Err(Error::new("disabled", "External control is disabled"));
     }
-    let Parsed { messages, adapter } = command(&request)?;
+    let Parsed { messages, adapter } = command_from(&request, Some(line))?;
     // A wait is answered by its own time, not the usual answer's.
     let timeout = match messages[..] {
         [
@@ -829,6 +857,14 @@ mod tests {
             json!({"cmd":"cc","cc":1,"value":1,"target":{}}),
             json!({"cmd":"turn","param":"band2","ticks":1}),
             json!({"cmd":"turn","param":"nonsense","ticks":1}),
+            json!({"cmd":"set_parameters","values":{}}),
+            json!({"cmd":"set_parameters","values":{"exposure":0.5,"nonsense":1}}),
+            json!({"cmd":"set_parameters","values":{"exposure":0.5,"band2":1}}),
+            json!({"cmd":"set_parameters","values":{"temp":5000,"temperature":6000}}),
+            json!({"cmd":"set_parameters","values":{"Exposure":0.5,"exposure":1.0}}),
+            json!({"cmd":"set_parameters","values":{"angle":1.0,"straighten":2.0}}),
+            json!({"cmd":"set_parameters","values":{"band3.sat":10,"band3.saturation":20}}),
+            json!({"cmd":"set_parameters","values":{"band3.gray":10,"band3.grey":20}}),
             json!({"cmd":"open"}),
             json!({"cmd":"export","path":"/tmp/p.tif","color_space":"display-p3"}),
             json!({"cmd":"export","path":"/tmp/p.jpg","max_edge":1000,"fit":{"mode":"long_edge","value":1000}}),
@@ -839,6 +875,35 @@ mod tests {
                 "{value}"
             );
         }
+        let batch = operation(json!({
+            "cmd": "set_parameters",
+            "values": {"exposure": 0.85, "contrast": 5, "highlights": -65, "shadows": 38}
+        }));
+        assert!(matches!(batch, Operation::SetParameters(ref params) if params.len() == 4));
+    }
+    #[test]
+    fn raw_socket_rejects_exact_duplicate_and_invalid_earlier_values_in_set_parameters() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        for line in [
+            r#"{"token":"t","protocol":1,"cmd":"set_parameters","values":{"exposure":0.5,"exposure":1.0}}"#,
+            r#"{"token":"t","protocol":1,"cmd":"set_parameters","values":{"exposure":"bright","exposure":1.0}}"#,
+            r#"{"token":"t","protocol":1,"cmd":"set_parameters","values":{"exposure":1e100,"exposure":1.0}}"#,
+        ] {
+            let err = handle(
+                line,
+                "t",
+                &tx,
+                &noop_wake(),
+                &Arc::default(),
+                Duration::from_millis(50),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "invalid_request", "{line}: {err:?}");
+        }
+        assert!(
+            rx.try_recv().is_err(),
+            "rejected raw requests must never be queued"
+        );
     }
     /// `adapter` is optional, beside any command; when present it is a name.
     #[test]

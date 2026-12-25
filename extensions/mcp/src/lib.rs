@@ -121,6 +121,13 @@ struct Parameter {
 }
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct ParameterBatch {
+    /// Map of parameter names from get_capabilities (e.g. exposure, contrast, band3.sat) to absolute values in displayed units. At least one parameter is required.
+    values: std::collections::BTreeMap<String, f32>,
+    target: McpTarget,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Action {
     /// Named action from get_capabilities, e.g. undo, redo, treatment:bw or rating:3.
     action: String,
@@ -626,6 +633,34 @@ impl Server {
         let request = Request::Set {
             param: p.param,
             value: p.value.into(),
+        };
+        self.send(request, Some(p.target)).await
+    }
+    #[tool(
+        description = "Set several parameters in displayed units in one guarded edit (one undo step and one revision when the recipe changes). All names and values are validated before anything changes; nothing is applied if any parameter is invalid or the target is stale. Requires current generation/revision; mask scope is optional (all parameters must support masks). Returns updated state and guards. Values are clamped to supported ranges."
+    )]
+    async fn set_parameters(&self, Parameters(p): Parameters<ParameterBatch>) -> CallToolResult {
+        if p.values.is_empty() {
+            return error("invalid_request", "values must set at least one parameter");
+        }
+        if p.values.len() > rawmakase_protocol::request::MAX_PARAMETERS {
+            return error(
+                "invalid_request",
+                format!(
+                    "values may set at most {} parameters",
+                    rawmakase_protocol::request::MAX_PARAMETERS
+                ),
+            );
+        }
+        if p.values.values().any(|v| !v.is_finite()) {
+            return error("invalid_request", "values must be finite floats");
+        }
+        let request = Request::SetParameters {
+            values: p
+                .values
+                .into_iter()
+                .map(|(k, v)| (k, f64::from(v)))
+                .collect(),
         };
         self.send(request, Some(p.target)).await
     }
@@ -1449,6 +1484,30 @@ mod tests {
         assert!(
             schema.contains("melissa") && schema.contains("regions"),
             "{schema}"
+        );
+    }
+
+    #[test]
+    fn set_parameters_schema_is_inlined_and_reads_a_map() {
+        let target = json!({"photo_id": 1, "generation": 2, "revision": 3});
+        let batch: ParameterBatch = serde_json::from_value(json!({
+            "values": {"exposure": 0.85, "contrast": 5, "highlights": -65, "shadows": 38},
+            "target": target,
+        }))
+        .unwrap();
+        assert_eq!(batch.values.len(), 4);
+        assert_eq!(batch.values["exposure"], 0.85);
+        assert_eq!(batch.values["highlights"], -65.0);
+        let tools = Server::tool_router().list_all();
+        let tool = tools.iter().find(|t| t.name == "set_parameters").unwrap();
+        let schema = Value::Object((*tool.input_schema).clone());
+        assert_eq!(schema["properties"]["values"]["type"], "object");
+        assert_eq!(schema["properties"]["target"]["type"], "object");
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("values"))
         );
     }
 }

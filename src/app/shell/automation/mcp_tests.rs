@@ -290,6 +290,43 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     );
     assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 3);
 
+    // Several parameters at once: one History step, one revision, one Undo.
+    let next_state = &reply["result"]["structuredContent"]["state"];
+    let next_rev = next_state["revision"].as_u64().unwrap();
+    let next_target = json!({
+        "photo_id": next_state["photo_id"],
+        "generation": next_state["generation"],
+        "revision": next_rev,
+    });
+    let batch = client.call(
+        "set_parameters",
+        json!({
+            "values": {"exposure": 0.85, "contrast": 5, "highlights": -65, "shadows": 38},
+            "target": next_target,
+        }),
+    );
+    let reply = pump(e, &client, &mut early, batch);
+    assert_eq!(code(&reply), None, "{reply}");
+    assert_eq!(
+        reply["result"]["structuredContent"]["state"]["revision"],
+        next_rev + 1
+    );
+    assert!((e.core.document.edit.recipe().exposure - 0.85).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().contrast - 0.05).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().highlights + 0.65).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().shadows - 0.38).abs() < 1e-6);
+    assert_eq!(e.core.document.edit.history().steps().0.len(), steps + 4);
+    let undo_target = json!({
+        "photo_id": next_state["photo_id"],
+        "generation": next_state["generation"],
+        "revision": next_rev + 1,
+    });
+    let undo = client.call("run_action", json!({"action":"undo","target":undo_target}));
+    let reply = pump(e, &client, &mut early, undo);
+    assert_eq!(code(&reply), None, "{reply}");
+    assert!((e.core.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().highlights).abs() < 1e-6);
+
     // A wait parked: opening the second photo waits for it to load, which
     // it can't while only control requests run.
     let open = client.call("open_photo", json!({"id": f.photos[1].0.0}));
