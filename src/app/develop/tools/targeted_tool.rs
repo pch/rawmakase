@@ -97,18 +97,14 @@ impl Editor {
         self.view.toggle(Tool::Targeted(target));
         if self.view.is(Tool::Targeted(target)) {
             let category = Self::targeted_category(target);
-            if self.core.panels.edit_category != category {
+            if self.panel_shown(crate::app::shell::panels::WorkspacePanel::Right) {
+                // Reveal the targeted sliders (folding Presets / Looks / History and
+                // unfolding Adjustments) when the right panel is visible; leave
+                // hidden panels, Tab restore, and whole-window mode untouched when
+                // it is not.
+                self.show_develop_edit_category(category);
+            } else {
                 self.set_edit_category(category);
-            }
-            if self
-                .core
-                .panels
-                .of(Module::Develop)
-                .shown(crate::app::shell::panels::WorkspacePanel::Presets)
-                && !self.fold_develop_tabs()
-            {
-                self.view.set_tool(Tool::None);
-                return;
             }
             match target {
                 // Keep whichever curve (Parametric or Point, and its channel) is open.
@@ -137,13 +133,10 @@ impl Editor {
     }
     /// Whether the controls `target` moves are on show: either curve in the Tone
     /// Curve panel, or the HSL view with its channel, inside its Edit category
-    /// and not behind the Presets / Looks / History panel.
+    /// and not behind a visible Presets / Looks / History panel.
     fn targeted_shown(&self, target: Target) -> bool {
-        if self
-            .core
-            .panels
-            .of(Module::Develop)
-            .shown(crate::app::shell::panels::WorkspacePanel::Presets)
+        if (self.panel_shown(crate::app::shell::panels::WorkspacePanel::Right)
+            && self.panel_shown(crate::app::shell::panels::WorkspacePanel::Presets))
             || self.core.panels.edit_category != Self::targeted_category(target)
         {
             return false;
@@ -938,6 +931,80 @@ mod tests {
         assert_eq!(e.view.tool(), Tool::Targeted(Target::ToneCurve));
 
         e.show_develop_edit_category(EditCategory::Color);
+        e.keep_targeted_tool();
+        assert_eq!(e.view.tool(), Tool::None);
+    }
+
+    #[test]
+    fn toggle_targeted_unfolds_adjustments_and_preserves_hidden_tab_restore_and_fullscreen() {
+        use crate::app::shell::panels::{PanelChange, WorkspacePanel};
+        use crate::model::panels::EditCategory;
+
+        let ctx = egui::Context::default();
+        let mut e = editor(&ctx);
+
+        // 1. Folded Adjustments + open Presets on a visible right panel:
+        //    activating TAT folds Presets and unfolds Adjustments so the
+        //    targeted sliders show instead of collapsing to the bare rail.
+        assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Adjustments)));
+        assert!(!e.panel_shown(WorkspacePanel::Adjustments));
+        assert!(e.open_develop_tabs());
+        e.toggle_targeted(Target::Hsl(HslChannel::Hue));
+        assert_eq!(e.core.panels.edit_category, EditCategory::Color);
+        assert!(e.panel_shown(WorkspacePanel::Adjustments));
+        assert!(!e.panel_shown(WorkspacePanel::Presets));
+        e.keep_targeted_tool();
+        assert_eq!(e.view.tool(), Tool::Targeted(Target::Hsl(HslChannel::Hue)));
+        e.toggle_targeted(Target::Hsl(HslChannel::Hue));
+        assert_eq!(e.view.tool(), Tool::None);
+
+        // 2. Tab-hidden right panel with Left hidden and Presets open:
+        //    activating TAT keeps panels hidden and preserves Tab restore;
+        //    pressing Tab back restores Left hidden + Presets open and ends TAT.
+        assert!(e.change_panels(PanelChange::Toggle(WorkspacePanel::Left)));
+        assert!(e.open_develop_tabs());
+        assert!(e.change_panels(PanelChange::Sides));
+        assert!(!e.panel_shown(WorkspacePanel::Right));
+        assert!(e.core.tabbed.is_some());
+        e.toggle_targeted(Target::ToneCurve);
+        assert!(!e.panel_shown(WorkspacePanel::Right));
+        assert!(e.core.tabbed.is_some());
+        assert!(
+            e.core
+                .panels
+                .of(Module::Develop)
+                .shown(WorkspacePanel::Presets)
+        );
+        e.keep_targeted_tool();
+        assert_eq!(e.view.tool(), Tool::Targeted(Target::ToneCurve));
+        assert!(e.change_panels(PanelChange::Sides));
+        assert!(!e.panel_shown(WorkspacePanel::Left));
+        assert!(e.panel_shown(WorkspacePanel::Right));
+        assert!(e.panel_shown(WorkspacePanel::Presets));
+        e.keep_targeted_tool();
+        assert_eq!(e.view.tool(), Tool::None);
+
+        // 3. Whole-window mode (F) with Presets open:
+        //    activating TAT stays in whole-window mode without mutating
+        //    Presets; leaving F reveals Presets and ends TAT.
+        let hidden = e.core.chrome.toggle(Module::Develop, false);
+        e.chrome_view(hidden);
+        assert!(e.core.chrome.hidden(Module::Develop));
+        e.toggle_targeted(Target::Hsl(HslChannel::Saturation));
+        assert!(e.core.chrome.hidden(Module::Develop));
+        assert!(
+            e.core
+                .panels
+                .of(Module::Develop)
+                .shown(WorkspacePanel::Presets)
+        );
+        e.keep_targeted_tool();
+        assert_eq!(
+            e.view.tool(),
+            Tool::Targeted(Target::Hsl(HslChannel::Saturation))
+        );
+        let shown = e.core.chrome.show();
+        e.chrome_view(shown);
         e.keep_targeted_tool();
         assert_eq!(e.view.tool(), Tool::None);
     }

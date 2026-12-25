@@ -43,7 +43,7 @@ const CATEGORIES: [(EditCategory, Icon, &str, &str); 5] = [
         EditCategory::Detail,
         Icon::DetailTriangle,
         "Detail",
-        "Sharpening, Noise Reduction & AI Denoise",
+        "Sharpening, Noise Reduction, AI Denoise & AI Upscale",
     ),
     (
         EditCategory::Optics,

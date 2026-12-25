@@ -1426,8 +1426,7 @@ fn switch_row(ui: &mut egui::Ui, on: &mut bool, label: &str, tip: &str) -> bool 
     };
     let switch =
         crate::app::ui::widgets::switch_in(ui, slot, response.id.with("switch"), *on, label)
-            .on_hover_text(&tip)
-            .on_disabled_hover_text(&tip);
+            .on_hover_text(&tip);
     let response = response.on_hover_text(&tip).on_disabled_hover_text(tip);
     let response = if enabled {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
