@@ -3,7 +3,8 @@
 //! Namespaces are matched by URI, in attribute and element forms. Lightroom's
 //! and digiKam's properties are read as digiKam documents and writes them.
 use crate::metadata::{Capture, LangAlt, Location, Value};
-use crate::xml::ns::{DC, DIGIKAM, EXIF, IPTC_CORE, LR, PHOTOSHOP, RDF, XML, XMP};
+use crate::model::orientation::Orientation;
+use crate::xml::ns::{DC, DIGIKAM, EXIF, IPTC_CORE, LR, PHOTOSHOP, RDF, TIFF, XML, XMP};
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 
@@ -29,6 +30,8 @@ pub struct Read {
     pub place: Place,
     /// Its face regions (`mwg-rs:Regions`), in the frame of the image as stored.
     pub faces: Option<Vec<super::regions::Region>>,
+    /// Explicit EXIF orientation (`tiff:Orientation`, 1–8), when present.
+    pub orientation: Option<Orientation>,
 }
 
 /// A photo's IPTC headline and place names; each `None` when the packet
@@ -70,6 +73,7 @@ impl Read {
             location: self.location.or(fallback.location),
             place: self.place.or(fallback.place),
             faces: self.faces.or(fallback.faces),
+            orientation: self.orientation.or(fallback.orientation),
         }
     }
 }
@@ -238,6 +242,11 @@ pub fn read(text: &str) -> Result<Read> {
             sublocation: p.text(IPTC_CORE, "Location"),
         },
         faces: super::regions::read(&p.descriptions),
+        orientation: p
+            .text(TIFF, "Orientation")
+            .and_then(|s| s.parse::<u8>().ok())
+            .filter(|&n| (1..=8).contains(&n))
+            .map(Orientation::from_exif),
     })
 }
 

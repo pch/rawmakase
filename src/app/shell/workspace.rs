@@ -18,9 +18,18 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use std::time::Instant;
 
 impl Editor {
-    /// Flushes any active Library text field being typed and saves all
-    /// catalog-owned metadata of `ids` (masters only) to their XMP sidecars.
+    /// Flushes any active Library text field being typed (and pending Develop
+    /// edits when Develop sidecars are enabled) and saves catalog metadata of
+    /// `ids` (masters only) to their XMP sidecars.
     pub(in crate::app) fn save_metadata_to_files(&mut self, ids: Vec<PhotoId>) {
+        let write_develop = self
+            .core
+            .library
+            .as_ref()
+            .is_some_and(|l| l.session.sidecar_settings().write_develop);
+        if write_develop && !self.flush() {
+            return;
+        }
         let Some(mut library) = self.library_host() else {
             return;
         };

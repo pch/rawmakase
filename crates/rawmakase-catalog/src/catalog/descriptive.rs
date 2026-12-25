@@ -441,6 +441,9 @@ impl Catalog {
                     continue;
                 }
                 super::edit_rows::restore_edit_rows(w, edit)?;
+                let cleared = edit.recipe.is_none()
+                    && edit.lightroom_develop.as_deref().is_none_or(str::is_empty);
+                super::sidecar::enqueue_develop_if_auto(w, &[edit.photo], cleared)?;
             }
             Ok(left)
         })

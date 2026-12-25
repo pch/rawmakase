@@ -105,6 +105,22 @@ impl Catalog {
                 .map(|change| change.check_stored(w))
                 .collect::<Result<Vec<_>>>()?;
             super::edit_rows::write_edits(w, &checked, &edited_at)?;
+            let saved_ids: Vec<PhotoId> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    EditChange::Save(e) => Some(e.id),
+                    EditChange::Clear(_) => None,
+                })
+                .collect();
+            let cleared_ids: Vec<PhotoId> = changes
+                .iter()
+                .filter_map(|c| match c {
+                    EditChange::Clear(e) => Some(e.id),
+                    EditChange::Save(_) => None,
+                })
+                .collect();
+            super::sidecar::enqueue_develop_if_auto(w, &saved_ids, false)?;
+            super::sidecar::enqueue_develop_if_auto(w, &cleared_ids, true)?;
             Ok(checked)
         })?;
         checked.iter().for_each(|change| change.committed());

@@ -506,6 +506,7 @@ pub(super) fn prune_unreferenced(w: &mut Write<'_>) -> Result<()> {
         w.execute(statement, &[])?;
     }
     super::set_meta(w, super::sidecar::SIDECAR_AUTO_WRITE, "0")?;
+    super::set_meta(w, super::sidecar::SIDECAR_WRITE_DEVELOP, "0")?;
     Ok(())
 }
 

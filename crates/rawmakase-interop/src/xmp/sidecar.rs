@@ -9,11 +9,14 @@
 use crate::metadata::{Capture, DEFAULT_LANG, Descriptive, LangAlt, Location, Value};
 use crate::xml::{
     escape_attribute, escape_text,
-    ns::{ACDSEE, DC, DIGIKAM, EXIF, LR, MEDIA_PRO, MICROSOFT_PHOTO, PHOTOSHOP, RDF, XML, XMP},
+    ns::{
+        ACDSEE, CRS, DC, DIGIKAM, EXIF, LR, MEDIA_PRO, MICROSOFT_PHOTO, PHOTOSHOP, RAWMAKASE, RDF,
+        TIFF, XML, XMP,
+    },
 };
 use crate::xmp::{
     descriptive,
-    write::{KeywordPath, keyword_lists},
+    write::{KeywordPath, SidecarDevelop, keyword_lists},
 };
 use anyhow::{Result, ensure};
 use roxmltree::{Node, NodeId, NodeType};
@@ -46,6 +49,9 @@ impl SidecarFields {
     pub const CREATOR: Self = Self(1 << 7);
     pub const CAPTURE: Self = Self(1 << 8);
     pub const LOCATION: Self = Self(1 << 9);
+    /// Camera Raw / Lightroom develop settings (`crs:*`, `rawmakase:*`,
+    /// `tiff:Orientation`), written only when Develop sidecars are enabled.
+    pub const DEVELOP: Self = Self(1 << 10);
     /// Strip a descriptive property when its catalog value reverted to `None`
     /// (for example after undoing a title, capture shift, or Clear Location).
     /// Excluded from [`Self::ALL`] so manual saves preserve untouched sidecar values.
@@ -55,15 +61,21 @@ impl SidecarFields {
     pub const REVERT_CREATOR: Self = Self(1 << 19);
     pub const REVERT_CAPTURE: Self = Self(1 << 20);
     pub const REVERT_LOCATION: Self = Self(1 << 21);
+    /// Clear previously written `crs:*` develop settings when a photo's edit
+    /// is explicitly cleared (`EditChange::Clear`).
+    pub const REVERT_DEVELOP: Self = Self(1 << 22);
     pub const ALL: Self = Self((1 << 10) - 1);
+    pub const ALL_WITH_DEVELOP: Self = Self(Self::ALL.0 | Self::DEVELOP.0);
     const KNOWN: Self = Self(
         Self::ALL.0
+            | Self::DEVELOP.0
             | Self::REVERT_TITLE.0
             | Self::REVERT_CAPTION.0
             | Self::REVERT_COPYRIGHT.0
             | Self::REVERT_CREATOR.0
             | Self::REVERT_CAPTURE.0
-            | Self::REVERT_LOCATION.0,
+            | Self::REVERT_LOCATION.0
+            | Self::REVERT_DEVELOP.0,
     );
 
     pub const fn bits(self) -> u32 {
@@ -100,6 +112,19 @@ impl BitOrAssign for SidecarFields {
     }
 }
 
+/// How to update Camera Raw develop settings (`crs:*`, `rawmakase:*`,
+/// `tiff:Orientation`) in a sidecar when [`SidecarFields::DEVELOP`] is set.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DevelopAction {
+    /// Replace all `crs:*` / `rawmakase:*` properties and `tiff:Orientation`
+    /// with these resolved develop settings.
+    Settings(SidecarDevelop),
+    /// The photo's edit was explicitly cleared: strip `crs:*` / `rawmakase:*`
+    /// and `tiff:Orientation` from an existing sidecar and mark
+    /// `crs:HasSettings="False"` so any embedded XMP is suppressed.
+    Cleared,
+}
+
 /// Catalog metadata snapshot to write or merge into a photo's XMP sidecar.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidecarMetadata {
@@ -121,6 +146,9 @@ pub struct SidecarMetadata {
     /// Three-state descriptive overrides (`None` = untouched,
     /// `Some(Cleared)` = explicitly cleared, `Some(Set)` = set).
     pub descriptive: Descriptive,
+    /// Optional Camera Raw develop settings to write when
+    /// [`SidecarFields::DEVELOP`] is requested.
+    pub develop: Option<DevelopAction>,
 }
 
 /// Outcome of merging catalog metadata into an existing sidecar.
@@ -394,9 +422,14 @@ const EMPTY_SIDECAR: &str = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n \
 </x:xmpmeta>\n";
 
 /// Writes a brand-new XMP sidecar packet from `data`, omitting `None`
-/// descriptive overrides.
+/// descriptive overrides and including Develop settings when
+/// [`DevelopAction::Settings`] is supplied.
 pub fn write_new(data: &SidecarMetadata) -> String {
-    match merge(EMPTY_SIDECAR, data, SidecarFields::ALL) {
+    let fields = match &data.develop {
+        Some(DevelopAction::Settings(_)) => SidecarFields::ALL_WITH_DEVELOP,
+        _ => SidecarFields::ALL,
+    };
+    match merge(EMPTY_SIDECAR, data, fields) {
         Ok(MergeOutcome::Written(xml)) => xml,
         _ => unreachable!("merging ALL into an empty sidecar always writes"),
     }
@@ -428,8 +461,10 @@ pub fn merge(
     let primary = descriptions[0];
 
     let mut strip_props: HashSet<(&'static str, &'static str)> = HashSet::new();
-    let mut new_attrs: Vec<(&'static str, &'static str, String)> = Vec::new();
+    let mut strip_namespaces: HashSet<&'static str> = HashSet::new();
+    let mut new_attrs: Vec<(&'static str, String, String)> = Vec::new();
     let mut new_children: Vec<ChildProp> = Vec::new();
+    let mut develop_elements: Option<&SidecarDevelop> = None;
 
     let rating_val = data.rating.clamp(0, 5);
     let flag_val = data.flag.clamp(-1, 1);
@@ -451,11 +486,15 @@ pub fn merge(
             strip_props.insert((XMP, "Rating"));
             strip_props.insert((MICROSOFT_PHOTO, "Rating"));
             strip_props.insert((MICROSOFT_PHOTO_SLASH, "Rating"));
-            new_attrs.push((XMP, "Rating", rating_val.to_string()));
+            new_attrs.push((XMP, "Rating".into(), rating_val.to_string()));
             wrote_rating = true;
 
             strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((DIGIKAM, "PickLabel", pick_label_code(flag_val).into()));
+            new_attrs.push((
+                DIGIKAM,
+                "PickLabel".into(),
+                pick_label_code(flag_val).into(),
+            ));
             wrote_flag = true;
         } else if fields.contains(SidecarFields::FLAG)
             && (!has_pick_label || existing.flag != Some(-1))
@@ -463,7 +502,11 @@ pub fn merge(
             // Keep Bridge/darktable's negative rating untouched while setting
             // digiKam's PickLabel to Rejected when absent or contradicting it.
             strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((DIGIKAM, "PickLabel", pick_label_code(flag_val).into()));
+            new_attrs.push((
+                DIGIKAM,
+                "PickLabel".into(),
+                pick_label_code(flag_val).into(),
+            ));
             wrote_flag = true;
         } else {
             // Negative xmp:Rating stays untouched for rejected unrated photos.
@@ -480,14 +523,18 @@ pub fn merge(
         strip_props.insert((XMP, "Rating"));
         strip_props.insert((MICROSOFT_PHOTO, "Rating"));
         strip_props.insert((MICROSOFT_PHOTO_SLASH, "Rating"));
-        new_attrs.push((XMP, "Rating", rating_val.to_string()));
+        new_attrs.push((XMP, "Rating".into(), rating_val.to_string()));
     }
 
     if fields.contains(SidecarFields::FLAG) && !wrote_flag {
         let unchanged = existing.flag == Some(flag_val) && (flag_val == 0 || has_pick_label);
         if !unchanged {
             strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((DIGIKAM, "PickLabel", pick_label_code(flag_val).into()));
+            new_attrs.push((
+                DIGIKAM,
+                "PickLabel".into(),
+                pick_label_code(flag_val).into(),
+            ));
         }
     }
 
@@ -500,8 +547,8 @@ pub fn merge(
         {
             strip_props.insert((XMP, "Label"));
             strip_props.insert((DIGIKAM, "ColorLabel"));
-            new_attrs.push((XMP, "Label", label_text));
-            new_attrs.push((DIGIKAM, "ColorLabel", mapped_color.to_string()));
+            new_attrs.push((XMP, "Label".into(), label_text));
+            new_attrs.push((DIGIKAM, "ColorLabel".into(), mapped_color.to_string()));
         }
     }
 
@@ -619,7 +666,7 @@ pub fn merge(
                 let old_ref = old_dto_parsed.as_ref().or(existing.capture.as_ref());
 
                 strip_props.insert((EXIF, "DateTimeOriginal"));
-                new_attrs.push((EXIF, "DateTimeOriginal", formatted.clone()));
+                new_attrs.push((EXIF, "DateTimeOriginal".into(), formatted.clone()));
 
                 for (ns, name) in [(PHOTOSHOP, "DateCreated"), (XMP, "CreateDate")] {
                     let current = raw_text(&descriptions, ns, name);
@@ -633,7 +680,7 @@ pub fn merge(
                     };
                     if should_update {
                         strip_props.insert((ns, name));
-                        new_attrs.push((ns, name, formatted.clone()));
+                        new_attrs.push((ns, name.into(), formatted.clone()));
                     }
                 }
             }
@@ -659,16 +706,16 @@ pub fn merge(
                 strip_props.insert((EXIF, "GPSAltitudeRef"));
                 match location {
                     Location::Cleared => {
-                        new_attrs.push((EXIF, "GPSLatitude", String::new()));
-                        new_attrs.push((EXIF, "GPSLongitude", String::new()));
+                        new_attrs.push((EXIF, "GPSLatitude".into(), String::new()));
+                        new_attrs.push((EXIF, "GPSLongitude".into(), String::new()));
                     }
                     Location::At { lat, lon, alt } => {
-                        new_attrs.push((EXIF, "GPSLatitude", format_coord(*lat, 'N', 'S')));
-                        new_attrs.push((EXIF, "GPSLongitude", format_coord(*lon, 'E', 'W')));
+                        new_attrs.push((EXIF, "GPSLatitude".into(), format_coord(*lat, 'N', 'S')));
+                        new_attrs.push((EXIF, "GPSLongitude".into(), format_coord(*lon, 'E', 'W')));
                         if let Some(a) = alt {
                             let (rational, r) = format_altitude(*a);
-                            new_attrs.push((EXIF, "GPSAltitude", rational));
-                            new_attrs.push((EXIF, "GPSAltitudeRef", r.into()));
+                            new_attrs.push((EXIF, "GPSAltitude".into(), rational));
+                            new_attrs.push((EXIF, "GPSAltitudeRef".into(), r.into()));
                         }
                     }
                 }
@@ -687,7 +734,38 @@ pub fn merge(
         }
     }
 
-    if new_attrs.is_empty() && new_children.is_empty() && strip_props.is_empty() {
+    if fields.contains(SidecarFields::DEVELOP) {
+        match &data.develop {
+            Some(DevelopAction::Settings(dev)) => {
+                if !develop_matches(&descriptions, dev) {
+                    strip_namespaces.insert(CRS);
+                    strip_namespaces.insert(RAWMAKASE);
+                    strip_props.insert((TIFF, "Orientation"));
+                    new_attrs.push((TIFF, "Orientation".into(), dev.orientation.to_string()));
+                    for (ns, local, value) in &dev.attrs {
+                        new_attrs.push((*ns, local.clone(), value.clone()));
+                    }
+                    develop_elements = Some(dev);
+                }
+            }
+            Some(DevelopAction::Cleared) if fields.contains(SidecarFields::REVERT_DEVELOP) => {
+                if !develop_is_cleared(&descriptions) {
+                    strip_namespaces.insert(CRS);
+                    strip_namespaces.insert(RAWMAKASE);
+                    strip_props.insert((TIFF, "Orientation"));
+                    new_attrs.push((CRS, "HasSettings".into(), "False".into()));
+                }
+            }
+            Some(DevelopAction::Cleared) | None => {}
+        }
+    }
+
+    if new_attrs.is_empty()
+        && new_children.is_empty()
+        && develop_elements.is_none()
+        && strip_props.is_empty()
+        && strip_namespaces.is_empty()
+    {
         return Ok(MergeOutcome::Unchanged);
     }
 
@@ -695,11 +773,11 @@ pub fn merge(
     // xmp:CreatorTool only when the existing sidecar lacks one.
     if !data.now.is_empty() {
         strip_props.insert((XMP, "MetadataDate"));
-        new_attrs.push((XMP, "MetadataDate", data.now.clone()));
+        new_attrs.push((XMP, "MetadataDate".into(), data.now.clone()));
     }
     if !data.creator_tool.is_empty() && raw_text(&descriptions, XMP, "CreatorTool").is_none() {
         strip_props.insert((XMP, "CreatorTool"));
-        new_attrs.push((XMP, "CreatorTool", data.creator_tool.clone()));
+        new_attrs.push((XMP, "CreatorTool".into(), data.creator_tool.clone()));
     }
 
     let mut required_uris: Vec<&'static str> = Vec::new();
@@ -713,6 +791,13 @@ pub fn merge(
             required_uris.push(child.ns());
         }
     }
+    if develop_elements.is_some() {
+        for uri in [CRS, RDF] {
+            if !required_uris.contains(&uri) {
+                required_uris.push(uri);
+            }
+        }
+    }
     if !new_children.is_empty() && !required_uris.contains(&RDF) {
         required_uris.push(RDF);
     }
@@ -724,8 +809,10 @@ pub fn merge(
         primary_id: primary.id(),
         description_ids,
         strip_props,
+        strip_namespaces,
         new_attrs,
         new_children,
+        develop_elements,
         ns_prefixes,
         extra_ns_decls,
     };
@@ -759,8 +846,145 @@ fn canonical_prefix(uri: &str) -> &'static str {
         EXIF => "exif",
         PHOTOSHOP => "photoshop",
         RDF => "rdf",
+        CRS => "crs",
+        RAWMAKASE => "rawmakase",
+        TIFF => "tiff",
         _ => "ns",
     }
+}
+
+/// Namespace- and whitespace-normalized XML element used to check whether an
+/// existing sidecar's `crs:*` / `rawmakase:*` develop block already matches
+/// `dev` without touching file modification times.
+#[derive(PartialEq, Eq)]
+struct CanonNode {
+    ns: String,
+    local: String,
+    attrs: std::collections::BTreeMap<(String, String), String>,
+    text: String,
+    children: Vec<CanonNode>,
+}
+
+impl CanonNode {
+    fn from_node(node: Node<'_, '_>) -> Self {
+        let mut attrs = std::collections::BTreeMap::new();
+        for a in node.attributes() {
+            attrs.insert(
+                (
+                    a.namespace().unwrap_or("").to_string(),
+                    a.name().to_string(),
+                ),
+                a.value().to_string(),
+            );
+        }
+        let mut children = Vec::new();
+        let mut text = String::new();
+        for c in node.children() {
+            if c.is_element() {
+                children.push(Self::from_node(c));
+            } else if c.is_text()
+                && let Some(t) = c.text()
+            {
+                let trimmed = t.trim();
+                if !trimmed.is_empty() {
+                    text.push_str(trimmed);
+                }
+            }
+        }
+        Self {
+            ns: node.tag_name().namespace().unwrap_or("").to_string(),
+            local: node.tag_name().name().to_string(),
+            attrs,
+            text,
+            children,
+        }
+    }
+}
+
+fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool {
+    if raw_text(descriptions, TIFF, "Orientation").as_deref() != Some(&dev.orientation.to_string())
+    {
+        return false;
+    }
+    let mut existing_attrs: std::collections::BTreeMap<(String, String), String> =
+        std::collections::BTreeMap::new();
+    let mut existing_elems: std::collections::BTreeMap<(String, String), Vec<CanonNode>> =
+        std::collections::BTreeMap::new();
+    for d in descriptions {
+        for a in d.attributes() {
+            if matches!(a.namespace(), Some(CRS) | Some(RAWMAKASE)) {
+                existing_attrs.insert(
+                    (
+                        a.namespace().unwrap_or("").to_string(),
+                        a.name().to_string(),
+                    ),
+                    a.value().to_string(),
+                );
+            }
+        }
+        for c in d.children().filter(|c| c.is_element()) {
+            if matches!(c.tag_name().namespace(), Some(CRS) | Some(RAWMAKASE)) {
+                let key = (
+                    c.tag_name().namespace().unwrap_or("").to_string(),
+                    c.tag_name().name().to_string(),
+                );
+                existing_elems
+                    .entry(key)
+                    .or_default()
+                    .push(CanonNode::from_node(c));
+            }
+        }
+    }
+
+    let mut wanted_attrs: std::collections::BTreeMap<(String, String), String> =
+        std::collections::BTreeMap::new();
+    for (ns, local, value) in &dev.attrs {
+        wanted_attrs.insert(((*ns).to_string(), local.clone()), value.clone());
+    }
+    if existing_attrs != wanted_attrs {
+        return false;
+    }
+
+    let mut rendered = format!("<root xmlns:crs=\"{CRS}\" xmlns:rdf=\"{RDF}\">\n");
+    dev.write_elements(&mut rendered, " ", "crs", "rdf");
+    rendered.push_str("</root>");
+    let Ok(doc) = roxmltree::Document::parse(&rendered) else {
+        return false;
+    };
+    let mut wanted_elems: std::collections::BTreeMap<(String, String), Vec<CanonNode>> =
+        std::collections::BTreeMap::new();
+    for c in doc.root_element().children().filter(|c| c.is_element()) {
+        let key = (
+            c.tag_name().namespace().unwrap_or("").to_string(),
+            c.tag_name().name().to_string(),
+        );
+        wanted_elems
+            .entry(key)
+            .or_default()
+            .push(CanonNode::from_node(c));
+    }
+    existing_elems == wanted_elems
+}
+
+fn develop_is_cleared(descriptions: &[Node<'_, '_>]) -> bool {
+    if has_prop(descriptions, TIFF, "Orientation") {
+        return false;
+    }
+    for d in descriptions {
+        for a in d.attributes() {
+            match (a.namespace(), a.name()) {
+                (Some(CRS), "HasSettings") if a.value().eq_ignore_ascii_case("false") => {}
+                (Some(CRS) | Some(RAWMAKASE), _) => return false,
+                _ => {}
+            }
+        }
+        for c in d.children().filter(|c| c.is_element()) {
+            if matches!(c.tag_name().namespace(), Some(CRS) | Some(RAWMAKASE)) {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// Resolves prefixes for `required_uris` on `primary`, reusing any non-default
@@ -815,24 +1039,28 @@ fn resolve_primary_namespaces(
     (uri_to_prefix, extra_decls)
 }
 
-struct SerializeContext {
+struct SerializeContext<'a> {
     primary_id: NodeId,
     description_ids: HashSet<NodeId>,
     strip_props: HashSet<(&'static str, &'static str)>,
-    new_attrs: Vec<(&'static str, &'static str, String)>,
+    strip_namespaces: HashSet<&'static str>,
+    new_attrs: Vec<(&'static str, String, String)>,
     new_children: Vec<ChildProp>,
+    develop_elements: Option<&'a SidecarDevelop>,
     ns_prefixes: HashMap<&'static str, String>,
     extra_ns_decls: Vec<(String, &'static str)>,
 }
 
-impl SerializeContext {
+impl SerializeContext<'_> {
     fn is_stripped(&self, ns: Option<&str>, local: &str) -> bool {
         let Some(ns) = ns else {
             return false;
         };
-        self.strip_props
-            .iter()
-            .any(|&(s_ns, s_local)| s_ns == ns && s_local == local)
+        self.strip_namespaces.contains(ns)
+            || self
+                .strip_props
+                .iter()
+                .any(|&(s_ns, s_local)| s_ns == ns && s_local == local)
     }
 }
 
@@ -960,7 +1188,8 @@ fn serialize_node(node: Node<'_, '_>, ctx: &SerializeContext, out: &mut String) 
                 })
                 .collect();
 
-            let has_new_children = is_primary && !ctx.new_children.is_empty();
+            let has_new_children =
+                is_primary && (!ctx.new_children.is_empty() || ctx.develop_elements.is_some());
             if kept_children.is_empty() && !has_new_children {
                 out.push_str("/>");
                 return;
@@ -999,6 +1228,10 @@ fn serialize_node(node: Node<'_, '_>, ctx: &SerializeContext, out: &mut String) 
                 for child in &ctx.new_children {
                     let prefix = &ctx.ns_prefixes[&child.ns()];
                     child.write_xml(out, "   ", prefix, rdf);
+                }
+                if let Some(dev) = ctx.develop_elements {
+                    let crs = &ctx.ns_prefixes[&CRS];
+                    dev.write_elements(out, "   ", crs, rdf);
                 }
                 out.push_str("  ");
             }

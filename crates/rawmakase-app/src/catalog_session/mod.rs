@@ -302,13 +302,17 @@ impl CatalogSession {
     ) -> Result<()> {
         self.changed();
         self.catalog
-            .save_edit(id, original, source, recipe, export, history)
+            .save_edit(id, original, source, recipe, export, history)?;
+        self.note_develop_sidecar_dirty();
+        Ok(())
     }
     /// Saves and clears edits in one transaction ([`Catalog::change_edits`]).
     /// Changes no list.
     pub fn change_edits(&mut self, changes: &[crate::catalog::EditChange<'_, '_>]) -> Result<()> {
         self.changed();
-        self.catalog.change_edits(changes)
+        self.catalog.change_edits(changes)?;
+        self.note_develop_sidecar_dirty();
+        Ok(())
     }
     /// Binds every photo in `ids` sharing a file rewritten by another program
     /// from the version `was` names to `now` in a single write transaction
@@ -551,6 +555,11 @@ impl CatalogSession {
     }
     pub(super) fn note_sidecar_dirty(&mut self) {
         if self.sidecar_settings.auto_write {
+            self.sidecar_dirty = true;
+        }
+    }
+    pub(crate) fn note_develop_sidecar_dirty(&mut self) {
+        if self.sidecar_settings.auto_write && self.sidecar_settings.write_develop {
             self.sidecar_dirty = true;
         }
     }

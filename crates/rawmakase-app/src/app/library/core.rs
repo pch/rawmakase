@@ -387,8 +387,11 @@ impl LibraryCore {
         cache
             .edit_tx
             .set_ai_upscale_cache(libraries.ai_upscale.clone());
-        let sidecar_writer =
-            sidecar_writer::SidecarWriter::new(session.catalog().location().clone(), waker.clone());
+        let sidecar_writer = sidecar_writer::SidecarWriter::new(
+            session.catalog().location().clone(),
+            waker.clone(),
+            libraries.clone(),
+        );
         let mut s = Self {
             instance_id: NEXT_LIBRARY_INSTANCE.fetch_add(1, Ordering::Relaxed),
             session,
@@ -1488,6 +1491,7 @@ impl LibraryCore {
     /// takes it out from under the edit.
     pub fn note_edited(&mut self, ids: &[PhotoId]) {
         self.session.note_edited(ids);
+        self.session.note_develop_sidecar_dirty();
     }
     /// Reads whether the photos [`Self::note_edited`] noted are edited;
     /// whether the Edit attribute shown has to filter again.

@@ -166,6 +166,7 @@ impl Catalog {
                 &[&master],
             )?;
             super::sidecar::enqueue_if_auto(w, &[id], crate::xmp::sidecar::SidecarFields::ALL)?;
+            super::sidecar::enqueue_develop_if_auto(w, &[id], false)?;
             Ok(())
         })
     }

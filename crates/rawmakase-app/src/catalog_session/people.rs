@@ -211,6 +211,7 @@ mod tests {
         catalog.set_finds_people(true)?;
         catalog.set_sidecar_settings(crate::catalog::SidecarSettings {
             auto_write: true,
+            write_develop: false,
             naming: crate::catalog::SidecarNaming::FullExtension,
         })?;
         let saved = catalog.save_face_scans(&[FaceScan {
@@ -255,6 +256,7 @@ mod tests {
         catalog.set_finds_people(true)?;
         catalog.set_sidecar_settings(crate::catalog::SidecarSettings {
             auto_write: true,
+            write_develop: false,
             naming: crate::catalog::SidecarNaming::FullExtension,
         })?;
         let scan = |bbox| FaceScan {
