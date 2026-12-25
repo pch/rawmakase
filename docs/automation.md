@@ -119,8 +119,10 @@ rawmakase control curve rgb 0,0 0.25,0.2 0.75,0.8 1,1
 ```
 
 The crop rectangle is reported in `state.crop` (and `rawmakase control get crop`)
-as `[left, top, right, bottom]` in normalized 0–1 coordinates of the straightened
-frame (`null` outside Develop). The `crop` command edits it as one undo step:
+as `[left, top, right, bottom]` in normalized coordinates of the straightened
+frame (`null` outside Develop; usually 0–1, though an imported Lightroom crop
+that reaches past the frame can lie in −1…2). The `crop` command edits it as
+one undo step:
 
 ```sh
 rawmakase control crop --aspect 148:100

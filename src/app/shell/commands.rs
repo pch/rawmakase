@@ -398,20 +398,18 @@ impl Editor {
                     self.change_edit(Some(step), |r| *r = draft);
                 }
             }
-            Operation::Crop(cmd) => {
+            Operation::Crop(_) => {
                 let next = resolved_crop.unwrap_or([0., 0., 1., 1.]);
                 // A held drag or turn would overwrite the crop from where it started.
                 self.view.crop_drag = None;
                 self.view.crop_turn = None;
-                let step = matches!(cmd, CropCommand::Reset)
-                    .then(|| crate::app::history::Step::new("Reset Crop", ""));
                 let crop_tool = self.view.is(Tool::Crop);
                 if crop_tool {
                     // Prevent `change_edit`'s `ensure_aspect_read` from pushing an extra
                     // remembered-aspect step ahead of this explicit crop.
                     self.view.aspect_read = true;
                 }
-                self.change_edit(step, |r| r.crop = next);
+                self.change_edit(None, |r| r.crop = next);
                 if crop_tool && let Some(frame) = self.crop_frame() {
                     self.view.aspect = if self.view.chosen_aspect == crate::edit_session::crop::FREE
                     {

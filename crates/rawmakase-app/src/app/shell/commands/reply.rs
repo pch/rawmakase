@@ -43,8 +43,10 @@ pub struct State {
     /// The develop preset last applied to the open photo, as the Presets panel names it.
     pub preset: Option<String>,
     pub values: BTreeMap<String, f64>,
-    /// Current crop rectangle `[left, top, right, bottom]` in normalized 0–1
-    /// coordinates of the straightened photo, or `None` outside Develop.
+    /// Current crop rectangle `[left, top, right, bottom]` in normalized
+    /// coordinates of the straightened photo (usually 0–1; an imported
+    /// Lightroom crop that reaches past the frame can lie in −1…2), or `None`
+    /// outside Develop.
     pub crop: Option<[f32; 4]>,
     pub masks: Vec<MaskState>,
     pub tone_curve: Curves,

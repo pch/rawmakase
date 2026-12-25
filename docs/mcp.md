@@ -159,7 +159,9 @@ both values in 0–1, inputs increasing by at least 0.00049. Curves use the edit
 natural cubic interpolation. They are global; masks do not support curves.
 `set_crop` uses normalized 0–1 coordinates of the straightened frame (`[left, top, right, bottom]`,
 width and height at least 0.01) or a literal width/height `aspect` (`"148:100"` or `1.48`)
-with an optional `[x, y]` `center` clamped inside the frame. Crop tools are global only.
+with an optional `[x, y]` `center` clamped inside the frame. `get_state` reports the stored
+`crop` rectangle (usually 0–1, though an imported Lightroom crop reaching past the frame can
+lie in −1…2). Crop tools are global only.
 
 All editing tools require a `target` containing the latest `generation` and
 `revision`; include `photo_id` for catalog photos. Only parameter edits accept
