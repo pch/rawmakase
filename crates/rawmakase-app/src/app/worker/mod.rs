@@ -255,6 +255,13 @@ pub enum Event {
         profile: Option<Arc<crate::camera_profiles::CameraProfile>>,
         result: Result<Box<crate::camera_profiles::CameraProfile>, String>,
     },
+    /// The profile measured on the ColorChecker in the photo loaded as `id`, or why
+    /// there is none.
+    ColorChecker {
+        id: u64,
+        generation: u64,
+        result: Result<Box<crate::color_checker::Measured>, String>,
+    },
     /// The embedded JPEG of the photo loaded as `id`, or why there is none.
     CameraThumbnail {
         id: u64,

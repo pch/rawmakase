@@ -75,6 +75,7 @@ impl Editor {
             || self.report_issue.is_open()
             || self.curve_save_open()
             || self.lut_import_open()
+            || self.color_checker_open()
             || self.profile_manager_open()
             || self.file_ops.dialog_open()
             || self.auto_stack_open()
@@ -890,6 +891,7 @@ impl Editor {
         self.preset_rename_window(&ctx);
         self.preset_manager_window(&ctx);
         self.curve_save_window(&ctx);
+        self.color_checker_window(&ctx);
         self.preferences_window(&ctx);
         // Above Preferences, where Change… asks it.
         self.folder_question_window(&ctx);

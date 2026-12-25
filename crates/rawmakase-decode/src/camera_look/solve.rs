@@ -676,7 +676,7 @@ pub(super) fn monochrome_look(scene: &[Rgb], target: &[Rgb]) -> FittedLook {
 }
 
 /// D50's white, where a forward matrix takes the camera's neutral.
-const D50: [f64; 3] = [0.9642, 1., 0.8249];
+pub(crate) const D50: [f64; 3] = [0.9642, 1., 0.8249];
 
 /// A forward matrix from white-balanced camera RGB to XYZ D50, fitted to the
 /// preview's color. The camera's tone curve changes how bright each color is, not
@@ -685,7 +685,7 @@ const D50: [f64; 3] = [0.9642, 1., 0.8249];
 /// 10⁻⁴ of the data's trace, and the matrix must take camera neutral [1, 1, 1] to
 /// D50 white with Y = 1, as a DNG ForwardMatrix does. Refused when a coefficient
 /// reaches 8 or the matrix is badly conditioned (condition number 10⁶).
-pub(super) fn forward_matrix(camera: &[Rgb], xyz: &[Rgb]) -> Result<Matrix, String> {
+pub(crate) fn forward_matrix(camera: &[Rgb], xyz: &[Rgb]) -> Result<Matrix, String> {
     let unit = |v: Rgb| {
         let v = v.map(f64::from);
         let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
@@ -749,7 +749,7 @@ pub(super) fn forward_matrix(camera: &[Rgb], xyz: &[Rgb]) -> Result<Matrix, Stri
 }
 /// The solution of the augmented system `a` (each row its coefficients, then the
 /// right-hand side), by Gaussian elimination with partial pivoting.
-fn gauss_solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+pub(crate) fn gauss_solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     let n = a.len();
     for col in 0..n {
         let pivot = (col..n).max_by(|i, j| a[*i][col].abs().total_cmp(&a[*j][col].abs()))?;
@@ -773,7 +773,7 @@ fn gauss_solve(mut a: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     }
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
-fn invert(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+pub(crate) fn invert(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
     let [a, b, c] = m;
     let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
         + a[2] * (b[0] * c[1] - b[1] * c[0]);

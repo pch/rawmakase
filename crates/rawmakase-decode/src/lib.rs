@@ -5,7 +5,8 @@
 //! ([`decode`], [`decode_cache`]), and opening a JPEG, PNG, TIFF, WebP, AVIF, HEIF or
 //! JPEG XL, which is not developed ([`raster`]). It also holds what AI Denoise needs
 //! from a decode, with no model knowledge ([`ai`]), fitting Camera Look to a RAW's
-//! embedded JPEG ([`camera_look`]), and the command line's regression and diagnosis
+//! embedded JPEG ([`camera_look`]), measuring a profile on a photo of a color chart
+//! ([`color_checker`]), and the command line's regression and diagnosis
 //! tools ([`dev`]). What a file says of itself without being developed (its
 //! info and capture time) is [`file_info`]. Editable previews, the reduced copies Develop edits an
 //! offline photo from, are opened by [`editable_preview`]; export writes them.
@@ -19,6 +20,7 @@ use rawmakase_model::{camera_data, camera_profiles, dng, optics, storage, tiff};
 
 pub mod ai;
 pub mod camera_look;
+pub mod color_checker;
 pub mod color_difference;
 pub mod color_management;
 pub mod decode;

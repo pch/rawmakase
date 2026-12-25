@@ -157,7 +157,7 @@ and update checks are one-shot jobs, below, and so are an extension's reads and
 proposals of photos not open in Develop.
 
 One-shot jobs stay detached: Auto, Upright, Auto straighten, Profile → Fit Camera
-Look, the Point Color and
+Look, the ColorChecker search (which quitting cancels), the Point Color and
 Targeted Adjustment samples, Infrared and AI Film Dust Removal's background heals, for a range
 mask sample, the drawer's status or Show Detected Dust when no render will heal the
 scan (it may first wait for a render healing the same photo, which holds the photo's

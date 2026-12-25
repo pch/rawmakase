@@ -122,11 +122,12 @@ impl Editor {
             || self.selection.running().is_some()
             || self.ai_remove.running().is_some()
             || self.core.document.camera_look.is_running()
+            || self.core.document.color_checker.is_running()
             || self.core.document.film_dust_detect.is_running()
     }
     /// Whether a batch can change the selected photos now. The open photo's settings
     /// are not final until its Lightroom edit is in, or while an Auto estimate,
-    /// Auto Straighten, interactive AI selection, AI Remove, Camera Look fit or
+    /// Auto Straighten, interactive AI selection, AI Remove, Camera Look fit, ColorChecker or
     /// AI Film Dust detection is still to land on them: the photo opens again after the
     /// batch, so what landed meanwhile would be lost, or saved over what it wrote. Profiles still being imported would resolve
     /// differently photo to photo, and while Read Metadata from Files runs, which

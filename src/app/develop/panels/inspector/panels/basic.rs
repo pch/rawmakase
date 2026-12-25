@@ -48,6 +48,7 @@ pub(in crate::app::develop::panels::inspector) struct View<'a> {
     pub auto_ready: bool,
     pub auto_in_effect: bool,
     pub can_fit_camera_look: bool,
+    pub can_measure_color_checker: bool,
     /// Why Fit Camera Look is off for the open photo, said on its disabled item.
     pub fit_camera_look_unavailable: Option<&'static str>,
     /// What the viewport shows of an HDR edit.
@@ -79,6 +80,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
         auto_ready,
         auto_in_effect,
         can_fit_camera_look,
+        can_measure_color_checker,
         fit_camera_look_unavailable,
         hdr,
         hdr_second,
@@ -244,6 +246,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
                     }
                     if fit.clicked() {
                         actions.push(Action::FitCameraLook);
+                        ui.close();
+                    }
+                    let mut chart = ui
+                        .add_enabled(can_measure_color_checker, egui::Button::new("ColorChecker…"))
+                        .on_hover_text("Finds the ColorChecker Classic in this photo and measures a profile and white balance on it, for photos taken in the same light");
+                    if fit_camera_look_unavailable.is_some() {
+                        chart = chart
+                            .on_disabled_hover_text("Connect the original to look for a ColorChecker");
+                    }
+                    if chart.clicked() {
+                        actions.push(Action::ColorChecker);
                         ui.close();
                     }
                     }), "Profile");

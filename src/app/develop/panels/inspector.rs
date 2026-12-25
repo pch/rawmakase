@@ -814,6 +814,7 @@ impl Editor {
         let upright_ready =
             self.core.document.largest().is_some() && !self.core.document.upright.is_running();
         let can_fit_camera_look = self.can_fit_camera_look();
+        let can_measure_color_checker = self.can_measure_color_checker();
         let fit_camera_look_unavailable = self.camera_look_unavailable();
         let hdr = self.hdr_presentation();
         let hdr_second = self.hdr_side_presentations();
@@ -845,6 +846,7 @@ impl Editor {
             auto_ready,
             auto_in_effect,
             can_fit_camera_look,
+            can_measure_color_checker,
             fit_camera_look_unavailable,
             hdr: &hdr,
             hdr_second: &hdr_second,
@@ -1002,6 +1004,7 @@ impl Editor {
             profile_changed_from,
             treatment: treatment_request,
             fit_camera_look,
+            color_checker,
             auto_mix: auto_mix_request,
             curve: curve_choice,
             targeted: targeted_request,
@@ -1030,6 +1033,9 @@ impl Editor {
         }
         if fit_camera_look {
             self.start_camera_look();
+        }
+        if color_checker {
+            self.start_color_checker();
         }
         if auto_mix_request {
             self.auto_black_white_mix();

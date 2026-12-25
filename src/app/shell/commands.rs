@@ -55,6 +55,7 @@ impl Editor {
             || self.onboarding.visible
             || self.curve_save_open()
             || self.lut_import_open()
+            || self.color_checker_open()
             || self.profile_manager_open()
             || self.folder_sync.is_reviewing()
             || self.file_ops.dialog_open()
