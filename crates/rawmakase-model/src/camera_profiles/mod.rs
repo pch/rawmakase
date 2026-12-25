@@ -1411,6 +1411,7 @@ mod library;
 mod look_settings;
 pub mod look_source;
 pub mod manage;
+pub mod measured;
 pub mod open;
 pub mod overrange;
 mod rgb_table;

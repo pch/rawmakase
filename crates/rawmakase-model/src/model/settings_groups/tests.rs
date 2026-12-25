@@ -1108,6 +1108,41 @@ fn a_fitted_look_moves_as_the_sources_own() {
     assert!(!out.notes.is_empty());
 }
 
+/// A profile measured on a color chart moves to the camera's other photos whether or
+/// not the profile library has it, with its white balance when that is copied too.
+#[test]
+fn a_measured_profile_moves_to_the_cameras_other_photos() {
+    use crate::camera_profiles::measured;
+    let m = camera("Nikon", "Z50_2");
+    let forward = [[0.6, 0.3, 0.0642], [0.25, 0.9, -0.15], [0.02, -0.1, 0.9049]];
+    let (profile, _) = measured::profile(&m, "ColorChecker 2026-12-25 11.41.24", forward).unwrap();
+    let mut source = Recipe::default();
+    source.choose_profile(Some(Arc::new(profile)), Some(&m));
+    source.pick_white_balance([1.2, 1., 0.8], &m);
+    let mut selection = GroupSelection::none();
+    selection.set(SettingGroup::TreatmentAndProfile, GroupInclusion::Included);
+    selection.set(SettingGroup::WhiteBalance, GroupInclusion::Included);
+    let library = [source.profile.clone().unwrap()];
+    let to = |metadata, profiles| {
+        transfer(
+            from(&source, &m),
+            &Recipe::default(),
+            &selection,
+            Target { metadata, profiles },
+            &crate::lens::lensfun::installed::Handle::none(),
+        )
+    };
+    let out = to(&m, &[]);
+    assert_eq!(out.recipe.profile, source.profile);
+    assert_eq!(to(&m, &library).recipe, out.recipe);
+    for c in 0..3 {
+        assert!((out.recipe.wb[c] / source.wb[c] - 1.).abs() < 0.01);
+    }
+    let other = to(&camera("Nikon", "Z 6"), &[]);
+    assert_eq!(other.recipe.profile, None);
+    assert!(!other.notes.is_empty());
+}
+
 /// An AI Remove spot's patch was made from its own photo: Copy and Sync with
 /// Spot Removal never take one to another photo, and the target keeps its own.
 #[test]

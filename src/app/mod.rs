@@ -70,6 +70,7 @@ pub(crate) struct Editor {
     curves: crate::app::develop::panels::curve_menu::CurveMenu,
     /// Manage Profiles, while it is open.
     profile_manager: Option<crate::app::presets::profile_manager::ProfileManager>,
+    color_checker: crate::app::develop::color_checker::ColorChecker,
     /// Reopening it maximized, until the window manager has done so.
     restoring_maximized: crate::app::shell::workspace::RestoreMaximized,
     onboarding: crate::app::catalog::onboarding::Onboarding,
@@ -767,6 +768,7 @@ impl Editor {
             batch_masks: None,
             curves: Default::default(),
             profile_manager: None,
+            color_checker: Default::default(),
             restoring_maximized: if session.maximized {
                 crate::app::shell::workspace::RestoreMaximized::Pending
             } else {

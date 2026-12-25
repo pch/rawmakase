@@ -36,6 +36,7 @@ pub(super) enum Action {
     ProfileChanged(Option<Arc<CameraProfile>>),
     Treatment(Treatment),
     FitCameraLook,
+    ColorChecker,
     /// B&W's Auto mix.
     AutoMix,
     /// A choice in the Point Curve menu.
@@ -70,6 +71,7 @@ pub(super) struct Requests {
     pub profile_changed_from: Option<Option<Arc<CameraProfile>>>,
     pub treatment: Option<Treatment>,
     pub fit_camera_look: bool,
+    pub color_checker: bool,
     pub auto_mix: bool,
     pub curve: Option<CurveChoice>,
     pub targeted: Option<Target>,
@@ -99,6 +101,7 @@ impl Requests {
                 Action::ProfileChanged(old) => self.profile_changed_from = Some(old),
                 Action::Treatment(t) => self.treatment = Some(t),
                 Action::FitCameraLook => self.fit_camera_look = true,
+                Action::ColorChecker => self.color_checker = true,
                 Action::AutoMix => self.auto_mix = true,
                 Action::Curve(choice) => self.curve = Some(choice),
                 Action::Targeted(target) => self.targeted = Some(target),

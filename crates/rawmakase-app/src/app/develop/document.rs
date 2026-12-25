@@ -178,6 +178,8 @@ pub struct Document {
     pub straighten: Task,
     /// Profile → Fit Camera Look for this photo.
     pub camera_look: Task,
+    /// Profile → ColorChecker… for this photo.
+    pub color_checker: Task,
     /// The camera thumbnail view's CPU image for this photo, or why there is none, once read.
     pub camera_thumbnail: Option<Result<CameraThumbnail, String>>,
     pub camera_thumbnail_task: Task,

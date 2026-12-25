@@ -46,7 +46,7 @@ impl ThumbnailTexture {
     }
 }
 
-fn upload(
+pub(super) fn upload(
     ctx: &egui::Context,
     srgb: &image::RgbImage,
     monitor: Option<&Path>,

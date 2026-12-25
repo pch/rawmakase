@@ -211,6 +211,7 @@ const WORK: &[Row] = &[
     core_row(Kind::AiLoupe),
     core_row(Kind::Auto),
     core_row(Kind::CameraLook),
+    core_row(Kind::ColorChecker),
     core_row(Kind::Upright),
     core_row(Kind::Straighten),
     core_row(Kind::Lensfun),

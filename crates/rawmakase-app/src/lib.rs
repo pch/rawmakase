@@ -16,7 +16,9 @@ pub use rawmakase_catalog::catalog;
 pub use rawmakase_cli::{environment, thumbnail};
 pub use rawmakase_decode::ai::cache as ai_cache;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
-pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
+pub use rawmakase_decode::{
+    camera_look, color_checker, color_management, decode_cache, libraries, photo, raw,
+};
 pub(crate) use rawmakase_decode::{decode, editable_preview, file_info, raster};
 pub use rawmakase_denoise as ai_denoise;
 pub use rawmakase_editing as edit_session;

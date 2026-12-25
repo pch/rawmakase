@@ -221,6 +221,13 @@ impl Editor {
                 } if id == self.core.document.load_id() => {
                     self.camera_look_ready(generation, profile, result)
                 }
+                Event::ColorChecker {
+                    id,
+                    generation,
+                    result,
+                } if id == self.core.document.load_id() => {
+                    self.color_checker_ready(generation, result)
+                }
                 Event::CameraThumbnail {
                     id,
                     generation,

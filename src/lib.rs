@@ -37,9 +37,9 @@ pub use rawmakase_decode::ai::cache as ai_cache;
 #[cfg(all(test, feature = "egui"))]
 pub(crate) use rawmakase_decode::decode;
 pub use rawmakase_decode::dev::{decode_dump, fingerprint, half_check};
-#[cfg(feature = "egui")]
-pub(crate) use rawmakase_decode::raster;
 pub use rawmakase_decode::{camera_look, color_management, decode_cache, libraries, photo, raw};
+#[cfg(feature = "egui")]
+pub(crate) use rawmakase_decode::{color_checker, raster};
 // AI Denoise's service, shared by the app and the command line, and the model pack
 // it runs (crates/rawmakase-denoise).
 pub use rawmakase_denoise as ai_denoise;

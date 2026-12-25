@@ -29,6 +29,7 @@ pub use rawmakase_cli::environment
 pub use rawmakase_cli::thumbnail
 pub use rawmakase_decode::ai::cache as ai_cache
 pub use rawmakase_decode::camera_look
+pub use rawmakase_decode::color_checker
 pub use rawmakase_decode::color_management
 pub use rawmakase_decode::decode_cache
 pub use rawmakase_decode::dev::decode_dump

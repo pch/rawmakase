@@ -10,6 +10,7 @@ mod autosave_editor_tests;
 pub(in crate::app) mod before_after;
 pub(in crate::app) mod camera_look;
 pub(in crate::app) mod camera_thumbnail;
+pub(in crate::app) mod color_checker;
 pub(in crate::app) use rawmakase_app::app::develop::clipping;
 #[cfg(test)]
 mod clipping_editor_tests;
