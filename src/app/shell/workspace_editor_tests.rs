@@ -800,27 +800,36 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
     let rail = panel_rect(&ctx, "develop-rail");
     let presets = panel_rect(&ctx, "presets");
 
-    // Status bar runs right of sidebar across the remaining width.
+    // Status bar and filmstrip stay bounded horizontally between the left
+    // sidebar and the leftmost right panel (Presets), while right panels & tool
+    // rail run full window height down to screen.bottom().
     assert!(
         (status.left() - sidebar.right()).abs() <= 1.,
         "status {status:?} vs sidebar {sidebar:?}"
     );
     assert!(
-        (status.right() - screen.right()).abs() <= 1.,
-        "status {status:?} vs screen {screen:?}"
+        (status.right() - presets.left()).abs() <= 1.,
+        "status right {:.1} != presets left {:.1}",
+        status.right(),
+        presets.left()
     );
-    // Right panels & tool rail run full height down to the status bar.
+    assert!(
+        (status.bottom() - screen.bottom()).abs() <= 1.,
+        "status bottom {:.1} != screen bottom {:.1}",
+        status.bottom(),
+        screen.bottom()
+    );
     for (name, r) in [
         ("adjustments", adjustments),
         ("rail", rail),
         ("presets", presets),
     ] {
         assert!(
-            (r.bottom() - status.top()).abs() <= 1.,
-            "{name} bottom {:.1} should reach status top {:.1} (filmstrip top {:.1})",
+            (r.bottom() - screen.bottom()).abs() <= 1.,
+            "{name} bottom {:.1} should reach screen bottom {:.1} (status top {:.1})",
             r.bottom(),
-            status.top(),
-            filmstrip.top()
+            screen.bottom(),
+            status.top()
         );
     }
     // Filmstrip is bounded horizontally between left sidebar and leftmost right panel,
@@ -872,8 +881,8 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
     );
     e.sync_scope.open = false;
 
-    // 3. Library at 1440×900: right info panel runs full height down to status
-    // bar and filmstrip stays bounded between left sidebar and right info panel.
+    // 3. Library at 1440×900: right info panel runs full window height and both
+    // status bar and filmstrip stay bounded between left sidebar and right info.
     e.core.module = Module::Library;
     for _ in 0..4 {
         let mut output = ctx.run_ui(
@@ -890,10 +899,22 @@ fn right_panels_reach_status_bar_and_filmstrip_stays_in_center_column() -> anyho
     let lib_info = panel_rect(&ctx, "library-info");
     let lib_filmstrip = panel_rect(&ctx, "filmstrip");
     assert!(
-        (lib_info.bottom() - lib_status.top()).abs() <= 1.,
-        "library-info bottom {:.1} should reach library-status top {:.1}",
+        (lib_info.bottom() - screen.bottom()).abs() <= 1.,
+        "library-info bottom {:.1} should reach screen bottom {:.1}",
         lib_info.bottom(),
-        lib_status.top()
+        screen.bottom()
+    );
+    assert!(
+        (lib_status.left() - lib_sidebar.right()).abs() <= 1.,
+        "library status left {:.1} != sidebar right {:.1}",
+        lib_status.left(),
+        lib_sidebar.right()
+    );
+    assert!(
+        (lib_status.right() - lib_info.left()).abs() <= 1.,
+        "library status right {:.1} != info left {:.1}",
+        lib_status.right(),
+        lib_info.left()
     );
     assert!(
         (lib_filmstrip.left() - lib_sidebar.right()).abs() <= 1.,
