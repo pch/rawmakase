@@ -30,7 +30,9 @@ Commands in `rawmakase-cli`:
   pinned model pack through `rawmakase-install`, verifying SHA-256 digests and
   the `verified.txt` receipt.
 - `inspect` — print decoder metadata and matching camera profiles without
-  developing the photo.
+  developing the photo; pass `--json` for a single machine-readable JSON object
+  on stdout that also includes EXIF capture time, GPS location, and camera
+  burst sequence marks.
 - `thumbnail` — write an upright thumbnail from an embedded preview or rendered
   image without developing.
 - `serve` and `worker` — render jobs sent as JSON over HTTP, or as JSON lines

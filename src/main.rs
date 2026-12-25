@@ -3,7 +3,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use rawmakase::commands::{InstallModel, LensfunCommand, LutSpace};
+use rawmakase::commands::{Inspect, InstallModel, LensfunCommand, LutSpace};
 use rawmakase::model::recipe::Recipe;
 use rawmakase::{camera_data, develop};
 use rawmakase_cancel::Cancel;
@@ -113,9 +113,7 @@ enum Command {
         #[arg(long, num_args = 2)]
         origin: Option<Vec<u32>>,
     },
-    Inspect {
-        input: PathBuf,
-    },
+    Inspect(Inspect),
     /// Print the system report the Report an Issue dialog shows, for a bug
     /// report. Opens no window, catalog, photo or GPU, so the window's lines
     /// say so.
@@ -592,9 +590,9 @@ fn main() -> Result<()> {
                 )
             );
         }
-        Some(Command::Inspect { input }) => {
+        Some(Command::Inspect(options)) => {
             rawmakase::commands::inspect(
-                &input,
+                &options,
                 libraries,
                 &mut rawmakase::render_command::Console {
                     out: &mut std::io::stdout(),

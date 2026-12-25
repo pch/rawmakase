@@ -3,7 +3,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use rawmakase_cancel::Cancel;
-use rawmakase_cli::commands::{InstallModel, LensfunCommand, LutSpace};
+use rawmakase_cli::commands::{Inspect, InstallModel, LensfunCommand, LutSpace};
 use rawmakase_cli::render_command::{Console, Desktop, Render, RenderBatch};
 use std::path::PathBuf;
 
@@ -51,7 +51,7 @@ enum Command {
     Lensfun(LensfunCommand),
     /// Open a photo without developing it and print its decoder metadata and
     /// matching profiles.
-    Inspect { input: PathBuf },
+    Inspect(Inspect),
     /// Download and install AI Denoise's model pack (RawNIND UtNet2), verifying
     /// each file's size, SHA-256 and receipt, or install from a local folder.
     InstallModel(InstallModel),
@@ -272,8 +272,8 @@ fn main() -> Result<()> {
                 &mut console,
             )?;
         }
-        Command::Inspect { input } => {
-            rawmakase_cli::commands::inspect(&input, libraries, &mut console)?;
+        Command::Inspect(options) => {
+            rawmakase_cli::commands::inspect(&options, libraries, &mut console)?;
         }
         Command::InstallModel(options) => {
             let dir = rawmakase_cli::environment::ai_denoise_model();
@@ -427,6 +427,21 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn inspect_parses_default_and_json_flag() {
+        let plain = Args::try_parse_from(["rawmakase-cli", "inspect", "photo.dng"]).unwrap();
+        assert!(matches!(
+            plain.command,
+            Command::Inspect(Inspect { json: false, .. })
+        ));
+        let json =
+            Args::try_parse_from(["rawmakase-cli", "inspect", "--json", "photo.dng"]).unwrap();
+        assert!(matches!(
+            json.command,
+            Command::Inspect(Inspect { json: true, .. })
+        ));
     }
 
     #[test]
