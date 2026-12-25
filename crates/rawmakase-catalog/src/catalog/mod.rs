@@ -115,7 +115,8 @@ pub use sidecar::{FileMetadata, FilesWritten, names_a_face};
 pub use sidecar::{
     RawXmpReader, SidecarAcquire, SidecarGuard, SidecarNaming, SidecarReport, SidecarSettings,
     SidecarSnapshot, WriteOutcome as SidecarWriteOutcome, WriteTarget as SidecarWriteTarget,
-    existing_has_develop as sidecar_has_develop, read_file as read_file_metadata,
+    existing_has_develop as sidecar_has_develop,
+    existing_has_external_develop as sidecar_has_external_develop, read_file as read_file_metadata,
     reread_file as reread_file_metadata, sidecars, write_file as write_sidecar_file,
     write_target as sidecar_write_target,
 };

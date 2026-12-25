@@ -901,11 +901,21 @@ impl CanonNode {
     }
 }
 
-fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool {
-    if raw_text(descriptions, TIFF, "Orientation").as_deref() != Some(&dev.orientation.to_string())
-    {
-        return false;
-    }
+type DevelopProps = (
+    std::collections::BTreeMap<(String, String), String>,
+    std::collections::BTreeMap<(String, String), Vec<CanonNode>>,
+);
+
+fn top_descriptions<'a, 'input>(doc: &'a roxmltree::Document<'input>) -> Vec<Node<'a, 'input>> {
+    doc.descendants()
+        .filter(|n| {
+            n.has_tag_name((RDF, "Description"))
+                && n.parent().is_some_and(|p| p.has_tag_name((RDF, "RDF")))
+        })
+        .collect()
+}
+
+fn collect_develop_props(descriptions: &[Node<'_, '_>]) -> DevelopProps {
     let mut existing_attrs: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();
     let mut existing_elems: std::collections::BTreeMap<(String, String), Vec<CanonNode>> =
@@ -935,6 +945,72 @@ fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool 
             }
         }
     }
+    (existing_attrs, existing_elems)
+}
+
+/// Whether `xml`'s Camera Raw (`crs:*`, `rawmakase:*`) properties and
+/// `tiff:Orientation` match `dev` identically.
+pub fn matches_develop(xml: &str, dev: &SidecarDevelop) -> bool {
+    let xml = xml.trim_start_matches('\u{feff}');
+    if xml.len() > MAX_SIDECAR_BYTES {
+        return false;
+    }
+    let Ok(doc) = roxmltree::Document::parse(xml) else {
+        return false;
+    };
+    let descriptions = top_descriptions(&doc);
+    !descriptions.is_empty() && develop_matches(&descriptions, dev)
+}
+
+/// Whether `existing_xml` contains active Camera Raw develop settings written
+/// externally (not by RAWmakase's sidecar writer) or still matching `lr_text`
+/// untouched.
+///
+/// Lightroom Classic and Camera Raw always emit top-level `crs:Version`, which
+/// RAWmakase's sidecar writer strips and never emits. When `lr_text` is an XMP
+/// packet, comparing its normalized `crs:*`/`rawmakase:*` properties also
+/// recognizes an untouched sidecar that omits `crs:Version`.
+pub fn is_external_develop(existing_xml: &str, lr_text: Option<&str>) -> bool {
+    let existing_xml = existing_xml.trim_start_matches('\u{feff}');
+    if existing_xml.len() > MAX_SIDECAR_BYTES {
+        return false;
+    }
+    if !matches!(
+        super::extract_develop_xmp(existing_xml),
+        Ok(super::DevelopXmp::Present(_))
+    ) {
+        return false;
+    }
+    let Ok(doc) = roxmltree::Document::parse(existing_xml) else {
+        return false;
+    };
+    let descriptions = top_descriptions(&doc);
+    if descriptions.is_empty() {
+        return false;
+    }
+    if raw_text(&descriptions, CRS, "Version").is_some() {
+        return true;
+    }
+    if let Some(lr) = lr_text.map(|s| s.trim_start_matches('\u{feff}'))
+        && lr.len() <= MAX_SIDECAR_BYTES
+        && let Ok(lr_doc) = roxmltree::Document::parse(lr)
+    {
+        let lr_descriptions = top_descriptions(&lr_doc);
+        if !lr_descriptions.is_empty()
+            && collect_develop_props(&descriptions) == collect_develop_props(&lr_descriptions)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn develop_matches(descriptions: &[Node<'_, '_>], dev: &SidecarDevelop) -> bool {
+    if raw_text(descriptions, TIFF, "Orientation").as_deref() != Some(&dev.orientation.to_string())
+    {
+        return false;
+    }
+    let (existing_attrs, existing_elems) = collect_develop_props(descriptions);
 
     let mut wanted_attrs: std::collections::BTreeMap<(String, String), String> =
         std::collections::BTreeMap::new();

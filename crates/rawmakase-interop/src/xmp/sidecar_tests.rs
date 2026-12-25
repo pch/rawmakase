@@ -1277,6 +1277,25 @@ fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_cha
             ],
             ..Default::default()
         },
+        // L1: lone leading Subtract (both normal and inverted) cannot round-trip
+        // because the XMP reader forces the first component to Add -> skipped whole.
+        MaskGroup {
+            name: "Lone Subtract".into(),
+            components: vec![MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(linear(0.2))
+            }],
+            ..Default::default()
+        },
+        MaskGroup {
+            name: "Lone Inverted Subtract".into(),
+            invert: true,
+            components: vec![MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(linear(0.2))
+            }],
+            ..Default::default()
+        },
         // Exact De Morgan Add + Intersect chain + XML control char in name -> kept & cleaned!
         MaskGroup {
             name: "Sky\x07Band".into(),
@@ -1326,7 +1345,7 @@ fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_cha
             &crate::lens::lensfun::installed::Handle::none(),
         )
         .unwrap();
-    // Only the single exact De Morgan group survives; all 4 inexact groups were skipped whole.
+    // Only the single exact De Morgan group survives; all 6 inexact groups were skipped whole.
     assert_eq!(back.masks.len(), 1);
     assert_eq!(back.masks[0].name, "SkyBand");
     assert_eq!(back.masks[0].components.len(), 2);
@@ -1335,4 +1354,77 @@ fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_cha
     assert!(back.masks[0].components[1].invert);
     // De Morgan swapped Intersect -> Add!
     assert_eq!(back.masks[0].components[1].op, MaskOp::Add);
+}
+
+#[test]
+fn matches_develop_and_is_external_develop_distinguish_echo_vs_external() {
+    use crate::camera_data::Metadata;
+    use crate::model::recipe::Recipe;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let mut recipe = Recipe::with_profiles(&m, &[]);
+    recipe.exposure = 1.25;
+    recipe.rotation = 1;
+
+    let dev = crate::xmp::write::sidecar_develop(&recipe, &m, "ECHO.ARW", None);
+    let data = SidecarMetadata {
+        now: "2026-12-25T12:00:00Z".into(),
+        rating: 2,
+        develop: Some(DevelopAction::Settings(dev.clone())),
+        ..Default::default()
+    };
+    let rawmakase_xml = write_new(&data);
+
+    // Identical echo matches even after an external tool updates rating or uses
+    // another namespace prefix.
+    let rating_edited = rawmakase_xml.replace("xmp:Rating=\"2\"", "xmp:Rating=\"5\"");
+    assert!(matches_develop(&rating_edited, &dev));
+    // Changing either Exposure or Orientation breaks the echo match.
+    let exposure_edited =
+        rawmakase_xml.replace("crs:Exposure2012=\"+1.25\"", "crs:Exposure2012=\"+2.00\"");
+    assert!(!matches_develop(&exposure_edited, &dev));
+    let orientation_edited =
+        rawmakase_xml.replace("tiff:Orientation=\"6\"", "tiff:Orientation=\"1\"");
+    assert!(!matches_develop(&orientation_edited, &dev));
+
+    // A Lightroom sidecar (with crs:Version) is recognized as external.
+    let lr_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:Version="17.2"
+    crs:AlreadyApplied="False"
+    crs:HasSettings="True"
+    crs:Exposure2012="+0.50"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert!(is_external_develop(lr_xmp, Some(lr_xmp)));
+    assert!(is_external_develop(lr_xmp, None));
+
+    // A synthetic sidecar without crs:Version is still recognized as external
+    // when its crs:* properties match lr_text verbatim.
+    let synthetic_lr = lr_xmp.replace("crs:Version=\"17.2\"", "");
+    assert!(is_external_develop(&synthetic_lr, Some(&synthetic_lr)));
+
+    // RAWmakase's own rewritten sidecar (no crs:Version, different settings) is
+    // NOT external, so REVERT_DEVELOP can safely replace it.
+    assert!(!is_external_develop(&rawmakase_xml, Some(lr_xmp)));
+    assert!(!is_external_develop(&rawmakase_xml, Some(&synthetic_lr)));
+    assert!(!is_external_develop(&rawmakase_xml, None));
+
+    // A cleared sidecar (crs:HasSettings="False") is not external develop.
+    let cleared = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    crs:HasSettings="False"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert!(!is_external_develop(cleared, Some(lr_xmp)));
 }

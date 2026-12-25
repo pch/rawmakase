@@ -43,6 +43,20 @@ struct Converted {
     ready: Result<crate::catalog::PreparedEdit, String>,
 }
 
+/// Outcome of converting a file's XMP develop packet during Read Metadata from
+/// Files.
+enum ConvertOutcome {
+    /// The packet's develop settings should be applied as a new "From Metadata"
+    /// step.
+    Converted(Box<Converted>),
+    /// The packet's `crs:*`/`rawmakase:*` properties and `tiff:Orientation`
+    /// match RAWmakase's own sidecar serialization of the currently saved
+    /// recipe; keep the full saved recipe untouched so non-XMP features (AI
+    /// masks, AI Denoise, film dust, skipped mask groups) and full slider
+    /// precision are not lost when re-reading descriptive metadata.
+    UnchangedEcho,
+}
+
 /// What the read worker gives for one photo: what its files hold, the location
 /// its camera's EXIF gives when its XMP has none, and its develop settings
 /// worked out, when it has any.
@@ -154,7 +168,7 @@ fn convert(
     started: &Started,
     converting: &Converting,
     cancel: rawmakase_cancel::Cancel<'_>,
-) -> Result<Converted> {
+) -> Result<ConvertOutcome> {
     let lenses = &converting.libraries.lenses;
     let metadata = match crate::photo::source_metadata(path, lenses) {
         Ok(metadata) => metadata,
@@ -178,6 +192,18 @@ fn convert(
     } = started;
     let before = crate::edits::Start::capture(record, path, converting.defaults.clone())?
         .resolve(&metadata, &profiles)?;
+    if record.recipe.is_some() && before.origin == crate::edits::Origin::Saved {
+        let raw_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let crop = before
+            .recipe
+            .constrain_crop
+            .then(|| crate::develop::rendered_crop(&before.recipe, &metadata));
+        let current_dev =
+            crate::xmp::write::sidecar_develop(&before.recipe, &metadata, raw_name, crop);
+        if crate::xmp::sidecar::matches_develop(packet, &current_dev) {
+            return Ok(ConvertOutcome::UnchangedEcho);
+        }
+    }
     let (mut after, warnings) = crate::edits::lightroom_edit(packet, &metadata, &profiles)?;
     if let Some(target) = xmp_orientation {
         crate::edits::orient(&mut after, &metadata, Some(target));
@@ -214,11 +240,11 @@ fn convert(
         })
         .map_err(|e| format!("{e:#}"))
     })();
-    Ok(Converted {
+    Ok(ConvertOutcome::Converted(Box::new(Converted {
         warnings,
         state: *state,
         ready,
-    })
+    })))
 }
 
 /// What the files of the photo at `path` hold, read with `read_file`, and the
@@ -233,7 +259,7 @@ fn read_photo(
         &crate::storage::Identity,
         &str,
         Option<crate::model::orientation::Orientation>,
-    ) -> Option<Result<Converted, String>>,
+    ) -> Option<Result<ConvertOutcome, String>>,
 ) -> PhotoRead {
     let read = read_unchanged(path, |identity| {
         let mut read = read_file(path);
@@ -270,7 +296,7 @@ fn read_photo(
         let location = crate::catalog_session::camera_location(read.0.as_ref(), &read.1, || {
             crate::catalog_session::exif_location(path)
         });
-        let converted = read
+        let converted = match read
             .0
             .as_ref()
             .and_then(|r| {
@@ -279,7 +305,19 @@ fn read_photo(
                     .map(|packet| (packet, r.descriptive.orientation))
             })
             .zip(identity)
-            .and_then(|((packet, orientation), identity)| develop(identity, packet, orientation));
+            .and_then(|((packet, orientation), identity)| develop(identity, packet, orientation))
+        {
+            Some(Ok(ConvertOutcome::Converted(converted))) => Some(Ok(*converted)),
+            Some(Ok(ConvertOutcome::UnchangedEcho)) => {
+                if let Some(r) = read.0.as_mut() {
+                    r.develop = None;
+                    r.descriptive.orientation = None;
+                }
+                None
+            }
+            Some(Err(err)) => Some(Err(err)),
+            None => None,
+        };
         (read, location, converted)
     });
     match read {

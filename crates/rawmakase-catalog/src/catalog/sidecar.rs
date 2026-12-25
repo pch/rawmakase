@@ -1283,24 +1283,42 @@ fn create_staging_file(dir: &Path) -> std::io::Result<(std::fs::File, PathBuf)> 
     ))
 }
 
-/// Whether `photo_path`'s resolved sidecar (or shared seed sidecar) already
-/// exists and contains unapplied `crs:*` develop settings.
-pub fn existing_has_develop(photo_path: &Path, naming: SidecarNaming) -> bool {
+fn existing_sidecar_text(photo_path: &Path, naming: SidecarNaming) -> Option<String> {
     let target = write_target(photo_path, naming);
     let source = if target.path.is_file() {
         &target.path
     } else if let Some(seed) = &target.seed_from {
         seed
     } else {
-        return false;
+        return None;
     };
-    let Ok(xml) = read_sidecar_text(source) else {
+    read_sidecar_text(source).ok()
+}
+
+/// Whether `photo_path`'s resolved sidecar (or shared seed sidecar) already
+/// exists and contains unapplied `crs:*` develop settings.
+pub fn existing_has_develop(photo_path: &Path, naming: SidecarNaming) -> bool {
+    let Some(xml) = existing_sidecar_text(photo_path, naming) else {
         return false;
     };
     matches!(
         crate::xmp::extract_develop_xmp(&xml),
         Ok(crate::xmp::DevelopXmp::Present(_))
     )
+}
+
+/// Whether `photo_path`'s resolved sidecar (or shared seed sidecar) contains
+/// active Camera Raw develop settings that were written externally (not by
+/// RAWmakase's sidecar writer) or still match `lr_text` untouched.
+pub fn existing_has_external_develop(
+    photo_path: &Path,
+    naming: SidecarNaming,
+    lr_text: Option<&str>,
+) -> bool {
+    let Some(xml) = existing_sidecar_text(photo_path, naming) else {
+        return false;
+    };
+    crate::xmp::sidecar::is_external_develop(&xml, lr_text)
 }
 
 /// Writes or merges `data` into `photo_path`'s XMP sidecar atomically.

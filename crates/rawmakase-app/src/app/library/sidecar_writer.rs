@@ -953,12 +953,18 @@ fn resolve_develop(
     }
     if let Some(lr_text) = edit.lightroom() {
         // Never degrade an existing sidecar's original Lightroom `crs:*` with
-        // a re-serialization of `lightroom_develop` while unedited in RAWmakase,
-        // unless REVERT_DEVELOP explicitly requests replacing RAWmakase's own
-        // previously written `crs:*` (e.g. Undo of Sync, or Set Copy as Master).
-        if !fields.contains(SidecarFields::REVERT_DEVELOP)
-            && crate::catalog::sidecar_has_develop(path, naming)
-        {
+        // a re-serialization of `lightroom_develop` while unedited in RAWmakase.
+        // Under REVERT_DEVELOP (e.g. Undo of Sync or Set Copy as Master), only
+        // overwrite a sidecar whose `crs:*` was written by RAWmakase; if the
+        // file still holds Lightroom's untouched external `crs:*` (e.g. Sync
+        // never flushed before Undo, or ran with `write_develop` off), preserve
+        // it intact.
+        let preserve_existing = if fields.contains(SidecarFields::REVERT_DEVELOP) {
+            crate::catalog::sidecar_has_external_develop(path, naming, Some(lr_text))
+        } else {
+            crate::catalog::sidecar_has_develop(path, naming)
+        };
+        if preserve_existing {
             return Ok(None);
         }
         let metadata = read_metadata()?;

@@ -1061,12 +1061,14 @@ fn escape_attr_clean(s: &str) -> String {
 /// inversion must be applied to its components.
 ///
 /// Rejects any group containing:
+/// - an empty component list or a leading component whose op is not `Add`
+///   (the XMP reader always treats the first component as `Add`),
 /// - non-XMP components (AI `Bitmap`, `ColorRange`, or empty `Brush`),
 /// - `invert_after` or partial component `opacity < 1`, or
 /// - `group.invert == true` on a chain containing `Subtract` (which cannot be
 ///   rewritten via De Morgan's law without inverting the wrong region).
 fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
-    if group.components.is_empty() {
+    if group.components.is_empty() || group.components[0].op != MaskOp::Add {
         return None;
     }
     let all_components_exact = group.components.iter().all(|c| {
@@ -1089,12 +1091,10 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
     // Same exact De Morgan rule as `MaskGroup::absorb_invert` in `model/masks.rs`:
     // full-opacity Add/Intersect chains invert by toggling each component's
     // `invert` and swapping Add <-> Intersect after the first component.
-    let can_demorgan = group.components.len() == 1
-        || (group.components[0].op == MaskOp::Add
-            && group
-                .components
-                .iter()
-                .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect)));
+    let can_demorgan = group
+        .components
+        .iter()
+        .all(|c| matches!(c.op, MaskOp::Add | MaskOp::Intersect));
     can_demorgan.then_some(true)
 }
 
