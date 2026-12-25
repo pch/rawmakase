@@ -1128,15 +1128,16 @@ mod tests {
                 _ => None,
             })
             .expect("paired RAW read");
-        assert_eq!(photo.file.path, raw.canonicalize()?);
+        assert_eq!(photo.file.path.canonicalize()?, raw.canonicalize()?);
         assert_eq!(photo.sidecars.len(), 1);
-        assert_eq!(photo.sidecars[0].path, jpg.canonicalize()?);
+        assert_eq!(photo.sidecars[0].path.canonicalize()?, jpg.canonicalize()?);
         assert!(photo.has_jpeg_sidecar());
         assert_eq!(photo.bytes(), 9 + 14);
+        let jpg_canon = jpg.canonicalize()?;
         assert!(
             !found
                 .iter()
-                .any(|f| path_of(f) == jpg.canonicalize().unwrap()),
+                .any(|f| path_of(f).canonicalize().ok().as_deref() == Some(jpg_canon.as_path())),
             "paired JPEG must not appear as a separate tile"
         );
         Ok(())
@@ -1213,13 +1214,20 @@ mod tests {
             by_name("SOLO.JPG").is_some(),
             "newly arrived SOLO.JPG beside existing unpaired SOLO.CR3 stays importable"
         );
+        let solo_jpg_canon = solo_jpg.canonicalize()?;
         assert!(
-            !summary.in_catalog.contains_key(&solo_jpg.canonicalize()?),
+            !summary
+                .in_catalog
+                .keys()
+                .any(|k| k.canonicalize().ok().as_deref() == Some(solo_jpg_canon.as_path())),
             "unpaired SOLO.JPG is not yet in catalog"
         );
+        let pair_raw_canon = pair_raw.canonicalize()?;
         assert_eq!(
-            summary.in_catalog.get(&pair_raw.canonicalize()?),
-            Some(&pair_id)
+            summary.in_catalog.iter().find_map(|(k, v)| {
+                (k.canonicalize().ok().as_deref() == Some(pair_raw_canon.as_path())).then_some(*v)
+            }),
+            Some(pair_id)
         );
         assert!(
             by_name("PAIR.CR3").unwrap().has_jpeg_sidecar() && by_name("PAIR.JPG").is_none(),
