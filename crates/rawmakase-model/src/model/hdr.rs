@@ -257,9 +257,11 @@ const MASK_DEHAZE_MIN: f32 = -0.5;
 /// camera's samples, as in SDR), Clarity from −50 to +50 and Dehaze from −70 to +100
 /// (the SDR operators, unclipped),
 /// Point Color (its swatches in color grading's HDR domain),
-/// masks whose sliders are Temp, Tint, Exposure, Contrast, Shadows, Texture, Color,
-/// Sharpness and Noise, Saturation within [`masked_saturation_measured`], Clarity and Dehaze within [`masked_clarity_measured`] and
-/// [`masked_dehaze_measured`],
+/// masks whose sliders are Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites,
+/// Texture, Color, Sharpness and Noise, Color Grading and Point Tone Curves up to Amount
+/// 100% (within the global point-curve bounds), Saturation within
+/// [`masked_saturation_measured`], Clarity and Dehaze within [`masked_clarity_measured`]
+/// and [`masked_dehaze_measured`],
 /// camera profiles
 /// (their curves within [`crate::camera_profiles::hdr_tone`]'s family), looks (their
 /// tables and curve, [`crate::camera_profiles::hdr_look`], at any Profile Amount, and

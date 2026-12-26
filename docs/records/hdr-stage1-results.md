@@ -2647,7 +2647,7 @@ the photos):
 | Mask Point Curve S-curve (Amount 100%) | 6 val (CR 19.0.1) | 0.003 / 0.015 vs 0.003 / 0.015 | 0.005 / 0.018 (0.013 / 0.025) | +0.12 / +0.13 | passes |
 | Mask Point Curve Red + Blue channels (Amount 100%) | 6 val (CR 19.0.1) | 0.001 / 0.004 vs 0.001 / 0.004 | 0.002 / 0.007 (0.011 / 0.014) | +0.08 / +0.05 | passes |
 | Mask Point Curve S-curve, Refine Saturation 50% (Amount 100%) | 6 val (CR 19.0.1) | 0.003 / 0.015 vs 0.003 / 0.014 | 0.005 / 0.018 (0.013 / 0.024) | +0.08 / +0.08 | passes |
-| Mask Point Curve left-of-white `(230, 240)` (Amount 100%) | 6 val (CR 19.0.1) | 0.000 / 0.004 vs 0.000 / 0.002 | 0.006 / 0.016 (0.010 / 0.012) | +0.06 / +0.02 | matches global `LEFT_END_MEASURED = 1.06` (4× tighter than global's 0.024 median) |
+| Mask Point Curve left-of-white `(230, 240)` (Amount 100%) | 6 val (CR 19.0.1) | 0.000 / 0.004 vs 0.000 / 0.002 | 0.006 / 0.016 (0.010 / 0.012) | +0.06 / +0.02 | median passes (0.006 vs 0.010; 4× tighter than global's 0.024); p95 is +0.004 over SDR's 0.002+0.010 — kept consistent with global `LEFT_END_MEASURED = 1.06` |
 | Mask Point Curve bright `(128, 160)`, Amount 150% | 6 val (CR 19.0.1) | 0.006 / 0.029 vs 0.006 / 0.029 | 0.041 / 0.127 (0.016 / 0.039) | +0.05 / +0.12 | misses above white; Amount > 100% stays refused |
 
 - **Mask Color Grading (`ChannelCurves::channel_hdr_local`).** Camera Raw 19.0.1 grades
@@ -2656,11 +2656,14 @@ the photos):
   Grading's `to_hdr_domain` + `hdr_boost`), scaling `CorrectionAmount` linearly on the
   gain curve in `u` and keeping the gain at 16× white above 16, then blending linearly
   by spatial mask weight in linear ProPhoto RGB (0.0003 stop error at `MaskValue = 0.5`).
-  When non-default Blending/Balance strengthens a region's profile above its default
-  `(50, 0)` peak (up to 3.17× for Highlights), SDR's `color_grade_curves::luminance`
-  clamped the normalized weight at 1.0 (leaving a −0.079 stop error on the ramp and
-  −0.123 on photos); `luminance_hdr_local` scales log-gain by the unnormalized profile
-  ratio above the default peak while leaving SDR bit-identical. At Amount 150%, the
+  When non-default Blending/Balance strengthens Highlights' profile above its default
+  `(50, 0)` peak (up to 3.17×), SDR's `color_grade_curves::luminance` clamped the
+  normalized weight at 1.0 (leaving a −0.079 stop error on the ramp and −0.123 on
+  photos); for positive Highlights Luminance, `luminance_hdr_local` scales the
+  peak-aligned normalized lookup by the peak amplitude ratio (keeping monotonicity and
+  zero branch-crossing discontinuity across every `(Blending, Balance)` pair), while
+  Shadows, Midtones, Global, and negative Highlights keep SDR's `luminance` curve and
+  SDR stays bit-identical. At Amount 150%, the
   2-term SVD color residual on non-default Blending/Balance pushes ΔE_ITP added 0.20
   past the +1.0 bar, so Mask Color Grading renders up to Amount 100% and refuses
   Amount above 100%.
@@ -2849,13 +2852,14 @@ the photos):
   Z 8's 0.11, where their median and p95 pass ([Tone curves](#tone-curves)).
 - Strong Highlights tints of saturated colors above white, and the Z50 II's peak with
   a Global tint ([Color grading](#color-grading)).
-- The vignette's Highlights in HDR, and Highlight Priority −100 in a frame's darkest
-  tiles (p95 1.5 stops on the synthetic tiles) ([Vignette and grain](#vignette-and-grain)).
+- Highlight Priority −100 in a frame's darkest tiles (p95 1.5 stops on the synthetic
+  tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
+  renders in S3/S4.)
 - Refine Saturation below 50% in HDR ([Tone curves](#tone-curves)).
-- Masks: a mask's Whites, Blacks, Hue and Saturation above +50 (one Camera Raw setting each,
-  unlike SDR's operators above white), Temp's strength (SDR's), Shadows' HDR error
-  (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
-- Clarity beyond ±50 and Dehaze below −50 in HDR ([Presence](#presence)).
+- Masks: a mask's Blacks, Hue and Saturation above +50, Color Grading and Point Tone
+  Curves at Amount above 100%, Dehaze below −50, Temp's strength (SDR's), Shadows' HDR
+  error (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
+- Clarity beyond ±50 and Dehaze below −70 in HDR ([Presence](#presence)).
 - Positive Shadows lifts small speculars in dark surroundings above Camera Raw's peak
   (0.2–0.3 stop; [Highlights and Shadows](#highlights-and-shadows)).
 - Camera Raw's default SDR rendition (a local tone map, [SDR rendition](#sdr-rendition))

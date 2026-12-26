@@ -780,8 +780,9 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
 - **Color Grading** (up to Amount 100%): runs after the mask's point curves in linear
   ProPhoto RGB (and after Black & White conversion, as in SDR), grading each channel in
   the normalized HDR tone-curve encoding `u = hdr_look::encode(x) / hdr_look::encode(16)`
-  (`ChannelCurves::channel_hdr_local`, with `luminance_hdr_local` preserving the profile
-  amplitude when Blending/Balance widen a region), then blending linearly once per mask
+  (`ChannelCurves::channel_hdr_local`, with `luminance_hdr_local` scaling positive
+  Highlights Luminance by the profile's peak amplitude ratio when Blending/Balance widen
+  Highlights), then blending linearly once per mask
   by the spatial mask weight (`0.004–0.008` stop median above white across six photos).
   Amount above 100% stays refused.
 

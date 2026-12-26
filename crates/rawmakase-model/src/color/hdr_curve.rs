@@ -151,11 +151,23 @@ impl HdrPointCurve {
             f1 + (f2 - f1) * (a - 1.)
         }
     }
-    /// [`Self::evaluate_scaled_unheld`] followed by [`hold`] when the curve is not the
-    /// identity.
+    /// Encoded output scaled by a mask's `CorrectionAmount` (`0..=2`), applying [`hold`]
+    /// when the curve is not the identity. For `amount <= 1` this blends linearly from
+    /// `e` to [`Self::evaluate`]`(e)`, so `amount = 0` is an exact identity at every
+    /// brightness (including above 16× white) with no discontinuity as `amount -> 0+`.
     pub fn evaluate_scaled(&self, e: f32, amount: f32) -> f32 {
-        let out = self.evaluate_scaled_unheld(e, amount);
-        if self.holds { hold(out) } else { out }
+        let a = amount.clamp(0., 2.);
+        if a <= 1. {
+            let f1 = self.evaluate(e);
+            if (a - 1.).abs() < 1e-6 {
+                f1
+            } else {
+                e + (f1 - e) * a
+            }
+        } else {
+            let out = self.evaluate_scaled_unheld(e, a);
+            if self.holds { hold(out) } else { out }
+        }
     }
     /// The encoded output for the encoded input `e`: the curve up to white, or to its
     /// last point when that is left of white, and on along its slope there above it.
@@ -536,14 +548,20 @@ mod tests {
     fn scaled_point_curve_follows_correction_amount() {
         let curve = natural(&[[0., 0.], [128., 160.], [255., 255.]]);
         let hdr = HdrPointCurve::new(&curve);
-        for x in [0.1f32, 0.5, 1.0, 4.0, 12.0] {
+        for x in [0.1f32, 0.5, 1.0, 4.0, 12.0, 32.0, 64.0] {
             let e = encode(x);
             let f1 = hdr.evaluate_unheld(e);
             let f2 = hdr.evaluate_unheld(f1);
-            assert!((hdr.evaluate_scaled(e, 0.) - e).abs() < 1e-5, "{x}");
+            assert_eq!(hdr.evaluate_scaled(e, 0.), e, "a=0 must be identity at {x}");
             assert!(
                 (hdr.evaluate_scaled(e, 1.) - hdr.evaluate(e)).abs() < 1e-5,
                 "{x}"
+            );
+            // Continuous as Amount leaves 0% even above 16x white (no hold jump).
+            let near_zero = hdr.evaluate_scaled(e, 0.01);
+            assert!(
+                (near_zero - e).abs() < 0.02 * (hdr.evaluate(e) - e).abs() + 1e-5,
+                "discontinuity at a=0.01 for x={x}: {near_zero} vs {e}"
             );
             assert!(
                 (hdr.evaluate_scaled_unheld(e, 0.5) - (e + 0.5 * (f1 - e))).abs() < 1e-5,

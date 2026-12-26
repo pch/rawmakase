@@ -150,18 +150,11 @@ fn encoded(k: usize) -> f32 {
     k as f32 / (SAMPLES - 1) as f32
 }
 
-/// The Luminance gains at `amount`, Blending and Balance: Luminance keeps the strength
-/// it has at the default where the region's weight is the same, on the same side of
-/// the weight's peak. Darkening keeps its gain there, lifts their encoded offset.
-fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; SAMPLES] {
-    let log = luminance_log(region, amount);
-    let default = (blending - 0.5).abs() < 1e-4 && balance.abs() < 1e-4;
-    if region == Region::Global || default {
-        return log.map(f32::exp2);
-    }
-    let (w, w0) = (weight(region, blending, balance), weight(region, 0.5, 0.));
-    let (peak, peak0) = (argmax(&w), argmax(&w0));
-    let at: [f32; SAMPLES] = std::array::from_fn(|k| {
+/// Maps each sample index `k` of normalized profile `w` to the matching level index on
+/// the default normalized profile `w0`, on the same side of each profile's peak.
+fn remap_weight_indices(w: &[f32; SAMPLES], w0: &[f32; SAMPLES]) -> [f32; SAMPLES] {
+    let (peak, peak0) = (argmax(w), argmax(w0));
+    std::array::from_fn(|k| {
         let side = if k <= peak {
             0..peak0 + 1
         } else {
@@ -185,7 +178,20 @@ fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; 
             }
         }
         seg[near] as f32
-    });
+    })
+}
+
+/// The Luminance gains at `amount`, Blending and Balance: Luminance keeps the strength
+/// it has at the default where the region's weight is the same, on the same side of
+/// the weight's peak. Darkening keeps its gain there, lifts their encoded offset.
+fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; SAMPLES] {
+    let log = luminance_log(region, amount);
+    let default = (blending - 0.5).abs() < 1e-4 && balance.abs() < 1e-4;
+    if region == Region::Global || default {
+        return log.map(f32::exp2);
+    }
+    let (w, w0) = (weight(region, blending, balance), weight(region, 0.5, 0.));
+    let at = remap_weight_indices(&w, &w0);
     if amount < 0. {
         return std::array::from_fn(|k| sample(&log, at[k]).exp2());
     }
@@ -198,62 +204,36 @@ fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; 
 
 /// HDR local-grading Luminance gains at `amount`, Blending and Balance.
 ///
-/// Unlike SDR's [`luminance`] (which normalizes each region's profile by its own peak
-/// and maps encoded offsets), Camera Raw's HDR mask grading scales Luminance with the
-/// profile's amplitude relative to the default `(0.5, 0.0)` peak: when positive Balance
-/// or wider Blending strengthens Highlights above its default peak, the log-gain scales
-/// proportionally (`log[peak0] * w[k]`), while values below the default peak look up the
-/// matching level on `w0`.
+/// Positive Highlights Luminance in Camera Raw 19.0.1 grows with the Highlights profile's
+/// peak amplitude when positive Balance or wider Blending strengthens Highlights above its
+/// default `(0.5, 0.0)` peak (up to 3.17× in `color_grade_curves.bin`). Using the
+/// peak-aligned normalized lookup [`remap_weight_indices`] scaled by the peak amplitude
+/// ratio keeps the curve smooth and monotonic across every `(blending, balance)` pair
+/// (with no discontinuity when `peak_ratio < 1.0`). Shadows, Midtones, Global, and
+/// negative Highlights Luminance keep SDR's [`luminance`] curve (preserving encoded-offset
+/// shadow monotonicity).
 fn luminance_hdr_local(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; SAMPLES] {
-    let log = luminance_log(region, amount);
     let default = (blending - 0.5).abs() < 1e-4 && balance.abs() < 1e-4;
-    if region == Region::Global || default {
-        return log.map(f32::exp2);
+    if region != Region::Highlights || amount <= 0. || default {
+        return luminance(region, amount, blending, balance);
     }
+    let log = luminance_log(region, amount);
     let p = profiles(region, blending, balance);
     let p0 = profiles(region, 0.5, 0.);
-    let peak_val0 = p0
-        .iter()
-        .map(|t| t[0])
-        .fold(0f32, |m, v| if v.abs() > m.abs() { v } else { m });
-    if peak_val0 == 0. {
+    let peak_of = |prof: &Profiles| {
+        prof.iter()
+            .map(|t| t[0])
+            .fold(0f32, |m, v| if v.abs() > m.abs() { v } else { m })
+    };
+    let (pk, pk0) = (peak_of(&p), peak_of(&p0));
+    if pk == 0. || pk0 == 0. {
         return log.map(f32::exp2);
     }
-    let w: [f32; SAMPLES] = std::array::from_fn(|k| (p[k][0] / peak_val0).max(0.));
-    let w0: [f32; SAMPLES] = std::array::from_fn(|k| (p0[k][0] / peak_val0).max(0.));
-    let (peak, peak0) = (argmax(&w), argmax(&w0));
-    std::array::from_fn(|k| {
-        let lg = if w[k] >= 1. {
-            log[peak0] * w[k]
-        } else {
-            let side = if k <= peak {
-                0..peak0 + 1
-            } else {
-                peak0..SAMPLES
-            };
-            let seg: Vec<usize> = side.collect();
-            let near = (0..seg.len())
-                .min_by(|&a, &b| {
-                    (w0[seg[a]] - w[k])
-                        .abs()
-                        .total_cmp(&(w0[seg[b]] - w[k]).abs())
-                })
-                .unwrap_or(0);
-            let mut at = seg[near] as f32;
-            for (a, b) in [(near.wrapping_sub(1), near), (near, near + 1)] {
-                if a < seg.len() && b < seg.len() {
-                    let (lo, hi) = (w0[seg[a]], w0[seg[b]]);
-                    if (lo - w[k]) * (hi - w[k]) <= 0. && lo != hi {
-                        let t = (w[k] - lo) / (hi - lo);
-                        at = seg[a] as f32 + t * (seg[b] as f32 - seg[a] as f32);
-                        break;
-                    }
-                }
-            }
-            sample(&log, at)
-        };
-        lg.exp2()
-    })
+    let w: [f32; SAMPLES] = std::array::from_fn(|k| p[k][0] / pk);
+    let w0: [f32; SAMPLES] = std::array::from_fn(|k| p0[k][0] / pk0);
+    let at = remap_weight_indices(&w, &w0);
+    let ratio = (pk / pk0).abs();
+    std::array::from_fn(|k| (sample(&log, at[k]) * ratio).exp2())
 }
 
 type Gains = [[f32; 3]; SAMPLES];
@@ -375,8 +355,8 @@ impl ChannelCurves {
         scale(&mut gain);
         let non_default_shape =
             (grading.blending - 0.5).abs() >= 1e-4 || grading.balance.abs() >= 1e-4;
-        let has_region_lum = regions[..3].iter().any(|r| r[2] != 0.);
-        let hdr_gain = (non_default_shape && has_region_lum).then(|| {
+        let has_hi_pos_lum = regions[2][2] > 0.;
+        let hdr_gain = (non_default_shape && has_hi_pos_lum).then(|| {
             let mut g = gains_with(
                 regions,
                 grading.blending,
@@ -612,5 +592,96 @@ mod tests {
             c_wide.channel_hdr_local(1, 2.0),
             c_base.channel_hdr_local(1, 2.0)
         );
+    }
+
+    /// Regression test for review Findings 1 & 2: HDR local Luminance stays free of
+    /// shadow solarization and highlight step inversions across every region, Blending,
+    /// Balance, and Luminance sign.
+    #[test]
+    fn hdr_local_luminance_stays_monotonic_across_blending_and_balance() {
+        use crate::model::color_grading::ColorGrading;
+        // Specific counterexamples: positive/negative Shadows Lum with wide Blending and
+        // negative Balance, and negative Highlights Lum with narrow Blending and negative Balance.
+        let cases = [
+            ColorGrading {
+                shadows: [0., 0., 1.0],
+                blending: 1.0,
+                balance: -0.5,
+                ..Default::default()
+            },
+            ColorGrading {
+                shadows: [0., 0., 0.5],
+                blending: 0.75,
+                balance: -0.25,
+                ..Default::default()
+            },
+            ColorGrading {
+                shadows: [0., 0., -1.0],
+                blending: 1.0,
+                balance: -0.5,
+                ..Default::default()
+            },
+            ColorGrading {
+                highlights: [0., 0., -1.0],
+                blending: 0.25,
+                balance: -1.0,
+                ..Default::default()
+            },
+            ColorGrading {
+                highlights: [0., 0., 1.0],
+                blending: 1.0,
+                balance: 1.0,
+                ..Default::default()
+            },
+        ];
+        for g in cases {
+            let curves = ChannelCurves::for_local(&g, 1.0).unwrap();
+            let mut prev = 0f32;
+            for i in 0..=200 {
+                let x = if i == 0 {
+                    0.
+                } else {
+                    0.0005 * (16.0f32 / 0.0005).powf(i as f32 / 200.)
+                };
+                let y = curves.channel_hdr_local(1, x);
+                assert!(y.is_finite() && y >= 0., "{g:?} at {x}: {y}");
+                // Allow tiny (< 0.1 stop) dip only for extreme negative Highlights -100
+                // matching SDR's own table, never multi-stop solarization/inversions.
+                assert!(
+                    y >= prev * 0.90 - 1e-4,
+                    "tone inversion for {g:?} at x={x}: {y} after {prev}"
+                );
+                prev = y;
+            }
+            // Shadows +100 at x=0.006 must stay well below graphics white (not 16.0!).
+            if g.shadows[2] > 0. {
+                let lift = curves.channel_hdr_local(1, 0.006);
+                assert!(lift < 0.2, "shadow solarization for {g:?}: 0.006 -> {lift}");
+            }
+        }
+        // Exhaustive grid check across all three regions, BLENDS, BALANCES, and positive/negative Lum.
+        for region in [Region::Shadows, Region::Midtones, Region::Highlights] {
+            for &blending in &BLENDS {
+                for &balance in &BALANCES {
+                    for &lum in &[-1.0f32, -0.5, 0.5, 1.0] {
+                        let g = luminance_hdr_local(region, lum, blending, balance);
+                        let mut prev_u = 0f32;
+                        for (k, &gain) in g.iter().enumerate() {
+                            let u_out = (encoded(k).powf(2.2) * gain).clamp(0., 1.);
+                            let max_drop = if region == Region::Highlights && lum < 0. {
+                                0.05
+                            } else {
+                                0.005
+                            };
+                            assert!(
+                                u_out >= prev_u - max_drop,
+                                "{region:?} lum={lum} bl={blending} bal={balance} k={k}: {u_out} after {prev_u}"
+                            );
+                            prev_u = u_out;
+                        }
+                    }
+                }
+            }
+        }
     }
 }

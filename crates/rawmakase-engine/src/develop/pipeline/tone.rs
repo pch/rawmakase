@@ -64,9 +64,12 @@ pub(crate) struct CurveSet {
     /// default shoulder), and Auto tone's ramp its black. The scene tone stage's part
     /// is in [`Self::scene`].
     pub(super) print: bool,
-    /// SDR Highlight Priority (S3) or Color Priority (S4) post-crop vignette when active
-    /// for a spatial output frame (`None` for HDR masters, Paint Overlay, or non-spatial
-    /// renders such as `.cube` LUT baking).
+    /// Highlight Priority (S3) or Color Priority (S4) post-crop vignette when active
+    /// in the per-pixel pipeline for a spatial output frame: both signs in SDR, and
+    /// darkening (`Amount < 0`, with `Highlights` protection) in HDR masters
+    /// (`PostCropVignette::is_hdr_pipeline_active`). `None` for Paint Overlay, HDR
+    /// lightening (which run in `hdr_spatial_finish`), or non-spatial renders such as
+    /// `.cube` LUT baking.
     pub(super) vignette: Option<crate::develop::effects::PostCropVignette>,
     /// Scene-linear white ceiling for Highlight Priority: `2^(sensor_white + exposure)`
     /// when lightening (`Amount > 0`) and `2^(exposure + camera_exposure)` when protecting
