@@ -116,34 +116,38 @@ fn defringe_strength(amount: f32, chroma: f32) -> f32 {
     (1. - DEFRINGE_KEEP * (-chroma / DEFRINGE_CHROMA).exp())
         * (1. - (-amount * 20. / DEFRINGE_RATE).exp())
 }
-/// Vignette and grain on an HDR master's linear pixels (1 = graphics white, not
-/// negative, unclipped), as [`spatial_finish_scaled`] places them: the vignette by
+/// Spatial vignette (Paint Overlay and HDR lightening) and grain on an HDR master's
+/// linear pixels (1 = graphics white, not negative, unclipped), as
+/// [`spatial_finish_scaled`] places them: the spatial vignette by
 /// [`PostCropVignette::apply_hdr`] through `tone`, the photo's HDR response, then grain
 /// added to each channel's sRGB-curve-encoded value, extended above 1, by the encoded
-/// ProPhoto luminance the pixel had before the vignette, as in SDR
-/// ([`GrainField::noise_hdr`]).
+/// ProPhoto luminance the pixel had before the spatial vignette, as in SDR
+/// ([`GrainField::noise_hdr`]). Highlight Priority and Color Priority darkening run in
+/// `S3` / `S4` inside the per-pixel pipeline, so they are skipped here.
 pub(crate) fn hdr_spatial_finish(
     im: &mut Rendered,
     r: &Recipe,
     origin: [u32; 2],
     full: [u32; 2],
     scale: f32,
-    tone: &HdrResponse,
+    tone: Option<&HdrResponse>,
 ) {
     use crate::color::{srgb_decode, srgb_encode};
     let e = &r.effects;
-    if e.grain == 0. && e.vignette == 0. {
+    let vignette = PostCropVignette::is_hdr_spatial_active(e)
+        .then(|| PostCropVignette::new(e, full))
+        .flatten();
+    if e.grain == 0. && vignette.is_none() {
         return;
     }
-    let vignette = PostCropVignette::new(e, full);
     let edge = full[0].max(full[1]) as f32 / scale;
     let grain = GrainField::new(e, edge);
     im.pixels.par_iter_mut().enumerate().for_each(|(i, p)| {
         let x = origin[0] + i as u32 % im.width;
         let y = origin[1] + i as u32 / im.width;
-        // Grain's strength follows the pixel before the vignette, as in SDR.
+        // Grain's strength follows the pixel before the spatial vignette, as in SDR.
         let l = crate::develop::scene_tone::luminance(p.map(|v| srgb_encode(v.max(0.))));
-        if let Some(v) = &vignette {
+        if let (Some(v), Some(tone)) = (&vignette, tone) {
             let nx = ((x as f32 + 0.5) / full[0] as f32 - 0.5) * 2.;
             let ny = ((y as f32 + 0.5) / full[1] as f32 - 0.5) * 2.;
             *p = v.apply_hdr(*p, v.mask(nx, ny), tone);

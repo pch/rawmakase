@@ -158,6 +158,17 @@ impl PostCropVignette {
     pub(crate) fn is_pipeline_active(e: &Effects) -> bool {
         e.vignette != 0. && e.vignette_style != VignetteStyle::PaintOverlay
     }
+    /// Whether `e` has an active Highlight Priority or Color Priority darkening vignette
+    /// that runs inside the HDR per-pixel pipeline (`S3` / `S4`). HDR lightening and
+    /// Paint Overlay run in [`super::hdr_spatial_finish`].
+    pub(crate) fn is_hdr_pipeline_active(e: &Effects) -> bool {
+        e.vignette < 0. && e.vignette_style != VignetteStyle::PaintOverlay
+    }
+    /// Whether `e` has an active vignette that runs in [`super::hdr_spatial_finish`]:
+    /// Paint Overlay (either sign) or Highlight/Color Priority lightening.
+    pub(crate) fn is_hdr_spatial_active(e: &Effects) -> bool {
+        e.vignette != 0. && !Self::is_hdr_pipeline_active(e)
+    }
     /// Whether `e` has an active Paint Overlay vignette that runs in the spatial finish
     /// pass at the end of the SDR pipeline.
     pub(crate) fn is_paint_overlay_active(e: &Effects) -> bool {

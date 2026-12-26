@@ -13,15 +13,20 @@
 //! - Hue and Saturation rotate and scale Oklab chroma after the color mixer.
 //! - Sharpness and Noise change the finishing sharpening and noise reduction.
 use crate::color::curve::{CurveLut, ToneCurve};
+use crate::color::hdr_curve::HdrPointCurve;
 use crate::model::masks::{LocalAdjust, LocalCurves};
 use crate::{camera_data::Metadata, model::recipe::Recipe};
 
 /// Precomputed 4097-sample 1D LUTs for a mask's point curves scaled by its
-/// `CorrectionAmount`, plus its clamped Refine Saturation (`0..=1`).
+/// `CorrectionAmount`, plus its HDR point-curve extensions and clamped Refine
+/// Saturation (`0..=1`).
 #[derive(Clone, Debug)]
 pub(crate) struct LocalCurveLut {
     pub(crate) master: Option<CurveLut>,
     pub(crate) channels: [Option<CurveLut>; 3],
+    pub(crate) hdr_master: Option<HdrPointCurve>,
+    pub(crate) hdr_channels: [Option<HdrPointCurve>; 3],
+    pub(crate) amount: f32,
     pub(crate) refine: f32,
 }
 
@@ -38,9 +43,17 @@ impl LocalCurveLut {
             .channels
             .each_ref()
             .map(|c| (!c.is_identity()).then(|| scale_curve_lut(c, amount)));
+        let hdr_master = (!crate::color::hdr_curve::renders_identity(&curves.master))
+            .then(|| HdrPointCurve::new(&curves.master));
+        let hdr_channels = curves.channels.each_ref().map(|c| {
+            (!crate::color::hdr_curve::renders_identity(c)).then(|| HdrPointCurve::new(c))
+        });
         Some(Self {
             master,
             channels,
+            hdr_master,
+            hdr_channels,
+            amount: amount.clamp(0., 2.),
             refine: curves.refine_saturation.clamp(0., 1.),
         })
     }
@@ -48,7 +61,9 @@ impl LocalCurveLut {
     /// Heap bytes held by the active 4097-sample LUTs.
     pub(crate) fn bytes(&self) -> usize {
         let count = usize::from(self.master.is_some())
-            + self.channels.iter().filter(|c| c.is_some()).count();
+            + self.channels.iter().filter(|c| c.is_some()).count()
+            + usize::from(self.hdr_master.is_some())
+            + self.hdr_channels.iter().filter(|c| c.is_some()).count();
         count * 4097 * std::mem::size_of::<f32>()
     }
 }
@@ -517,7 +532,7 @@ mod tests {
         lc.refine_saturation = 1.5;
         let built = LocalCurveLut::from_curves(&lc, 1.).unwrap();
         assert_eq!(built.refine, 1.0);
-        assert_eq!(built.bytes(), 4097 * std::mem::size_of::<f32>());
+        assert_eq!(built.bytes(), 2 * 4097 * std::mem::size_of::<f32>());
         assert!(LocalCurveLut::from_curves(&lc, 0.).is_none());
     }
 }

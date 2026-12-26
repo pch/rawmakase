@@ -126,6 +126,58 @@ impl MaskWeights {
         }
         crate::color::mul(crate::camera_profiles::PRO_TO_RGB, pro)
     }
+    /// HDR counterpart of [`Self::apply_curves_and_grades`] on unclipped linear
+    /// ProPhoto RGB (`1` = graphics white, non-negative).
+    ///
+    /// Measured on Camera Raw 19.0.1: within each active mask, Point Curves run first
+    /// (in `hdr_curve::encode` space, scaled by `CorrectionAmount`, using `hdr_curve::apply_master`
+    /// for the master curve and `evaluate_scaled` + `CEILING` for channel curves) and
+    /// Color Grading runs second in the normalized `hdr_look::encode(x) / hdr_look::encode(16)`
+    /// domain (`ChannelCurves::channel_hdr_local`); the mask's spatial weight `w` blends
+    /// once per mask in linear ProPhoto RGB (`pro + (out - pro) * w`).
+    pub(crate) fn apply_curves_and_grades_hdr(&self, pixel: usize, mut pro: [f32; 3]) -> [f32; 3] {
+        use crate::color::hdr_curve;
+        let n = self.deltas.len();
+        let w_slice = &self.data[pixel * n..(pixel + 1) * n];
+        for (g, &byte) in w_slice.iter().enumerate() {
+            if byte == 0 {
+                continue;
+            }
+            let curve = self.curves[g].as_ref();
+            let grade = self.grades[g].as_ref();
+            if curve.is_none() && grade.is_none() {
+                continue;
+            }
+            let mut out = pro.map(|v| v.max(0.));
+            if let Some(curve) = curve
+                && (curve.hdr_master.is_some() || curve.hdr_channels.iter().any(Option::is_some))
+            {
+                let q = out.map(hdr_curve::encode);
+                let a = curve.amount;
+                let m = match &curve.hdr_master {
+                    Some(c) => {
+                        hdr_curve::apply_master(q, |e| c.evaluate_scaled(e, a), curve.refine)
+                    }
+                    None => q,
+                };
+                let enc: [f32; 3] = std::array::from_fn(|ch| match &curve.hdr_channels[ch] {
+                    Some(c) => c.evaluate_scaled(m[ch], a),
+                    None => m[ch],
+                });
+                out = enc.map(|e| hdr_curve::decode(e).min(hdr_curve::CEILING));
+            }
+            if let Some(grade) = grade {
+                for (c, v) in out.iter_mut().enumerate() {
+                    *v = grade.channel_hdr_local(c, *v);
+                }
+            }
+            let weight = byte as f32 / 255.;
+            for c in 0..3 {
+                pro[c] = (pro[c] + (out[c] - pro[c]) * weight).max(0.);
+            }
+        }
+        pro
+    }
     /// Slot index in `data` for `Recipe::masks[group_index]`, if active.
     pub(crate) fn slot_for_group(&self, group_index: usize) -> Option<usize> {
         self.group_indices

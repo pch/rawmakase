@@ -196,11 +196,80 @@ fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; 
     })
 }
 
+/// HDR local-grading Luminance gains at `amount`, Blending and Balance.
+///
+/// Unlike SDR's [`luminance`] (which normalizes each region's profile by its own peak
+/// and maps encoded offsets), Camera Raw's HDR mask grading scales Luminance with the
+/// profile's amplitude relative to the default `(0.5, 0.0)` peak: when positive Balance
+/// or wider Blending strengthens Highlights above its default peak, the log-gain scales
+/// proportionally (`log[peak0] * w[k]`), while values below the default peak look up the
+/// matching level on `w0`.
+fn luminance_hdr_local(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; SAMPLES] {
+    let log = luminance_log(region, amount);
+    let default = (blending - 0.5).abs() < 1e-4 && balance.abs() < 1e-4;
+    if region == Region::Global || default {
+        return log.map(f32::exp2);
+    }
+    let p = profiles(region, blending, balance);
+    let p0 = profiles(region, 0.5, 0.);
+    let peak_val0 = p0
+        .iter()
+        .map(|t| t[0])
+        .fold(0f32, |m, v| if v.abs() > m.abs() { v } else { m });
+    if peak_val0 == 0. {
+        return log.map(f32::exp2);
+    }
+    let w: [f32; SAMPLES] = std::array::from_fn(|k| (p[k][0] / peak_val0).max(0.));
+    let w0: [f32; SAMPLES] = std::array::from_fn(|k| (p0[k][0] / peak_val0).max(0.));
+    let (peak, peak0) = (argmax(&w), argmax(&w0));
+    std::array::from_fn(|k| {
+        let lg = if w[k] >= 1. {
+            log[peak0] * w[k]
+        } else {
+            let side = if k <= peak {
+                0..peak0 + 1
+            } else {
+                peak0..SAMPLES
+            };
+            let seg: Vec<usize> = side.collect();
+            let near = (0..seg.len())
+                .min_by(|&a, &b| {
+                    (w0[seg[a]] - w[k])
+                        .abs()
+                        .total_cmp(&(w0[seg[b]] - w[k]).abs())
+                })
+                .unwrap_or(0);
+            let mut at = seg[near] as f32;
+            for (a, b) in [(near.wrapping_sub(1), near), (near, near + 1)] {
+                if a < seg.len() && b < seg.len() {
+                    let (lo, hi) = (w0[seg[a]], w0[seg[b]]);
+                    if (lo - w[k]) * (hi - w[k]) <= 0. && lo != hi {
+                        let t = (w[k] - lo) / (hi - lo);
+                        at = seg[a] as f32 + t * (seg[b] as f32 - seg[a] as f32);
+                        break;
+                    }
+                }
+            }
+            sample(&log, at)
+        };
+        lg.exp2()
+    })
+}
+
 type Gains = [[f32; 3]; SAMPLES];
 
 /// The grading curves for Shadows, Midtones, Highlights and Global settings (hue,
 /// saturation, luminance), or `None` when they change nothing.
 fn gains(settings: [[f32; 3]; 4], blending: f32, balance: f32) -> Option<Gains> {
+    gains_with(settings, blending, balance, luminance)
+}
+
+fn gains_with(
+    settings: [[f32; 3]; 4],
+    blending: f32,
+    balance: f32,
+    lum_fn: fn(Region, f32, f32, f32) -> [f32; SAMPLES],
+) -> Option<Gains> {
     if settings.iter().all(|g| g[1] == 0. && g[2] == 0.) {
         return None;
     }
@@ -208,7 +277,7 @@ fn gains(settings: [[f32; 3]; 4], blending: f32, balance: f32) -> Option<Gains> 
     let mut tint = [[1f32; 3]; SAMPLES];
     for (region, [hue, saturation, amount]) in Region::ALL.into_iter().zip(settings) {
         if amount != 0. {
-            let l = luminance(region, amount, blending, balance);
+            let l = lum_fn(region, amount, blending, balance);
             lum.iter_mut().zip(l).for_each(|(a, b)| *a *= b);
         }
         if saturation != 0. {
@@ -246,6 +315,9 @@ fn compose(first: &Gains, then: &Gains) -> Gains {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChannelCurves {
     pub(crate) gain: Gains,
+    /// Optional HDR local-grading gains when non-default Blending/Balance combines
+    /// with a region's Luminance slider ([`luminance_hdr_local`]).
+    hdr_gain: Option<Box<Gains>>,
 }
 impl ChannelCurves {
     /// `None` when no region has a tint or a Luminance change, and the profile's look
@@ -271,7 +343,10 @@ impl ChannelCurves {
             (Some(g), None) | (None, Some(g)) => g,
             (Some(first), Some(then)) => compose(&first, &then),
         };
-        Some(Self { gain })
+        Some(Self {
+            gain,
+            hdr_gain: None,
+        })
     }
     /// Curves for a mask's Color Grading at `amount` (`0..=2`), or `None` when
     /// `amount <= 0` or the grading is neutral.
@@ -286,15 +361,33 @@ impl ChannelCurves {
         if amount <= 0. || grading.is_neutral() {
             return None;
         }
-        let mut gain = gains(grading.regions(), grading.blending, grading.balance)?;
-        if amount != 1. {
-            for sample in &mut gain {
-                for g in sample {
-                    *g = (1. + amount * (*g - 1.)).max(0.);
+        let regions = grading.regions();
+        let scale = |gain: &mut Gains| {
+            if amount != 1. {
+                for sample in gain.iter_mut() {
+                    for g in sample {
+                        *g = (1. + amount * (*g - 1.)).max(0.);
+                    }
                 }
             }
-        }
-        Some(Self { gain })
+        };
+        let mut gain = gains(regions, grading.blending, grading.balance)?;
+        scale(&mut gain);
+        let non_default_shape =
+            (grading.blending - 0.5).abs() >= 1e-4 || grading.balance.abs() >= 1e-4;
+        let has_region_lum = regions[..3].iter().any(|r| r[2] != 0.);
+        let hdr_gain = (non_default_shape && has_region_lum).then(|| {
+            let mut g = gains_with(
+                regions,
+                grading.blending,
+                grading.balance,
+                luminance_hdr_local,
+            )
+            .unwrap_or(gain);
+            scale(&mut g);
+            Box::new(g)
+        });
+        Some(Self { gain, hdr_gain })
     }
     /// `p` is linear ProPhoto RGB.
     pub(crate) fn apply(&self, p: [f32; 3]) -> [f32; 3] {
@@ -302,10 +395,13 @@ impl ChannelCurves {
     }
     /// Channel `c` of linear ProPhoto RGB through its curve.
     pub(crate) fn channel(&self, c: usize, v: f32) -> f32 {
+        Self::channel_with(&self.gain, c, v)
+    }
+    fn channel_with(gain: &Gains, c: usize, v: f32) -> f32 {
         let at = v.clamp(0., 1.).powf(1. / 2.2) * (SAMPLES - 1) as f32;
         let i = (at as usize).min(SAMPLES - 2);
         let t = at - i as f32;
-        v * (self.gain[i][c] * (1. - t) + self.gain[i + 1][c] * t)
+        v * (gain[i][c] * (1. - t) + gain[i + 1][c] * t)
     }
     /// `p` is an HDR master's linear ProPhoto RGB (1 = graphics white, not negative).
     ///
@@ -327,6 +423,31 @@ impl ChannelCurves {
                 v * graded(c, HDR_TOP) / HDR_TOP
             }
         })
+    }
+    /// Channel `c` of an HDR master's linear ProPhoto RGB (`1` = graphics white, not
+    /// negative) graded by a mask's Color Grading ([`Self::for_local`]).
+    ///
+    /// Measured on Camera Raw 19.0.1 across all four wheels, Luminance, Blending,
+    /// Balance and `CorrectionAmount` 0.5–2.0: unlike global HDR Color Grading
+    /// (`to_hdr_domain`), a mask grades each channel in the normalized HDR tone-curve
+    /// encoding `u = hdr_look::encode(v) / hdr_look::encode(16.0)`, applying the
+    /// `CorrectionAmount`-scaled SDR gain curve in `u` and decoding back to linear
+    /// ProPhoto RGB. Values above `16.0` keep the gain at `16.0`.
+    pub(crate) fn channel_hdr_local(&self, c: usize, v: f32) -> f32 {
+        use crate::camera_profiles::hdr_look::{PEAK, decode, encode};
+        let v = v.max(0.);
+        let gain = self.hdr_gain.as_deref().unwrap_or(&self.gain);
+        let top = encode(PEAK);
+        let at = |x: f32| {
+            let u = (encode(x) / top).clamp(0., 1.);
+            let u_out = Self::channel_with(gain, c, u).clamp(0., 1.);
+            decode(u_out * top)
+        };
+        if v <= PEAK {
+            at(v)
+        } else {
+            v * at(PEAK) / PEAK
+        }
     }
 }
 
@@ -440,5 +561,56 @@ mod tests {
         r.effects.balance = 0.;
         r.effects.blending = 1.;
         assert!(at(&r) < default);
+    }
+    #[test]
+    fn hdr_local_grading_works_across_hdr_range_and_scales_with_amount() {
+        use crate::model::color_grading::ColorGrading;
+        let grading = ColorGrading {
+            highlights: [40. / 360., 0.8, 0.4],
+            shadows: [220. / 360., 0.6, -0.3],
+            ..Default::default()
+        };
+        let half = ChannelCurves::for_local(&grading, 0.5).unwrap();
+        let full = ChannelCurves::for_local(&grading, 1.0).unwrap();
+        let strong = ChannelCurves::for_local(&grading, 1.5).unwrap();
+        // Warm highlights lift red over blue above white, growing with Amount.
+        let r_half = half.channel_hdr_local(0, 4.0);
+        let r_full = full.channel_hdr_local(0, 4.0);
+        let r_strong = strong.channel_hdr_local(0, 4.0);
+        let b_full = full.channel_hdr_local(2, 4.0);
+        assert!(
+            r_half > 4.0 && r_full > r_half && r_strong > r_full,
+            "{r_half} {r_full} {r_strong}"
+        );
+        assert!(r_full > b_full, "{r_full} {b_full}");
+        // Cool shadows tint blue over red in shadows.
+        let sr = full.channel_hdr_local(0, 0.04);
+        let sb = full.channel_hdr_local(2, 0.04);
+        assert!(sb > sr, "{sr} {sb}");
+        // Above 16x white keeps the gain at 16x white.
+        let g16 = full.channel_hdr_local(0, 16.0) / 16.0;
+        let g32 = full.channel_hdr_local(0, 32.0) / 32.0;
+        assert!((g32 - g16).abs() < 1e-4, "{g16} {g32}");
+        // Positive Balance + wider Blending strengthens Highlights Luminance above its
+        // default (Blending 50, Balance 0) peak rather than clamping at the default peak.
+        let base_lum = ColorGrading {
+            highlights: [0., 0., 0.2],
+            blending: 0.5,
+            balance: 0.0,
+            ..Default::default()
+        };
+        let wide_lum = ColorGrading {
+            blending: 0.7,
+            balance: 0.25,
+            ..base_lum
+        };
+        let c_base = ChannelCurves::for_local(&base_lum, 1.0).unwrap();
+        let c_wide = ChannelCurves::for_local(&wide_lum, 1.0).unwrap();
+        assert!(
+            c_wide.channel_hdr_local(1, 2.0) > c_base.channel_hdr_local(1, 2.0) * 1.02,
+            "{} vs {}",
+            c_wide.channel_hdr_local(1, 2.0),
+            c_base.channel_hdr_local(1, 2.0)
+        );
     }
 }
