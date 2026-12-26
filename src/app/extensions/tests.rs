@@ -2273,18 +2273,26 @@ fn mcps_page_has_local_access_and_its_row_says_when_clients_cant_connect() {
 /// The text fields on an extension's page, under its Settings tab, from the
 /// top: Preferences shows over the window's own fields.
 fn page_fields(tree: &egui::accesskit::TreeUpdate) -> Vec<egui::accesskit::NodeId> {
-    let y = |n: &egui::accesskit::Node| n.bounds().map_or(f64::MAX, |b| b.y0);
-    let tabs = tree
+    let settings = tree
         .nodes
         .iter()
         .find(|(_, n)| n.label() == Some("Settings"))
-        .map(|(_, n)| y(n))
+        .and_then(|(_, n)| n.bounds())
         .expect("the Settings tab");
+    let done_right = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Done"))
+        .and_then(|(_, n)| n.bounds())
+        .map_or(f64::MAX, |b| b.x1);
     let mut fields: Vec<_> = tree
         .nodes
         .iter()
-        .filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput && y(n) > tabs)
-        .map(|(id, n)| (*id, y(n)))
+        .filter_map(|(id, n)| {
+            (n.role() == egui::accesskit::Role::TextInput).then_some(())?;
+            let b = n.bounds()?;
+            (b.y0 > settings.y1 && b.x0 >= settings.x0 && b.x1 <= done_right).then_some((*id, b.y0))
+        })
         .collect();
     fields.sort_by(|a, b| a.1.total_cmp(&b.1));
     fields.into_iter().map(|(id, _)| id).collect()

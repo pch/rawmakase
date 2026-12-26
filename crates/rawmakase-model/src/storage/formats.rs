@@ -32,7 +32,7 @@ impl RasterFormat {
     /// the one RAWmakase names files with.
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
-            Self::Jpeg => &["jpg", "jpeg"],
+            Self::Jpeg => &["jpg", "jpeg", "jpe"],
             Self::Tiff => &["tif", "tiff"],
             Self::Png => &["png"],
             Self::Webp => &["webp"],
@@ -99,6 +99,8 @@ mod tests {
             ("A.jpg", RasterFormat::Jpeg),
             ("A.JPEG", RasterFormat::Jpeg),
             ("A.Jpeg", RasterFormat::Jpeg),
+            ("A.jpe", RasterFormat::Jpeg),
+            ("A.JPE", RasterFormat::Jpeg),
             ("A.tif", RasterFormat::Tiff),
             ("A.TIFF", RasterFormat::Tiff),
             ("A.png", RasterFormat::Png),
@@ -144,7 +146,9 @@ mod tests {
     }
     #[test]
     fn photos_are_raws_and_rendered_files_not_hidden() {
-        for name in ["A.NEF", "A.jpeg", "A.TIF", "A.png", "A.webp", "A.HEIC"] {
+        for name in [
+            "A.NEF", "A.jpeg", "A.JPE", "A.TIF", "A.png", "A.webp", "A.HEIC",
+        ] {
             assert!(is_photo(Path::new(name)), "{name}");
         }
         for name in ["._A.jpg", ".A.png", "A.xmp", "A"] {

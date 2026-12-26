@@ -1018,6 +1018,28 @@ impl Editor {
                  becomes a stack. Photos whose camera says nothing are left alone.",
             );
         });
+        form_row(ui, "", |ui| {
+            if ui
+                .checkbox(
+                    &mut import.treat_jpeg_next_to_raw_as_separate,
+                    "Treat JPEG files next to raw files as separate photos",
+                )
+                .changed()
+                && let Err(e) = import.save_in(&crate::environment::data_dir())
+            {
+                self.core
+                    .messages
+                    .fail(format!("Preferences not saved: {e:#}"));
+            }
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "When off, a JPEG beside a same-stem RAW is paired as a sidecar and moves, \
+                 renames, and trashes with it. Changing this applies to future imports and \
+                 Synchronize Folder without changing existing catalog photos automatically.",
+            );
+        });
         gap(ui);
         self.people_block(ui);
         gap(ui);
@@ -2770,6 +2792,27 @@ mod tests {
             },
             |e, ctx| e.preferences_window(ctx),
         );
+    }
+
+    #[test]
+    fn shots_of_catalog_adding_photos_preferences() {
+        for (name, separate) in [
+            ("preferences-catalog-adding-photos-paired", false),
+            ("preferences-catalog-adding-photos-separate", true),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 900.),
+                move |e, _| {
+                    e.onboarding.visible = false;
+                    e.preferences.open = true;
+                    e.preferences.tab = Tab::Catalog;
+                    e.preferences.import.treat_jpeg_next_to_raw_as_separate = separate;
+                    e.preferences.scroll_for_tests = Some(580.);
+                },
+                |e, ctx| e.preferences_window(ctx),
+            );
+        }
     }
 }
 

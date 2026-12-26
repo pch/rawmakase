@@ -340,7 +340,7 @@ fn an_indexed_folder_answers_as_asking_every_name_did() {
     for photo in &listing {
         let expected = scanned::of(photo, &listing, &same_file);
         shared += expected.1.len();
-        let found = index.companions(photo, &same_file);
+        let found = index.companions(photo, &[], &std::collections::HashSet::new(), &same_file);
         assert_eq!((found.carried, found.shared), expected, "{photo:?}");
         assert_eq!(
             readers(photo, &listing),
@@ -363,7 +363,13 @@ fn an_indexed_folder_answers_as_asking_every_name_did() {
                 let expected = scanned::arrival_conflict(photo, &carried, &projected);
                 clashes += usize::from(expected.is_some());
                 assert_eq!(
-                    index.arrival_conflict(photo, &carried, &|j| Some(j) == gone),
+                    index.arrival_conflict(
+                        photo,
+                        &carried,
+                        &[],
+                        &|j| Some(j) == gone,
+                        &companions::PairedContext::default(),
+                    ),
                     expected,
                     "{photo:?} carrying {carried:?} without {gone:?}"
                 );
@@ -386,10 +392,16 @@ fn an_index_changed_name_by_name_answers_as_one_read_whole() {
         listed.sort();
         let mut asked = Vec::new();
         for photo in names {
-            let found = index.companions(photo, &same_file);
+            let found = index.companions(photo, &[], &std::collections::HashSet::new(), &same_file);
             let mut alike: Vec<OsString> = index.alike(photo).cloned().collect();
             alike.sort();
-            let clash = index.arrival_conflict(photo, std::slice::from_ref(photo), &|_| false);
+            let clash = index.arrival_conflict(
+                photo,
+                std::slice::from_ref(photo),
+                &[],
+                &|_| false,
+                &companions::PairedContext::default(),
+            );
             asked.push((found.carried, found.shared, alike, clash.is_some()));
         }
         (listed, asked)
@@ -426,4 +438,20 @@ fn an_index_changed_name_by_name_answers_as_one_read_whole() {
             "after {name:?}"
         );
     }
+}
+
+#[test]
+fn companions_carries_unicode_caseless_paired_sidecar_on_case_sensitive_volume() {
+    let listing = companions::Listing::new(vec![
+        OsString::from("Straße.CR3"),
+        OsString::from("STRASSE.JPG"),
+    ]);
+    let found = listing.companions(
+        std::ffi::OsStr::new("Straße.CR3"),
+        &["JPG".to_string()],
+        &std::collections::HashSet::new(),
+        &|_, _| false,
+    );
+    assert_eq!(found.carried, vec![OsString::from("STRASSE.JPG")]);
+    assert!(found.shared.is_empty());
 }

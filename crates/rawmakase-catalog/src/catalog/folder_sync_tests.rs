@@ -1756,6 +1756,534 @@ mod scenarios {
         assert_eq!(plan.moves.iter().map(|m| m.photo).collect::<Vec<_>>(), [a]);
         Ok(())
     }
+
+    #[test]
+    fn sidecars_pair_clear_split_refresh_digests_and_guard_races() -> Result<()> {
+        let mut f = fixture()?;
+        let a = f.id("IMG_1001.dng");
+        let b = f.id("IMG_1002.dng");
+        let lisbon = f.root.join("Lisbon");
+        let scope = SyncScope::Folder(f.folder("Lisbon"));
+
+        // 1. Newly dropped JPEG beside present RAW emits SidecarUpdate { added }
+        // when treat_jpeg_separate = false, excluded from additions.
+        let a_jpg = lisbon.join("IMG_1001.JPG");
+        std::fs::write(&a_jpg, b"camera jpeg for 1001")?;
+        let inputs = f.cat.sync_inputs_with(scope, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(plan.additions.is_empty(), "{:?}", plan.additions);
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert_eq!(plan.sidecar_updates[0].photo, a);
+        assert_eq!(plan.sidecar_updates[0].added, ["JPG"]);
+        assert!(plan.sidecar_updates[0].removed.is_empty());
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert_eq!(applied.sidecars_updated, 1);
+        assert_eq!(f.cat.photos_of(&[a])?[0].sidecars, ["JPG"]);
+
+        // 2. Non-photo sidecars (THM, WAV): present WAV stays untouched in
+        // either mode (never split!), while missing THM emits SidecarUpdate { removed }.
+        // Simultaneously, with treat_jpeg_separate = true, present JPG emits a
+        // retroactive split Addition on the SAME master `a` — exercising the
+        // Phase 1 SidecarUpdate -> Phase 2 split_from digest refresh!
+        std::fs::write(lisbon.join("IMG_1001.WAV"), b"voice memo")?;
+        f.cat.db_mut_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'WAV'), ({}, 'THM');",
+            a.0, a.0
+        ))?;
+        let inputs = f.cat.sync_inputs_with(scope, true)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert_eq!(plan.sidecar_updates[0].photo, a);
+        assert_eq!(plan.sidecar_updates[0].removed, ["THM"]);
+        assert_eq!(plan.additions.len(), 1);
+        assert_eq!(plan.additions[0].file, a_jpg);
+        assert_eq!(plan.additions[0].split_from, Some((a, "JPG".into())));
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.sidecars_updated, 1);
+        assert_eq!(applied.added, 1);
+        assert_eq!(
+            f.cat.photos_of(&[a])?[0].sidecars,
+            ["WAV"],
+            "THM removed in Phase 1, JPG detached in Phase 2, present WAV kept"
+        );
+        assert!(
+            f.cat.photos()?.iter().any(|p| p.filename == "IMG_1001.JPG"),
+            "split JPEG became an independent photo"
+        );
+
+        // 3. seal_acted T0..T1 sidecar mutation race leaves master unsealed.
+        let b_jpg = lisbon.join("IMG_1002.JPG");
+        std::fs::write(&b_jpg, b"camera jpeg for 1002")?;
+        let inputs = f.cat.sync_inputs_with(scope, false)?;
+        // External sidecar mutation during T0..T1:
+        f.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'WAV')",
+            [b.0],
+        )?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.sidecar_updates.len(), 1);
+        assert!(
+            plan.family_summary(b).is_none(),
+            "master whose photo_sidecars changed in T0..T1 must not be sealed"
+        );
+        let applied = f.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert_eq!(applied.sidecars_updated, 0);
+        assert_eq!(applied.skipped.len(), 1);
+        // Clean up the synthetic WAV row.
+        f.cat
+            .db_mut_for_tests()
+            .execute("DELETE FROM photo_sidecars WHERE photo=?1", [b.0])?;
+        std::fs::remove_file(&b_jpg)?;
+
+        // 4. SHA-256 matching runs BEFORE pairing: a missing catalog JPEG moved
+        // and renamed to match present RAW `b`'s stem matches as a Move, NOT a
+        // sidecar attachment.
+        let c_jpg = f.root.join("Porto/OTHER.JPG");
+        std::fs::write(&c_jpg, b"distinct-moved-jpeg-bytes-123456")?;
+        f.cat.add_folder(&f.root.join("Porto"))?;
+        f.checksum_all()?;
+        let other_id = f.id("OTHER.JPG");
+        std::fs::rename(&c_jpg, &b_jpg)?;
+        let inputs = f.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(
+            plan.moves
+                .iter()
+                .map(|m| (m.photo, m.to.clone()))
+                .collect::<Vec<_>>(),
+            [(other_id, b_jpg)],
+            "missing JPEG matched by SHA-256 before RAW+JPEG pairing"
+        );
+        assert!(
+            plan.sidecar_updates.is_empty(),
+            "moved JPEG must not be hijacked as a sidecar of IMG_1002.dng: {:?}",
+            plan.sidecar_updates
+        );
+
+        // 5. Find on Disk refuses a file already claimed by another master's
+        // paired sidecar.
+        let d_raw = f.root.join("Porto/PAIR.CR3");
+        let d_jpg = f.root.join("Porto/PAIR.JPG");
+        std::fs::write(&d_raw, b"raw pair bytes")?;
+        std::fs::write(&d_jpg, b"paired jpeg bytes")?;
+        f.cat.add_folder(&f.root.join("Porto"))?;
+        let find_inputs = f.cat.find_inputs_with(other_id, &d_jpg, false)?;
+        let err = crate::catalog::folder_sync::find_on_disk(
+            &find_inputs,
+            &|_| true,
+            Cancel::NEVER,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("already in the catalog"),
+            "{err:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn folder_sync_dual_moves_duplicate_copies_and_differing_stem_case_sidecars() -> Result<()> {
+        let mut f2 = fixture()?;
+        let dir_a = f2.root.join("Lisbon");
+        let dir_b = f2.root.join("Porto");
+
+        // 1. Dual independent RAW + JPEG moved together: both verified moves
+        // succeed in one sync without the RAW hijacking the JPEG as a sidecar.
+        let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+        let d_raw = dir_a.join("DUAL.CR3");
+        let d_jpg = dir_a.join("DUAL.JPG");
+        std::fs::write(&d_raw, bytes(41))?;
+        std::fs::write(&d_jpg, bytes(42))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let id_raw = f2.id("DUAL.CR3");
+        let id_jpg = f2.id("DUAL.JPG");
+
+        std::fs::rename(&d_raw, dir_b.join("DUAL.CR3"))?;
+        std::fs::rename(&d_jpg, dir_b.join("DUAL.JPG"))?;
+
+        // Also place a duplicate copy of an existing JPEG next to a brand-new
+        // RAW in Porto: Phase 2 must NOT hijack the copy JPEG onto the RAW.
+        let orig_copy_jpg = dir_a.join("ORIG.JPG");
+        std::fs::write(&orig_copy_jpg, bytes(43))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        std::fs::write(dir_b.join("COPYPAIR.CR3"), bytes(44))?;
+        std::fs::write(dir_b.join("COPYPAIR.JPG"), bytes(43))?;
+
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(
+            plan.moves.len(),
+            2,
+            "both DUAL moves found: {:?}",
+            plan.moves
+        );
+        let mut accepted = plan.default_accepted();
+        // Accept both the new RAW and the duplicate-copy JPEG.
+        accepted.additions = plan.additions.iter().map(|a| a.file.clone()).collect();
+        let applied =
+            f2.cat
+                .apply_folder_sync(&plan, &accepted, &|_| true, None, &Default::default())?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.moved.len(), 2);
+        assert!(
+            f2.cat.photos_of(&[id_raw])?[0].sidecars.is_empty(),
+            "moved RAW must not hijack sibling moved JPEG"
+        );
+        assert_eq!(f2.cat.photos_of(&[id_jpg])?[0].path, dir_b.join("DUAL.JPG"));
+        let copypair_raw = f2.id("COPYPAIR.CR3");
+        assert!(
+            f2.cat.photos_of(&[copypair_raw])?[0].sidecars.is_empty(),
+            "new RAW must not hijack duplicate-copy JPEG"
+        );
+        assert!(
+            f2.cat
+                .photos()?
+                .iter()
+                .any(|p| p.filename == "COPYPAIR.JPG"),
+            "accepted duplicate-copy JPEG must be imported as its own photo"
+        );
+
+        // 2. Differing stem case on disk (`stemcase.CR3` paired with `STEMCASE.JPG`):
+        // sync must recognize the paired JPEG as present, not missing.
+        std::fs::write(dir_a.join("stemcase.CR3"), b"stem-case-raw")?;
+        std::fs::write(dir_a.join("STEMCASE.JPG"), b"stem-case-jpg")?;
+        f2.cat.add_folder(&dir_a)?;
+        let sc_raw = f2.id("stemcase.CR3");
+        assert_eq!(f2.cat.photos_of(&[sc_raw])?[0].sidecars, ["JPG"]);
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(
+            plan.sidecar_updates.is_empty(),
+            "differing-stem-case paired sidecar must stay present: {:?}",
+            plan.sidecar_updates
+        );
+        assert!(
+            plan.additions.is_empty(),
+            "differing-stem-case paired sidecar must not appear as unknown: {:?}",
+            plan.additions
+        );
+
+        // 3. Paired RAW missing on disk while its paired JPEG remains:
+        // Synchronize Folder attaches `split_from` so accepting default
+        // additions detaches the JPEG from the missing RAW, imports it, keeps
+        // Previous Import populated, and does not loop on a subsequent scan.
+        let orphan_raw = dir_a.join("ORPHAN.CR3");
+        let orphan_jpg = dir_a.join("ORPHAN.JPG");
+        std::fs::write(&orphan_raw, bytes(51))?;
+        std::fs::write(&orphan_jpg, bytes(52))?;
+        f2.cat.add_folder(&dir_a)?;
+        let orphan_id = f2.id("ORPHAN.CR3");
+        assert_eq!(f2.cat.photos_of(&[orphan_id])?[0].sidecars, ["JPG"]);
+        std::fs::remove_file(&orphan_raw)?;
+
+        let inputs = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan = scan(&inputs, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan.additions.len(), 1);
+        assert_eq!(plan.additions[0].file, orphan_jpg);
+        assert_eq!(
+            plan.additions[0].split_from,
+            Some((orphan_id, "JPG".to_string()))
+        );
+        let applied = f2.cat.apply_folder_sync(
+            &plan,
+            &plan.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied.skipped.is_empty(), "{:?}", applied.skipped);
+        assert_eq!(applied.added, 1);
+        assert!(
+            f2.cat.photos_of(&[orphan_id])?[0].sidecars.is_empty(),
+            "missing RAW's JPG sidecar detached when orphaned JPEG imported"
+        );
+        let orphan_jpg_id = f2.id("ORPHAN.JPG");
+        assert_eq!(f2.cat.previous_import()?, [orphan_jpg_id]);
+        // Subsequent sync must not offer ORPHAN.JPG again.
+        let inputs2 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan2 = scan(&inputs2, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert!(plan2.additions.is_empty(), "{:?}", plan2.additions);
+
+        // Also when the user accepts BOTH removing the missing RAW and adding
+        // the remaining JPEG in one sync: Phase 1 deletes the RAW and Phase 2
+        // inserts the JPEG cleanly without failing the digest check.
+        let both_raw = dir_a.join("BOTH.CR3");
+        let both_jpg = dir_a.join("BOTH.JPG");
+        std::fs::write(&both_raw, bytes(53))?;
+        std::fs::write(&both_jpg, bytes(54))?;
+        f2.cat.add_folder(&dir_a)?;
+        let both_id = f2.id("BOTH.CR3");
+        std::fs::remove_file(&both_raw)?;
+        let inputs3 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan3 = scan(&inputs3, &|_| true, Cancel::NEVER, &|_| {})?;
+        let mut accepted3 = plan3.default_accepted();
+        accepted3.removals.push(both_id);
+        let applied3 =
+            f2.cat
+                .apply_folder_sync(&plan3, &accepted3, &|_| true, None, &Default::default())?;
+        assert!(applied3.skipped.is_empty(), "{:?}", applied3.skipped);
+        assert_eq!(applied3.removed, [both_id]);
+        assert_eq!(applied3.added, 1);
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "BOTH.JPG"));
+
+        // 4. In-folder RAW rename (`REN_SRC.CR3` -> `REN_DST.CR3`) while
+        // `REN_SRC.JPG` remains (and `REN_DST.JPG` also exists beside
+        // `REN_DST.CR3`): Phase 1 moves `REN_SRC.CR3` -> `REN_DST.CR3` and
+        // attaches `REN_DST.JPG`, and Phase 2 imports orphaned `REN_SRC.JPG`
+        // without failing digest check or detaching `REN_DST.JPG`.
+        let ren_src_raw = dir_a.join("REN_SRC.CR3");
+        let ren_src_jpg = dir_a.join("REN_SRC.JPG");
+        let ren_dst_raw = dir_a.join("REN_DST.CR3");
+        let ren_dst_jpg = dir_a.join("REN_DST.JPG");
+        std::fs::write(&ren_src_raw, bytes(55))?;
+        std::fs::write(&ren_src_jpg, bytes(56))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.checksum_all()?;
+        let ren_id = f2.id("REN_SRC.CR3");
+        assert_eq!(f2.cat.photos_of(&[ren_id])?[0].sidecars, ["JPG"]);
+        std::fs::rename(&ren_src_raw, &ren_dst_raw)?;
+        std::fs::write(&ren_dst_jpg, bytes(57))?;
+
+        let inputs4 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan4 = scan(&inputs4, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan4.moves.len(), 1);
+        assert_eq!(plan4.moves[0].photo, ren_id);
+        assert_eq!(plan4.moves[0].to, ren_dst_raw);
+        assert_eq!(plan4.additions.len(), 1);
+        assert_eq!(plan4.additions[0].file, ren_src_jpg);
+        let applied4 = f2.cat.apply_folder_sync(
+            &plan4,
+            &plan4.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied4.skipped.is_empty(), "{:?}", applied4.skipped);
+        assert_eq!(applied4.moved, [ren_id]);
+        assert_eq!(applied4.added, 1);
+        assert_eq!(
+            f2.cat.photos_of(&[ren_id])?[0].sidecars,
+            ["JPG"],
+            "REN_DST.CR3 keeps its new paired REN_DST.JPG sidecar"
+        );
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "REN_SRC.JPG"));
+
+        // 5. Case-only in-folder RAW rename on case-sensitive volumes
+        // (`CASEREN.CR3` -> `caseren.cr3` while `CASEREN.JPG` remains,
+        // `treat_jpeg_separate = false`), even when another catalog photo in
+        // `dir_b` has identical bytes to `CASEREN.JPG`: Rule 4 keeps
+        // `CASEREN.JPG` paired onto the same master without offering a split.
+        let cr_upper = dir_a.join("CASEREN.CR3");
+        let cr_jpg = dir_a.join("CASEREN.JPG");
+        let cr_lower = dir_a.join("caseren.cr3");
+        let cr_dup_backup = dir_b.join("DUP_OF_CR.JPG");
+        std::fs::write(&cr_upper, bytes(58))?;
+        std::fs::write(&cr_jpg, bytes(59))?;
+        std::fs::write(&cr_dup_backup, bytes(59))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.cat.add_folder(&dir_b)?;
+        f2.checksum_all()?;
+        let cr_id = f2.id("CASEREN.CR3");
+        assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
+        // Test case-only rename only on case-sensitive volumes.
+        let probe_a = dir_a.join("CASEPROBE_A.tmp");
+        let probe_b = dir_a.join("caseprobe_a.tmp");
+        std::fs::write(&probe_a, b"a")?;
+        let is_case_sensitive = !probe_b.exists();
+        std::fs::remove_file(&probe_a)?;
+        if is_case_sensitive {
+            std::fs::rename(&cr_upper, &cr_lower)?;
+            let inputs5 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+            let plan5 = scan(&inputs5, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert_eq!(plan5.moves.len(), 1);
+            assert_eq!(plan5.moves[0].photo, cr_id);
+            assert_eq!(plan5.moves[0].to, cr_lower);
+            assert!(
+                plan5.additions.is_empty(),
+                "CASEREN.JPG must stay paired with its own moved master even with a byte-identical copy elsewhere: {:?}",
+                plan5.additions
+            );
+            let applied5 = f2.cat.apply_folder_sync(
+                &plan5,
+                &plan5.default_accepted(),
+                &|_| true,
+                None,
+                &Default::default(),
+            )?;
+            assert!(applied5.skipped.is_empty(), "{:?}", applied5.skipped);
+            assert_eq!(applied5.moved, [cr_id]);
+            assert_eq!(f2.cat.photos_of(&[cr_id])?[0].filename, "caseren.cr3");
+            assert_eq!(f2.cat.photos_of(&[cr_id])?[0].sidecars, ["JPG"]);
+        }
+
+        // 6. Orphaned `split_from` JPEG must not be hijacked by an unrelated
+        // moved RAW that takes over the same stem in the same sync.
+        let orig_a_raw = dir_a.join("SWAP_A.CR3");
+        let orig_a_jpg = dir_a.join("SWAP_A.JPG");
+        let other_b_raw = dir_a.join("SWAP_B.DNG");
+        std::fs::write(&orig_a_raw, bytes(60))?;
+        std::fs::write(&orig_a_jpg, bytes(61))?;
+        std::fs::write(&other_b_raw, bytes(62))?;
+        f2.cat.add_folder(&dir_a)?;
+        f2.checksum_all()?;
+        let id_a = f2.id("SWAP_A.CR3");
+        let id_b = f2.id("SWAP_B.DNG");
+        assert_eq!(f2.cat.photos_of(&[id_a])?[0].sidecars, ["JPG"]);
+
+        std::fs::rename(&orig_a_raw, dir_a.join("SWAP_A_RENAMED.CR3"))?;
+        std::fs::rename(&other_b_raw, dir_a.join("SWAP_A.DNG"))?;
+        let inputs6 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan6 = scan(&inputs6, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan6.moves.len(), 2);
+        assert_eq!(plan6.additions.len(), 1);
+        assert_eq!(plan6.additions[0].file, orig_a_jpg);
+        assert_eq!(plan6.additions[0].split_from, Some((id_a, "JPG".into())));
+        let applied6 = f2.cat.apply_folder_sync(
+            &plan6,
+            &plan6.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied6.skipped.is_empty(), "{:?}", applied6.skipped);
+        assert_eq!(applied6.moved.len(), 2);
+        assert_eq!(applied6.added, 1);
+        assert!(
+            f2.cat.photos_of(&[id_b])?[0].sidecars.is_empty(),
+            "unrelated moved RAW must not hijack SWAP_A.JPG"
+        );
+        assert!(f2.cat.photos()?.iter().any(|p| p.filename == "SWAP_A.JPG"));
+
+        // 7. Non-RAW master (JPEG) preserves its recorded non-JPEG companion
+        // (`WAV`) across a Move.
+        let nonraw_jpg = dir_a.join("VOICE.JPG");
+        let nonraw_wav = dir_a.join("VOICE.WAV");
+        std::fs::write(&nonraw_jpg, bytes(63))?;
+        std::fs::write(&nonraw_wav, b"voice-memo")?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let voice_id = f2.id("VOICE.JPG");
+        f2.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'WAV')",
+            [voice_id.0],
+        )?;
+        std::fs::rename(&nonraw_jpg, dir_b.join("VOICE.JPG"))?;
+        std::fs::rename(&nonraw_wav, dir_b.join("VOICE.WAV"))?;
+        let inputs7 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan7 = scan(&inputs7, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan7.moves.len(), 1);
+        let applied7 = f2.cat.apply_folder_sync(
+            &plan7,
+            &plan7.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied7.skipped.is_empty(), "{:?}", applied7.skipped);
+        assert_eq!(
+            f2.cat.photos_of(&[voice_id])?[0].sidecars,
+            ["WAV"],
+            "non-RAW master keeps present non-JPEG WAV companion across Move"
+        );
+
+        // 7b. Lightroom-imported non-RAW TIFF master keeps its recorded `JPG`
+        // sidecar across a Move when `!treat_jpeg_separate`, and drops it when
+        // `treat_jpeg_separate` is enabled.
+        let tif_master = dir_a.join("SCAN.TIF");
+        let tif_jpg = dir_a.join("SCAN.JPG");
+        std::fs::write(&tif_master, bytes(67))?;
+        std::fs::write(&tif_jpg, bytes(68))?;
+        f2.cat.import_folder(&dir_a, &separate, &[])?;
+        f2.checksum_all()?;
+        let tif_id = f2.id("SCAN.TIF");
+        let tif_jpg_id = f2.id("SCAN.JPG");
+        // Model Lightroom import state: SCAN.TIF owns SCAN.JPG as a recorded
+        // sidecar instead of an independent photo row.
+        f2.cat
+            .db_mut_for_tests()
+            .execute("DELETE FROM photos WHERE id=?1", [tif_jpg_id.0])?;
+        f2.cat.db_mut_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+            [tif_id.0],
+        )?;
+        std::fs::rename(&tif_master, dir_b.join("SCAN.TIF"))?;
+        std::fs::rename(&tif_jpg, dir_b.join("SCAN.JPG"))?;
+        let inputs7b = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+        let plan7b = scan(&inputs7b, &|_| true, Cancel::NEVER, &|_| {})?;
+        assert_eq!(plan7b.moves.len(), 1);
+        let applied7b = f2.cat.apply_folder_sync(
+            &plan7b,
+            &plan7b.default_accepted(),
+            &|_| true,
+            None,
+            &Default::default(),
+        )?;
+        assert!(applied7b.skipped.is_empty(), "{:?}", applied7b.skipped);
+        assert_eq!(
+            f2.cat.photos_of(&[tif_id])?[0].sidecars,
+            ["JPG"],
+            "non-RAW TIFF master keeps recorded JPG sidecar across Move when pairing is active"
+        );
+
+        // 8. On case-sensitive volumes, a distinct case-variant JPEG (`CASEVIS.jpg`)
+        // dropped beside paired `CASEVIS.CR3` + `CASEVIS.JPG` is not hidden by
+        // `known_sidecars`.
+        if is_case_sensitive {
+            let cv_raw = dir_a.join("CASEVIS.CR3");
+            let cv_upper = dir_a.join("CASEVIS.JPG");
+            let cv_lower = dir_a.join("CASEVIS.jpg");
+            std::fs::write(&cv_raw, bytes(64))?;
+            std::fs::write(&cv_upper, bytes(65))?;
+            f2.cat.add_folder(&dir_a)?;
+            std::fs::write(&cv_lower, bytes(66))?;
+            let inputs8 = f2.cat.sync_inputs_with(SyncScope::All, false)?;
+            let plan8 = scan(&inputs8, &|_| true, Cancel::NEVER, &|_| {})?;
+            assert!(
+                plan8.additions.iter().any(|a| a.file == cv_lower),
+                "distinct CASEVIS.jpg must not be hidden by paired CASEVIS.JPG: {:?}",
+                plan8.additions
+            );
+            let applied8 = f2.cat.apply_folder_sync(
+                &plan8,
+                &plan8.default_accepted(),
+                &|_| true,
+                None,
+                &Default::default(),
+            )?;
+            assert_eq!(applied8.added, 0);
+            assert!(
+                applied8
+                    .skipped
+                    .iter()
+                    .any(|s| s.path == cv_lower && s.reason.contains("paired sidecar")),
+                "case-variant conflict must be reported in skipped rather than silently dropped: {:?}",
+                applied8.skipped
+            );
+        }
+        Ok(())
+    }
 }
 
 #[test]

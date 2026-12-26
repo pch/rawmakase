@@ -886,7 +886,8 @@ fn sync_folder(
             SyncScope::Folder(found.id)
         }
     };
-    let inputs = c.sync_inputs(scope)?;
+    let options = rawmakase::catalog::ImportOptions::load_in(&rawmakase::environment::data_dir());
+    let inputs = c.sync_inputs_with(scope, options.treat_jpeg_next_to_raw_as_separate)?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let online = |path: &std::path::Path| rawmakase::volume_mounted(path);
     let plan = scan(&inputs, &online, Cancel::new(&cancel), &|_| {})?;
@@ -906,11 +907,23 @@ fn sync_folder(
         }
     }
     for a in &plan.additions {
-        if a.copy_of.is_empty() {
+        if a.split_from.is_some() {
+            println!("split from paired RAW: {}", shown(&a.file));
+        } else if a.copy_of.is_empty() {
             println!("new: {}", shown(&a.file));
         } else {
             println!("copy of a photo in the catalog: {}", shown(&a.file));
         }
+    }
+    for u in &plan.sidecar_updates {
+        let mut parts = Vec::new();
+        if !u.added.is_empty() {
+            parts.push(format!("+{}", u.added.join(",")));
+        }
+        if !u.removed.is_empty() {
+            parts.push(format!("-{}", u.removed.join(",")));
+        }
+        println!("sidecars: {} ({})", shown(&u.master_path), parts.join(" "));
     }
     for m in &plan.missing {
         println!("missing: {}", shown(&m.path));
@@ -946,12 +959,22 @@ fn sync_folder(
     for s in &applied.skipped {
         println!("skipped: {} ({})", shown(&s.path), s.reason);
     }
-    println!(
-        "Synchronized · {} updated · {} added · {} still missing",
-        applied.moved.len(),
-        applied.added,
-        plan.missing.len()
-    );
+    if applied.sidecars_updated > 0 {
+        println!(
+            "Synchronized · {} updated · {} added · {} sidecars updated · {} still missing",
+            applied.moved.len(),
+            applied.added,
+            applied.sidecars_updated,
+            plan.missing.len()
+        );
+    } else {
+        println!(
+            "Synchronized · {} updated · {} added · {} still missing",
+            applied.moved.len(),
+            applied.added,
+            plan.missing.len()
+        );
+    }
     if let Some(e) = applied.add_error {
         anyhow::bail!("Adding the new files failed: {e:#}");
     }
@@ -968,7 +991,8 @@ fn find_photo(
 ) -> Result<()> {
     use rawmakase::catalog::folder_sync::find_on_disk;
     let mut c = open_catalog(catalog)?;
-    let inputs = c.find_inputs(photo, file)?;
+    let options = rawmakase::catalog::ImportOptions::load_in(&rawmakase::environment::data_dir());
+    let inputs = c.find_inputs_with(photo, file, options.treat_jpeg_next_to_raw_as_separate)?;
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let online = |path: &std::path::Path| rawmakase::volume_mounted(path);
     let plan = find_on_disk(&inputs, &online, Cancel::new(&cancel), &|_| {})?;

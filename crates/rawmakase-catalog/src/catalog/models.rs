@@ -26,8 +26,28 @@ pub struct Photo {
     /// It has a saved edit, RAWmakase's or Lightroom's: what Has Adjustments
     /// and the filter bar's Edited count.
     pub edited: bool,
+    /// Non-XMP companion sidecar extensions paired with this photo's master
+    /// (for example `["JPG"]` or `["JPG", "WAV"]`), sorted deterministically.
+    pub sidecars: Vec<String>,
 }
 impl Photo {
+    /// Whether this photo has a paired JPEG sidecar (`jpg`, `jpeg`, or `jpe`,
+    /// case-insensitive).
+    pub fn has_jpeg_sidecar(&self) -> bool {
+        self.sidecars
+            .iter()
+            .any(|ext| super::paired_sidecars::is_jpeg_ext(ext))
+    }
+    /// The filename as shown in Grid, Loupe, Filmstrip, and Photo Info
+    /// overlays: appends `"+JPEG"` when a JPEG sidecar is paired, leaving
+    /// [`Self::filename`] unchanged.
+    pub fn display_name(&self) -> String {
+        if self.has_jpeg_sidecar() {
+            format!("{}+JPEG", self.filename)
+        } else {
+            self.filename.clone()
+        }
+    }
     /// The capture time as Lightroom shows it, "29/06/2016 18:24:27.000";
     /// empty when there is none.
     pub fn capture_text(&self) -> String {

@@ -991,8 +991,24 @@ impl Editor {
                         naming: chosen.fields.clone(),
                         place: None,
                         catalog: None,
+                        sidecars: Vec::new(),
                     },
                 };
+                if let Some(id) = chosen.id
+                    && let Some(l) = &self.core.library
+                    && let Some(cat_photo) = l.photo(id)
+                    && !cat_photo.sidecars.is_empty()
+                {
+                    let dir = crate::storage::parent_dir(&chosen.source);
+                    for ext in &cat_photo.sidecars {
+                        if let Some(name) = crate::catalog::paired_sidecars::sidecar_filename(
+                            &cat_photo.filename,
+                            ext,
+                        ) {
+                            photo.sidecars.push(dir.join(name));
+                        }
+                    }
+                }
                 // The keywords its name is made from leave out those that name
                 // someone now, as its metadata does, though the Example was made
                 // before (another window naming a face by one meanwhile).

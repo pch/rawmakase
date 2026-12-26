@@ -779,6 +779,7 @@ fn level(
             let read = Family {
                 master: f.master,
                 preconditions: f.preconditions.clone(),
+                sidecars: f.sidecars.clone(),
             };
             let name = cx
                 .by_id
@@ -1246,7 +1247,12 @@ fn has_work(db: &impl Reads, master: PhotoId, there: Option<PhotoId>) -> anyhow:
         || digest::has_user_rows(
             db,
             master,
-            &["photo_imports", "photo_capture", "photo_location"],
+            &[
+                "photo_imports",
+                "photo_capture",
+                "photo_location",
+                "photo_sidecars",
+            ],
         )?
     {
         return Ok(true);
@@ -1286,7 +1292,24 @@ fn has_work(db: &impl Reads, master: PhotoId, there: Option<PhotoId>) -> anyhow:
         return Ok(true);
     }
     let own = location(master)?;
-    Ok(own.is_some() && own != there.map(location).transpose()?.flatten())
+    if own.is_some() && own != there.map(location).transpose()?.flatten() {
+        return Ok(true);
+    }
+    let sidecars = |id: PhotoId| -> anyhow::Result<HashSet<String>> {
+        let exts: Vec<String> = db.read(
+            sql!("SELECT extension FROM photo_sidecars WHERE photo=?"),
+            &[&id],
+        )?;
+        Ok(exts.into_iter().map(|e| e.to_ascii_lowercase()).collect())
+    };
+    let own_sidecars = sidecars(master)?;
+    if !own_sidecars.is_empty() {
+        let there_sidecars = there.map(sidecars).transpose()?.unwrap_or_default();
+        if own_sidecars.iter().any(|ext| !there_sidecars.contains(ext)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// What arrives in one folder merged into, as photos kept as well are
@@ -1297,6 +1320,7 @@ struct Arriving {
     keys: HashSet<String>,
     folded: HashSet<String>,
     projected: Listing,
+    paired: super::companions::PairedContext,
 }
 
 impl Arriving {
@@ -1306,6 +1330,7 @@ impl Arriving {
             keys: HashSet::new(),
             folded: HashSet::new(),
             projected: Listing::new(target.names.clone()),
+            paired: target.paired.clone(),
         };
         for item in items {
             arriving.add(target, item);
@@ -1314,14 +1339,24 @@ impl Arriving {
     }
 
     fn add(&mut self, target: &Target, item: &Item) {
-        for name in item
+        let photo_name = item
             .members
-            .iter()
-            .filter_map(|m| m.destination.as_deref()?.file_name())
-        {
+            .first()
+            .and_then(|m| m.destination.as_deref()?.file_name())
+            .map(OsStr::to_os_string);
+        for (idx, m) in item.members.iter().enumerate() {
+            let Some(name) = m.destination.as_deref().and_then(Path::file_name) else {
+                continue;
+            };
             self.keys.insert(target.rules.key(name));
             self.folded.insert(caseless(name));
             self.projected.push(name.to_os_string());
+            if idx > 0
+                && let Some(photo) = &photo_name
+                && super::companions::is_paired_sidecar(photo, name)
+            {
+                self.paired.insert_filename(name);
+            }
         }
     }
 
@@ -1342,7 +1377,18 @@ impl Arriving {
         for name in all {
             self.projected.push(name.clone());
         }
-        let clash = self.projected.arrival_conflict(photo, carried, &|_| false);
+        let paired_carried: Vec<OsString> = carried
+            .iter()
+            .filter(|c| super::companions::is_paired_sidecar(photo, c))
+            .cloned()
+            .collect();
+        let clash = self.projected.arrival_conflict(
+            photo,
+            carried,
+            &paired_carried,
+            &|_| false,
+            &self.paired,
+        );
         self.projected.truncate(len);
         clash.is_none()
     }

@@ -144,7 +144,7 @@ fn file_type(filename: &str) -> Option<Cow<'static, str>> {
         "DNG"
     } else if crate::storage::is_raw(Path::new(filename)) {
         "Raw"
-    } else if is(&["jpg", "jpeg"]) {
+    } else if is(&["jpg", "jpeg", "jpe"]) {
         "JPEG"
     } else if is(&["tif", "tiff"]) {
         "TIFF"
@@ -194,6 +194,7 @@ mod tests {
             ("a.RAF", Some("Raw")),
             ("a.dng", Some("DNG")),
             ("a.jpeg", Some("JPEG")),
+            ("a.JPE", Some("JPEG")),
             ("a.TIF", Some("TIFF")),
             ("a.png", Some("PNG")),
             ("a", None),

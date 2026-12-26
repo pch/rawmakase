@@ -76,6 +76,7 @@ const TABLES: &[(&str, Carried)] = &[
     ("face_rejections", Carried::Copied),
     ("face_scans", Carried::Copied),
     ("face_keywords", Carried::Copied),
+    ("photo_sidecars", Carried::Copied),
 ];
 
 #[test]
@@ -969,5 +970,186 @@ fn a_photo_imported_from_another_catalog_gets_no_camera_gps_in_the_background() 
     // Its import facts came as they were, still to read, and that read
     // completes them.
     assert!(!s.main.photos_to_read_exif_capture()?.contains(&t1));
+    Ok(())
+}
+
+#[test]
+fn import_catalog_copies_sidecars_with_bidirectional_non_aliasing_and_export_preserves()
+-> Result<()> {
+    let mut s = setup()?;
+    // Direction A: src master t1.ARW carries JPG + THM, while dest already has
+    // an independent t1.jpg photo in that folder -> JPG skipped, THM copied.
+    std::fs::write(s.dir.join("trip/t1.jpg"), b"independent jpeg")?;
+    // Direction B: dest master t2.ARW (in trip/day 2) carries JPG sidecar, while
+    // src imports an independent t2.jpg photo into that folder -> dest's JPG sidecar detached.
+    std::fs::write(s.dir.join("trip/day 2/t2.jpg"), b"independent jpeg 2")?;
+    let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+    s.main.import_files(
+        &s.dir.join("trip"),
+        &[s.dir.join("trip/t1.jpg"), s.dir.join("trip/day 2/t2.ARW")],
+        &separate,
+        || true,
+    )?;
+    let main_t2 = id_of(&s.main, "t2.ARW")?;
+    s.main.db_mut_for_tests().execute(
+        "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+        [main_t2.0],
+    )?;
+    {
+        let mut trip = Catalog::open(s.trip.as_path())?;
+        let trip_t1 = id_of(&trip, "t1.ARW")?;
+        trip.db_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'JPG'), ({}, 'THM');",
+            trip_t1.0, trip_t1.0
+        ))?;
+        trip.import_files(
+            &s.dir.join("trip"),
+            &[s.dir.join("trip/day 2/t2.jpg")],
+            &separate,
+            || true,
+        )?;
+    }
+
+    let report = s.main.import_catalog(&s.trip, || true)?.context("began")?;
+    assert_eq!(report.added, 2); // t1.ARW + t2.jpg
+
+    let main_t1 = id_of(&s.main, "t1.ARW")?;
+    let t1 = &s.main.photos_of(&[main_t1])?[0];
+    assert_eq!(t1.sidecars, ["THM"], "aliased JPG skipped, THM copied");
+
+    let t2 = &s.main.photos_of(&[main_t2])?[0];
+    assert!(
+        t2.sidecars.is_empty(),
+        "dest sidecar detached when independent t2.jpg imported"
+    );
+    assert!(id_of(&s.main, "t2.jpg").is_ok());
+
+    // export_catalog preserves photo_sidecars on exported masters.
+    let exported_path = s.dir.join("exported.rawmakase");
+    s.main.export_catalog(
+        &crate::catalog::ExportScope::Photos(vec![main_t1]),
+        &exported_path,
+    )?;
+    let exported = Catalog::open(&exported_path)?;
+    let exp_t1 = exported
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "t1.ARW")
+        .context("exported t1.ARW")?;
+    assert_eq!(exp_t1.sidecars, ["THM"]);
+    Ok(())
+}
+
+#[test]
+fn import_catalog_prevents_duplicate_sidecar_ownership_and_spans_sibling_folder_ids() -> Result<()>
+{
+    let mut s = setup()?;
+    let separate = crate::catalog::NewPhotoDefaults::default().with_treat_jpeg_separate(true);
+    // Add a second RAW with the same stem in `src` (t1.ARW + t1.DNG), both
+    // claiming `JPG` in `src.photo_sidecars`. Only the first master may keep it.
+    std::fs::write(s.dir.join("trip/t1.DNG"), b"second raw same stem")?;
+    // Create a sibling FolderId in `dest` sharing `(root, folder_paths.path)`
+    // that already holds a photo with a `WAV` sidecar on `t1.CR3` and a `JPG`
+    // sidecar on `t2.CR3` (which `src`'s independent `t2.jpg` must detach).
+    std::fs::write(s.dir.join("trip/day 2/t2.jpg"), b"independent jpeg")?;
+    {
+        let mut trip = Catalog::open(s.trip.as_path())?;
+        trip.import_files(
+            &s.dir.join("trip"),
+            &[s.dir.join("trip/t1.DNG"), s.dir.join("trip/day 2/t2.jpg")],
+            &separate,
+            || true,
+        )?;
+        let trip_t1_arw = id_of(&trip, "t1.ARW")?;
+        let trip_t1_dng = id_of(&trip, "t1.DNG")?;
+        trip.db_for_tests().execute_batch(&format!(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES ({}, 'JPG'), ({}, 'WAV'), ({}, 'JPG');",
+            trip_t1_arw.0, trip_t1_arw.0, trip_t1_dng.0
+        ))?;
+    }
+    // Seed `dest` with trip/ folder + a duplicate sibling FolderId for the same
+    // `(root, path)` holding `t1.CR3` (with WAV) and `t2.CR3` (with JPG).
+    std::fs::write(s.dir.join("trip/t1.CR3"), b"dest raw")?;
+    std::fs::write(s.dir.join("trip/day 2/t2.CR3"), b"dest raw 2")?;
+    s.main.import_files(
+        &s.dir.join("trip"),
+        &[s.dir.join("trip/t1.CR3"), s.dir.join("trip/day 2/t2.CR3")],
+        &separate,
+        || true,
+    )?;
+    let dest_t1_cr3 = id_of(&s.main, "t1.CR3")?;
+    let dest_t2_cr3 = id_of(&s.main, "t2.CR3")?;
+    s.main.db_mut_for_tests().execute_batch(&format!(
+        "INSERT INTO folders(root, relative_path)
+            SELECT root, relative_path || '-dup' FROM folders
+            WHERE id = (SELECT folder FROM photos WHERE id = {0});
+         INSERT INTO folder_paths(folder, path)
+            SELECT last_insert_rowid(), path FROM folder_paths
+            WHERE folder = (SELECT folder FROM photos WHERE id = {0});
+         UPDATE photos SET folder = last_insert_rowid() WHERE id = {0};
+         INSERT INTO photo_sidecars(photo, extension) VALUES ({0}, 'WAV');
+         INSERT INTO folders(root, relative_path)
+            SELECT root, relative_path || '-dup' FROM folders
+            WHERE id = (SELECT folder FROM photos WHERE id = {1});
+         INSERT INTO folder_paths(folder, path)
+            SELECT last_insert_rowid(), path FROM folder_paths
+            WHERE folder = (SELECT folder FROM photos WHERE id = {1});
+         UPDATE photos SET folder = last_insert_rowid() WHERE id = {1};
+         INSERT INTO photo_sidecars(photo, extension) VALUES ({1}, 'JPG');",
+        dest_t1_cr3.0, dest_t2_cr3.0
+    ))?;
+
+    s.main.import_catalog(&s.trip, || true)?.context("began")?;
+
+    let main_t1_arw = id_of(&s.main, "t1.ARW")?;
+    let main_t1_dng = id_of(&s.main, "t1.DNG")?;
+    assert_eq!(
+        s.main.photos_of(&[main_t1_arw])?[0].sidecars,
+        ["JPG"],
+        "WAV skipped because sibling folder_id's t1.CR3 already owns t1.WAV; JPG kept"
+    );
+    assert!(
+        s.main.photos_of(&[main_t1_dng])?[0].sidecars.is_empty(),
+        "second master t1.DNG must not also claim t1.JPG"
+    );
+    assert!(
+        s.main.photos_of(&[dest_t2_cr3])?[0].sidecars.is_empty(),
+        "Direction B must detach sidecar across sibling FolderId sharing (root, path)"
+    );
+
+    // Direction A skips any `src` sidecar whose destination path is reserved by
+    // an unfinished Import Photos copy operation on this computer.
+    let mut s2 = setup()?;
+    {
+        let trip = Catalog::open(s2.trip.as_path())?;
+        let trip_t1 = id_of(&trip, "t1.ARW")?;
+        trip.db_for_tests().execute(
+            "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'JPG')",
+            [trip_t1.0],
+        )?;
+    }
+    let reserved_jpg = s2.dir.join("trip/t1.JPG");
+    let computer = s2.main.opener.computer.id.clone();
+    s2.main.db_mut_for_tests().execute(
+        "INSERT INTO file_operations(batch, computer, kind, state, preconditions, created_at, error)
+         VALUES('b-res', ?1, 'import_copy', 'planned',
+                '{\"number\":1,\"role\":{\"finish\":{\"batch\":null,\"root\":null}},\"proofs\":{},\"metadata\":{},\"options\":{}}',
+                '2026-01-01T00:00:00Z', NULL)",
+        [&computer],
+    )?;
+    let op_id = s2.main.db_for_tests().last_insert_rowid();
+    s2.main.db_mut_for_tests().execute(
+        "INSERT INTO file_operation_members(operation, ordinal, source, destination, state)
+         VALUES(?1, 0, '/card/t1.JPG', ?2, 'planned')",
+        rusqlite::params![op_id, reserved_jpg.to_string_lossy().as_ref()],
+    )?;
+    s2.main
+        .import_catalog(&s2.trip, || true)?
+        .context("began")?;
+    let imported_t1 = id_of(&s2.main, "t1.ARW")?;
+    assert!(
+        s2.main.photos_of(&[imported_t1])?[0].sidecars.is_empty(),
+        "reserved destination sidecar path must not be claimed by import_catalog"
+    );
     Ok(())
 }

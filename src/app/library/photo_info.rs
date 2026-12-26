@@ -22,7 +22,7 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
         [
             Some(format!(
                 "{}{}",
-                photo.filename,
+                photo.display_name(),
                 super::cell::copy_suffix(photo)
             )),
             Some(photo.capture_text()).filter(|t| !t.is_empty()),
@@ -72,7 +72,11 @@ impl<C: DerefMut<Target = LibraryCore>, U: DerefMut<Target = LibraryUi>> Library
             return;
         };
         let info = self.active_info().unwrap_or_default();
-        let name = format!("{}{}", photo.filename, super::cell::copy_suffix(&photo));
+        let name = format!(
+            "{}{}",
+            photo.display_name(),
+            super::cell::copy_suffix(&photo)
+        );
         let lines: Vec<String> = match self.ui.loupe_info {
             Overlay::Info1 => vec![
                 Some(name),

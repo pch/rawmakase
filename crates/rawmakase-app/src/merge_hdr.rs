@@ -314,12 +314,15 @@ pub fn import(
             path.display()
         )
     };
+    // Synthetic `-HDR.dng` / `-Pano.dng` derivatives must never pair with an
+    // unrelated same-stem JPEG that happens to sit in the same folder.
+    let separate_defaults = defaults.clone().with_treat_jpeg_separate(true);
     let added = catalog
         .import_files_with(
             crate::storage::parent_dir(path),
             std::slice::from_ref(path),
             &[(path.clone(), published.recipe.clone())],
-            defaults,
+            &separate_defaults,
             || true,
         )
         .with_context(saved)?

@@ -113,7 +113,7 @@ fn a_sidecar_made_while_the_batch_renames_puts_its_item_back() {
     assert!(
         matches!(
             &results(&outcome)[..],
-            [ItemResult::Renamed { .. }, ItemResult::Unchanged(Some(why))] if why.contains("share an XMP sidecar")
+            [ItemResult::Renamed { .. }, ItemResult::Unchanged(Some(why))] if why.contains("share a sidecar")
         ),
         "{:?}",
         results(&outcome)

@@ -2391,6 +2391,7 @@ fn checking_listed_sibling_reads_capture_time_before_duplicate_check() -> anyhow
                 captured: Some("2026-01-01T10:00:00.000".into()),
                 size: Some(16),
                 identity: None,
+                paired_sidecars: Vec::new(),
             }],
             root_folder: Some(existing_dir),
             choices: Vec::new(),
@@ -2654,6 +2655,107 @@ fn open_paths_with_catalog_while_busy_does_not_defer_photos() -> anyhow::Result<
     assert!(
         !e.waiting.photo_waits(),
         "refused catalog open must not queue companion photo paths for a later catalog"
+    );
+    Ok(())
+}
+
+/// On case-sensitive volumes, opening an unrelated lowercase sibling `a.jpg`
+/// beside cataloged `a.RAF` + paired `a.JPG` must NOT jump to Develop on
+/// `a.RAF`, while opening paired `a.JPG` through a symlinked directory DOES
+/// jump to Develop on `a.RAF`.
+#[cfg(unix)]
+#[test]
+fn paired_jpeg_open_distinguishes_case_only_sibling_and_follows_symlink() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF", "a.JPG"])?;
+    let photos = d.path().join("photos");
+    let raw_id = ids[0];
+    let paired_upper = photos.join("a.JPG");
+    let distinct_lower = photos.join("a.jpg");
+    std::fs::write(&distinct_lower, b"distinct lowercase jpeg")?;
+    let is_case_sensitive =
+        rawmakase_fs::entry(&paired_upper)?.id != rawmakase_fs::entry(&distinct_lower)?.id;
+
+    if is_case_sensitive {
+        e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+        e.open(distinct_lower);
+        frame(&mut e, Vec::new());
+        settle(&mut e);
+        assert!(
+            e.file_ops.import_open(),
+            "distinct lowercase a.jpg must open Import Photos, not jump to a.RAF"
+        );
+        assert_eq!(e.core.module, crate::app::Module::Library);
+        // Add plan reports a sidecar-name conflict rather than falsely marking
+        // `a.jpg` as `already_in_catalog` or fabricating `PhotoId(0)`.
+        let add_plan = e
+            .file_ops
+            .import_add_plan()
+            .expect("Add plan ready")
+            .expect("ok");
+        assert_eq!(add_plan.photos.len(), 1);
+        assert!(!add_plan.photos[0].will_add);
+        assert!(!add_plan.photos[0].already_in_catalog);
+        assert!(
+            add_plan.photos[0]
+                .skipped
+                .as_deref()
+                .is_some_and(|s| s.contains("sidecar")),
+            "{:?}",
+            add_plan.photos[0]
+        );
+        let rows = e.file_ops.import_add_rows();
+        let lower_row = rows.iter().find(|r| r.0 == "a.jpg").expect("a.jpg row");
+        assert!(lower_row.1, "row stays checked for switching to Copy mode");
+        assert!(!lower_row.2, "row must not be marked already_in_catalog");
+        e.file_ops.state = super::State::Idle;
+    }
+
+    let link_dir = d.path().join("photos_link");
+    std::os::unix::fs::symlink(&photos, &link_dir)?;
+    e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+    e.open(link_dir.join("a.JPG"));
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(
+        !e.file_ops.import_open(),
+        "opening paired a.JPG via symlink must close Import Photos and open Develop"
+    );
+    assert_eq!(e.core.module, crate::app::Module::Develop);
+    assert_eq!(e.core.document.catalog_photo, Some(raw_id));
+    Ok(())
+}
+
+/// A mixed Add import that attaches a newly arrived JPEG onto an existing
+/// catalog RAW master AND adds another new photo must refresh the existing
+/// master in the session so its `sidecars` are immediately up to date.
+#[test]
+fn mixed_add_import_refreshes_existing_master_sidecars() -> anyhow::Result<()> {
+    let (d, mut e, ids) = editor_with_catalog(&["a.RAF"])?;
+    let photos = d.path().join("photos");
+    let raw_id = ids[0];
+    let paired_jpg = photos.join("a.JPG");
+    let new_raw = photos.join("b.RAF");
+    std::fs::write(&paired_jpg, b"newly arrived paired jpeg")?;
+    std::fs::write(&new_raw, b"brand new raw")?;
+
+    e.file_ops.import_reader = Some(Arc::new(|_| Ok(NameFields::default())));
+    e.open_paths(vec![paired_jpg, new_raw]);
+    frame(&mut e, Vec::new());
+    settle(&mut e);
+    assert!(e.file_ops.import_open());
+    e.press_import();
+    settle(&mut e);
+
+    let session_photos = e.core.library.as_ref().unwrap().session.photos();
+    let a = session_photos.iter().find(|p| p.id == raw_id).unwrap();
+    assert_eq!(
+        a.sidecars,
+        ["JPG"],
+        "existing master must refresh sidecars even when the Add run also added new photos"
+    );
+    assert!(
+        session_photos.iter().any(|p| p.filename == "b.RAF"),
+        "new photo b.RAF must also be in the session"
     );
     Ok(())
 }

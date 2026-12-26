@@ -65,6 +65,12 @@ pub(in crate::catalog) struct Preconditions {
     /// How a move to another drive proves its copies and originals (#573).
     #[serde(default, skip_serializing_if = "super::proof::Proofs::is_default")]
     pub proofs: super::proof::Proofs,
+    /// Paired sidecar extensions kept in place by a rename because their
+    /// destination name equalled their source name (`to == from`), so
+    /// `execute::moved` and recovery preserve them alongside carried sidecar
+    /// members.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_sidecars: Vec<String>,
 }
 
 /// A logical folder of a root a move goes to that the catalog had no folder
@@ -110,6 +116,7 @@ impl Preconditions {
             to: None,
             into: None,
             proofs: Default::default(),
+            kept_sidecars: Vec::new(),
         }))
     }
 

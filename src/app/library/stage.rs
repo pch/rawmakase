@@ -237,7 +237,11 @@ fn caption_strip(
     let name = painter.text(
         egui::pos2(x, y),
         egui::Align2::LEFT_CENTER,
-        format!("{}{}", photo.filename, super::cell::copy_suffix(photo)),
+        format!(
+            "{}{}",
+            photo.display_name(),
+            super::cell::copy_suffix(photo)
+        ),
         egui::FontId::proportional(text::LABEL),
         palette.tone(if active { Tone::STRONG } else { Tone::LABEL }),
     );

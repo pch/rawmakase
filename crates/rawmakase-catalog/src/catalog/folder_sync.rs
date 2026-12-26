@@ -77,23 +77,52 @@ pub struct SyncReader {
 }
 
 impl SyncReader {
+    /// What synchronizing `scope` needs, read in one read-only snapshot,
+    /// using the default RAW+JPEG pairing mode (`treat_jpeg_separate = false`).
+    pub fn sync_inputs(&self, scope: SyncScope, cancel: Cancel<'_>) -> Result<SyncInputs> {
+        self.sync_inputs_with(scope, false, cancel)
+    }
     /// What synchronizing `scope` needs, read in one read-only snapshot.
     /// `cancel` is checked between queries so a stopped scan releases its
     /// read lock promptly.
-    pub fn sync_inputs(&self, scope: SyncScope, cancel: Cancel<'_>) -> Result<SyncInputs> {
+    pub fn sync_inputs_with(
+        &self,
+        scope: SyncScope,
+        treat_jpeg_separate: bool,
+        cancel: Cancel<'_>,
+    ) -> Result<SyncInputs> {
         let stopped = || rawmakase_cancel::Cancelled::new("Synchronization stopped").into();
         if cancel.is_cancelled() {
             return Err(stopped());
         }
         let db = Db::open_read_only(&self.location)?;
-        sync_inputs_in(&db, &self.location, &self.computer, scope, cancel, stopped)
+        sync_inputs_in(
+            &db,
+            &self.location,
+            &self.computer,
+            scope,
+            treat_jpeg_separate,
+            cancel,
+            stopped,
+        )
     }
-    /// What finding `photo` at `file` needs, read on a read-only connection.
-    /// `cancel` is checked between queries and before canonicalizing `file`.
+    /// What finding `photo` at `file` needs, read on a read-only connection,
+    /// using the default RAW+JPEG pairing mode (`treat_jpeg_separate = false`).
     pub fn find_inputs(
         &self,
         photo: PhotoId,
         file: &Path,
+        cancel: Cancel<'_>,
+    ) -> Result<FindInputs> {
+        self.find_inputs_with(photo, file, false, cancel)
+    }
+    /// What finding `photo` at `file` needs, read on a read-only connection.
+    /// `cancel` is checked between queries and before canonicalizing `file`.
+    pub fn find_inputs_with(
+        &self,
+        photo: PhotoId,
+        file: &Path,
+        treat_jpeg_separate: bool,
         cancel: Cancel<'_>,
     ) -> Result<FindInputs> {
         let stopped = || rawmakase_cancel::Cancelled::new("Find on Disk stopped").into();
@@ -107,6 +136,7 @@ impl SyncReader {
             &self.computer,
             photo,
             file,
+            treat_jpeg_separate,
             cancel,
             stopped,
         )
@@ -148,6 +178,10 @@ pub struct SyncInputs {
     /// and first bytes their edit was saved for.
     pub(super) by_edit: HashMap<(u64, String), Vec<PhotoId>>,
     pub(super) matcher: Matcher,
+    /// Recorded `photo_sidecars` extensions, by master, in deterministic order.
+    pub(super) sidecars: HashMap<PhotoId, Vec<String>>,
+    /// Whether "Treat JPEG files next to raw files as separate photos" is active.
+    pub(super) treat_jpeg_separate: bool,
     pub(super) location: CatalogLocation,
     pub(super) computer: String,
 }
@@ -243,6 +277,21 @@ pub struct Addition {
     pub identity: Identity,
     /// The photos it is a byte-for-byte copy of, if any.
     pub copy_of: Vec<PhotoId>,
+    /// Set when this file is a paired JPEG sidecar being retroactively split
+    /// from a RAW master: `(raw_master, recorded_extension)`.
+    pub split_from: Option<(PhotoId, String)>,
+}
+
+/// Non-XMP sidecars of a present catalog master that appeared on disk or
+/// disappeared from disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidecarUpdate {
+    pub photo: PhotoId,
+    pub master_path: PathBuf,
+    /// Sidecar extensions to attach (preserving on-disk casing).
+    pub added: Vec<String>,
+    /// Sidecar extensions to detach (matching recorded casing).
+    pub removed: Vec<String>,
 }
 
 /// Something the scan could not check, and why.
@@ -274,11 +323,17 @@ pub struct FamilySummary {
 /// What a scan found, for the user to review.
 #[derive(Debug, Default)]
 pub struct SyncPlan {
+    /// Whether "Treat JPEG files next to raw files as separate photos" was
+    /// active when the scan ran; [`Catalog::apply_folder_sync`] uses this same
+    /// setting.
+    pub treat_jpeg_separate: bool,
     /// Photos found moved or renamed: verified first, then probable ones.
     pub moves: Vec<Move>,
     pub choices: Vec<Choice>,
     /// Files new to the catalog, copies of photos in it included.
     pub additions: Vec<Addition>,
+    /// Sidecars to attach to or remove from present catalog masters.
+    pub sidecar_updates: Vec<SidecarUpdate>,
     pub missing: Vec<Missing>,
     /// Catalog folders whose directory was observed gone; removed once
     /// left without photos.
@@ -325,13 +380,23 @@ impl Catalog {
             computer: self.opener.computer.id.clone(),
         }
     }
-    /// What synchronizing `scope` needs, read in one snapshot.
+    /// What synchronizing `scope` needs, read in one snapshot, with default
+    /// RAW+JPEG pairing (`treat_jpeg_separate = false`).
     pub fn sync_inputs(&self, scope: SyncScope) -> Result<SyncInputs> {
+        self.sync_inputs_with(scope, false)
+    }
+    /// What synchronizing `scope` needs, read in one snapshot.
+    pub fn sync_inputs_with(
+        &self,
+        scope: SyncScope,
+        treat_jpeg_separate: bool,
+    ) -> Result<SyncInputs> {
         sync_inputs_in(
             &self.db,
             &self.location,
             &self.opener.computer.id,
             scope,
+            treat_jpeg_separate,
             Cancel::NEVER,
             || rawmakase_cancel::Cancelled::new("Synchronization stopped").into(),
         )
@@ -348,6 +413,7 @@ pub(super) fn sync_inputs_in(
     location: &CatalogLocation,
     computer: &str,
     scope: SyncScope,
+    treat_jpeg_separate: bool,
     cancel: Cancel<'_>,
     stopped: impl Fn() -> anyhow::Error,
 ) -> Result<SyncInputs> {
@@ -370,8 +436,14 @@ pub(super) fn sync_inputs_in(
             location: Option<String>,
         }
     }
-    let (folders, photos, checksums, roots, matcher_rows, unidentified_digests) =
-        db.snapshot(|s| {
+    row! {
+        struct SidecarRow {
+            photo: PhotoId,
+            extension: String,
+        }
+    }
+    let (folders, photos, checksums, roots, matcher_rows, sidecar_rows, unidentified_digests) = db
+        .snapshot(|s| {
             if cancel.is_cancelled() {
                 return Err(stopped());
             }
@@ -409,6 +481,16 @@ pub(super) fn sync_inputs_in(
             // locations after the snapshot closes so a stalled mount cannot
             // hold the SQLite read lock.
             let matcher_rows = Matcher::read_rows(s, computer)?;
+            if cancel.is_cancelled() {
+                return Err(stopped());
+            }
+            let sidecar_rows: Vec<SidecarRow> = s.read(
+                sql!(
+                    "SELECT photo, extension FROM photo_sidecars
+                     ORDER BY photo, LOWER(extension), extension"
+                ),
+                &[],
+            )?;
             // Fallback T0 digest only for photos that lack a UUID (for example,
             // added by an older release after this catalog opened).
             let mut unidentified_digests = HashMap::new();
@@ -428,6 +510,7 @@ pub(super) fn sync_inputs_in(
                 checksums,
                 roots,
                 matcher_rows,
+                sidecar_rows,
                 unidentified_digests,
             ))
         })?;
@@ -520,6 +603,10 @@ pub(super) fn sync_inputs_in(
             },
         );
     }
+    let mut sidecars: HashMap<PhotoId, Vec<String>> = HashMap::new();
+    for row in sidecar_rows {
+        sidecars.entry(row.photo).or_default().push(row.extension);
+    }
     Ok(SyncInputs {
         scope,
         walk,
@@ -532,6 +619,8 @@ pub(super) fn sync_inputs_in(
         by_quick,
         by_edit,
         matcher,
+        sidecars,
+        treat_jpeg_separate,
         location: location.clone(),
         computer: computer.to_string(),
     })
@@ -634,6 +723,11 @@ pub(super) fn seal_acted(
                 if current_edit.as_ref() != inputs.edit_identities.get(&id) {
                     continue;
                 }
+            }
+            let current_sidecars = super::paired_sidecars::read_exts(s, id)?;
+            let expected_sidecars = inputs.sidecars.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+            if current_sidecars.as_slice() != expected_sidecars {
+                continue;
             }
             if let Some(digest) = digest::family(s, id)? {
                 // Without a UUID at T0, do not treat two missing UUIDs as

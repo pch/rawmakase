@@ -40,17 +40,17 @@
 //!
 //! Cancelling stops between items (between batches, for those batched),
 //! and between the chunks of a copy, whose item is then undone.
-use super::super::db::{Write, sql};
+use super::super::db::{Reads, Write, sql};
 use super::super::folder_sync::locate_folders;
 use super::super::{Catalog, PhotoId};
-use super::companions::Listing;
+use super::companions::{Listing, is_paired_sidecar};
 use super::disk::{Disk, Listed, Presence, Real, gone, parent, presence, spelled, sync_parents};
 use super::folder::{self, Made, NewFolder};
 use super::journal::{
     self, Item as Journalled, ItemState, Kind, Member, MemberState, OperationId, Subject,
 };
 use super::merge::{MergeChoice, MergeMove};
-use super::plan::{Folders, Item, occupied, shared};
+use super::plan::{Folders, Item, catalog_photos_in_dir, occupied, paired_context, shared};
 use super::proof::Proof;
 use super::tree::TreeMove;
 use super::{BatchId, Confirmed, FileOpError, Outcome, Trash};
@@ -1019,9 +1019,46 @@ impl Run<'_> {
         // that left one of its own behind, is put back before the catalog
         // follows.
         let mut listings = Listings::new(self.disk);
-        let mut settled = Vec::new();
-        for g in going {
-            match self.settled(&mut listings, g.item, &g.changed)? {
+        let mut settled: Vec<Going<'_>> = Vec::new();
+        let mut remaining: std::collections::VecDeque<Going<'_>> = going.into();
+        while let Some(g) = remaining.pop_front() {
+            let mut going_masters: HashSet<PhotoId> = HashSet::new();
+            let mut going_paired_by_dir: HashMap<PathBuf, Vec<OsString>> = HashMap::new();
+            for other in settled.iter().chain(remaining.iter()) {
+                going_masters.insert(other.item.preconditions.master);
+                if let Some(photo_m) = other.changed.first()
+                    && let Some(dest) = photo_m.destination.as_deref()
+                    && let Some(photo_name) = dest.file_name()
+                {
+                    let dir = parent(dest).to_path_buf();
+                    let here = parent(dest) == parent(&photo_m.source);
+                    let entry = going_paired_by_dir.entry(dir).or_default();
+                    for m in &other.changed[1..] {
+                        if let Some(n) = m.destination.as_deref().and_then(Path::file_name)
+                            && is_paired_sidecar(photo_name, n)
+                        {
+                            entry.push(n.to_os_string());
+                        }
+                    }
+                    if here {
+                        for k in &other.item.kept {
+                            if let Some(n) = k.file_name()
+                                && is_paired_sidecar(photo_name, n)
+                            {
+                                entry.push(n.to_os_string());
+                            }
+                        }
+                    }
+                }
+            }
+            match self.settled(
+                &catalog.db,
+                &mut listings,
+                g.item,
+                &g.changed,
+                &going_masters,
+                &going_paired_by_dir,
+            )? {
                 None => settled.push(g),
                 Some(why) => {
                     self.put_back(catalog, g.id, &g.changed, &why)?;
@@ -1059,9 +1096,12 @@ impl Run<'_> {
     /// alone read is left behind.
     fn settled(
         &self,
+        db: &impl Reads,
         listings: &mut Listings<'_>,
         item: &Item,
         changed: &[Member],
+        going_masters: &HashSet<PhotoId>,
+        going_paired_by_dir: &HashMap<PathBuf, Vec<OsString>>,
     ) -> Result<Option<String>> {
         let (Some(photo), Some(planned)) = (changed.first(), item.members.first()) else {
             return Ok(None);
@@ -1086,10 +1126,26 @@ impl Run<'_> {
             .chain(kept.iter().copied().filter(|_| here))
             .map(|n| usable(dir, n, pre.proofs.copies))
             .collect();
+        let dest_folder = pre.to.as_ref().map(|(f, _)| *f);
+        let mut exclude: Vec<PhotoId> = going_masters.iter().copied().collect();
+        exclude.push(pre.master);
+        let mut paired_ctx = paired_context(db, self.folders, dest_folder, dir, &exclude)?;
+        if let Some(other_paired) = going_paired_by_dir.get(dir) {
+            for s in other_paired {
+                paired_ctx.insert_filename(&usable(dir, s, pre.proofs.copies));
+            }
+        }
         let there = listings.get(dir, pre.proofs.copies)?;
-        if let Some(other) = there.arrival_conflict(&new, &carried, &|_| false) {
+        let paired_carried: Vec<OsString> = carried
+            .iter()
+            .filter(|c| is_paired_sidecar(&new, c))
+            .cloned()
+            .collect();
+        if let Some(other) =
+            there.arrival_conflict(&new, &carried, &paired_carried, &|_| false, &paired_ctx)
+        {
             return Ok(Some(format!(
-                "{} there would share an XMP sidecar with it now",
+                "{} there would share a sidecar with it now",
                 other.to_string_lossy()
             )));
         }
@@ -1107,9 +1163,14 @@ impl Run<'_> {
             .map(|&k| OsString::from(k))
             .chain(carried.iter().filter(|_| here).cloned())
             .collect();
+        let catalog_photos = if item.sidecars.is_empty() {
+            HashSet::new()
+        } else {
+            catalog_photos_in_dir(db, self.folders, from)?
+        };
         let left = listings
             .get(from, pre.proofs.originals)?
-            .companions(old, &same_file)
+            .companions(old, &item.sidecars, &catalog_photos, &same_file)
             .carried
             .into_iter()
             .filter(|n| {
@@ -1117,7 +1178,7 @@ impl Run<'_> {
                     .is_ok_and(|e| e.kind == EntryKind::File && e.links == 1)
             })
             .find(|n| !stays.contains(n));
-        Ok(left.map(|_| "its XMP sidecars changed since it was planned".into()))
+        Ok(left.map(|_| "its sidecars changed since it was planned".into()))
     }
 
     /// Step a. of [`Self::renames`], in `w`'s transaction: `items` checked
@@ -1143,9 +1204,9 @@ impl Run<'_> {
                         Some(reason) => Some(reason),
                         None => item
                             .members
-                            .first()
-                            .and_then(|m| m.destination.as_deref())
-                            .filter(|to| taken.contains(&key(to)))
+                            .iter()
+                            .filter_map(|m| m.destination.as_deref())
+                            .find(|to| taken.contains(&key(to)))
                             .map(|to| {
                                 format!(
                                     "a photo of the catalog is named {} there now",
@@ -1172,13 +1233,37 @@ impl Run<'_> {
             if reason.is_some() {
                 continue;
             }
-            for m in &item.members {
+            let photo_dest_name = item
+                .members
+                .first()
+                .and_then(|m| m.destination.as_deref()?.file_name())
+                .map(OsStr::to_os_string);
+            for (idx, m) in item.members.iter().enumerate() {
                 if let Some(to) = &m.destination {
                     listings.renaming(&m.source, to);
+                    taken.insert(key(to));
+                    if idx > 0
+                        && let Some(photo_name) = &photo_dest_name
+                        && let Some(name) = to.file_name()
+                        && is_paired_sidecar(photo_name, name)
+                    {
+                        listings.add_arriving_paired(parent(to), name);
+                    }
                 }
             }
-            if let Some(to) = item.members.first().and_then(|m| m.destination.as_deref()) {
-                taken.insert(key(to));
+            if let Some(photo_name) = &photo_dest_name
+                && let Some(dest_dir) = item
+                    .members
+                    .first()
+                    .and_then(|m| m.destination.as_deref().map(parent))
+            {
+                for k in &item.kept {
+                    if let Some(name) = k.file_name()
+                        && is_paired_sidecar(photo_name, name)
+                    {
+                        listings.add_arriving_paired(dest_dir, name);
+                    }
+                }
             }
             started.push(Going {
                 id,
@@ -1269,9 +1354,14 @@ impl Run<'_> {
                 (Ok(a), Ok(b)) => a.id == b.id,
                 _ => false,
             };
+        let catalog_photos = if item.sidecars.is_empty() {
+            HashSet::new()
+        } else {
+            catalog_photos_in_dir(w, self.folders, dir)?
+        };
         let mut carried: Vec<OsString> = listings
             .get(dir, pre.proofs.originals)?
-            .companions(filename, &same_file)
+            .companions(filename, &item.sidecars, &catalog_photos, &same_file)
             .carried
             .into_iter()
             .filter(|n| {
@@ -1281,11 +1371,15 @@ impl Run<'_> {
             .collect();
         carried.sort();
         if carried != planned {
-            return Ok(Some("its XMP sidecars changed since it was planned".into()));
+            return Ok(Some("its sidecars changed since it was planned".into()));
         }
         let goes = pre.to.is_some() || pre.into.is_some();
         if let (true, Some(dir)) = (goes, photo.destination.as_deref().map(parent)) {
             let to = pre.to.as_ref().map(|(to, _)| *to);
+            let mut paired_ctx = paired_context(w, self.folders, to, dir, &[pre.master])?;
+            for s in listings.arriving_paired(dir) {
+                paired_ctx.insert_filename(s);
+            }
             let names = listings.get(dir, pre.proofs.copies)?;
             // A rename stays in its folder, where its own names are its own.
             let here = dir == parent(&photo.source);
@@ -1324,13 +1418,22 @@ impl Run<'_> {
                 names.push(name.clone());
             }
             let projected: &Listing = names;
-            let conflict = projected.arrival_conflict(new, &carried, &|i| {
-                i < listed && own.contains(&projected.names()[i].as_os_str())
-            });
+            let paired_carried: Vec<OsString> = carried
+                .iter()
+                .filter(|c| is_paired_sidecar(new, c))
+                .cloned()
+                .collect();
+            let conflict = projected.arrival_conflict(
+                new,
+                &carried,
+                &paired_carried,
+                &|i| i < listed && own.contains(&projected.names()[i].as_os_str()),
+                &paired_ctx,
+            );
             names.truncate(listed);
             if let Some(other) = conflict {
                 return Ok(Some(format!(
-                    "{} there would share an XMP sidecar with it now",
+                    "{} there would share a sidecar with it now",
                     other.to_string_lossy()
                 )));
             }
@@ -1352,11 +1455,16 @@ impl Run<'_> {
                     return Ok(Some(format!("{} is there now", name.to_string_lossy())));
                 }
             }
-            if occupied(w, self.folders, to, dir, new, &pre.rows)? {
-                return Ok(Some(format!(
-                    "a photo of the catalog is named {} there now",
-                    new.to_string_lossy()
-                )));
+            for m in &item.members {
+                let Some(name) = m.destination.as_deref().and_then(|d| d.file_name()) else {
+                    continue;
+                };
+                if occupied(w, self.folders, to, dir, name, &pre.rows)? {
+                    return Ok(Some(format!(
+                        "a photo of the catalog is named {} there now",
+                        name.to_string_lossy()
+                    )));
+                }
             }
             // Its partial copies' names are free.
             for temp in item.copy.iter().flat_map(|c| &c.temps) {
@@ -1434,6 +1542,8 @@ struct Listings<'d> {
     /// The renames so far, in order, which a folder listed after them
     /// reads too.
     renames: Vec<(PathBuf, PathBuf)>,
+    /// Paired sidecars arriving from earlier items in the batch, by folder.
+    arriving_paired: HashMap<PathBuf, Vec<OsString>>,
 }
 
 impl<'d> Listings<'d> {
@@ -1442,7 +1552,19 @@ impl<'d> Listings<'d> {
             disk,
             read: HashMap::new(),
             renames: Vec::new(),
+            arriving_paired: HashMap::new(),
         }
+    }
+
+    fn add_arriving_paired(&mut self, dir: &Path, name: &OsStr) {
+        self.arriving_paired
+            .entry(dir.to_path_buf())
+            .or_default()
+            .push(name.to_os_string());
+    }
+
+    fn arriving_paired(&self, dir: &Path) -> &[OsString] {
+        self.arriving_paired.get(dir).map_or(&[], Vec::as_slice)
     }
 
     /// Folder `dir`'s names, as a step proven `by` uses them: as listed,
@@ -1453,6 +1575,7 @@ impl<'d> Listings<'d> {
             disk,
             read,
             renames,
+            arriving_paired: _,
         } = self;
         let listing = match read.entry((dir.to_path_buf(), by == Proof::Names)) {
             Entry::Occupied(e) => e.into_mut(),
@@ -1726,14 +1849,20 @@ fn moved(
         return Ok(Some("it has no files".into()));
     };
     let filename = photo.file_name().unwrap_or_default();
-    if occupied(w, folders, to, parent(photo), filename, &pre.rows)? {
-        return Ok(Some(format!(
-            "a photo of the catalog is named {} there now",
-            filename.to_string_lossy()
-        )));
+    let dest_dir = parent(photo);
+    for m in &item.members {
+        let Some(name) = m.destination.as_deref().and_then(Path::file_name) else {
+            continue;
+        };
+        if occupied(w, folders, to, dest_dir, name, &pre.rows)? {
+            return Ok(Some(format!(
+                "a photo of the catalog is named {} there now",
+                name.to_string_lossy()
+            )));
+        }
     }
     let name = filename.to_str().context("not a name the catalog keeps")?;
-    let to = match arrive(w, computer, item.id, pre, parent(photo))? {
+    let to = match arrive(w, computer, item.id, pre, dest_dir)? {
         Ok(to) => to,
         Err(why) => return Ok(Some(why)),
     };
@@ -1742,8 +1871,51 @@ fn moved(
         sql!("UPDATE photos SET folder=?, filename=? WHERE id=? OR master_id=?"),
         &[&to, &name, &pre.master, &pre.master],
     )?;
+    sync_moved_sidecars(w, disk, item.kind, pre, item, dest_dir, name)?;
     folders.refresh(w, pre.master)?;
     Ok(None)
+}
+
+/// Replaces `pre.master`'s `photo_sidecars` rows after a move or rename with
+/// only the paired sidecar extensions actually carried in `item.members[1..]`
+/// (using destination extension casing), plus for `RenamePhotos` any
+/// `pre.kept_sidecars` verified present on disk with unchanged name.
+pub(super) fn sync_moved_sidecars(
+    w: &mut Write<'_>,
+    disk: &dyn Disk,
+    kind: Kind,
+    pre: &super::preconditions::Preconditions,
+    item: &Journalled,
+    dest_dir: &Path,
+    master_filename: &str,
+) -> Result<()> {
+    let master_os = OsStr::new(master_filename);
+    let mut kept_exts: Vec<String> = Vec::new();
+    for m in item.members.iter().skip(1) {
+        let Some(dest_name) = m.destination.as_deref().and_then(Path::file_name) else {
+            continue;
+        };
+        if is_paired_sidecar(master_os, dest_name)
+            && let Some(text) = dest_name.to_str()
+            && let Some((_, ext)) = super::super::paired_sidecars::stem_and_ext(text)
+        {
+            kept_exts.push(ext.to_string());
+        }
+    }
+    if kind == Kind::RenamePhotos {
+        for ext in &pre.kept_sidecars {
+            if let Some(expected) =
+                super::super::paired_sidecars::sidecar_filename(master_filename, ext)
+            {
+                match disk.entry(&dest_dir.join(&expected)) {
+                    Ok(e) if e.kind == EntryKind::File => kept_exts.push(ext.clone()),
+                    Ok(_) | Err(FsError::NotFound) => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+    }
+    super::super::paired_sidecars::replace_exts(w, pre.master, master_filename, &kept_exts)
 }
 
 /// The catalog folder move item `id`'s rows go to, in `w`'s transaction:

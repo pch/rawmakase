@@ -77,8 +77,9 @@ pub struct AddImportPlanned {
 pub enum Found {
     Photo(Box<ImportSource>),
     /// A top-level sibling photo listed by directory read when opening
-    /// explicit files in Add mode, without reading its file bytes on disk.
-    Listed(PathBuf),
+    /// explicit files in Add mode, without reading its file bytes on disk,
+    /// along with any paired non-XMP sidecar paths in the same directory.
+    Listed(PathBuf, Vec<PathBuf>),
     /// A photo file or folder that can't be read, with why.
     Unreadable {
         path: PathBuf,

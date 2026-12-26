@@ -42,6 +42,9 @@ pub struct ImportOptions {
     /// Stack the bursts their cameras numbered or shot in continuous drive,
     /// once their files are read (see `Catalog::pending_burst_stacks`).
     pub stack_bursts: bool,
+    /// Import JPEG files beside same-stem RAW files as separate catalog photos
+    /// instead of pairing them as sidecars of the RAW master.
+    pub treat_jpeg_next_to_raw_as_separate: bool,
     /// Choices a later release added, saved back untouched.
     #[serde(flatten)]
     pub later_fields: rawmakase_interop::export_settings::LaterFields,
@@ -103,6 +106,16 @@ impl NewPhotoDefaults {
     /// Whether the bursts of the photos added are to be stacked.
     pub(super) fn stack_bursts(&self) -> bool {
         self.options.stack_bursts
+    }
+    /// Whether JPEG files beside same-stem RAW files are imported as separate
+    /// photos rather than paired as RAW sidecars.
+    pub fn treat_jpeg_separate(&self) -> bool {
+        self.options.treat_jpeg_next_to_raw_as_separate
+    }
+    /// These defaults with `treat_jpeg_next_to_raw_as_separate` overridden.
+    pub fn with_treat_jpeg_separate(mut self, separate: bool) -> Self {
+        self.options.treat_jpeg_next_to_raw_as_separate = separate;
+        self
     }
     /// What of the defaults a photo added from `file` gets: each one the
     /// metadata read from its files (`read`) and its camera's EXIF, read by

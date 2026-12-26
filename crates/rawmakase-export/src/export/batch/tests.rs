@@ -17,6 +17,7 @@ fn photo(source: &Path) -> BatchPhoto {
         naming: Default::default(),
         place: None,
         catalog: Some(Default::default()),
+        sidecars: Vec::new(),
     }
 }
 /// Export settings into `folder`, as small TIFFs.
@@ -2007,4 +2008,163 @@ fn batch_memory_scales_4x_plus_fixed_overhead_for_ai_upscale() {
     let base_mem = super::memory(&opened, &base_recipe);
     let upscale_mem = super::memory(&opened, &upscale_recipe);
     assert_eq!(upscale_mem, base_mem * 4 + super::AI_UPSCALE_FIXED_BYTES);
+}
+
+#[test]
+fn same_folder_overwrite_protects_paired_original_jpeg_sidecar() -> Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let paired_jpg = photos[0].source.with_extension("jpg");
+    std::fs::write(&paired_jpg, b"camera-original-jpeg")?;
+    photos[0].sidecars.push(paired_jpg.clone());
+
+    let mut s = settings(&f.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f.batch(photos, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite paired original camera JPEG: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&paired_jpg)?,
+        b"camera-original-jpeg",
+        "paired original JPEG bytes must remain untouched"
+    );
+    Ok(())
+}
+
+#[test]
+fn same_folder_overwrite_protects_paired_jpeg_sidecar_with_differing_stem_case() -> Result<()> {
+    let f = fixture(&["a.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let dir = photos[0].source.parent().unwrap().to_path_buf();
+    // Actual file on disk has uppercase stem `A.JPG`, while `BatchPhoto.sidecars`
+    // is built from `<master_stem>.<ext>` (`a.JPG`).
+    let on_disk_jpg = dir.join("A.JPG");
+    std::fs::write(&on_disk_jpg, b"camera-original-uppercase-jpeg")?;
+    photos[0].sidecars.push(dir.join("a.JPG"));
+
+    let mut s = settings(&f.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f.batch(photos, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite case-variant paired original camera JPEG: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&on_disk_jpg)?,
+        b"camera-original-uppercase-jpeg",
+        "paired original uppercase JPEG bytes must remain untouched"
+    );
+    Ok(())
+}
+
+#[test]
+fn originals_protects_unicode_equivalent_paired_sidecars_without_ui_scan() -> Result<()> {
+    let f = fixture(&["caf\u{00e9}.dng", "Stra\u{00df}e.dng"])?;
+    let mut photos = f.batch_photos()?;
+    let dir = photos[0].source.parent().unwrap().to_path_buf();
+
+    // Expected sidecar paths derived purely from `<master_stem>.<ext>` (no UI-side
+    // `read_dir`), while on disk the paired JPEGs use NFD (`cafe\u{0301}.JPG`) and
+    // full Unicode case folding (`STRASSE.JPG` and `STRAẞE.JPG`).
+    let on_disk_nfd = dir.join("cafe\u{0301}.JPG");
+    let on_disk_strasse = dir.join("STRASSE.JPG");
+    let on_disk_capital_eszett = dir.join("STRA\u{1e9e}E.JPG");
+    std::fs::write(&on_disk_nfd, b"nfd-camera-jpeg")?;
+    std::fs::write(&on_disk_strasse, b"strasse-camera-jpeg")?;
+    std::fs::write(&on_disk_capital_eszett, b"capital-eszett-camera-jpeg")?;
+    photos[0].sidecars.push(dir.join("caf\u{00e9}.JPG"));
+    photos[1].sidecars.push(dir.join("Stra\u{00df}e.JPG"));
+
+    let originals = super::Originals::new(&photos);
+    assert!(
+        originals.contains(&on_disk_nfd)?,
+        "Originals::contains must protect NFD paired JPEG matching NFC expected sidecar"
+    );
+    assert!(
+        originals.contains(&on_disk_strasse)?,
+        "Originals::contains must protect STRASSE.JPG matching Straße.JPG"
+    );
+    assert!(
+        originals.contains(&on_disk_capital_eszett)?,
+        "Originals::contains must protect STRAẞE.JPG matching Straße.JPG"
+    );
+
+    // End-to-end SameFolder + Overwrite export of `Straße.dng` must refuse to
+    // overwrite `STRAẞE.JPG` even when `spelled_otherwise` redirects `Straße.jpg`
+    // onto `STRAẞE.JPG`.
+    let f2 = fixture(&["Stra\u{00df}e.dng"])?;
+    let mut photos2 = f2.batch_photos()?;
+    let dir2 = photos2[0].source.parent().unwrap().to_path_buf();
+    let eszett_jpg = dir2.join("STRA\u{1e9e}E.JPG");
+    std::fs::write(&eszett_jpg, b"camera-original-eszett-jpeg")?;
+    photos2[0].sidecars.push(dir2.join("Stra\u{00df}e.JPG"));
+
+    let mut s = settings(&f2.out());
+    s.destination = Destination::SameFolder;
+    s.existing = Existing::Overwrite;
+    s.format = Format::Jpeg;
+    let outcomes = run_all(&f2.batch(photos2, s));
+    assert!(
+        matches!(&outcomes[0], Outcome::Failed(_)),
+        "must refuse to overwrite STRAẞE.JPG paired sidecar: {:?}",
+        outcomes[0]
+    );
+    assert_eq!(
+        std::fs::read(&eszett_jpg)?,
+        b"camera-original-eszett-jpeg",
+        "STRAẞE.JPG bytes must remain untouched"
+    );
+
+    // A recorded sidecar that is absent when `Originals` initializes its cache
+    // and appears later (e.g. restored before a later photo commits) is still
+    // protected without re-reading the directory.
+    let f3 = fixture(&["first.dng", "second.dng"])?;
+    let mut photos3 = f3.batch_photos()?;
+    let dir3 = photos3[0].source.parent().unwrap().to_path_buf();
+    let unrelated = dir3.join("unrelated.jpg");
+    std::fs::write(&unrelated, b"earlier-export")?;
+    photos3[1].sidecars.push(dir3.join("second.JPG"));
+    let originals3 = super::Originals::new(&photos3);
+    assert!(
+        !originals3.contains(&unrelated)?,
+        "unrelated derivative remains overwritable"
+    );
+    let late_sidecar = dir3.join("SECOND.jpg");
+    std::fs::write(&late_sidecar, b"restored-camera-jpeg")?;
+    assert!(
+        originals3.contains(&late_sidecar)?,
+        "recorded sidecar appearing after cache init must still be protected"
+    );
+
+    // Even when a directory lacks read permission (search+write only on Unix),
+    // `Originals::contains` still protects a case-variant paired sidecar
+    // without calling `read_dir`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let f4 = fixture(&["locked.dng"])?;
+        let mut photos4 = f4.batch_photos()?;
+        let dir4 = photos4[0].source.parent().unwrap().to_path_buf();
+        let locked_jpg = dir4.join("LOCKED.jpg");
+        std::fs::write(&locked_jpg, b"camera-jpeg-in-exec-only-dir")?;
+        photos4[0].sidecars.push(dir4.join("locked.JPG"));
+        let originals4 = super::Originals::new(&photos4);
+        let orig_mode = std::fs::metadata(&dir4)?.permissions().mode();
+        std::fs::set_permissions(&dir4, std::fs::Permissions::from_mode(0o300))?;
+        let protected = originals4.contains(&locked_jpg);
+        std::fs::set_permissions(&dir4, std::fs::Permissions::from_mode(orig_mode))?;
+        assert!(
+            protected?,
+            "case-variant paired sidecar must stay protected even without read permission on dir"
+        );
+    }
+    Ok(())
 }

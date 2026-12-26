@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 /// Every table holding rows of a photo, with the statement that reads one
 /// photo's rows, written out whole so the portable-SQL check reads it.
 /// `family_tables_cover_the_schema` checks it against `schema.sql`.
-pub(super) const PHOTO_TABLES: [(&str, Sql); 23] = [
+pub(super) const PHOTO_TABLES: [(&str, Sql); 24] = [
     (
         "photo_keywords",
         sql!("SELECT * FROM photo_keywords WHERE photo=?"),
@@ -119,6 +119,10 @@ pub(super) const PHOTO_TABLES: [(&str, Sql); 23] = [
     (
         "face_keywords",
         sql!("SELECT * FROM face_keywords WHERE photo=?"),
+    ),
+    (
+        "photo_sidecars",
+        sql!("SELECT * FROM photo_sidecars WHERE photo=?"),
     ),
 ];
 
@@ -241,7 +245,7 @@ const SCAN_BOOKKEEPING: &str = "face_scans";
 /// leaves out while they hold none of a photo's rows, as [`FILLED_IN_ON_OPEN`]'s:
 /// so a family without faces has the digest those releases journalled, and
 /// [`user_state`], which leaves these background tables out, always does.
-const UNNAMED_WHEN_EMPTY: [&str; 3] = ["faces", "face_scans", "face_keywords"];
+const UNNAMED_WHEN_EMPTY: [&str; 4] = ["faces", "face_scans", "face_keywords", "photo_sidecars"];
 
 /// A photo's UUID, which [`user_state`] leaves out too: the first open in a
 /// release that has them fills it in for every photo, and must not make an

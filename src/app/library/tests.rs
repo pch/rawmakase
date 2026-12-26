@@ -643,6 +643,7 @@ fn photo_cells_preserve_texture_proportions_at_different_grid_widths() {
         orientation: None,
         has_lightroom_edits: false,
         edited: false,
+        sidecars: Vec::new(),
     };
     for size in [[360, 240], [160, 240], [240, 240], [360, 90]] {
         let texture = ctx.load_texture(
@@ -4206,6 +4207,7 @@ fn flag_steps_up_and_down_and_stops_at_the_ends() {
         orientation: None,
         has_lightroom_edits: false,
         edited: false,
+        sidecars: Vec::new(),
     };
     assert_eq!(Edit::FlagDelta(1).values(&photo(-1)).1, 0);
     assert_eq!(Edit::FlagDelta(1).values(&photo(0)).1, 1);
@@ -5530,6 +5532,96 @@ fn shots_of_the_note_field() -> anyhow::Result<()> {
         |e, ctx| {
             crate::app::ui::shots::panel(ctx, 300., |ui| {
                 e.library_host().unwrap().metadata_fields(ui);
+            });
+        },
+    );
+    Ok(())
+}
+
+/// Library Grid (`+JPEG`) and Metadata panel (`Sidecar Files`) with paired
+/// RAW+JPEG and audio sidecars.
+#[test]
+fn shots_of_paired_sidecars_in_library() -> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("photos");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("IMG_0001.CR3"), b"synthetic raw 1")?;
+    std::fs::write(folder.join("IMG_0001.JPG"), b"synthetic jpg 1")?;
+    std::fs::write(folder.join("IMG_0001.WAV"), b"synthetic wav 1")?;
+    std::fs::write(folder.join("IMG_0002.CR3"), b"synthetic raw 2")?;
+    let catalog = directory.path().join("shots.rawmakase");
+    let mut cat = crate::catalog::Catalog::create(&catalog)?;
+    cat.add_folder(&folder)?;
+    let raw1 = cat
+        .photos()?
+        .into_iter()
+        .find(|p| p.filename == "IMG_0001.CR3")
+        .unwrap()
+        .id;
+    cat.db_mut_for_tests().execute(
+        "INSERT INTO photo_sidecars(photo, extension) VALUES (?1, 'WAV')",
+        [raw1.0],
+    )?;
+    let _vc = cat.create_virtual_copy(raw1)?;
+    drop(cat);
+
+    crate::app::ui::shots::shot(
+        "library-paired-sidecars-metadata",
+        egui::vec2(320., 720.),
+        move |e, ctx| {
+            let mut library = crate::app::library::Library::load(&catalog, ctx.clone()).unwrap();
+            library.select(Some(raw1));
+            e.set_library(library);
+        },
+        |e, ctx| {
+            let palette = crate::app::ui::theme::palette(ctx);
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("paired-sidecars-metadata-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(palette.tone(crate::app::ui::design::Tone::PANEL))
+                        .inner_margin(crate::app::ui::design::inset::PANEL),
+                )
+                .show(&mut ui, |ui| {
+                    e.library_host().unwrap().info_panel(ui, |_| {});
+                });
+        },
+    );
+
+    let catalog2 = directory.path().join("shots.rawmakase");
+    crate::app::ui::shots::shot(
+        "library-paired-sidecars-grid",
+        egui::vec2(760., 320.),
+        move |e, ctx| {
+            let mut library = crate::app::library::Library::load(&catalog2, ctx.clone()).unwrap();
+            library.select(Some(raw1));
+            e.set_library(library);
+        },
+        |e, ctx| {
+            let mut ui = egui::Ui::new(
+                ctx.clone(),
+                egui::Id::new("paired-sidecars-grid-shot"),
+                egui::UiBuilder::new()
+                    .layer_id(egui::LayerId::background())
+                    .max_rect(ctx.content_rect()),
+            );
+            egui::CentralPanel::default().show(&mut ui, |ui| {
+                let mut host = e.library_host().unwrap();
+                let mut zoom = crate::app::view::navigator::Zoom::default();
+                host.grid(
+                    ui,
+                    &mut zoom,
+                    false,
+                    None,
+                    Default::default(),
+                    Default::default(),
+                );
             });
         },
     );

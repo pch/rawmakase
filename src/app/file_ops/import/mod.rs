@@ -78,6 +78,10 @@ struct Row {
     /// siblings listed via `read_dir` in `selected_only` mode without reading
     /// their bytes on disk).
     source: Option<ImportSource>,
+    /// Paired non-XMP sidecar paths discovered beside this photo in its folder
+    /// (for example RAW+JPEG), carried for both `Found::Photo` and
+    /// `Found::Listed`.
+    paired_sidecars: Vec<PathBuf>,
     /// Master photo id if this exact path is already in the catalog.
     in_catalog: Option<PhotoId>,
     /// Suspected duplicate against the catalog (or full-scan Copy-mode
@@ -344,11 +348,21 @@ impl Row {
         }
         !(skip_duplicates && self.duplicate.is_some())
     }
-    /// Known size on disk (companions included), when scanned.
+    /// Known size on disk (companions and paired sidecars included), when scanned.
     fn size_bytes(&self) -> Option<u64> {
-        self.source.as_ref().map(|s| {
-            s.file.identity.size + s.companions.iter().map(|c| c.identity.size).sum::<u64>()
-        })
+        self.source.as_ref().map(ImportSource::bytes)
+    }
+    /// Whether this row carries a paired JPEG sidecar (from either a full scan
+    /// or a lightweight directory listing).
+    fn has_jpeg_sidecar(&self) -> bool {
+        self.source
+            .as_ref()
+            .is_some_and(ImportSource::has_jpeg_sidecar)
+            || self.paired_sidecars.iter().any(|p| {
+                p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(crate::catalog::paired_sidecars::is_jpeg_ext)
+            })
     }
 }
 
@@ -511,11 +525,17 @@ impl Importing {
             files: (inputs.checked.iter())
                 .map(|&i| {
                     let row = &self.rows[i];
+                    let paired_sidecars: Vec<String> = row
+                        .paired_sidecars
+                        .iter()
+                        .filter_map(|p| p.extension().and_then(|e| e.to_str()).map(str::to_string))
+                        .collect();
                     AddImportFile {
                         path: row.path.clone(),
                         captured: row.source.as_ref().and_then(|s| s.captured.clone()),
                         size: row.source.as_ref().map(|s| s.file.identity.size),
                         identity: row.source.as_ref().map(|s| s.file.identity.clone()),
+                        paired_sidecars,
                     }
                 })
                 .collect(),
@@ -638,6 +658,7 @@ impl Importing {
                 generation: self.generation,
                 folders,
                 subfolders: self.settings.subfolders,
+                treat_jpeg_separate: self.defaults.treat_jpeg_separate(),
                 selected_only: self.selected_only.clone(),
                 catalog: self.catalog.clone(),
                 reader: stalls::timed(
@@ -714,19 +735,19 @@ impl Importing {
             return;
         }
         let skip = self.settings.skip_duplicates;
-        let missing: Vec<PathBuf> = (self.rows.iter())
+        let missing: Vec<(PathBuf, Vec<PathBuf>)> = (self.rows.iter())
             .filter(|r| {
                 r.checked
                     && r.source.is_none()
                     && r.importable(ImportMode::Add, skip)
                     && !self.reading_listed.contains(&r.path)
             })
-            .map(|r| r.path.clone())
+            .map(|r| (r.path.clone(), r.paired_sidecars.clone()))
             .collect();
         if missing.is_empty() {
             return;
         }
-        for p in &missing {
+        for (p, _) in &missing {
             self.reading_listed.insert(p.clone());
         }
         scan::read_listed(
@@ -1121,6 +1142,8 @@ impl Editor {
                         d.reading_listed.remove(&path);
                         d.unreadable.retain(|(p, _)| p != &path);
                         if let Some(row) = d.rows.iter_mut().find(|r| r.path == path) {
+                            row.paired_sidecars =
+                                source.sidecars.iter().map(|s| s.path.clone()).collect();
                             row.source = Some(*source);
                             updated = true;
                         }
@@ -1139,7 +1162,7 @@ impl Editor {
                             d.unreadable.push((path, why));
                         }
                     }
-                    Found::Listed(_) => {}
+                    Found::Listed(..) => {}
                 }
             }
             if updated {
@@ -1163,23 +1186,29 @@ impl Editor {
                     // with it.
                     source.fields.decimal = d.decimal;
                     let path = source.file.path.clone();
+                    let paired_sidecars: Vec<PathBuf> =
+                        source.sidecars.iter().map(|s| s.path.clone()).collect();
                     let checked = match (&d.selected_only, &d.preserve_checked) {
                         (Some(_), _) => true,
-                        (None, Some(set)) => set.contains(&path),
+                        (None, Some(set)) => {
+                            set.contains(&path) || paired_sidecars.iter().any(|s| set.contains(s))
+                        }
                         (None, None) => true,
                     };
                     d.rows.push(Row {
                         path,
                         source: Some(*source),
+                        paired_sidecars,
                         in_catalog: None,
                         duplicate: None,
                         checked,
                     });
                 }
-                Found::Listed(path) => {
+                Found::Listed(path, paired_sidecars) => {
                     d.rows.push(Row {
                         path,
                         source: None,
+                        paired_sidecars,
                         in_catalog: None,
                         duplicate: None,
                         checked: false,
@@ -2105,6 +2134,7 @@ impl Editor {
         match done {
             Ok(outcome) => {
                 let count = outcome.added.len();
+                let attached = outcome.sidecars_attached.len();
                 let open_id = (open_single_in_develop.is_some()
                     && requested == 1
                     && count == 1
@@ -2117,16 +2147,40 @@ impl Editor {
                             library.show_grid();
                         }
                     }
-                    self.show_imported(&outcome.added, open_id.is_none());
+                    if attached > 0 {
+                        // Refresh the whole session so pre-existing masters
+                        // whose sidecars were attached also update immediately.
+                        self.reread_all();
+                        if open_id.is_none()
+                            && let Some(library) = &mut self.core.library
+                        {
+                            library.show_previous_import();
+                        }
+                    } else {
+                        self.show_imported(&outcome.added, open_id.is_none());
+                    }
                     // Their faces are offered for naming once found, when that is on.
                     if let Some(library) = &mut self.core.library {
                         library.people_imported(&outcome.added);
                     }
+                } else if attached > 0 {
+                    self.reread_all();
                 }
                 let mut text = if outcome.stopped {
                     "Import stopped; nothing was added".to_string()
+                } else if count == 0 && attached > 0 {
+                    format!(
+                        "Paired {} with existing raw {}",
+                        plural(attached, "JPEG", "JPEGs"),
+                        if attached == 1 { "photo" } else { "photos" }
+                    )
                 } else {
-                    format!("Added {} to the catalog", plural(count, "photo", "photos"))
+                    let mut base =
+                        format!("Added {} to the catalog", plural(count, "photo", "photos"));
+                    if attached > 0 {
+                        base.push_str(&format!(" · paired {}", plural(attached, "JPEG", "JPEGs")));
+                    }
+                    base
                 };
                 if let Some((first, why)) = outcome.skipped.first() {
                     let name = first.file_name().unwrap_or_default().to_string_lossy();
@@ -2146,7 +2200,7 @@ impl Editor {
                 let detail = detail.join("\n");
                 if outcome.stopped {
                     self.core.messages.warn(text);
-                } else if count == 0 && !outcome.skipped.is_empty() {
+                } else if count == 0 && attached == 0 && !outcome.skipped.is_empty() {
                     self.core.messages.fail_with_detail(text, detail);
                 } else if !outcome.skipped.is_empty() || !outcome.report.unreadable.is_empty() {
                     self.core.messages.warn_with_detail(text, detail);
@@ -2982,12 +3036,12 @@ fn cell(
     if response.clicked() && importable {
         row.checked = !row.checked;
     }
-    let name = row
-        .path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
+    let base_name = row.path.file_name().unwrap_or_default().to_string_lossy();
+    let name = if row.has_jpeg_sidecar() {
+        format!("{base_name}+JPEG")
+    } else {
+        base_name.into_owned()
+    };
     let mut ui = cell_caption(ui, below);
     let text = |t: &str, tone: Tone| {
         egui::RichText::new(t)
@@ -3991,6 +4045,7 @@ mod layout_tests {
             d.rows = vec![Row {
                 path: photo,
                 source: None,
+                paired_sidecars: Vec::new(),
                 in_catalog: Some(existing_id),
                 duplicate: None,
                 checked: false,
@@ -4169,6 +4224,7 @@ mod shots_tests {
                 source: Some(ImportSource {
                     file,
                     companions: Vec::new(),
+                    sidecars: Vec::new(),
                     captured: captured.clone(),
                     modified: captured.clone(),
                     fields: crate::export_settings::NameFields {
@@ -4176,6 +4232,7 @@ mod shots_tests {
                         ..Default::default()
                     },
                 }),
+                paired_sidecars: Vec::new(),
                 in_catalog: None,
                 duplicate: (done && i >= 10).then_some(Duplicate::InCatalog),
                 checked: true,
@@ -4270,10 +4327,12 @@ mod shots_tests {
                 source: scanned.then(|| ImportSource {
                     file,
                     companions: Vec::new(),
+                    sidecars: Vec::new(),
                     captured: Some(format!("2026-11-09T18:{:02}:00.000", 10 + i)),
                     modified: Some(format!("2026-11-09T18:{:02}:00.000", 10 + i)),
                     fields: Default::default(),
                 }),
+                paired_sidecars: Vec::new(),
                 in_catalog,
                 duplicate,
                 checked: checked && in_catalog.is_none(),

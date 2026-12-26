@@ -2421,6 +2421,7 @@ fn batch_photo(values: Values, uuid: Option<&str>, outside: bool) -> BatchPhoto 
         catalog: (!outside).then(|| crate::export::batch::CatalogFacts {
             uuid: uuid.map(|u| crate::catalog::PhotoUuid::parse(u).unwrap()),
         }),
+        sidecars: Vec::new(),
     }
 }
 

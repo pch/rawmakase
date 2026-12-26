@@ -181,8 +181,8 @@ impl Format {
     pub fn mime_type(self) -> &'static str {
         self.raster().mime_type()
     }
-    /// The format `path`'s extension names, in any case: .jpg, .jpeg, .tif,
-    /// .tiff, .png or .jxl.
+    /// The format `path`'s extension names, in any case: .jpg, .jpeg, .jpe,
+    /// .tif, .tiff, .png or .jxl.
     pub fn from_path(path: &Path) -> Option<Format> {
         let raster = RasterFormat::of(path)?;
         Self::ALL.into_iter().find(|f| f.raster() == raster)
@@ -235,7 +235,7 @@ impl Format {
         Ok(())
     }
     /// Every extension an export can have, as a sentence lists them:
-    /// ".jpg, .jpeg, .tif, .tiff, .png or .jxl".
+    /// ".jpg, .jpeg, .jpe, .tif, .tiff, .png or .jxl".
     pub fn extensions_listed() -> String {
         let extensions: Vec<String> = Self::ALL
             .into_iter()
@@ -1952,7 +1952,7 @@ mod tests {
         );
         assert_eq!(
             Format::extensions_listed(),
-            ".jpg, .jpeg, .tif, .tiff, .png or .jxl"
+            ".jpg, .jpeg, .jpe, .tif, .tiff, .png or .jxl"
         );
     }
     #[test]

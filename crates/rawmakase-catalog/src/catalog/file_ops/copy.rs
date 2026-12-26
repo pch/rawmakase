@@ -508,16 +508,22 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item) -> Result<Option<String>>
         return Ok(Some("it has no destination".into()));
     };
     let arrived_name = arrived.file_name().unwrap_or_default();
-    if occupied(w, cx.folders, to, parent(arrived), arrived_name, &pre.rows)? {
-        return Ok(Some(format!(
-            "a photo of the catalog is named {} there now",
-            arrived_name.to_string_lossy()
-        )));
+    let dest_dir = parent(arrived);
+    for m in &item.members {
+        let Some(name) = m.destination.as_deref().and_then(Path::file_name) else {
+            continue;
+        };
+        if occupied(w, cx.folders, to, dest_dir, name, &pre.rows)? {
+            return Ok(Some(format!(
+                "a photo of the catalog is named {} there now",
+                name.to_string_lossy()
+            )));
+        }
     }
     let text = arrived_name
         .to_str()
         .context("not a name the catalog keeps")?;
-    let to = match super::execute::arrive(w, cx.computer, item.id, pre, parent(arrived))? {
+    let to = match super::execute::arrive(w, cx.computer, item.id, pre, dest_dir)? {
         Ok(to) => to,
         Err(why) => return Ok(Some(why)),
     };
@@ -526,6 +532,8 @@ fn commit(w: &mut Write<'_>, cx: &Cx<'_>, item: &Item) -> Result<Option<String>>
         sql!("UPDATE photos SET folder=?, filename=? WHERE id=? OR master_id=?"),
         &[&to, &text, &pre.master, &pre.master],
     )?;
+    super::execute::sync_moved_sidecars(w, cx.disk, item.kind, pre, item, dest_dir, text)?;
+    cx.folders.refresh(w, pre.master)?;
     // The same bytes, kept with a coarser time: what was saved for the
     // original is the copy's. Only what names exactly the original.
     if rekey {

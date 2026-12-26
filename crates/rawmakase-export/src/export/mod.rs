@@ -369,7 +369,7 @@ pub fn stage_gain_map(
         .filter(|f| matches!(f, Format::Jpeg | Format::Jxl))
         .ok_or_else(|| {
             rawmakase_model::error::Invalid::new(
-                "A gain-map export is a JPEG or JPEG XL: name it .jpg, .jpeg or .jxl",
+                "A gain-map export is a JPEG or JPEG XL: name it .jpg, .jpeg, .jpe or .jxl",
             )
         })?;
     let parent = crate::storage::parent_dir(path);

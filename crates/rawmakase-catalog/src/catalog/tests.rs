@@ -2131,3 +2131,90 @@ fn a_lightroom_import_brings_no_faces() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn lightroom_import_preserves_sidecar_extensions_virtual_copies_and_promotion() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    // 1. Missing sidecarExtensions column imports cleanly with empty sidecars.
+    let no_col = d.path().join("no-col.lrcat");
+    fixture(&no_col)?;
+    let out_no_col = d.path().join("no-col.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &no_col, &out_no_col)?;
+    let cat_no_col = Catalog::open(&out_no_col)?;
+    assert!(cat_no_col.photos_of(&[PhotoId(40)])?[0].sidecars.is_empty());
+
+    // 2. Populated sidecarExtensions: preserves casing, keeps JPG/THM/WAV/mp3,
+    // strips xmp/HEIC/invalid, skips extensions colliding with an independent
+    // Adobe_images photo in the same folder, and inherits onto virtual copies.
+    let source = d.path().join("sidecars.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "ALTER TABLE AgLibraryFile ADD COLUMN sidecarExtensions;
+             UPDATE AgLibraryFile
+                SET sidecarExtensions = 'JPG,xmp,WAV,mp3,THM,jpg,HEIC,../evil,JPE'
+              WHERE id_local = 30;
+             INSERT INTO AgLibraryFile(id_local, folder, idx_filename, baseName, extension)
+                VALUES (32, 20, 'image.jpe', 'image', 'jpe');
+             INSERT INTO Adobe_images(id_local, rootFile, masterImage)
+                VALUES (42, 32, NULL);",
+        )?;
+    }
+    let out = d.path().join("sidecars.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &out)?;
+    let mut cat = Catalog::open(&out)?;
+
+    let master = &cat.photos_of(&[PhotoId(40)])?[0];
+    assert_eq!(master.sidecars, ["JPG", "mp3", "THM", "WAV"]);
+    assert!(master.has_jpeg_sidecar());
+    assert_eq!(master.display_name(), format!("{}+JPEG", master.filename));
+
+    // Virtual copy inherits master sidecars via COALESCE(p.master_id, p.id).
+    let vc = &cat.photos_of(&[PhotoId(41)])?[0];
+    assert_eq!(vc.master, Some(PhotoId(40)));
+    assert_eq!(vc.sidecars, ["JPG", "mp3", "THM", "WAV"]);
+    assert!(vc.has_jpeg_sidecar());
+
+    // Promoting the virtual copy transfers photo_sidecars to the new master,
+    // and removing the demoted copy leaves the new master's sidecars intact.
+    cat.set_copy_as_master(PhotoId(41))?;
+    assert_eq!(
+        cat.photos_of(&[PhotoId(41)])?[0].sidecars,
+        ["JPG", "mp3", "THM", "WAV"]
+    );
+    cat.remove_virtual_copy(PhotoId(40))?;
+    assert_eq!(
+        cat.photos_of(&[PhotoId(41)])?[0].sidecars,
+        ["JPG", "mp3", "THM", "WAV"]
+    );
+    Ok(())
+}
+
+#[test]
+fn lightroom_import_prevents_duplicate_sidecar_ownership_across_masters() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("dup-sidecars.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "ALTER TABLE AgLibraryFile ADD COLUMN sidecarExtensions;
+             UPDATE AgLibraryFile SET sidecarExtensions = 'JPG,WAV' WHERE id_local = 30;
+             INSERT INTO AgLibraryFile(id_local, folder, idx_filename, baseName, extension, sidecarExtensions)
+                VALUES (33, 20, 'image.DNG', 'image', 'DNG', 'jpg,WAV,THM');
+             INSERT INTO Adobe_images(id_local, rootFile, masterImage)
+                VALUES (43, 33, NULL);",
+        )?;
+    }
+    let out = d.path().join("dup-sidecars.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &out)?;
+    let cat = Catalog::open(&out)?;
+    assert_eq!(cat.photos_of(&[PhotoId(40)])?[0].sidecars, ["JPG", "WAV"]);
+    assert_eq!(
+        cat.photos_of(&[PhotoId(43)])?[0].sidecars,
+        ["THM"],
+        "second same-stem master gets only unclaimed THM, never duplicate JPG/WAV"
+    );
+    Ok(())
+}

@@ -623,6 +623,34 @@ fn the_window_merges_nothing_once_another_catalog_is_open() -> Result<()> {
     Ok(())
 }
 
+/// Merge to HDR must never pair an unrelated same-stem JPEG sitting in the
+/// folder onto the newly generated `-HDR.dng`.
+#[test]
+fn merge_hdr_import_never_pairs_unrelated_same_stem_jpeg() -> Result<()> {
+    let (dir, mut e, ids) = editor_with_catalog(&NAMES)?;
+    let unrelated_jpg = dir.path().join("photos/IMG_1-HDR.JPG");
+    std::fs::write(&unrelated_jpg, b"unrelated-same-stem-jpeg")?;
+    merge(&mut e, &ids, true, true, publishing(|_| Ok(())));
+    settle(&mut e);
+    let hdr_id = listed(&e, "IMG_1-HDR.dng").expect("merged DNG imported");
+    let hdr_photo = e
+        .core
+        .library
+        .as_ref()
+        .unwrap()
+        .session
+        .photos()
+        .iter()
+        .find(|p| p.id == hdr_id)
+        .unwrap();
+    assert!(
+        hdr_photo.sidecars.is_empty(),
+        "synthetic -HDR.dng must not pair unrelated IMG_1-HDR.JPG: {:?}",
+        hdr_photo.sidecars
+    );
+    Ok(())
+}
+
 /// Merge to HDR on a bracket of three, for `RAWMAKASE_UI_SHOTS`
 /// ([`crate::app::ui::shots`]).
 #[test]

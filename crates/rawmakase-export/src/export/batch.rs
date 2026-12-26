@@ -45,6 +45,10 @@ pub struct BatchPhoto {
     /// What the catalog knows of it beyond `values`; `None` for a photo
     /// outside the catalog, whose `values` are empty.
     pub catalog: Option<CatalogFacts>,
+    /// Paired non-XMP sidecar files on disk (for example a paired camera JPEG)
+    /// that must never be overwritten by `Destination::SameFolder` +
+    /// `Existing::Overwrite`.
+    pub sidecars: Vec<PathBuf>,
 }
 
 /// What the catalog knows of a batch photo beyond its [`Values`] (its
@@ -88,6 +92,7 @@ impl BatchPhoto {
             naming,
             place: None,
             catalog: Some(CatalogFacts { uuid }),
+            sidecars: Vec::new(),
             edit: Edit::Catalog(record.edit),
             values: Values {
                 descriptive: record.descriptive,
@@ -1177,12 +1182,41 @@ fn spelled_otherwise(path: &Path) -> Option<PathBuf> {
         .map(|other| dir.join(other))
 }
 
+/// Folds a filename for paired-sidecar overwrite protection: NFKC-normalized
+/// then lowered, uppered, lowered, and NFKC-normalized again, matching
+/// `sidecar::caseless` (`paired_sidecars::caseless_name`) so NFC/NFD, NFKC,
+/// and full Unicode case equivalents (`ẞ`/`ß`/`SS`, `Σ`/`σ`/`ς`) are
+/// protected off the UI thread.
+fn fold_sidecar_name(name: &std::ffi::OsStr) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let text: String = name.to_string_lossy().nfkc().collect();
+    // Lower first, so `ẞ` becomes `ß` and then, through upper case, `ss`.
+    text.to_lowercase()
+        .to_uppercase()
+        .to_lowercase()
+        .nfkc()
+        .collect()
+}
+
 /// The files a batch exports from, which it never replaces: a photo's own, and
 /// another's, whose name a template can give a photo (a JPEG exported earlier
 /// with the same template, say). Resolved once, as the first file is replaced.
 struct Originals<'a> {
     photos: &'a [BatchPhoto],
-    resolved: OnceLock<HashSet<PathBuf>>,
+    resolved: OnceLock<ResolvedOriginals>,
+}
+struct ResolvedOriginals {
+    /// Canonical paths of photo sources (and any symlinked paired sidecars
+    /// already present when first checked).
+    paths: HashSet<PathBuf>,
+    /// `(folder_key(dir), fold(name))` for every recorded paired sidecar,
+    /// protecting anything `spelled_otherwise` can redirect to without
+    /// requiring `read_dir` or initial sidecar presence.
+    sidecar_folded: HashSet<(String, String)>,
+    /// `(folder_key(dir), fold_sidecar_name(name))` for every recorded paired
+    /// sidecar, protecting Unicode-equivalent and case-folded siblings without
+    /// requiring `read_dir` or initial sidecar presence.
+    sidecar_caseless: HashSet<(String, String)>,
 }
 impl<'a> Originals<'a> {
     fn new(photos: &'a [BatchPhoto]) -> Self {
@@ -1193,15 +1227,55 @@ impl<'a> Originals<'a> {
     }
     /// Whether `file`, which exists, is one of them.
     fn contains(&self, file: &Path) -> Result<bool> {
-        let file = std::fs::canonicalize(file)?;
+        let canon = std::fs::canonicalize(file)?;
         let resolved = self.resolved.get_or_init(|| {
             // A source that can't be found isn't a file that could be replaced.
-            self.photos
-                .iter()
-                .filter_map(|p| std::fs::canonicalize(&p.source).ok())
-                .collect()
+            // Paired sidecar names are recorded independently of whether the
+            // file exists at first check (or whether its folder is readable)
+            // using `folder_key` plus both `fold` (matching
+            // `spelled_otherwise`) and `fold_sidecar_name` (matching
+            // `sidecar::caseless`, e.g. `img_0001.CR3` + `IMG_0001.JPG`,
+            // `Straße.CR3` + `STRAẞE.JPG` / `STRASSE.JPG`, or NFC + NFD).
+            let mut paths = HashSet::new();
+            let mut sidecar_folded = HashSet::new();
+            let mut sidecar_caseless = HashSet::new();
+            for p in self.photos {
+                if let Ok(c) = std::fs::canonicalize(&p.source) {
+                    paths.insert(c);
+                }
+                for sidecar in &p.sidecars {
+                    if let Ok(c) = std::fs::canonicalize(sidecar) {
+                        paths.insert(c);
+                    }
+                    if let Some(name) = sidecar.file_name() {
+                        let dir_key = folder_key(crate::storage::parent_dir(sidecar));
+                        sidecar_folded.insert((dir_key.clone(), fold(name)));
+                        sidecar_caseless.insert((dir_key, fold_sidecar_name(name)));
+                    }
+                }
+            }
+            ResolvedOriginals {
+                paths,
+                sidecar_folded,
+                sidecar_caseless,
+            }
         });
-        Ok(resolved.contains(&file))
+        if resolved.paths.contains(&canon) {
+            return Ok(true);
+        }
+        let matches_sidecar = |p: &Path| {
+            let Some(name) = p.file_name() else {
+                return false;
+            };
+            let dir_key = folder_key(crate::storage::parent_dir(p));
+            resolved
+                .sidecar_folded
+                .contains(&(dir_key.clone(), fold(name)))
+                || resolved
+                    .sidecar_caseless
+                    .contains(&(dir_key, fold_sidecar_name(name)))
+        };
+        Ok(matches_sidecar(file) || matches_sidecar(&canon))
     }
 }
 

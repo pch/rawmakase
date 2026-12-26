@@ -87,6 +87,8 @@ pub(in crate::app) struct Review {
     picks: Vec<Option<usize>>,
     /// Per addition: accepted. New files start ticked, copies don't.
     additions: Vec<bool>,
+    /// Per sidecar update: accepted. Starts ticked.
+    sidecar_updates: Vec<bool>,
     /// Per missing photo: to remove. None start ticked.
     removals: Vec<bool>,
     /// The sections whose list is shown.
@@ -139,8 +141,11 @@ impl Editor {
                 }),
             SyncScope::All => None,
         };
+        let treat_jpeg_separate =
+            crate::catalog::ImportOptions::load_in(&crate::environment::data_dir())
+                .treat_jpeg_next_to_raw_as_separate;
         self.spawn_scan(name, root, false, move |stopped, ready, progress| {
-            let inputs = reader.sync_inputs(scope, stopped)?;
+            let inputs = reader.sync_inputs_with(scope, treat_jpeg_separate, stopped)?;
             ready();
             scan(&inputs, &crate::volume_mounted, stopped, progress)
         });
@@ -201,8 +206,11 @@ impl Editor {
             .map(|p| p.filename.clone())
             .unwrap_or_default();
         let root = file.parent().map(PathBuf::from);
+        let treat_jpeg_separate =
+            crate::catalog::ImportOptions::load_in(&crate::environment::data_dir())
+                .treat_jpeg_next_to_raw_as_separate;
         self.spawn_scan(name, root, true, move |stopped, ready, progress| {
-            let inputs = reader.find_inputs(photo, &file, stopped)?;
+            let inputs = reader.find_inputs_with(photo, &file, treat_jpeg_separate, stopped)?;
             ready();
             find_on_disk(&inputs, &crate::volume_mounted, stopped, progress)
         });
@@ -1139,6 +1147,7 @@ fn nothing_to_do(plan: &SyncPlan) -> bool {
         && plan.moves.is_empty()
         && plan.choices.is_empty()
         && plan.additions.is_empty()
+        && plan.sidecar_updates.is_empty()
         && plan.missing.is_empty()
         && plan.conflicts.is_empty()
         && plan.ambiguous.is_empty()
@@ -1184,6 +1193,12 @@ fn synced_message(ready: &mut ReadyCatalog, plan: &SyncPlan, applied: &Applied) 
         format!("{} updated", applied.moved.len()),
         format!("{} added", applied.added),
     ];
+    if applied.sidecars_updated > 0 {
+        summary.push(format!(
+            "{} updated",
+            crate::app::ui::widgets::plural(applied.sidecars_updated, "sidecar", "sidecars")
+        ));
+    }
     if !applied.removed.is_empty() {
         summary.push(format!("{} removed", applied.removed.len()));
     }
@@ -1219,7 +1234,10 @@ fn synced_message(ready: &mut ReadyCatalog, plan: &SyncPlan, applied: &Applied) 
         );
     }
     let said = format!("Synchronized · {}", summary.join(" · "));
-    let nothing_done = applied.moved.is_empty() && applied.added == 0 && applied.removed.is_empty();
+    let nothing_done = applied.moved.is_empty()
+        && applied.added == 0
+        && applied.sidecars_updated == 0
+        && applied.removed.is_empty();
     if applied.add_error.is_some() && nothing_done {
         ready.messages.fail_with_detail(said, detail.join("\n"));
     } else if applied.add_error.is_some()
@@ -1252,6 +1270,7 @@ impl Review {
                 .iter()
                 .map(|a| a.copy_of.is_empty())
                 .collect(),
+            sidecar_updates: vec![true; plan.sidecar_updates.len()],
             removals: vec![false; plan.missing.len()],
             expanded: BTreeSet::new(),
             badges,
@@ -1321,6 +1340,14 @@ impl Review {
                 .filter(|(_, on)| **on)
                 .map(|(a, _)| a.file.clone())
                 .collect(),
+            sidecar_updates: self
+                .plan
+                .sidecar_updates
+                .iter()
+                .zip(&self.sidecar_updates)
+                .filter(|(_, on)| **on)
+                .map(|(u, _)| u.photo)
+                .collect(),
             removals: self
                 .plan
                 .missing
@@ -1357,6 +1384,7 @@ impl Review {
             .moves
             .iter()
             .map(|m| m.photo)
+            .chain(self.plan.sidecar_updates.iter().map(|u| u.photo))
             .chain(self.plan.missing.iter().map(|m| m.photo))
             .chain(
                 self.plan
@@ -1406,6 +1434,13 @@ impl Review {
                 "new files",
             ));
         }
+        if !p.sidecar_updates.is_empty() {
+            parts.push(crate::app::ui::widgets::plural(
+                p.sidecar_updates.len(),
+                "sidecar update",
+                "sidecar updates",
+            ));
+        }
         if !p.missing.is_empty() {
             parts.push(format!("{} missing", p.missing.len()));
         }
@@ -1435,6 +1470,7 @@ impl Review {
         self.plan.gone_folders.is_empty()
             && !self.moves.iter().any(|m| *m)
             && !self.additions.iter().any(|a| *a)
+            && !self.sidecar_updates.iter().any(|u| *u)
             && !self.removals.iter().any(|r| *r)
             && self.picks.iter().all(Option::is_none)
     }
@@ -1585,10 +1621,15 @@ impl Review {
                         let a = self.plan.additions[i].clone();
                         let detail = format!("in {}", self.place(a.file.parent()));
                         let mut on = self.additions[i];
-                        let copy_of = a
+                        let note = a
                             .copy_of
                             .first()
-                            .map(|id| format!("Same as a photo already here (#{})", id.0));
+                            .map(|id| format!("Same as a photo already here (#{})", id.0))
+                            .or_else(|| {
+                                a.split_from
+                                    .as_ref()
+                                    .map(|_| "Split from paired RAW".to_string())
+                            });
                         row(
                             ui,
                             &palette,
@@ -1599,10 +1640,58 @@ impl Review {
                                 detail: &detail,
                                 hover: &a.file.display().to_string(),
                                 chips: &[],
-                                note: copy_of.as_deref(),
+                                note: note.as_deref(),
                             },
                         );
                         self.additions[i] = on;
+                    }
+                });
+            }
+        }
+        if !self.plan.sidecar_updates.is_empty() {
+            let mut all = self.sidecar_updates.iter().all(|u| *u);
+            let some = self.sidecar_updates.iter().any(|u| *u);
+            let open_list = self.expanded.contains("sidecars");
+            let (toggled, expand) = card_header(
+                ui,
+                &palette,
+                Kind::Sidecars,
+                self.plan.sidecar_updates.len(),
+                &mut all,
+                some,
+                open_list,
+            );
+            if toggled {
+                self.sidecar_updates.fill(all);
+            }
+            self.toggle("sidecars", expand);
+            if self.expanded.contains("sidecars") {
+                list(ui, &palette, |ui| {
+                    for i in 0..self.plan.sidecar_updates.len() {
+                        let u = self.plan.sidecar_updates[i].clone();
+                        let mut on = self.sidecar_updates[i];
+                        let mut parts = Vec::new();
+                        if !u.added.is_empty() {
+                            parts.push(format!("pair {}", u.added.join(", ")));
+                        }
+                        if !u.removed.is_empty() {
+                            parts.push(format!("clear missing {}", u.removed.join(", ")));
+                        }
+                        let detail = parts.join(" \u{b7} ");
+                        row(
+                            ui,
+                            &palette,
+                            Row {
+                                on: Some((&mut on, true)),
+                                thumbnail: thumbnails.get(&u.photo),
+                                title: &file_name(&u.master_path),
+                                detail: &detail,
+                                hover: &u.master_path.display().to_string(),
+                                chips: &[],
+                                note: None,
+                            },
+                        );
+                        self.sidecar_updates[i] = on;
                     }
                 });
             }
@@ -1815,6 +1904,7 @@ enum Kind {
     Probable,
     New,
     Copies,
+    Sidecars,
     Missing,
     Choice,
 }
@@ -1841,6 +1931,10 @@ impl Kind {
                     "copies of photos already here"
                 )
             ),
+            Self::Sidecars => format!(
+                "Update sidecars for {}",
+                crate::app::ui::widgets::plural(n, "photo", "photos")
+            ),
             Self::Missing => format!(
                 "Remove {} from the catalog",
                 crate::app::ui::widgets::plural(n, "missing photo", "missing photos")
@@ -1864,6 +1958,9 @@ impl Kind {
             Self::Copies => {
                 "Exact copies of photos already in the catalog, usually duplicates. Left out unless you tick them."
             }
+            Self::Sidecars => {
+                "Paired sidecar files appeared or went missing on disk. Updating keeps the catalog in line without touching files."
+            }
             Self::Missing => {
                 "Not found on disk. Removing takes their edits, ratings and keywords out of the catalog; files elsewhere are not touched."
             }
@@ -1874,7 +1971,7 @@ impl Kind {
     }
     fn icon(self) -> Icon {
         match self {
-            Self::Moved | Self::Probable => Icon::Folder,
+            Self::Moved | Self::Probable | Self::Sidecars => Icon::Folder,
             Self::New | Self::Copies => Icon::FolderPlus,
             Self::Missing => Icon::Close,
             Self::Choice => Icon::Check,
@@ -1882,7 +1979,7 @@ impl Kind {
     }
     fn tint(self, palette: &theme::Palette) -> egui::Color32 {
         match self {
-            Self::Moved | Self::New => palette.accent(),
+            Self::Moved | Self::New | Self::Sidecars => palette.accent(),
             Self::Probable | Self::Copies => palette.tone(Tone::LABEL),
             Self::Missing => palette.danger(),
             Self::Choice => palette.warning(),
@@ -3483,6 +3580,65 @@ mod tests {
                 },
             );
         }
+    }
+
+    #[test]
+    fn shots_of_folder_sync_review_with_sidecar_updates() {
+        let make_plan = || {
+            let mut plan = SyncPlan::default();
+            plan.sidecar_updates
+                .push(crate::catalog::folder_sync::SidecarUpdate {
+                    photo: PhotoId(1),
+                    master_path: PathBuf::from("/Photos/Lisbon/IMG_0001.CR3"),
+                    added: vec!["JPG".into()],
+                    removed: Vec::new(),
+                });
+            plan.sidecar_updates
+                .push(crate::catalog::folder_sync::SidecarUpdate {
+                    photo: PhotoId(2),
+                    master_path: PathBuf::from("/Photos/Lisbon/IMG_0002.CR3"),
+                    added: Vec::new(),
+                    removed: vec!["THM".into()],
+                });
+            plan.additions.push(crate::catalog::folder_sync::Addition {
+                file: PathBuf::from("/Photos/Lisbon/IMG_0003.JPG"),
+                identity: crate::storage::Identity {
+                    size: 1234,
+                    modified_ns: 0,
+                    prefix_hash: String::new(),
+                },
+                copy_of: Vec::new(),
+                split_from: Some((PhotoId(3), "JPG".into())),
+            });
+            plan
+        };
+        crate::app::ui::shots::shot(
+            "folder-sync-review-sidecar-updates",
+            egui::vec2(760., 620.),
+            move |e, _| {
+                let scan = Scan {
+                    id: 1,
+                    name: "Lisbon".into(),
+                    root: Some(PathBuf::from("/Photos/Lisbon")),
+                    finding: false,
+                    catalog: CatalogLocation::File(PathBuf::from("synthetic.rawmakase")),
+                    generation: 0,
+                    preparing: Arc::new(AtomicBool::new(false)),
+                    files: Arc::new(AtomicUsize::new(42)),
+                    cancel: Arc::new(AtomicBool::new(false)),
+                    sent: Arc::new(AtomicBool::new(true)),
+                    thread: None,
+                };
+                let mut review = Review::new(scan, make_plan(), HashMap::new());
+                review.expanded.insert("sidecars");
+                review.expanded.insert("new");
+                e.onboarding.visible = false;
+                e.folder_sync.review = Some(review);
+                e.folder_sync.showing = true;
+                e.folder_sync.shown = true;
+            },
+            |e, ctx| e.folder_sync_window(ctx),
+        );
     }
 
     fn key_tap(key: egui::Key, modifiers: egui::Modifiers) -> Vec<egui::Event> {

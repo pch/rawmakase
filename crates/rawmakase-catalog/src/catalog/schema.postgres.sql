@@ -427,3 +427,9 @@ END
 $$ LANGUAGE plpgsql;
 CREATE OR REPLACE TRIGGER photo_keywords_face_keywords AFTER DELETE ON photo_keywords
     FOR EACH ROW EXECUTE FUNCTION photo_keywords_face_keywords();
+
+CREATE TABLE IF NOT EXISTS photo_sidecars (
+    photo BIGINT NOT NULL REFERENCES photos(id) ON DELETE CASCADE,
+    extension TEXT NOT NULL,
+    PRIMARY KEY (photo, extension)
+);

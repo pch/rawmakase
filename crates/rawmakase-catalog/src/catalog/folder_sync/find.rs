@@ -11,11 +11,14 @@ use super::scan::{Listing, list, merge_choices};
 use super::{FileState, Move, PlanKind, SyncInputs, SyncPlan, SyncScope, Target, folded, state_of};
 use crate::catalog::db::{Db, Reads, sql};
 use crate::catalog::ingest::{Matched, Place};
+use crate::catalog::paired_sidecars;
+use crate::catalog::sidecar::caseless;
 use crate::catalog::{Catalog, CatalogLocation, PhotoId};
 use crate::storage::{ChecksumRead, FileChecksum, Identity};
 use anyhow::{Result, bail};
 use rawmakase_cancel::Cancel;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 /// What Find on Disk works from: the catalog in one snapshot, as a
@@ -29,26 +32,40 @@ pub struct FindInputs {
 
 impl Catalog {
     /// What finding `photo` (a master or a virtual copy, which stands for
-    /// its master) at `file` needs, read in one snapshot.
+    /// its master) at `file` needs, read in one snapshot, using default
+    /// RAW+JPEG pairing (`treat_jpeg_separate = false`).
     pub fn find_inputs(&self, photo: PhotoId, file: &Path) -> Result<FindInputs> {
+        self.find_inputs_with(photo, file, false)
+    }
+    /// What finding `photo` (a master or a virtual copy, which stands for
+    /// its master) at `file` needs, read in one snapshot.
+    pub fn find_inputs_with(
+        &self,
+        photo: PhotoId,
+        file: &Path,
+        treat_jpeg_separate: bool,
+    ) -> Result<FindInputs> {
         find_inputs_in(
             &self.db,
             &self.location,
             &self.opener.computer.id,
             photo,
             file,
+            treat_jpeg_separate,
             Cancel::NEVER,
             || rawmakase_cancel::Cancelled::new("Find on Disk stopped").into(),
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn find_inputs_in(
     db: &Db,
     location: &CatalogLocation,
     computer: &str,
     photo: PhotoId,
     file: &Path,
+    treat_jpeg_separate: bool,
     cancel: Cancel<'_>,
     stopped: impl Fn() -> anyhow::Error,
 ) -> Result<FindInputs> {
@@ -92,6 +109,7 @@ pub(super) fn find_inputs_in(
             location,
             computer,
             SyncScope::Folder(folder),
+            treat_jpeg_separate,
             cancel,
             stopped,
         )?,
@@ -156,10 +174,34 @@ pub fn find_on_disk(
         FileState::Present => bail!("{name} is not missing: its file is where the catalog has it"),
         FileState::Error(e) => bail!("{name} could not be checked: {e}"),
     };
-    // The file picked.
+    // The file picked: never a file already claimed by any catalog photo or
+    // another master's paired sidecar.
     let file = &inputs.file;
     let known: HashSet<PathBuf> = s.masters.keys().filter_map(|id| s.path_of(*id)).collect();
-    if known.contains(file) {
+    let mut known_sidecars: HashSet<(PathBuf, String)> = HashSet::new();
+    for (&id, exts) in &s.sidecars {
+        if id == inputs.photo {
+            continue;
+        }
+        let Some(m) = s.masters.get(&id) else {
+            continue;
+        };
+        let Some(dir) = s.folders.get(&m.folder).and_then(|f| f.path.as_ref()) else {
+            continue;
+        };
+        for ext in exts {
+            if let Some(sidecar_name) = paired_sidecars::sidecar_filename(&m.filename, ext) {
+                known_sidecars.insert((dir.clone(), caseless(OsStr::new(&sidecar_name))));
+            }
+        }
+    }
+    let is_known = |p: &Path| {
+        known.contains(p)
+            || p.parent()
+                .zip(p.file_name())
+                .is_some_and(|(d, n)| known_sidecars.contains(&(d.to_path_buf(), caseless(n))))
+    };
+    if is_known(file) {
         bail!("{} is already in the catalog", file.display());
     }
     match std::fs::symlink_metadata(file) {
@@ -249,13 +291,14 @@ pub fn find_on_disk(
             offline,
         });
     }
-    // The files beside the one picked, by name; never one a photo names.
+    // The files beside the one picked, by name; never one a photo or another
+    // master's paired sidecar names.
     let files: Vec<PathBuf> = match list(&directory) {
         Listing::Listed { files, .. } => {
             let mut files: Vec<PathBuf> = files
                 .into_iter()
                 .map(|n| directory.join(n))
-                .filter(|f| f != file && !known.contains(f))
+                .filter(|f| f != file && !is_known(f))
                 .collect();
             files.sort();
             files
@@ -391,6 +434,7 @@ pub fn find_on_disk(
         }
     }
     let mut plan = SyncPlan {
+        treat_jpeg_separate: s.treat_jpeg_separate,
         kind: PlanKind::FindOnDisk {
             photo: inputs.photo,
             file: file.clone(),
