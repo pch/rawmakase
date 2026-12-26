@@ -134,6 +134,7 @@ impl Editor {
                         "curve",
                         "crop",
                         "set",
+                        "set_parameters",
                         "turn",
                         "action",
                         "open",
@@ -359,13 +360,19 @@ impl Editor {
         if target.mask.is_some()
             && !matches!(
                 operation,
-                Operation::Set(..) | Operation::Adjust(..) | Operation::ControlValue(..)
+                Operation::Set(..)
+                    | Operation::SetParameters(..)
+                    | Operation::Adjust(..)
+                    | Operation::ControlValue(..)
             )
         {
             return Err(Error::new(
                 "unsupported_scope",
                 "This command does not operate on a mask",
             ));
+        }
+        if let Operation::SetParameters(ref params) = operation {
+            self.preflight_parameters(params, &target)?;
         }
         // Only after read-only commands and target/busy refusals have returned:
         // a remembered crop aspect is an edit of its own before the command runs.
@@ -457,6 +464,7 @@ impl Editor {
                 let param = self.for_photo(param, target);
                 self.command_parameter(param, Some(value), 0, target, None)?
             }
+            Operation::SetParameters(params) => self.command_parameters(&params, target)?,
             Operation::Preset(target) => {
                 self.require_develop()?;
                 self.require_presets()?;
@@ -714,6 +722,52 @@ impl Editor {
         }
         Ok(())
     }
+    fn preflight_parameters(&self, params: &[(Param, f32)], target: &Target) -> Result<()> {
+        self.require_develop()?;
+        for &(_, value) in params {
+            if !value.is_finite() {
+                let err = crate::app::develop::ops::ParamError::InvalidValue;
+                return Err(Error::new(err.code(), err.message()));
+            }
+        }
+        if let Some(index) = target.mask {
+            if index >= self.core.document.edit.recipe().masks.len() {
+                let err = crate::app::develop::ops::ParamError::UnknownMask;
+                return Err(Error::new(err.code(), err.message()));
+            }
+            let default_adjust = crate::model::masks::LocalAdjust::default();
+            for &(param, _) in params {
+                if param.local_shown(&default_adjust).is_none() {
+                    let err = crate::app::develop::ops::ParamError::UnsupportedMaskParameter;
+                    return Err(Error::new(err.code(), err.message()));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn command_parameters(&mut self, params: &[(Param, f32)], target: &Target) -> Result<()> {
+        if let &[(param, value)] = params {
+            let param = self.for_photo(param, target);
+            return self.command_parameter(param, Some(value), 0, target, None);
+        }
+        self.require_develop()?;
+        let channel = self.view.mixer_adjust.min(2);
+        let photo = self.core.document.metadata.clone();
+        let mut draft = self.core.document.edit.recipe().clone();
+        let step = crate::app::develop::ops::apply_param_batch(
+            &mut draft,
+            params,
+            target.mask,
+            channel,
+            "Set Parameters",
+            photo.as_ref(),
+        )
+        .map_err(|e| Error::new(e.code(), e.message()))?;
+        if let Some(step) = step {
+            self.change_edit(Some(step), |r| *r = draft);
+        }
+        Ok(())
+    }
     /// Sets several of the open photo's settings in one edit and one History
     /// step named `name`, as `set` sets each: an extension's proposal. The
     /// caller has checked the photo is the one the proposal was computed for;
@@ -737,8 +791,15 @@ impl Editor {
         self.ensure_aspect_read();
         let photo = self.core.document.metadata.clone();
         let mut draft = self.core.document.edit.recipe().clone();
-        if let Some(step) =
-            crate::app::develop::ops::apply_param_batch(&mut draft, settings, name, photo.as_ref())
+        if let Some(step) = crate::app::develop::ops::apply_param_batch(
+            &mut draft,
+            settings,
+            None,
+            0,
+            name,
+            photo.as_ref(),
+        )
+        .map_err(|e| Error::new(e.code(), e.message()))?
         {
             self.change_edit(Some(step), |r| *r = draft);
         }

@@ -10,7 +10,9 @@
 // and clients build on.
 #![warn(missing_docs)]
 use clap::{Parser, Subcommand};
-use rawmakase_protocol::request::{CollectionKind, MAX_PROFILE_AMOUNT, MAX_TICKS, Module, Press};
+use rawmakase_protocol::request::{
+    CollectionKind, MAX_PARAMETERS, MAX_PROFILE_AMOUNT, MAX_TICKS, Module, Press,
+};
 use rawmakase_protocol::{Endpoint, PROTOCOL, Request, Target};
 use serde_json::{Value, json};
 use std::{
@@ -252,13 +254,18 @@ enum Command {
         /// color_noise_smoothness, or band1..band8 with .hue .sat .lum .gray
         slider: String,
     },
-    /// Set a slider: EV for exposure, kelvin for temperature, degrees for
-    /// straighten, pixels for sharpening_radius, 0..150 for sharpening_amount,
-    /// else percent
+    /// Set one slider (`set exposure 0.5`) or several together in one undo step
+    /// (`set exposure=0.85 contrast=5 highlights=-65 shadows=38`): EV for
+    /// exposure, kelvin for temperature, degrees for straighten, pixels for
+    /// sharpening_radius, 0..150 for sharpening_amount, else percent
     Set {
-        slider: String,
-        #[arg(allow_negative_numbers = true)]
-        value: f64,
+        /// Either `<slider> <value>` or one or more `<slider>=<value>` assignments
+        #[arg(
+            required = true,
+            allow_negative_numbers = true,
+            value_name = "SLIDER[=VALUE]"
+        )]
+        args: Vec<String>,
     },
     /// Replace the RGB, red, green or blue point curve with 2–32 normalized
     /// 0–1 `X,Y` points (strictly increasing inputs)
@@ -854,10 +861,7 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
         }
         Command::Job { id } => vec![Request::Job { job_id: *id }],
         Command::State | Command::Get { .. } | Command::Controls => vec![Request::State],
-        Command::Set { slider, value } => vec![Request::Set {
-            param: slider.clone(),
-            value: *value,
-        }],
+        Command::Set { args } => vec![parse_set_args(args)?],
         Command::Curve { channel, points } => {
             let [min, max] = rawmakase_protocol::curve::POINT_COUNT;
             if !(min..=max).contains(&points.len()) {
@@ -1230,6 +1234,56 @@ fn parse_region(spec: &str) -> Result<rawmakase_protocol::request::MeasureRegion
     };
     region.validate().map_err(str::to_owned)?;
     Ok(region)
+}
+
+/// Parses `set` arguments: either `<slider> <value>` (single `set`) or one or
+/// more `<slider>=<value>` assignments (`set_parameters` in one undo step).
+fn parse_set_args(args: &[String]) -> Result<Request, String> {
+    let parse_finite = |name: &str, raw: &str| -> Result<f64, String> {
+        let value: f64 = raw
+            .parse()
+            .map_err(|_| format!("invalid value \"{raw}\" for \"{name}\""))?;
+        if !value.is_finite() || !(value as f32).is_finite() {
+            return Err(format!("value for \"{name}\" must be a finite float"));
+        }
+        Ok(value)
+    };
+    let with_eq = args.iter().filter(|a| a.contains('=')).count();
+    if with_eq == 0 {
+        return match args {
+            [slider, value] => Ok(Request::Set {
+                param: slider.clone(),
+                value: parse_finite(slider, value)?,
+            }),
+            [slider] => Err(format!(
+                "missing value for \"{slider}\" (use `set SLIDER VALUE` or `set SLIDER=VALUE ...`)"
+            )),
+            _ => Err("use `set SLIDER=VALUE ...` to set several parameters at once".into()),
+        };
+    }
+    if with_eq != args.len() {
+        return Err("use either `set SLIDER VALUE` or `set SLIDER=VALUE ...`".into());
+    }
+    if args.len() > MAX_PARAMETERS {
+        return Err(format!(
+            "at most {MAX_PARAMETERS} parameters may be set at once"
+        ));
+    }
+    let mut values = std::collections::BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in args {
+        let (name, raw) = entry
+            .split_once('=')
+            .expect("all entries contain `=` as checked above");
+        if name.is_empty() {
+            return Err(format!("missing parameter name in \"{entry}\""));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(format!("duplicate parameter \"{name}\""));
+        }
+        values.insert(name.to_owned(), parse_finite(name, raw)?);
+    }
+    Ok(Request::SetParameters { values })
 }
 
 /// Whether `state` has photo `id` (any photo, without one) loaded in Develop;
@@ -1729,11 +1783,12 @@ mod tests {
                 .map(|e| e.kind()),
             Some(clap::error::ErrorKind::DisplayHelp)
         );
-        assert_eq!(
-            Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "-s"])
-                .err()
-                .map(|e| e.kind()),
-            Some(clap::error::ErrorKind::MissingRequiredArgument)
+        let cli = Cli::try_parse_from(["rawmakase-ctl", "set", "exposure", "-s"]).unwrap();
+        assert!(cli.state);
+        assert!(
+            requests(&cli.command)
+                .unwrap_err()
+                .contains("missing value")
         );
         for args in [
             ["rawmakase-ctl", "set", "exposure", "-x"],
@@ -2227,5 +2282,80 @@ mod tests {
             Cli::try_parse_from(["rawmakase-ctl", "measure", "--region", "=0.1,0.1,0.2,0.2"])
                 .unwrap();
         assert!(requests(&bad_label.command).is_err());
+    }
+
+    #[test]
+    fn set_accepts_multiple_key_value_pairs_as_set_parameters() {
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--photo-id",
+            "17",
+            "--generation",
+            "2",
+            "--revision",
+            "3",
+            "-s",
+            "set",
+            "exposure=0.85",
+            "contrast=5",
+            "highlights=-65",
+            "shadows=38",
+        ])
+        .unwrap();
+        assert!(cli.state);
+        assert_eq!(cli.photo_id, Some(17));
+        assert_eq!(cli.generation, Some(2));
+        assert_eq!(cli.revision, Some(3));
+        assert_eq!(
+            requests(&cli.command).unwrap(),
+            vec![json!({
+                "cmd": "set_parameters",
+                "values": {
+                    "contrast": 5.0,
+                    "exposure": 0.85,
+                    "highlights": -65.0,
+                    "shadows": 38.0
+                }
+            })]
+        );
+
+        let single_kv = Cli::try_parse_from(["rawmakase-ctl", "set", "exposure=-0.5"]).unwrap();
+        assert_eq!(
+            requests(&single_kv.command).unwrap(),
+            vec![json!({
+                "cmd": "set_parameters",
+                "values": {"exposure": -0.5}
+            })]
+        );
+
+        for bad in [
+            vec!["rawmakase-ctl", "set", "exposure=1", "exposure=2"],
+            vec!["rawmakase-ctl", "set", "Exposure=1", "exposure=2"],
+            vec!["rawmakase-ctl", "set", "exposure=1", "contrast", "5"],
+            vec!["rawmakase-ctl", "set", "exposure", "1", "contrast", "5"],
+            vec!["rawmakase-ctl", "set", "=1"],
+            vec!["rawmakase-ctl", "set", "exposure=bright"],
+            vec!["rawmakase-ctl", "set", "exposure=1e100"],
+            vec!["rawmakase-ctl", "set", "exposure", "NaN"],
+        ] {
+            let cli = Cli::try_parse_from(&bad).unwrap();
+            assert!(requests(&cli.command).is_err(), "{bad:?}");
+        }
+
+        // Invalid `set` arguments report an argument error even when the app is
+        // not running (before attempting to read `control.json`).
+        let missing_dir = std::env::temp_dir().join("rawmakase-nonexistent-ctl-test");
+        let cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            missing_dir.to_str().unwrap(),
+            "set",
+            "exposure",
+            "bright",
+        ])
+        .unwrap();
+        let err = run(cli).unwrap_err();
+        assert!(err.contains("invalid value"), "{err}");
+        assert!(!err.contains("control.json"), "{err}");
     }
 }

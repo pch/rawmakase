@@ -3087,3 +3087,343 @@ fn measure_on_editable_preview_refuses_full_and_keeps_preview_with_original_dime
     assert_eq!(m["full_width"], 640);
     assert_eq!(m["full_height"], 480);
 }
+
+#[test]
+fn set_parameters_applies_global_and_mask_batches_in_one_undo_step_and_revision() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    let (mut e, ctx) = editor();
+    let caps = json(
+        e.execute_command(Command::new(Operation::Capabilities), &ctx)
+            .unwrap(),
+    );
+    assert!(
+        caps["commands"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("set_parameters"))
+    );
+
+    let initial_recipe = e.core.document.edit.recipe().clone();
+    let initial_state = e.command_state();
+    let initial_rev = initial_state.revision;
+    let initial_gen = initial_state.generation;
+    let initial_steps = e.core.document.edit.history().steps().0.len();
+
+    let batch = vec![
+        (Param::Setting(ParameterId::Exposure), 0.85),
+        (Param::Setting(ParameterId::Contrast), 5.0),
+        (Param::Setting(ParameterId::Highlights), -65.0),
+        (Param::Setting(ParameterId::Shadows), 38.0),
+    ];
+
+    // Stale revision leaves the recipe, History and revision untouched.
+    let mut stale = Command::new(Operation::SetParameters(batch.clone()));
+    stale.target.generation = Some(initial_gen);
+    stale.target.revision = Some(initial_rev + 1);
+    assert_eq!(
+        e.execute_command(stale, &ctx).unwrap_err().code,
+        "stale_target"
+    );
+    assert_eq!(*e.core.document.edit.recipe(), initial_recipe);
+    assert_eq!(e.core.automation.revision, initial_rev);
+
+    // Valid guarded batch applies all four sliders in one step and one revision.
+    let mut cmd = Command::new(Operation::SetParameters(batch.clone()));
+    cmd.target.generation = Some(initial_gen);
+    cmd.target.revision = Some(initial_rev);
+    e.execute_command(cmd, &ctx).unwrap();
+
+    let after = e.command_state();
+    assert_eq!(after.revision, initial_rev + 1);
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        initial_steps + 1
+    );
+    let (steps, applied) = e.core.document.edit.history().steps();
+    assert_eq!(steps[applied - 1].name, "Set Parameters");
+    let values = json(&after)["values"].clone();
+    assert_eq!(values["exposure"], 0.85);
+    assert_eq!(values["contrast"], 5.0);
+    assert_eq!(values["highlights"], -65.0);
+    assert_eq!(values["shadows"], 38.0);
+
+    // Re-applying identical values does not add a History step or advance revision.
+    let mut noop = Command::new(Operation::SetParameters(batch));
+    noop.target.generation = Some(after.generation);
+    noop.target.revision = Some(after.revision);
+    e.execute_command(noop, &ctx).unwrap();
+    assert_eq!(e.command_state().revision, after.revision);
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        initial_steps + 1
+    );
+
+    // Single Undo restores all four sliders; single Redo reapplies all four.
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(*e.core.document.edit.recipe(), initial_recipe);
+    e.execute_command(Command::new(Operation::Action(Action::Redo)), &ctx)
+        .unwrap();
+    assert!((e.core.document.edit.recipe().exposure - 0.85).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().shadows - 0.38).abs() < 1e-6);
+
+    // Mask-scoped batch: requires generation/revision, validates all params atomically,
+    // and undoes in one step.
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.0],
+                to: [1.0, 1.0],
+            })],
+            ..Default::default()
+        });
+    });
+    let mask_state = e.command_state();
+    let mask_recipe_before = e.core.document.edit.recipe().clone();
+    let mask_steps_before = e.core.document.edit.history().steps().0.len();
+
+    let mut unguarded_mask = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Exposure), 0.5),
+        (Param::Setting(ParameterId::Contrast), 10.0),
+    ]));
+    unguarded_mask.target.mask = Some(0);
+    assert_eq!(
+        e.execute_command(unguarded_mask, &ctx).unwrap_err().code,
+        "target_required"
+    );
+
+    let mut bad_mask = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Exposure), 1.0),
+        (Param::Setting(ParameterId::Vibrance), 20.0),
+    ]));
+    bad_mask.target.generation = Some(mask_state.generation);
+    bad_mask.target.revision = Some(mask_state.revision);
+    bad_mask.target.mask = Some(0);
+    assert_eq!(
+        e.execute_command(bad_mask, &ctx).unwrap_err().code,
+        "unsupported_parameter"
+    );
+    assert_eq!(*e.core.document.edit.recipe(), mask_recipe_before);
+    assert_eq!(e.command_state().revision, mask_state.revision);
+
+    let mut good_mask = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Exposure), 0.5),
+        (Param::Setting(ParameterId::Temperature), 35.0),
+    ]));
+    good_mask.target.generation = Some(mask_state.generation);
+    good_mask.target.revision = Some(mask_state.revision);
+    good_mask.target.mask = Some(0);
+    e.execute_command(good_mask, &ctx).unwrap();
+    assert_eq!(e.command_state().revision, mask_state.revision + 1);
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        mask_steps_before + 1
+    );
+    assert!((e.core.document.edit.recipe().masks[0].adjust.exposure - 0.5).abs() < 1e-6);
+    assert!((e.core.document.edit.recipe().masks[0].adjust.temperature - 0.35).abs() < 1e-6);
+
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(*e.core.document.edit.recipe(), mask_recipe_before);
+
+    // Single-entry SetParameters keeps the individual slider's History step label and value.
+    let single_state = e.command_state();
+    let mut single = Command::new(Operation::SetParameters(vec![(
+        Param::Setting(ParameterId::Exposure),
+        0.5,
+    )]));
+    single.target.generation = Some(single_state.generation);
+    single.target.revision = Some(single_state.revision);
+    e.execute_command(single, &ctx).unwrap();
+    let (steps, applied) = e.core.document.edit.history().steps();
+    assert_eq!(steps[applied - 1].name, "Exposure");
+    assert_eq!(steps[applied - 1].value, "+0.50");
+
+    // SetParameters ends an active turn gesture so Undo separates them.
+    let before_turn = e.core.document.edit.recipe().clone();
+    let steps_before_turn = e.core.document.edit.history().steps().0.len();
+    e.execute_command(
+        Command::new(Operation::Adjust(Param::Setting(ParameterId::Contrast), 5)),
+        &ctx,
+    )
+    .unwrap();
+    let after_turn = e.core.document.edit.recipe().clone();
+    let turn_state = e.command_state();
+    let mut after_turn_batch = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Highlights), -20.0),
+        (Param::Setting(ParameterId::Shadows), 20.0),
+    ]));
+    after_turn_batch.target.generation = Some(turn_state.generation);
+    after_turn_batch.target.revision = Some(turn_state.revision);
+    e.execute_command(after_turn_batch, &ctx).unwrap();
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        steps_before_turn + 2
+    );
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(*e.core.document.edit.recipe(), after_turn);
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(*e.core.document.edit.recipe(), before_turn);
+}
+
+#[test]
+fn set_parameters_remaps_relative_white_balance_on_rendered_photos() {
+    use crate::camera_data::{Metadata, Source};
+    let (mut e, ctx) = editor();
+    let rendered = Metadata {
+        width: 12,
+        height: 8,
+        wb: [1.; 3],
+        source: Source::Rendered,
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(rendered);
+    e.core.document.edit.setup_mut().auto_white_balance = Some([5000., 0.]);
+    let state = e.command_state();
+    let mut cmd = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Temperature), 25.0),
+        (Param::Setting(ParameterId::Tint), -15.0),
+    ]));
+    cmd.target.generation = Some(state.generation);
+    cmd.target.revision = Some(state.revision);
+    e.execute_command(cmd, &ctx).unwrap();
+    let r = e.core.document.edit.recipe();
+    assert!((r.incremental_temperature - 25.0).abs() < 1e-6);
+    assert!((r.incremental_tint + 15.0).abs() < 1e-6);
+    assert_eq!(r.auto_white_balance, None);
+    assert_eq!(r.wb, [1.; 3]);
+}
+
+#[test]
+fn rejected_mask_batch_never_applies_remembered_crop() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session {
+            crop_aspect: "1x1".into(),
+            crop_remember_aspect: true,
+            ..Default::default()
+        },
+        None,
+    );
+    e.onboarding.visible = false;
+    e.core.module = Module::Develop;
+    let metadata = crate::camera_data::Metadata {
+        width: 300,
+        height: 200,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(metadata.clone());
+    e.core
+        .document
+        .set_image(Arc::new(crate::camera_data::CameraImage {
+            recovered: Default::default(),
+            width: 300,
+            height: 200,
+            pixels: vec![[0.1; 3]; 60_000].into(),
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+    e.core.document.edit.setup_mut().masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.0, 0.0],
+            to: [1.0, 1.0],
+        })],
+        ..Default::default()
+    });
+    e.view.toggle(Tool::Crop);
+
+    let state = e.command_state();
+    let before = e.core.document.edit.recipe().clone();
+    let steps_before = e.core.document.edit.history().steps().0.len();
+
+    for (params, mask, expected) in [
+        (
+            vec![
+                (Param::Setting(ParameterId::Exposure), 1.0),
+                (Param::Setting(ParameterId::Vibrance), 20.0),
+            ],
+            0,
+            "unsupported_parameter",
+        ),
+        (
+            vec![(Param::Setting(ParameterId::Vibrance), 20.0)],
+            0,
+            "unsupported_parameter",
+        ),
+        (
+            vec![(Param::Setting(ParameterId::Exposure), 0.5)],
+            5,
+            "unknown_mask",
+        ),
+    ] {
+        let mut cmd = Command::new(Operation::SetParameters(params));
+        cmd.target.generation = Some(state.generation);
+        cmd.target.revision = Some(state.revision);
+        cmd.target.mask = Some(mask);
+        assert_eq!(e.execute_command(cmd, &ctx).unwrap_err().code, expected);
+        assert_eq!(*e.core.document.edit.recipe(), before);
+        assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+        assert_eq!(e.core.document.edit.history().steps().0.len(), steps_before);
+        assert_eq!(e.command_state().revision, state.revision);
+        assert!(!e.core.document.edit.save_state().needs_save());
+    }
+}
+
+#[test]
+fn set_parameters_enables_switched_off_panels_in_mixed_batches_and_undoes_in_one_step() {
+    use crate::model::panels::{Panel, PanelState};
+
+    let (mut e, ctx) = editor();
+    let initial_exposure = e.core.document.edit.recipe().exposure;
+    let initial_luma = e.core.document.edit.recipe().noise_luma;
+    {
+        let setup = e.core.document.edit.setup_mut();
+        setup.panels.set(Panel::Detail, PanelState::Off);
+        setup.panels.set(Panel::ColorMixer, PanelState::Off);
+    }
+    let state = e.command_state();
+    let steps_before = e.core.document.edit.history().steps().0.len();
+
+    let mut cmd = Command::new(Operation::SetParameters(vec![
+        (Param::Setting(ParameterId::Exposure), 0.6),
+        (Param::Setting(ParameterId::LuminanceNoise), 25.0),
+        (Param::Hsl(0, 1), 15.0),
+    ]));
+    cmd.target.generation = Some(state.generation);
+    cmd.target.revision = Some(state.revision);
+    e.execute_command(cmd, &ctx).unwrap();
+
+    let recipe = e.core.document.edit.recipe();
+    assert!((recipe.exposure - 0.6).abs() < 1e-6);
+    assert!((recipe.noise_luma - 0.25).abs() < 1e-6);
+    assert!((recipe.hsl[0][1] - 0.15).abs() < 1e-6);
+    assert_eq!(recipe.panels.state(Panel::Detail), PanelState::On);
+    assert_eq!(recipe.panels.state(Panel::ColorMixer), PanelState::On);
+    assert_eq!(e.command_state().revision, state.revision + 1);
+    assert_eq!(
+        e.core.document.edit.history().steps().0.len(),
+        steps_before + 1
+    );
+
+    // One Undo restores every changed value and switches both panels back Off.
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    let undone = e.core.document.edit.recipe();
+    assert_eq!(undone.exposure, initial_exposure);
+    assert_eq!(undone.noise_luma, initial_luma);
+    assert_eq!(undone.hsl[0][1], 0.0);
+    assert_eq!(undone.panels.state(Panel::Detail), PanelState::Off);
+    assert_eq!(undone.panels.state(Panel::ColorMixer), PanelState::Off);
+}

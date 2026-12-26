@@ -106,6 +106,7 @@ fn stdio_discovery_and_missing_app_return_useful_results() {
         "set_photo_metadata",
         "open_photo",
         "set_parameter",
+        "set_parameters",
         "set_tone_curve",
         "apply_curve_preset",
         "list_presets",
@@ -306,6 +307,24 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
     );
     assert_ne!(set["result"]["isError"], true);
     assert_eq!(set["result"]["structuredContent"]["state"]["revision"], 7);
+    let batch = client.tool(
+        "set_parameters",
+        json!({"values":{"exposure":0.85,"contrast":5,"highlights":-65,"shadows":38},"target":target}),
+    );
+    assert_ne!(batch["result"]["isError"], true, "{batch}");
+    assert_eq!(batch["result"]["structuredContent"]["state"]["revision"], 7);
+    let mask_target = json!({"photo_id":17,"generation":3,"revision":7,"mask":0});
+    let mask_batch = client.tool(
+        "set_parameters",
+        json!({"values":{"exposure":0.5,"temperature":35},"target":mask_target}),
+    );
+    assert_ne!(mask_batch["result"]["isError"], true, "{mask_batch}");
+    let empty_batch = client.tool("set_parameters", json!({"values":{},"target":target}));
+    assert_eq!(empty_batch["result"]["isError"], true, "{empty_batch}");
+    assert_eq!(
+        empty_batch["result"]["structuredContent"]["code"],
+        "invalid_request"
+    );
     let bad = client.tool(
         "set_parameter",
         json!({"param":"exposure","value":1,"target":{"generation":3,"revision":6}}),
@@ -401,6 +420,19 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
     );
     assert!(started.elapsed() < Duration::from_secs(10));
     let requests = desktop.requests.lock().unwrap();
+    let batch_req = requests
+        .iter()
+        .find(|r| r["cmd"] == "set_parameters" && r["target"]["mask"].is_null())
+        .unwrap();
+    assert_eq!(batch_req["target"]["revision"], 7);
+    assert_eq!(batch_req["values"]["contrast"], 5.0);
+    assert_eq!(batch_req["values"]["highlights"], -65.0);
+    let mask_batch_req = requests
+        .iter()
+        .find(|r| r["cmd"] == "set_parameters" && r["target"]["mask"] == 0)
+        .unwrap();
+    assert_eq!(mask_batch_req["values"]["exposure"], 0.5);
+    assert_eq!(mask_batch_req["values"]["temperature"], 35.0);
     let curve = requests.iter().find(|r| r["cmd"] == "curve").unwrap();
     assert_eq!(curve["target"]["revision"], 7);
     assert_eq!(

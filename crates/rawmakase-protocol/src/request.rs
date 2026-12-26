@@ -19,6 +19,8 @@ use crate::CurveChannel;
 pub const MAX_PHOTOS: u64 = 500;
 /// How many catalog entries `photos` returns when it is not told.
 pub const DEFAULT_PHOTOS: u64 = 100;
+/// The most parameters one `set_parameters` request may carry.
+pub const MAX_PARAMETERS: usize = 128;
 /// How far one `turn` moves a parameter at most, either way.
 pub const MAX_TICKS: i32 = 1000;
 /// The longest edge `export`'s `max_edge` and `preview` accept, in pixels.
@@ -333,6 +335,14 @@ pub enum Request {
         /// docs/automation.md.
         #[serde(deserialize_with = "finite")]
         value: f64,
+    },
+    /// Sets several parameters together in one edit and one undo step. Every
+    /// name and value is checked before anything is applied.
+    SetParameters {
+        /// Parameter names (as for `set`) mapped to finite `f32` values in
+        /// displayed units; at least one and at most [`MAX_PARAMETERS`].
+        #[serde(deserialize_with = "parameters")]
+        values: std::collections::BTreeMap<String, f64>,
     },
     /// Turns a parameter by ticks, as a dial would.
     Turn {
@@ -1090,6 +1100,48 @@ fn finite<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
         .filter(|n| n.is_finite() && (*n as f32).is_finite())
         .ok_or_else(|| D::Error::custom("value must be a finite float"))
 }
+fn parameters<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<std::collections::BTreeMap<String, f64>, D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = std::collections::BTreeMap<String, f64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object mapping parameter names to finite floats")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut access: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut map = std::collections::BTreeMap::new();
+            while let Some(key) = access.next_key::<String>()? {
+                if map.len() >= MAX_PARAMETERS {
+                    return Err(A::Error::custom(format!(
+                        "values may set at most {MAX_PARAMETERS} parameters"
+                    )));
+                }
+                if map.contains_key(&key) {
+                    return Err(A::Error::custom(format!(
+                        "duplicate parameter `{key}` in values"
+                    )));
+                }
+                let value = access
+                    .next_value::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (*n as f32).is_finite())
+                    .ok_or_else(|| A::Error::custom("values must be finite floats"))?;
+                map.insert(key, value);
+            }
+            if map.is_empty() {
+                return Err(A::Error::custom("values must set at least one parameter"));
+            }
+            Ok(map)
+        }
+    }
+    d.deserialize_map(Visitor)
+}
 fn ticks<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
     let max = i64::from(MAX_TICKS);
     integer(d, "ticks", -max, max).map(|n| n as i32)
@@ -1254,6 +1306,19 @@ mod tests {
                 Request::Set {
                     param: "band3.sat".into(),
                     value: -20.0,
+                },
+            ),
+            (
+                json!({"cmd":"set_parameters","values":{"exposure":0.85,"contrast":5,"highlights":-65,"shadows":38}}),
+                Request::SetParameters {
+                    values: [
+                        ("contrast".into(), 5.0),
+                        ("exposure".into(), 0.85),
+                        ("highlights".into(), -65.0),
+                        ("shadows".into(), 38.0),
+                    ]
+                    .into_iter()
+                    .collect(),
                 },
             ),
             (
@@ -1444,6 +1509,23 @@ mod tests {
                 json!({"cmd":"set","param":"exposure","value":1e100}),
                 "value must be a finite float",
             ),
+            (
+                json!({"cmd":"set_parameters","values":{}}),
+                "values must set at least one parameter",
+            ),
+            (
+                json!({"cmd":"set_parameters","values":[]}),
+                "an object mapping parameter names to finite floats",
+            ),
+            (
+                json!({"cmd":"set_parameters","values":{"exposure":1e100}}),
+                "values must be finite floats",
+            ),
+            (
+                json!({"cmd":"set_parameters","values":{"exposure":"bright"}}),
+                "values must be finite floats",
+            ),
+            (json!({"cmd":"set_parameters"}), "missing field `values`"),
             (
                 json!({"cmd":"turn","param":"exposure","ticks":1.5}),
                 "ticks must be an integer from -1000 to 1000",
@@ -2102,5 +2184,22 @@ mod tests {
             let error = parse(value.clone()).unwrap_err();
             assert!(error.contains(message), "{value}: {error}");
         }
+    }
+
+    #[test]
+    fn set_parameters_rejects_duplicate_keys_and_oversized_batches() {
+        let dup = serde_json::from_str::<Request>(
+            r#"{"cmd":"set_parameters","values":{"exposure":0.5,"exposure":1.0}}"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(dup.contains("duplicate parameter"), "{dup}");
+
+        let mut too_many = serde_json::Map::new();
+        for i in 0..=MAX_PARAMETERS {
+            too_many.insert(format!("p{i}"), json!(1.0));
+        }
+        let err = parse(json!({"cmd":"set_parameters","values":too_many})).unwrap_err();
+        assert!(err.contains(&format!("at most {MAX_PARAMETERS}")), "{err}");
     }
 }
