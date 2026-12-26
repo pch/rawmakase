@@ -89,6 +89,23 @@ impl Editor {
         let ratio = self.crop_constraint()?;
         crop::fit(self.core.document.edit.recipe().crop, ratio)
     }
+    /// The remembered crop [`Self::read_aspect`] will apply before the next
+    /// committed edit, without mutating the recipe or view state.
+    pub(in crate::app) fn pending_remembered_crop(&self) -> Option<[f32; 4]> {
+        if !self.view.is(Tool::Crop) || self.view.aspect_read {
+            return None;
+        }
+        let photo = self.crop_frame()?;
+        let c = self.core.document.edit.recipe().crop;
+        let free = self.view.chosen_aspect == crop::FREE;
+        if c == [0., 0., 1., 1.] && self.view.remember_aspect && !self.view.aspect_carried && !free
+        {
+            let ratio = crop::constraint(self.view.chosen_aspect, photo.into())?;
+            let fitted = crop::fit(c, ratio)?;
+            return (fitted != c).then_some(fitted);
+        }
+        None
+    }
     /// Opening the Crop tool shows the photo's own aspect, as Lightroom does,
     /// rather than the last photo's: Original at the photo's ratio, a preset it
     /// matches, or else its exact ratio as Custom. With [`ViewState::remember_aspect`]

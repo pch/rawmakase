@@ -485,6 +485,11 @@ impl MaskTool {
         self.drag = Drag::None;
         self.put_by();
     }
+    /// Whether a mask handle, brush, creation or sample drag is active.
+    #[cfg(test)]
+    pub(in crate::app) fn has_active_drag(&self) -> bool {
+        !matches!(self.drag, Drag::None)
+    }
     /// The mask whose overlay shows while the pointer is over its pin or its row in
     /// the mask list, as in Lightroom, whether or not Show Overlay is on.
     pub(in crate::app) fn hovered(&self) -> Option<usize> {
@@ -1834,6 +1839,9 @@ impl Editor {
     /// never the uncropped Crop view, Before-only Compare, or a hovered preset.
     fn committed_range_source_recipe(&self) -> crate::model::recipe::Recipe {
         let mut r = self.core.document.edit.recipe().as_rendered().into_owned();
+        if let Some(crop) = self.pending_remembered_crop() {
+            r.crop = crop;
+        }
         r.masks.clear();
         r.sharpening = 0.;
         r.hdr.sdr = Default::default();

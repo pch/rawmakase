@@ -147,6 +147,7 @@ impl Editor {
         let index = crate::model::masks::add_mask(&mut preview_masks, group.clone())
             .map_err(|full| Error::new("limit_reached", full.message()))?;
         self.ensure_aspect_read();
+        self.view.masking.end_drag();
         self.change_edit(None, |r| {
             let _ = crate::model::masks::add_mask(&mut r.masks, group);
         });
@@ -203,6 +204,7 @@ impl Editor {
             .validate()
             .map_err(|e| Error::new("invalid_request", e.to_string()))?;
         self.ensure_aspect_read();
+        self.view.masking.end_drag();
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(mask_index) {
                 *mask = preview_group;
@@ -282,6 +284,7 @@ impl Editor {
         }
         let deleted_mask = component.is_none() || mask.components.len() == 1;
         self.ensure_aspect_read();
+        self.view.masking.end_drag();
         // Flush any earlier pending steps (such as a remembered crop) before
         // recording this control deletion as an unsynced undo step so Auto Sync
         // never alters masks on other selected photos.

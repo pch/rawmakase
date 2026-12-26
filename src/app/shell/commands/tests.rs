@@ -4075,3 +4075,153 @@ fn duplicate_create_mask_name_does_not_apply_remembered_crop() {
     assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
     assert_eq!(e.command_state().revision, before_state.revision);
 }
+
+#[test]
+fn color_range_sampling_uses_pending_remembered_crop() {
+    use super::Tool;
+    use crate::camera_data::CameraImage;
+    use crate::model::masks::MaskShape;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    // 24x8 image: outer thirds blue, center 8x8 square green.
+    let (w, h) = (24usize, 8usize);
+    let mut pixels = Vec::with_capacity(w * h);
+    for _y in 0..h {
+        for x in 0..w {
+            if (8..16).contains(&x) {
+                pixels.push([0.1, 0.7, 0.2]);
+            } else {
+                pixels.push([0.1, 0.2, 0.7]);
+            }
+        }
+    }
+    let metadata = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(metadata.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&metadata);
+    e.core.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: pixels.into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    }));
+
+    // Unread 1:1 remembered crop will crop to the center 8x8 green square.
+    e.view.set_tool(Tool::Crop);
+    e.view.remember_aspect = true;
+    e.view.aspect_read = false;
+    e.view.aspect_carried = false;
+    e.view.chosen_aspect = 1.0;
+
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: None,
+                source: MaskSource::ColorRange {
+                    // [0.1, 0.5] is blue on the uncropped 24x8 image, but green
+                    // inside the committed 1:1 center square.
+                    point: Some([0.1, 0.5]),
+                    area: None,
+                    samples: Vec::new(),
+                    amount: 0.5,
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    let crop = e.core.document.edit.recipe().crop;
+    assert!((crop[0] - 1.0 / 3.0).abs() < 1e-4, "crop={crop:?}");
+    assert!((crop[2] - 2.0 / 3.0).abs() < 1e-4, "crop={crop:?}");
+    let lab = match &e.core.document.edit.recipe().masks[0].components[0].shape {
+        MaskShape::ColorRange { samples, .. } => samples[0].colors()[0],
+        other => panic!("expected ColorRange, got {other:?}"),
+    };
+    assert!(
+        lab[1] < -0.05 && lab[2] > 0.,
+        "expected green from committed square crop, got {lab:?}"
+    );
+}
+
+#[test]
+fn create_and_add_mask_end_active_mask_drag() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use rawmakase_protocol::request::{MaskOp as WireMaskOp, MaskSource};
+
+    let (mut e, ctx) = editor();
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            name: "Brush".into(),
+            components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+            ..Default::default()
+        });
+    });
+    e.select_mask(Some(0), Some(0));
+    e.paint_for_tests(&[[0.2, 0.2], [0.4, 0.4]], false);
+    assert!(e.view.masking.has_active_drag());
+
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: None,
+                source: MaskSource::Linear {
+                    from: [0.0, 0.0],
+                    to: [1.0, 1.0],
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+
+    e.select_mask(Some(0), Some(0));
+    e.paint_for_tests(&[[0.3, 0.3], [0.5, 0.5]], false);
+    assert!(e.view.masking.has_active_drag());
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::AddMaskComponent {
+                op: WireMaskOp::Subtract,
+                source: MaskSource::Linear {
+                    from: [0.5, 0.0],
+                    to: [0.5, 1.0],
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                mask: Some(0),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+}
