@@ -158,6 +158,17 @@ impl PostCropVignette {
     pub(crate) fn is_pipeline_active(e: &Effects) -> bool {
         e.vignette != 0. && e.vignette_style != VignetteStyle::PaintOverlay
     }
+    /// Whether `e` has an active Highlight Priority or Color Priority darkening vignette
+    /// that runs inside the HDR per-pixel pipeline (`S3` / `S4`). HDR lightening and
+    /// Paint Overlay run in [`super::hdr_spatial_finish`].
+    pub(crate) fn is_hdr_pipeline_active(e: &Effects) -> bool {
+        e.vignette < 0. && e.vignette_style != VignetteStyle::PaintOverlay
+    }
+    /// Whether `e` has an active vignette that runs in [`super::hdr_spatial_finish`]:
+    /// Paint Overlay (either sign) or Highlight/Color Priority lightening.
+    pub(crate) fn is_hdr_spatial_active(e: &Effects) -> bool {
+        e.vignette != 0. && !Self::is_hdr_pipeline_active(e)
+    }
     /// Whether `e` has an active Paint Overlay vignette that runs in the spatial finish
     /// pass at the end of the SDR pipeline.
     pub(crate) fn is_paint_overlay_active(e: &Effects) -> bool {
@@ -268,19 +279,20 @@ impl PostCropVignette {
         linear.map(|v| space.encode(v.clamp(0., 1.)))
     }
     /// An HDR master's linear pixel (1 = graphics white, not negative, unclipped) with
-    /// the vignette applied at `mask`, as Camera Raw 18.7 renders it
-    /// (docs/hdr.md#vignette-and-grain). The mask and the amounts' gains and opacities
-    /// are SDR's; on linear light, unclipped, the styles apply them as Camera Raw's HDR
-    /// renders were measured, which is not always as SDR does (Color Priority):
-    /// - darkening by Paint Overlay and Color Priority is a gain of the output, and by
-    ///   Highlight Priority the same gain of the scene, through `tone`, the photo's HDR
-    ///   response;
+    /// the post-sharpening spatial vignette applied at `mask`, as Camera Raw renders it
+    /// (docs/hdr.md#vignette-and-grain).
+    ///
+    /// Highlight Priority and Color Priority darkening (with `Highlights` protection)
+    /// run earlier in the HDR pipeline (`CurveSet::set_vignette` in S3 and
+    /// `CameraProfile::finish_hdr_with` in S4; see [`Self::is_hdr_pipeline_active`]).
+    /// `hdr_spatial_finish` calls this method only when [`Self::is_hdr_spatial_active`]:
+    /// - darkening by Paint Overlay is a linear gain of the output;
     /// - lightening by Paint Overlay and Color Priority blends towards graphics white,
     ///   which darkens light above it, and by Highlight Priority blends the scene
-    ///   towards [`HDR_SCENE_WHITE`].
+    ///   towards [`HDR_SCENE_WHITE`] through `tone`, the photo's HDR response.
     ///
-    /// Highlights' protection is not rendered: an HDR edit that uses it refuses its
-    /// master (`model::hdr::check_recipe`).
+    /// The Highlight/Color Priority darkening arm below is retained only for direct
+    /// unit-test comparisons; production HDR renders dispatch those through S3/S4.
     pub(crate) fn apply_hdr(&self, p: [f32; 3], mask: f32, tone: &HdrResponse) -> [f32; 3] {
         let x = self.amount.abs();
         let out = match (self.style, self.amount > 0.) {

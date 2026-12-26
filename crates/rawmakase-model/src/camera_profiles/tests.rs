@@ -628,6 +628,43 @@ fn profiles_fit_under_the_names_adobe_uses() {
         24.,
         "Google Pixel 7 Pro Wide Camera"
     ));
+    // Fujifilm's "FinePix" series prefix: the RAW decoder strips it while Adobe's DCP
+    // UniqueCameraModel keeps it (e.g. HS30EXR and its HS33EXR twin).
+    assert!(fits(
+        "Fujifilm",
+        "HS30EXR",
+        ("Fujifilm", "HS30EXR"),
+        0.,
+        "Fujifilm FinePix HS30EXR"
+    ));
+    assert!(fits(
+        "Fujifilm",
+        "HS33EXR",
+        ("Fujifilm", "HS30EXR"),
+        0.,
+        "Fujifilm FinePix HS30EXR"
+    ));
+    assert!(fits(
+        "Fujifilm",
+        "X100",
+        ("Fujifilm", "X100"),
+        0.,
+        "Fujifilm FinePix X100"
+    ));
+    assert!(!fits(
+        "Fujifilm",
+        "HS30EXR",
+        ("Fujifilm", "HS30EXR"),
+        0.,
+        "Fujifilm FinePix HS20EXR"
+    ));
+    assert!(!fits(
+        "Fujifilm",
+        "FinePix",
+        ("Fujifilm", "FinePix"),
+        0.,
+        "Fujifilm"
+    ));
 }
 
 #[test]

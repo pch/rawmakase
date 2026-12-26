@@ -2089,7 +2089,7 @@ fn grading_tones_black_and_white() {
         lut.hdr
             .as_ref()
             .unwrap()
-            .finish([0.05, 0.2, 0.1], r, &lut, None)
+            .finish([0.05, 0.2, 0.1], r, &lut, None, None)
     };
     assert!(spread(sdr(&r)) < 1e-3, "{:?}", sdr(&r));
     // Shadows toward blue.

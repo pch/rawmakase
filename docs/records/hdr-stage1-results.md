@@ -2622,6 +2622,68 @@ HDR above white, ΔE_ITP added HDR / SDR):
   `0.533` vs `0.532` at 0.5, `1.000` vs `1.000` at ≥1 for `cp-100-hl100`). Ready to wire
   into HDR in a follow-up PR.
 
+### Missing HDR parts implemented and measured (2026-12-26)
+
+Implemented and verified the Round 3 lifts alongside new Camera Raw 19.0.1 captures for
+Mask Color Grading (#1752), Mask Point Tone Curves (#1754), Color Priority darkening
+vignette Highlights, and negative Mask Dehaze (−50 and −70) on synthetic gray/color ramps
+and the six CC0 validation photos (`z8`, `zf`, `z63`, `s1m2`, `a7r3`, `850d`; HDR limit 4
+and SDR). Scored by the [acceptance rule](#decisions) (effect error median / p95 in stops
+over neutral, below white HDR / SDR, HDR above white, ΔE_ITP added HDR / SDR, medians over
+the photos):
+
+| Control | Split / reference | Below white (HDR / SDR) | Above white (allowed) | ΔE_ITP added (HDR / SDR) | |
+| --- | --- | --- | --- | --- | --- |
+| Dehaze −70 | 6 val / 6 holdout (CR 18.7 family) | 0.156 / 0.670 vs 0.149 / 0.670; 0.170 / 0.562 vs 0.166 / 0.562 | 0.031 / 0.084; 0.060 / 0.166 | +5.55 / +5.35; +2.15 / +2.13 | passes (lifted to −70) |
+| Mask Dehaze −30 | 6 val (CR 18.7 family) | 0.242 / 0.611 vs 0.242 / 0.611 | 0.028 / 0.107 (0.252 / 0.621) | +7.30 / +7.22 | passes |
+| Mask Dehaze −50 | 6 val (CR 19.0.1) | 0.364 / 1.043 vs 0.364 / 1.043 | 0.035 / 0.176 (0.374 / 1.053) | +12.31 / +12.22 | passes (lifted to −50) |
+| Mask Dehaze −70 | 6 val (CR 19.0.1) | 0.451 / 1.428 vs 0.439 / 1.429 | 0.063 / 0.258 (0.449 / 1.439) | +16.43 / +16.17 | misses below white (+0.012) |
+| Vignette HP −30, hl 0/25/50/75/100 | 6 val (CR 18.7 family, S3 in HDR) | 0.007 / 0.037 vs 0.007 / 0.037 (all five) | 0.005 / 0.023 (`0`) → 0.004 / 0.017 (`25`) → 0.003 / 0.015 (`50`) → 0.003 / 0.011 (`75`) → 0.001 / 0.009 (`100`) (0.017 / 0.047) | +0.21 to +0.23 / +0.24 to +0.26 | passes (all five) |
+| Vignette CP −30, hl 50 | 6 val (CR 19.0.1, S4 in HDR) | 0.005 / 0.020 vs 0.005 / 0.020 | 0.003 / 0.011 (0.015 / 0.030) | −0.04 / −0.01 | passes (refusal lifted) |
+| Mask Color Grading combo (4 wheels + Lum, Amount 100%) | 6 val (CR 19.0.1) | 0.006 / 0.012 vs 0.004 / 0.017 | 0.007 / 0.012 (0.014 / 0.027) | +0.55 / +0.08 | passes |
+| Mask Color Grading soft linear gradient (Amount 100%) | 6 val (CR 19.0.1) | 0.002 / 0.011 vs 0.001 / 0.016 | 0.004 / 0.007 (0.011 / 0.026) | +0.39 / +0.16 | passes |
+| Mask Color Grading Highlights + Lum +20, Blending 70, Balance +25, Amount 100% | 6 val (CR 19.0.1, `luminance_hdr_local`) | 0.009 / 0.016 vs 0.003 / 0.025 | 0.008 / 0.013 (0.013 / 0.035) | +1.25 / +0.31 | passes (lifted to Amount ≤ 100%) |
+| Mask Color Grading Highlights + Lum +20, Blending 70, Balance +25, Amount 150% | 6 val (CR 19.0.1) | 0.014 / 0.024 vs 0.005 / 0.037 | 0.009 / 0.022 (0.015 / 0.047) | +1.89 / +0.69 | misses ΔE_ITP (+1.20 vs +1.0); Amount > 100% stays refused |
+| Mask Point Curve S-curve (Amount 100%) | 6 val (CR 19.0.1) | 0.003 / 0.015 vs 0.003 / 0.015 | 0.005 / 0.018 (0.013 / 0.025) | +0.12 / +0.13 | passes |
+| Mask Point Curve Red + Blue channels (Amount 100%) | 6 val (CR 19.0.1) | 0.001 / 0.004 vs 0.001 / 0.004 | 0.002 / 0.007 (0.011 / 0.014) | +0.08 / +0.05 | passes |
+| Mask Point Curve S-curve, Refine Saturation 50% (Amount 100%) | 6 val (CR 19.0.1) | 0.003 / 0.015 vs 0.003 / 0.014 | 0.005 / 0.018 (0.013 / 0.024) | +0.08 / +0.08 | passes |
+| Mask Point Curve left-of-white `(230, 240)` (Amount 100%) | 6 val (CR 19.0.1) | 0.000 / 0.004 vs 0.000 / 0.002 | 0.006 / 0.016 (0.010 / 0.012) | +0.06 / +0.02 | median passes (0.006 vs 0.010; 4× tighter than global's 0.024); p95 is +0.004 over SDR's 0.002+0.010 — kept consistent with global `LEFT_END_MEASURED = 1.06` |
+| Mask Point Curve bright `(128, 160)`, Amount 150% | 6 val (CR 19.0.1) | 0.006 / 0.029 vs 0.006 / 0.029 | 0.041 / 0.127 (0.016 / 0.039) | +0.05 / +0.12 | misses above white; Amount > 100% stays refused |
+
+- **Mask Color Grading (`ChannelCurves::channel_hdr_local`).** Camera Raw 19.0.1 grades
+  each channel in the normalized HDR tone-curve encoding
+  `u = hdr_look::encode(x) / hdr_look::encode(16.0)` (distinct from global HDR Color
+  Grading's `to_hdr_domain` + `hdr_boost`), scaling `CorrectionAmount` linearly on the
+  gain curve in `u` and keeping the gain at 16× white above 16, then blending linearly
+  by spatial mask weight in linear ProPhoto RGB (0.0003 stop error at `MaskValue = 0.5`).
+  When non-default Blending/Balance strengthens Highlights' profile above its default
+  `(50, 0)` peak (up to 3.17×), SDR's `color_grade_curves::luminance` clamped the
+  normalized weight at 1.0 (leaving a −0.079 stop error on the ramp and −0.123 on
+  photos); for positive Highlights Luminance, `luminance_hdr_local` scales the
+  peak-aligned normalized lookup by the peak amplitude ratio (keeping monotonicity and
+  zero branch-crossing discontinuity across every `(Blending, Balance)` pair), while
+  Shadows, Midtones, Global, and negative Highlights keep SDR's `luminance` curve and
+  SDR stays bit-identical. At Amount 150%, the
+  2-term SVD color residual on non-default Blending/Balance pushes ΔE_ITP added 0.20
+  past the +1.0 bar, so Mask Color Grading renders up to Amount 100% and refuses
+  Amount above 100%.
+- **Mask Point Tone Curves.** At Amount 100%, Camera Raw 19.0.1's HDR mask master and
+  channel curves match `HdrPointCurve` to 0.0000 stop on the synthetic ramp (channel
+  curves use `hold` + `CEILING`, not the global 16× clamp), apply in `Curve → Grade`
+  order within each mask (0.0019 EV vs 0.0508 EV for reverse order), and blend linearly
+  by spatial mask weight in linear ProPhoto RGB (0.0003 EV). Below 100%, `Amount` blends
+  linearly in encoded space (`0.0004` below / `0.009` above on the ramp). Above 100%,
+  Camera Raw's extrapolation diverges from `f + (a − 1)(f(f) − f)` above white
+  (`0.041 / 0.127` on six photos), so Mask Point Tone Curves render up to Amount 100%
+  (with the global Refine Saturation ≥ 50% and `LEFT_END_MEASURED = 1.06` bounds) and
+  refuse Amount above 100%.
+- **FinePix DCP camera-name matching.** `camera_profiles::camera_fits` now normalizes
+  the `"FinePix"` series prefix after `"Fujifilm"` (`fujifilmfinepix<rest>` →
+  `fujifilm<rest>`), matching Adobe's DCP `UniqueCameraModel` against the decoder's
+  stripped model names (verified on both Fujifilm HS30EXR and HS33EXR with
+  `Fujifilm FinePix HS30EXR Adobe Standard.dcp`). The HS30EXR profile's tone curve
+  itself stays refused in HDR per Round 2.
+
 ### Decisions
 
 - **When a refused control renders** (2026-11-11). A control the master refuses
@@ -2790,13 +2852,14 @@ HDR above white, ΔE_ITP added HDR / SDR):
   Z 8's 0.11, where their median and p95 pass ([Tone curves](#tone-curves)).
 - Strong Highlights tints of saturated colors above white, and the Z50 II's peak with
   a Global tint ([Color grading](#color-grading)).
-- The vignette's Highlights in HDR, and Highlight Priority −100 in a frame's darkest
-  tiles (p95 1.5 stops on the synthetic tiles) ([Vignette and grain](#vignette-and-grain)).
+- Highlight Priority −100 in a frame's darkest tiles (p95 1.5 stops on the synthetic
+  tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
+  renders in S3/S4.)
 - Refine Saturation below 50% in HDR ([Tone curves](#tone-curves)).
-- Masks: a mask's Whites, Blacks, Hue and Saturation above +50 (one Camera Raw setting each,
-  unlike SDR's operators above white), Temp's strength (SDR's), Shadows' HDR error
-  (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
-- Clarity beyond ±50 and Dehaze below −50 in HDR ([Presence](#presence)).
+- Masks: a mask's Blacks, Hue and Saturation above +50, Color Grading and Point Tone
+  Curves at Amount above 100%, Dehaze below −50, Temp's strength (SDR's), Shadows' HDR
+  error (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
+- Clarity beyond ±50 and Dehaze below −70 in HDR ([Presence](#presence)).
 - Positive Shadows lifts small speculars in dark surroundings above Camera Raw's peak
   (0.2–0.3 stop; [Highlights and Shadows](#highlights-and-shadows)).
 - Camera Raw's default SDR rendition (a local tone map, [SDR rendition](#sdr-rendition))

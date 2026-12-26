@@ -152,10 +152,18 @@ enum PhoneModule {
 /// followed by the module that took the photo.
 pub(crate) fn camera_fits(camera: &str, m: &Metadata) -> bool {
     let key = |s: &str| {
-        s.chars()
+        let k: String = s
+            .chars()
             .filter(|c| !c.is_whitespace() && *c != '_')
             .flat_map(char::to_lowercase)
-            .collect::<String>()
+            .collect();
+        // The RAW decoder strips Fujifilm's "FinePix" series prefix (just as LibRaw
+        // does), while Adobe's DCP UniqueCameraModel keeps it (e.g. "Fujifilm FinePix
+        // HS30EXR" vs make "Fujifilm" + model "HS30EXR").
+        match k.strip_prefix("fujifilmfinepix") {
+            Some(rest) if !rest.is_empty() => format!("fujifilm{rest}"),
+            _ => k,
+        }
     };
     let names: Vec<String> = [format!("{} {}", m.make, m.model), m.model.clone()]
         .into_iter()
@@ -868,6 +876,18 @@ impl CameraProfile {
         tone: &hdr_tone::HdrTone,
         look: Option<&hdr_look::LookTone>,
     ) -> [f32; 3] {
+        self.finish_hdr_with(pro, tone, look, |p| p)
+    }
+    /// [`Self::finish_hdr`], applying `between_look_and_tone` to linear ProPhoto RGB
+    /// after the profile's and look's 3D tables and before the profile's HDR tone curve
+    /// (where Color Priority darkening vignette runs).
+    pub fn finish_hdr_with(
+        &self,
+        pro: [f32; 3],
+        tone: &hdr_tone::HdrTone,
+        look: Option<&hdr_look::LookTone>,
+        between_look_and_tone: impl FnOnce([f32; 3]) -> [f32; 3],
+    ) -> [f32; 3] {
         let mut p = pro.map(|v| v.max(0.));
         if let Some(table) = &self.look {
             p = if self.is_hdr() {
@@ -879,6 +899,7 @@ impl CameraProfile {
         if let Some(enhanced) = &self.enhanced {
             p = enhanced.apply_table_hdr(p);
         }
+        p = between_look_and_tone(p);
         let p = match tone {
             hdr_tone::HdrTone::Overrange => {
                 // RGBTone on the encoded values, as the SDK does, then decoded.

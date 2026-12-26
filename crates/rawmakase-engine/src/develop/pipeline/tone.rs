@@ -64,9 +64,12 @@ pub(crate) struct CurveSet {
     /// default shoulder), and Auto tone's ramp its black. The scene tone stage's part
     /// is in [`Self::scene`].
     pub(super) print: bool,
-    /// SDR Highlight Priority (S3) or Color Priority (S4) post-crop vignette when active
-    /// for a spatial output frame (`None` for HDR masters, Paint Overlay, or non-spatial
-    /// renders such as `.cube` LUT baking).
+    /// Highlight Priority (S3) or Color Priority (S4) post-crop vignette when active
+    /// in the per-pixel pipeline for a spatial output frame: both signs in SDR, and
+    /// darkening (`Amount < 0`, with `Highlights` protection) in HDR masters
+    /// (`PostCropVignette::is_hdr_pipeline_active`). `None` for Paint Overlay, HDR
+    /// lightening (which run in `hdr_spatial_finish`), or non-spatial renders such as
+    /// `.cube` LUT baking.
     pub(super) vignette: Option<crate::develop::effects::PostCropVignette>,
     /// Scene-linear white ceiling for Highlight Priority: `2^(sensor_white + exposure)`
     /// when lightening (`Amount > 0`) and `2^(exposure + camera_exposure)` when protecting
@@ -262,7 +265,7 @@ pub(crate) fn hdr_neutral_response(im: Source, r: &Recipe) -> Option<impl Fn(f32
     Some(move |x: f32| {
         let scene = lut.scene.apply([x.max(0.); 3], [0.5, 0.5], 1., None);
         let hdr = lut.hdr.as_ref().expect("checked above");
-        crate::develop::scene_tone::luminance(hdr.finish(scene, r, &lut, None))
+        crate::develop::scene_tone::luminance(hdr.finish(scene, r, &lut, None, None))
     })
 }
 /// DNG RGBTone with `curve`: it maps the largest and smallest channel, and the middle
@@ -336,17 +339,33 @@ impl HdrFinish {
     }
     /// Linear ProPhoto RGB from the scene tone stage to the HDR master before its
     /// limit: linear ProPhoto RGB, 1 = graphics white, not negative.
-    /// A mask's Contrast, Hue and Saturation (`local`) apply where SDR's do.
+    /// A mask's Contrast, Hue, Saturation, Point Curves and Color Grading (`local`)
+    /// apply where SDR's do.
     pub(super) fn finish(
         &self,
         scene: [f32; 3],
         r: &Recipe,
         lut: &CurveSet,
-        local: Option<&LocalDelta>,
+        local: Option<pixel::Local<'_>>,
+        vignette_pos: Option<[f32; 2]>,
     ) -> [f32; 3] {
+        let local_delta = local.map(|l| l.delta);
+        let cp_vignette = lut
+            .vignette
+            .filter(|v| v.style == crate::model::effects::VignetteStyle::ColorPriority)
+            .zip(vignette_pos);
+        let apply_cp = |p: [f32; 3]| match cp_vignette {
+            Some((v, [nx, ny])) => {
+                let (q, mask) = v.radial(nx, ny);
+                v.apply_linear(p, q, mask, 1.0)
+            }
+            None => p,
+        };
         let rgb = match &r.profile {
-            Some(profile) => profile.finish_hdr(scene, &self.tone, self.look.as_ref()),
-            None => mul(crate::camera_profiles::PRO_TO_RGB, scene),
+            Some(profile) => {
+                profile.finish_hdr_with(scene, &self.tone, self.look.as_ref(), apply_cp)
+            }
+            None => mul(crate::camera_profiles::PRO_TO_RGB, apply_cp(scene)),
         };
         let pro = mul(crate::camera_profiles::RGB_TO_PRO, rgb);
         // Contrast follows the profile and its look, as in SDR's color stage, and the
@@ -358,59 +377,66 @@ impl HdrFinish {
         .map(|v| v.max(0.));
         // A mask's Contrast follows the global one, before the curves, as SDR's
         // `curve_input` applies it.
-        let pro = match local {
+        let pro = match local_delta {
             Some(d) if local::uses(d, &local::TONE_SLOTS) => local::tone_hdr(d, pro, &lut.photo),
             _ => pro,
         };
         let pro = self.curves.as_ref().map_or(pro, |c| c.apply(pro));
-        let local_color = local.filter(|d| local::uses(d, &[slot::HUE, slot::SATURATION]));
+        let local_color = local_delta.filter(|d| local::uses(d, &[slot::HUE, slot::SATURATION]));
         // The color mixer and the black & white mix follow Contrast and the tone
         // curves, as in SDR's color stage.
-        if lut.mixer.is_none()
+        let pro = if lut.mixer.is_none()
             && lut.point_colors.is_none()
             && lut.rgb_table.is_none()
             && lut.grade.is_none()
             && lut.gray_grid.is_none()
             && local_color.is_none()
         {
-            // The limit applies once, after sharpening and resizing (`render_hdr`).
-            return pro;
+            pro
+        } else {
+            let rgb = mul(crate::camera_profiles::PRO_TO_RGB, pro);
+            // Band Luminance fades by the scene's level, before the profile's curve.
+            let rgb = lut
+                .mixer
+                .as_ref()
+                .map_or(rgb, |m| m.apply_at(rgb, Some(scene)));
+            // Point Color follows the mixer, as in SDR.
+            let rgb = lut
+                .point_colors
+                .as_ref()
+                .map_or(rgb, |p| point_colors_hdr(p, rgb));
+            let toning = |rgb: [f32; 3]| {
+                // A look's RGB table follows the mixer, as in SDR, on overrange-encoded
+                // values.
+                let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply_hdr(rgb));
+                // Color grading follows the color mixer and a look's RGB table, as in SDR.
+                lut.grade.as_ref().map_or(rgb, |g| g.apply_hdr(rgb))
+            };
+            // A mask's Hue and Saturation follow grading, as in SDR, on the unclipped light:
+            // positive Saturation keeping the color's value (`local::saturate_hdr`) and
+            // negative Saturation toward its HSL lightness (`local::desaturate_hdr`), as
+            // Camera Raw 18.7's HDR render of them does at every brightness, and Hue on
+            // Oklab (docs/records/hdr-stage1-results.md#masks).
+            let local_color = |rgb| local_color.map_or(rgb, |d| local_color_hdr(d, rgb));
+            let rgb = match &lut.gray_grid {
+                // Black & white: the gray first, then a look's table and grading tone it, as
+                // in SDR (#1187). The gray's luminance is unclipped: SDR renders clip it at
+                // white.
+                Some(g) => {
+                    let lookup = crate::develop::color_mixer::Lookup::Hdr(None, None);
+                    toning([crate::develop::black_white::gray_in(g, local_color(rgb), lookup); 3])
+                }
+                None => local_color(toning(rgb)),
+            };
+            mul(crate::camera_profiles::RGB_TO_PRO, rgb).map(|v| v.max(0.))
+        };
+        // Per-mask Point Curves and Color Grading follow global grading (and B&W gray),
+        // in mask-list order, in linear ProPhoto RGB. The limit applies once, after
+        // sharpening and resizing (`render_hdr`).
+        match local.and_then(|l| l.finish) {
+            Some((weights, pixel)) => weights.apply_curves_and_grades_hdr(pixel, pro),
+            None => pro,
         }
-        let rgb = mul(crate::camera_profiles::PRO_TO_RGB, pro);
-        // Band Luminance fades by the scene's level, before the profile's curve.
-        let rgb = lut
-            .mixer
-            .as_ref()
-            .map_or(rgb, |m| m.apply_at(rgb, Some(scene)));
-        // Point Color follows the mixer, as in SDR.
-        let rgb = lut
-            .point_colors
-            .as_ref()
-            .map_or(rgb, |p| point_colors_hdr(p, rgb));
-        let toning = |rgb: [f32; 3]| {
-            // A look's RGB table follows the mixer, as in SDR, on overrange-encoded
-            // values.
-            let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply_hdr(rgb));
-            // Color grading follows the color mixer and a look's RGB table, as in SDR.
-            lut.grade.as_ref().map_or(rgb, |g| g.apply_hdr(rgb))
-        };
-        // A mask's Hue and Saturation follow grading, as in SDR, on the unclipped light:
-        // positive Saturation keeping the color's value (`local::saturate_hdr`) and
-        // negative Saturation toward its HSL lightness (`local::desaturate_hdr`), as
-        // Camera Raw 18.7's HDR render of them does at every brightness, and Hue on
-        // Oklab (docs/records/hdr-stage1-results.md#masks).
-        let local_color = |rgb| local_color.map_or(rgb, |d| local_color_hdr(d, rgb));
-        let rgb = match &lut.gray_grid {
-            // Black & white: the gray first, then a look's table and grading tone it, as
-            // in SDR (#1187). The gray's luminance is unclipped: SDR renders clip it at
-            // white.
-            Some(g) => {
-                let lookup = crate::develop::color_mixer::Lookup::Hdr(None, None);
-                toning([crate::develop::black_white::gray_in(g, local_color(rgb), lookup); 3])
-            }
-            None => local_color(toning(rgb)),
-        };
-        mul(crate::camera_profiles::RGB_TO_PRO, rgb).map(|v| v.max(0.))
     }
     #[cfg(test)]
     pub(super) fn has_contrast(&self) -> bool {
@@ -803,17 +829,23 @@ impl CurveSet {
         };
         ev.exp2().max(1e-4)
     }
-    /// Enables SDR Highlight Priority or Color Priority post-crop vignette for `frame`.
+    /// Enables Highlight Priority (S3) or Color Priority (S4) post-crop vignette for
+    /// `frame`: both signs in SDR, and darkening in HDR (HDR lightening and Paint
+    /// Overlay run in `hdr_spatial_finish`).
     pub(super) fn set_vignette(
         &mut self,
         r: &Recipe,
         frame: crate::develop::effects::VignetteFrame,
     ) {
         self.vignette_white = Self::vignette_white_for(r, self.measures.sensor_white, self.print);
-        self.vignette = (self.hdr.is_none()
-            && crate::develop::effects::PostCropVignette::is_pipeline_active(&r.effects))
-        .then(|| crate::develop::effects::PostCropVignette::new(&r.effects, frame.full))
-        .flatten();
+        let active = if self.hdr.is_some() {
+            crate::develop::effects::PostCropVignette::is_hdr_pipeline_active(&r.effects)
+        } else {
+            crate::develop::effects::PostCropVignette::is_pipeline_active(&r.effects)
+        };
+        self.vignette = active
+            .then(|| crate::develop::effects::PostCropVignette::new(&r.effects, frame.full))
+            .flatten();
     }
     #[cfg(test)]
     pub(super) fn new(r: &Recipe) -> Self {

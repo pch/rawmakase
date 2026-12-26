@@ -126,15 +126,54 @@ impl HdrPointCurve {
     pub fn extension(&self) -> [f32; 3] {
         [self.start, self.value, self.slope]
     }
+    /// The unheld encoded output for the encoded input `e` (before [`hold`]): the curve
+    /// up to white, or to its last point when that is left of white, and on along its
+    /// slope there above it.
+    pub fn evaluate_unheld(&self, e: f32) -> f32 {
+        if e <= self.start {
+            self.lut.evaluate(e)
+        } else {
+            self.value + self.slope * (e - self.start)
+        }
+    }
+    /// Unheld encoded output scaled by a mask's `CorrectionAmount` (`0..=2`):
+    /// - `0 <= a <= 1`: `e + (f(e) - e) * a`
+    /// - `1 < a <= 2`: `f(e) + (f(f(e)) - f(e)) * (a - 1)`
+    pub fn evaluate_scaled_unheld(&self, e: f32, amount: f32) -> f32 {
+        let a = amount.clamp(0., 2.);
+        let f1 = self.evaluate_unheld(e);
+        if (a - 1.).abs() < 1e-6 {
+            f1
+        } else if a <= 1. {
+            e + (f1 - e) * a
+        } else {
+            let f2 = self.evaluate_unheld(f1.max(0.));
+            f1 + (f2 - f1) * (a - 1.)
+        }
+    }
+    /// Encoded output scaled by a mask's `CorrectionAmount` (`0..=2`), applying [`hold`]
+    /// when the curve is not the identity. For `amount <= 1` this blends linearly from
+    /// `e` to [`Self::evaluate`]`(e)`, so `amount = 0` is an exact identity at every
+    /// brightness (including above 16× white) with no discontinuity as `amount -> 0+`.
+    pub fn evaluate_scaled(&self, e: f32, amount: f32) -> f32 {
+        let a = amount.clamp(0., 2.);
+        if a <= 1. {
+            let f1 = self.evaluate(e);
+            if (a - 1.).abs() < 1e-6 {
+                f1
+            } else {
+                e + (f1 - e) * a
+            }
+        } else {
+            let out = self.evaluate_scaled_unheld(e, a);
+            if self.holds { hold(out) } else { out }
+        }
+    }
     /// The encoded output for the encoded input `e`: the curve up to white, or to its
     /// last point when that is left of white, and on along its slope there above it.
     /// The result can fall below 0, which [`decode`] reads as 0.
     pub fn evaluate(&self, e: f32) -> f32 {
-        let out = if e <= self.start {
-            self.lut.evaluate(e)
-        } else {
-            self.value + self.slope * (e - self.start)
-        };
+        let out = self.evaluate_unheld(e);
         if self.holds { hold(out) } else { out }
     }
 }
@@ -501,5 +540,45 @@ mod tests {
         let top = encode(PARAMETRIC_TOP);
         assert!((parametric(top * 0.25, |x| x * 2.) - top * 0.5).abs() < 1e-5);
         assert_eq!(parametric(encode(20.), |_| 0.), encode(20.));
+    }
+
+    /// Mask curve scaling with `CorrectionAmount`: 0 is identity, 1 matches `evaluate`,
+    /// 0.5 blends halfway in encoded space, and 1.5–2.0 extrapolate via `f(f(e))`.
+    #[test]
+    fn scaled_point_curve_follows_correction_amount() {
+        let curve = natural(&[[0., 0.], [128., 160.], [255., 255.]]);
+        let hdr = HdrPointCurve::new(&curve);
+        for x in [0.1f32, 0.5, 1.0, 4.0, 12.0, 32.0, 64.0] {
+            let e = encode(x);
+            let f1 = hdr.evaluate_unheld(e);
+            let f2 = hdr.evaluate_unheld(f1);
+            assert_eq!(hdr.evaluate_scaled(e, 0.), e, "a=0 must be identity at {x}");
+            assert!(
+                (hdr.evaluate_scaled(e, 1.) - hdr.evaluate(e)).abs() < 1e-5,
+                "{x}"
+            );
+            // Continuous as Amount leaves 0% even above 16x white (no hold jump).
+            let near_zero = hdr.evaluate_scaled(e, 0.01);
+            assert!(
+                (near_zero - e).abs() < 0.02 * (hdr.evaluate(e) - e).abs() + 1e-5,
+                "discontinuity at a=0.01 for x={x}: {near_zero} vs {e}"
+            );
+            assert!(
+                (hdr.evaluate_scaled_unheld(e, 0.5) - (e + 0.5 * (f1 - e))).abs() < 1e-5,
+                "{x}"
+            );
+            assert!(
+                (hdr.evaluate_scaled_unheld(e, 1.5) - (f1 + 0.5 * (f2 - f1))).abs() < 1e-5,
+                "{x}"
+            );
+            assert!(
+                (hdr.evaluate_scaled_unheld(e, 2.0) - f2).abs() < 1e-5,
+                "{x}"
+            );
+        }
+        // A steep curve ending left of white scales its white value with Amount.
+        let left_ok = HdrPointCurve::new(&natural(&[[0., 0.], [128., 128.], [230., 240.]]));
+        assert!(left_ok.evaluate_scaled_unheld(1., 1.0) <= LEFT_END_MEASURED);
+        assert!(left_ok.evaluate_scaled_unheld(1., 2.0) > LEFT_END_MEASURED);
     }
 }

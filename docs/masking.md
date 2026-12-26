@@ -303,8 +303,7 @@ model's; removing the sky model removes it.
       untouched without matrix round-trip drift.
     - Recipes with mask Color Grading save as schema 20; recipes with
       non-default mask curves or local Refine Saturation save as schema 21.
-      Active non-identity mask curves and mask Color Grading are not yet
-      supported in HDR masters.
+      Both render in HDR masters up to Amount 100% ([HDR masks](hdr.md#masks)).
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
 - **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) and
@@ -320,13 +319,14 @@ model's; removing the sky model removes it.
 
 ## Not verified against Lightroom
 
-- Local point curves, local Refine Saturation, and mask Color Grading (SDR) are
-  measured against Camera Raw 19.0.1 (`synthetic-d65.dng`, above). None of the
-  other local sliders have been measured against Camera Raw: Contrast,
-  Highlights, Shadows, Whites, Blacks and Dehaze reuse the global measurements;
-  Temp, Tint, Hue, Saturation, Color, Texture, Clarity, Sharpness and Noise are
-  our own approximations of Lightroom's behaviour. HDR mask Color Grading and
-  HDR mask Point Curves are not calibrated yet and are guarded in `model::hdr`.
+- Local point curves, local Refine Saturation, and mask Color Grading are
+  measured against Camera Raw 19.0.1 in both SDR (`synthetic-d65.dng`, above)
+  and HDR (synthetic ramps and six CC0 validation photos, up to Amount 100%;
+  [HDR masks](hdr.md#masks)). None of the other local sliders have been measured
+  against Camera Raw: Contrast, Highlights, Shadows, Whites, Blacks and Dehaze
+  reuse the global measurements; Temp, Tint, Hue, Saturation, Color, Texture,
+  Clarity, Sharpness and Noise are our own approximations of Lightroom's
+  behaviour.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

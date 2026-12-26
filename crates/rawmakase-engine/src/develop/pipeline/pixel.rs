@@ -41,7 +41,7 @@ pub(super) fn process_pixel_at(
         return scene;
     }
     if let Some(hdr) = &lut.hdr {
-        return hdr.finish(scene, r, lut, local.map(|l| l.delta));
+        return hdr.finish(scene, r, lut, local, vignette_pos);
     }
     if lut.output == PixelOutput::MixerInput && !lut.rendered_tone && !r.hdr.is_active() {
         return profile_hsl_input(scene, r, lut);

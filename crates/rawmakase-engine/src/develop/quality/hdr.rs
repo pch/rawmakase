@@ -1029,20 +1029,27 @@ fn master_unlimited(
     let peak = r.hdr.peak();
     let encode = |p: &mut [f32; 3]| *p = p.map(|v| srgb_encode(v.max(0.)));
     let decode = |p: &mut [f32; 3]| *p = p.map(|v| srgb_decode(v.max(0.)));
-    // Vignette and grain follow sharpening, before the crop to the region and resizing,
-    // as in SDR renders, on linear values.
-    let effects = r.effects.grain != 0. || r.effects.vignette != 0.;
+    // Spatial vignette (Paint Overlay and HDR lightening) and grain follow sharpening,
+    // before the crop to the region and resizing, as in SDR renders, on linear values.
+    // Highlight Priority and Color Priority darkening already ran in S3 / S4.
+    let spatial_vignette =
+        crate::develop::effects::PostCropVignette::is_hdr_spatial_active(&r.effects);
+    let effects = r.effects.grain != 0. || spatial_vignette;
     let finish_effects = |out: &mut crate::rendered::Rendered| -> Result<()> {
-        let neutral = develop::pipeline::hdr_neutral_response(toned.source(), &tonal_recipe);
-        let neutral = anyhow::Context::context(neutral, "This edit renders no HDR master")?;
-        let response = crate::develop::effects::HdrResponse::new(neutral);
+        let response = if spatial_vignette {
+            let neutral = develop::pipeline::hdr_neutral_response(toned.source(), &tonal_recipe);
+            let neutral = anyhow::Context::context(neutral, "This edit renders no HDR master")?;
+            Some(crate::develop::effects::HdrResponse::new(neutral))
+        } else {
+            None
+        };
         crate::develop::effects::hdr_spatial_finish(
             out,
             r,
             finish_origin,
             finish_full,
             scale,
-            &response,
+            response.as_ref(),
         );
         Ok(())
     };
@@ -2594,8 +2601,8 @@ mod tests {
     }
 
     /// Texture renders in the master, on the camera image before tone as in SDR, and
-    /// Clarity up to +50 and Dehaze from −50 to +100 by the SDR operators, unclipped;
-    /// Clarity beyond ±50 and Dehaze below −50 still refuse it.
+    /// Clarity up to ±50 and Dehaze from −70 to +100 by the SDR operators, unclipped;
+    /// Clarity beyond ±50 and Dehaze below −70 still refuse it.
     #[test]
     fn texture_clarity_and_dehaze_render_in_the_master() -> anyhow::Result<()> {
         let im = grays(&[0.2, 0.6, 1.5, 3.]);
@@ -2604,7 +2611,7 @@ mod tests {
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         r.effects.clarity = 0.5;
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
-        for dehaze in [0.3, 1., -0.3, -0.5] {
+        for dehaze in [0.3, 1., -0.3, -0.5, -0.7] {
             r.effects.dehaze = dehaze;
             render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         }
@@ -2612,7 +2619,7 @@ mod tests {
         let refused: [(Change, &str); 3] = [
             (|r| r.effects.clarity = 0.6, "Clarity beyond"),
             (|r| r.effects.clarity = -0.6, "Clarity beyond"),
-            (|r| r.effects.dehaze = -0.6, "Dehaze below"),
+            (|r| r.effects.dehaze = -0.71, "Dehaze below"),
         ];
         for (change, reason) in refused {
             let mut edit = r.clone();
@@ -2768,11 +2775,11 @@ mod tests {
         use crate::model::panels::{Panel, PanelState};
         let im = grays(&[0.5]);
         let mut r = hdr_recipe(&im);
-        // A darkening vignette's Highlights, which the master doesn't render.
-        r.effects.vignette = -0.3;
-        r.effects.vignette_highlights = 0.5;
+        // Refine Saturation below 50%, which the master doesn't render.
+        r.curve.points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
+        r.curve_saturation = 0.2;
         assert!(render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER).is_err());
-        r.panels.set(Panel::Effects, PanelState::Off);
+        r.panels.set(Panel::ToneCurve, PanelState::Off);
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         Ok(())
     }
@@ -3740,6 +3747,312 @@ mod tests {
             "ColorMixer Off must keep render_to in Camera Raw SDR even if swatch view is VisualizeRange"
         );
         let _ = vis_srgb;
+        Ok(())
+    }
+
+    /// Darkening vignettes with Highlights in HDR: Highlight Priority (S3) and Color
+    /// Priority (S4) protect bright corners as `vignette_highlights` rises, match
+    /// across whole-frame and region renders without seams, preserve grain + vignette
+    /// and lightening / Paint Overlay behavior.
+    #[test]
+    fn hdr_darkening_vignette_highlights_protects_bright_corners_and_matches_regions() -> Result<()>
+    {
+        use crate::model::effects::VignetteStyle;
+        let im = grays(&[2.; 8]);
+        let base_r = hdr_recipe(&im);
+        let base = render_hdr(&im, &base_r.checked()?, None, 0, Cancel::NEVER)?;
+        let at =
+            |o: &crate::rendered::HdrImage, x: u32, y: u32| o.pixels[(y * o.width + x) as usize][1];
+
+        for style in [
+            VignetteStyle::HighlightPriority,
+            VignetteStyle::ColorPriority,
+        ] {
+            let mut r0 = base_r.clone();
+            r0.effects.vignette = -0.6;
+            r0.effects.vignette_style = style;
+            r0.effects.vignette_highlights = 0.0;
+            let out0 = render_hdr(&im, &r0.checked()?, None, 0, Cancel::NEVER)?;
+
+            let mut r50 = r0.clone();
+            r50.effects.vignette_highlights = 0.5;
+            let out50 = render_hdr(&im, &r50.checked()?, None, 0, Cancel::NEVER)?;
+
+            let mut r100 = r0;
+            r100.effects.vignette_highlights = 1.0;
+            let r100_checked = r100.checked()?;
+            let out100 = render_hdr(&im, &r100_checked, None, 0, Cancel::NEVER)?;
+
+            let (c_base, c0, c50, c100) = (
+                at(&base, 0, 0),
+                at(&out0, 0, 0),
+                at(&out50, 0, 0),
+                at(&out100, 0, 0),
+            );
+            assert!(
+                c0 < c50 && c50 < c100 && c100 <= c_base * 1.01,
+                "{style:?}: corner should brighten monotonically with Highlights: base={c_base}, hl0={c0}, hl50={c50}, hl100={c100}"
+            );
+            // Color Priority S4 white = 1.0 protects light above white completely at hl = 100.
+            if style == VignetteStyle::ColorPriority {
+                assert!(
+                    (c100 / c_base - 1.).abs() < 1e-3,
+                    "ColorPriority hl=100 must fully protect above-white corner: {c100} vs {c_base}"
+                );
+            }
+            // Region render matches whole frame with no seam.
+            let region = render_hdr_region(&im, &r100_checked, None, [0, 0, 16, 6], Cancel::NEVER)?;
+            for row in 0..6 {
+                for col in 0..16 {
+                    let a = out100.pixels[(row * out100.width + col) as usize];
+                    let b = region.pixels[(row * 16 + col) as usize];
+                    for ch in 0..3 {
+                        assert!(
+                            (a[ch] - b[ch]).abs() <= 1e-4 * a[ch].max(1.),
+                            "{style:?} region mismatch at ({col},{row}): {a:?} vs {b:?}"
+                        );
+                    }
+                }
+            }
+            // Grain still applies alongside S3/S4 darkening vignette.
+            let mut with_grain = r50;
+            with_grain.effects.grain = 0.6;
+            let grained = render_hdr(&im, &with_grain.checked()?, None, 0, Cancel::NEVER)?;
+            let max_diff = grained
+                .pixels
+                .iter()
+                .zip(&out50.pixels)
+                .map(|(a, b)| (a[1] - b[1]).abs())
+                .fold(0f32, f32::max);
+            assert!(
+                max_diff > 0.05,
+                "{style:?}: grain must apply with darkening vignette"
+            );
+        }
+        // Lightening vignette and Paint Overlay stay active in HDR spatial finish.
+        for (vig, style) in [
+            (0.6, VignetteStyle::HighlightPriority),
+            (0.6, VignetteStyle::ColorPriority),
+            (-0.6, VignetteStyle::PaintOverlay),
+        ] {
+            let mut r = base_r.clone();
+            r.effects.vignette = vig;
+            r.effects.vignette_style = style;
+            r.effects.vignette_highlights = 0.5;
+            let out = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
+            assert!(
+                (at(&out, 0, 0) - at(&base, 0, 0)).abs() > 0.05,
+                "{style:?} vig={vig} must still affect corner"
+            );
+        }
+        Ok(())
+    }
+
+    /// Mask Color Grading, Mask Point Tone Curves, and negative Mask Dehaze render in
+    /// the HDR master above and below white, respect spatial mask weights, Curve -> Grade
+    /// ordering, B&W toning, and refuse unmeasured bounds.
+    #[test]
+    fn hdr_mask_color_grading_point_curves_and_negative_dehaze_render() -> Result<()> {
+        use crate::color::curve::ToneCurve;
+        use crate::model::color_grading::ColorGrading;
+        use crate::model::masks::{LocalAdjust, LocalCurves, MaskComponent, MaskGroup, MaskShape};
+
+        let im = patches(&[
+            [0.03, 0.03, 0.03],
+            [0.2, 0.2, 0.2],
+            [0.8, 0.8, 0.8],
+            [2.0, 2.0, 2.0],
+            [4.0, 4.0, 4.0],
+            [2.0, 1.0, 0.5],
+        ]);
+        let base = hdr_recipe(&im);
+        let base_out = render_hdr(&im, &base.checked()?, None, 0, Cancel::NEVER)?;
+
+        let full_mask = |adjust: LocalAdjust, curves: LocalCurves, amount: f32| {
+            let mut r = base.clone();
+            r.masks = vec![MaskGroup {
+                components: vec![MaskComponent {
+                    invert: true,
+                    ..MaskComponent::new(MaskShape::Linear {
+                        from: [0., -3.],
+                        to: [0., -2.9],
+                    })
+                }],
+                adjust,
+                curves,
+                amount,
+                ..Default::default()
+            }];
+            r
+        };
+
+        // 1. Mask Color Grading: warm highlights tint + lift above white, scales with Amount.
+        let grading = ColorGrading {
+            highlights: [35. / 360., 0.6, 0.25],
+            shadows: [215. / 360., 0.5, -0.2],
+            blending: 0.7,
+            balance: 0.25,
+            ..Default::default()
+        };
+        let mg_half = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    grading,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                0.5,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let mg_full = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    grading,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        // Patch 3 is neutral above white (scene 2.0 -> master > 2.0): warm highlight tint
+        // lifts R over B and grows from Amount 0.5 to 1.0.
+        let p3_base = base_out.pixels[4 * base_out.width as usize + 3 * 8 + 4];
+        let p3_half = mg_half.pixels[4 * mg_half.width as usize + 3 * 8 + 4];
+        let p3_full = mg_full.pixels[4 * mg_full.width as usize + 3 * 8 + 4];
+        assert!(
+            p3_half[0] > p3_base[0] && p3_full[0] > p3_half[0] && p3_full[0] > p3_full[2] * 1.15,
+            "base={p3_base:?} half={p3_half:?} full={p3_full:?}"
+        );
+
+        // 2. Mask Point Tone Curves: full-frame master S-curve matches global master S-curve
+        // at Amount 1.0 (including above white and at Refine Saturation 50%).
+        let s_curve = ToneCurve {
+            points: vec![
+                [0., 0.],
+                [64. / 255., 44. / 255.],
+                [128. / 255., 132. / 255.],
+                [192. / 255., 214. / 255.],
+                [1., 1.],
+            ],
+            ..Default::default()
+        };
+        let mut global_s = base.clone();
+        global_s.curve = s_curve.clone();
+        global_s.curve_saturation = 0.5;
+        let global_s_out = render_hdr(&im, &global_s.checked()?, None, 0, Cancel::NEVER)?;
+        let mask_s_out = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust::default(),
+                LocalCurves {
+                    master: s_curve.clone(),
+                    refine_saturation: 0.5,
+                    ..Default::default()
+                },
+                1.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        for (a, b) in global_s_out.pixels.iter().zip(&mask_s_out.pixels) {
+            for ch in 0..3 {
+                assert!(
+                    (a[ch] - b[ch]).abs() <= 1e-3 * b[ch].max(0.05),
+                    "full-frame mask S-curve must match global S-curve: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        // Channel curves work above white and tone Black & White just like SDR.
+        let mut bw_curves = full_mask(
+            LocalAdjust::default(),
+            LocalCurves {
+                channels: [
+                    ToneCurve {
+                        points: vec![[0., 0.], [0.5, 0.65], [1., 1.]],
+                        ..Default::default()
+                    },
+                    ToneCurve::default(),
+                    ToneCurve::default(),
+                ],
+                ..Default::default()
+            },
+            1.0,
+        );
+        bw_curves.effects.monochrome = true;
+        let bw_out = render_hdr(&im, &bw_curves.checked()?, None, 0, Cancel::NEVER)?;
+        let p1_bw = bw_out.pixels[4 * bw_out.width as usize + 8 + 4];
+        assert!(
+            p1_bw[0] > p1_bw[1] * 1.1,
+            "mask red curve must tone B&W: {p1_bw:?}"
+        );
+
+        // 3. Negative Mask Dehaze down to −50 renders cleanly; −51 refuses.
+        let dhz50 = full_mask(
+            LocalAdjust {
+                dehaze: -0.5,
+                ..Default::default()
+            },
+            LocalCurves::default(),
+            1.0,
+        );
+        render_hdr(&im, &dhz50.checked()?, None, 0, Cancel::NEVER)?;
+        let dhz51 = full_mask(
+            LocalAdjust {
+                dehaze: -0.51,
+                ..Default::default()
+            },
+            LocalCurves::default(),
+            1.0,
+        );
+        assert!(
+            render_hdr(&im, &dhz51.checked()?, None, 0, Cancel::NEVER)
+                .unwrap_err()
+                .to_string()
+                .contains("A mask's Dehaze")
+        );
+        // Amount > 100% refuses for both Mask Color Grading and Mask Curve.
+        for (adj, cur, want) in [
+            (
+                LocalAdjust {
+                    grading,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                "Color Grading at Amount above 100%",
+            ),
+            (
+                LocalAdjust::default(),
+                LocalCurves {
+                    master: s_curve,
+                    ..Default::default()
+                },
+                "Curve at Amount above 100%",
+            ),
+        ] {
+            let err = render_hdr(
+                &im,
+                &full_mask(adj, cur, 1.5).checked()?,
+                None,
+                0,
+                Cancel::NEVER,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains(want), "{err}");
+        }
         Ok(())
     }
 }
