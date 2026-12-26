@@ -655,6 +655,45 @@ fn xmp(case: &ProbeCase) -> String {
     text.strip_suffix(end).unwrap().to_string() + &mask + end
 }
 
+/// Linear ProPhoto RGB output for cases whose operator runs after S3 in the color stage
+/// (such as `LocalBlacks2012`), rendered on the same linear-profile DNG and decoded from
+/// ROMM ProPhoto back to linear light so it compares on the same scale as `scene_output`.
+fn prophoto_output(im: &CameraImage, profiles: &[Arc<CameraProfile>], xmp: &str) -> Rendered {
+    let base = rawmakase::model::recipe::Recipe::with_profiles(&im.metadata, profiles);
+    let preset = rawmakase::xmp::parse(Path::new("case.xmp"), xmp).unwrap();
+    let recipe = preset
+        .apply(
+            &base,
+            &im.metadata,
+            profiles,
+            Some(&rawmakase::develop::Measures(im)),
+            &rawmakase::lens::lensfun::installed::Handle::none(),
+        )
+        .unwrap();
+    let checked = recipe.checked().unwrap();
+    let img = quality::render_export(
+        im,
+        &checked,
+        None,
+        0,
+        rawmakase::color::OutputSpace::ProPhoto,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .into_format(rawmakase::develop::ExportFormat::F32);
+    let pixels = img
+        .as_f32()
+        .unwrap()
+        .iter()
+        .map(|p| p.map(|v| if v < 1. / 32. { v / 16. } else { v.powf(1.8) }))
+        .collect();
+    Rendered {
+        width: img.width(),
+        height: img.height(),
+        pixels,
+    }
+}
+
 /// The scene tone stage's output (linear ProPhoto) for the case's settings, with the
 /// recipe built as `rawmakase render --xmp --tap scene-output` builds it.
 fn scene_output(im: &CameraImage, profiles: &[Arc<CameraProfile>], xmp: &str) -> Rendered {
@@ -863,7 +902,14 @@ fn scene_probes_do_not_regress() {
             cases
                 .par_iter()
                 .map(|(case_name, case)| {
-                    let out = scene_output(&im, &profiles, &xmp(case));
+                    // Camera Raw applies `LocalBlacks2012` in the color stage (after the
+                    // profile curve and global curves), not S3; compare it on full linear
+                    // ProPhoto output of the same linear-profile probe.
+                    let out = if case.mask.contains_key("LocalBlacks2012") {
+                        prophoto_output(&im, &profiles, &xmp(case))
+                    } else {
+                        scene_output(&im, &profiles, &xmp(case))
+                    };
                     (case_name.as_str(), measure(probe, &out))
                 })
                 .collect::<Vec<_>>()

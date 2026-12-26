@@ -5,7 +5,10 @@
 //! - Temp and Tint scale the camera channels before white balance, by the white
 //!   balance change of a ±50 mired / ±50 tint shift at ±100.
 //! - Exposure scales linear light with the global Exposure; Color tints it.
-//! - Whites and Blacks add to the global sliders in the scene tone stage.
+//! - Whites runs its separate curve in the scene tone stage; Blacks runs its per-channel
+//!   ProPhoto affine curve later in the color stage (`blacks_sdr` / `blacks_hdr`), after
+//!   the profile tone curve, global curves, Color Mixer, B&W gray conversion and local
+//!   Hue/Saturation, and before global Color Grading and per-mask Point Curves / Color Grading.
 //! - Highlights, Shadows and Dehaze add to the global sliders in the scene tone stage,
 //!   Shadows and Highlights through Camera Raw's mask curve ([`mask_tone`]); Contrast
 //!   runs the global curve after the profile, at the pixel's slider values.
@@ -189,8 +192,9 @@ pub(crate) fn uses(d: &LocalDelta, slots: &[usize]) -> bool {
 }
 /// The slots the curve after the profile takes: Contrast.
 pub(crate) const TONE_SLOTS: [usize; 1] = [slot::CONTRAST];
-/// The slots the scene tone stage's global curve takes.
-pub(crate) const SCENE_SLOTS: [usize; 2] = [slot::WHITES, slot::BLACKS];
+/// The slots the scene tone stage's global curve takes: Whites (Blacks runs in the color
+/// stage after the profile curve, global curves, Color Mixer and B&W, before Color Grading).
+pub(crate) const SCENE_SLOTS: [usize; 1] = [slot::WHITES];
 
 /// Per-render constants of the local adjustments.
 #[derive(Clone, Debug, Default)]
@@ -271,6 +275,83 @@ pub(crate) fn tone_hdr(
     };
     p.map(|v| srgb_decode(v.max(0.)))
 }
+/// Affine slope `k(s)` for Camera Raw 19.0.1's Mask Blacks at summed slider value `s`
+/// (`-1..=1` per mask, scaled by `CorrectionAmount` and summed across overlapping masks).
+///
+/// Positive `s` compresses encoded values toward white (`k < 1`), lifting shadows; negative
+/// `s` expands away from white (`k(-s) = 1 / k(+s) > 1`), crushing shadows and (in HDR)
+/// brightening values above white. Fitted to Camera Raw 19.0.1 across `s = -2.0..=+2.0`
+/// (maximum slope residual `< 1e-5`).
+pub(crate) fn blacks_slope(s: f32) -> f32 {
+    let a = s.abs();
+    if a == 0. {
+        return 1.;
+    }
+    let b = if a <= 1. {
+        0.368_414 * a - 0.093_429 * a * a
+    } else {
+        let t = (a - 1.).min(1.);
+        let base = 0.274_985 + 0.184_296 * t - 0.046_794 * t * t;
+        if a <= 2. {
+            base
+        } else {
+            // Smooth C1 continuation past 2 (`b'(2) ≈ 0.0907`), bounded below 1 so `k`
+            // remains positive even under many overlapping masks.
+            let extra = a - 2.;
+            let room = 0.85 - base;
+            base + room * (1. - (-0.0907 * extra / room).exp())
+        }
+    };
+    let kp = 1. - b;
+    if s > 0. { kp } else { 1. / kp }
+}
+
+/// Camera Raw 19.0.1's SDR Mask Blacks on linear display (sRGB-primaries) RGB `rgb`:
+/// converts to linear ProPhoto RGB, applies `e_out = max(0, 1 + k(s) * (srgb_encode(x) - 1))`
+/// per channel, and converts back. Runs in the color stage after the profile curve, Contrast,
+/// tone curves, Color Mixer and B&W gray conversion, and before global Color Grading and
+/// mask Point Curves / Color Grading.
+pub(crate) fn blacks_sdr(s: f32, rgb: [f32; 3]) -> [f32; 3] {
+    use crate::color::{mul, srgb_decode, srgb_encode};
+    if s == 0. {
+        return rgb;
+    }
+    let k = blacks_slope(s);
+    let pro = mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+    let out = pro.map(|v| {
+        let e = srgb_encode(v.max(0.));
+        srgb_decode((1. + k * (e - 1.)).max(0.))
+    });
+    mul(crate::camera_profiles::PRO_TO_RGB, out)
+}
+
+/// Offset `c = 1/256` of Camera Raw 19.0.1's HDR Mask Blacks square-root transfer function
+/// `f(x) = (sqrt(x + c) - sqrt(c)) / (sqrt(1 + c) - sqrt(c))`.
+const BLACKS_HDR_OFFSET: f32 = 1. / 256.;
+/// `sqrt(1/256) = 1/16`.
+const BLACKS_HDR_SQRT_C: f32 = 0.0625;
+/// `sqrt(257 / 256) - 1/16`.
+const BLACKS_HDR_DENOM: f32 = 0.939_451_2;
+
+/// Camera Raw 19.0.1's HDR Mask Blacks on unclipped linear ProPhoto RGB (`1` = graphics
+/// white, non-negative): applies `e_out = max(0, 1 + k(s) * (f(x) - 1))` per channel using
+/// `f(x) = (sqrt(x + 1/256) - 1/16) / (sqrt(257/256) - 1/16)`, keeping white (`x = 1`)
+/// fixed, crushing shadows and brightening above white for `s < 0`, and lifting shadows and
+/// pulling down above white for `s > 0`.
+pub(crate) fn blacks_hdr(s: f32, pro: [f32; 3]) -> [f32; 3] {
+    if s == 0. {
+        return pro;
+    }
+    let k = blacks_slope(s);
+    pro.map(|v| {
+        let x = v.max(0.);
+        let e = ((x + BLACKS_HDR_OFFSET).sqrt() - BLACKS_HDR_SQRT_C) / BLACKS_HDR_DENOM;
+        let e_out = (1. + k * (e - 1.)).max(0.);
+        let root = e_out * BLACKS_HDR_DENOM + BLACKS_HDR_SQRT_C;
+        (root * root - BLACKS_HDR_OFFSET).max(0.)
+    })
+}
+
 /// How much of a mask's Color tints a pixel of an HDR master whose exposed scene color
 /// is `rgb` (linear, 1 = graphics white): all of it up to a quarter of white, fading out
 /// by white on its brightest channel. Camera Raw 18.7's HDR render of a mask's Color

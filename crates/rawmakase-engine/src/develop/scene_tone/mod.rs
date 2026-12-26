@@ -184,20 +184,18 @@ impl SceneTone {
             pro
         }
     }
-    /// S3's global white/black curves (plus a mask's Whites, Blacks and Shadows black
-    /// shift) after local tone and Dehaze.
+    /// S3's global white/black curves (plus a mask's Whites and Shadows black shift)
+    /// after local tone and Dehaze.
     pub(crate) fn apply_global(&self, pro: [f32; 3], local: Option<&LocalDelta>) -> [f32; 3] {
         match local.filter(|d| uses(d, &SCENE_SLOTS) || d[slot::SHADOWS] != 0.) {
-            Some(d) => {
-                self.global
-                    .apply_at(pro, d[slot::WHITES], d[slot::BLACKS], d[slot::SHADOWS])
-            }
+            Some(d) => self.global.apply_at(pro, d[slot::WHITES], d[slot::SHADOWS]),
             None => self.global.apply(pro),
         }
     }
     /// S3's Dehaze and global curves on one pixel of linear ProPhoto RGB at camera-image
     /// sample position `pos`, with a mask's Dehaze added to the recipe's and its Whites
-    /// and Blacks as their own curves after the global ones, as Camera Raw renders them.
+    /// as its own curve after the global ones, as Camera Raw renders them (a mask's
+    /// Blacks runs later, in the color stage).
     /// `tone_gain` has already been applied to `pro`; positive Dehaze applies it to
     /// its airlight too, along with a mask's Exposure from S2.
     pub(crate) fn apply(

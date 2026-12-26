@@ -2129,8 +2129,8 @@ mod tests {
     /// global slider renders (Shadows and Highlights through Camera Raw's mask curve),
     /// above white too, and half a frame's mask changes only its half; its Contrast and
     /// Color leave light above white alone, its Whites lifts light above white too, and
-    /// Sharpness and Noise leave tone alone; Hue (up to Amount 100%) and Saturation
-    /// (−100 to +100) render too. Blacks, Hue at Amount above 100%, and Saturation
+    /// Sharpness and Noise leave tone alone; Blacks, Hue (up to Amount 100%) and
+    /// Saturation (−100 to +100) render too. Hue at Amount above 100% and Saturation
     /// above +100 refuse the master by name, and the GPU leaves a masked master to the
     /// CPU.
     #[test]
@@ -2410,6 +2410,71 @@ mod tests {
                 "{column}: {p:?} {q:?}"
             );
         }
+        // Blacks follows Camera Raw 19.0.1's HDR mask Blacks (`masks::local::blacks_hdr`):
+        // negative Blacks crushes shadows and brightens above white; positive Blacks lifts
+        // shadows and pulls down above white.
+        let neg_blacks = render(&everywhere(LocalAdjust {
+            blacks: -0.5,
+            ..Default::default()
+        }))?;
+        let pos_blacks = render(&everywhere(LocalAdjust {
+            blacks: 0.5,
+            ..Default::default()
+        }))?;
+        assert!(
+            gray(&neg_blacks, 0) < gray(&plain, 0) * 0.6
+                && gray(&neg_blacks, 4) > gray(&plain, 4) * 1.1,
+            "negative HDR mask Blacks should darken shadows and brighten above white: {} vs {}, {} vs {}",
+            gray(&neg_blacks, 0),
+            gray(&plain, 0),
+            gray(&neg_blacks, 4),
+            gray(&plain, 4),
+        );
+        assert!(
+            gray(&pos_blacks, 0) > gray(&plain, 0) * 1.3
+                && gray(&pos_blacks, 4) < gray(&plain, 4) * 0.92,
+            "positive HDR mask Blacks should lift shadows and pull down above white: {} vs {}, {} vs {}",
+            gray(&pos_blacks, 0),
+            gray(&plain, 0),
+            gray(&pos_blacks, 4),
+            gray(&plain, 4),
+        );
+        // Mask Point Curve with Refine Saturation 0% renders in HDR and applies both
+        // the curve (changing above-white column 4 relative to `plain`) and the 0%
+        // saturation refinement (changing colored column 5 relative to 100%).
+        let mut mask_rs0 = base.clone();
+        let mut mc = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.5, -1.],
+                to: [0.5, -2.],
+            })],
+            ..Default::default()
+        };
+        mc.curves.master.points = vec![
+            [0., 0.],
+            [64. / 255., 50. / 255.],
+            [128. / 255., 132. / 255.],
+            [192. / 255., 210. / 255.],
+            [1., 1.],
+        ];
+        mc.curves.refine_saturation = 0.;
+        mask_rs0.masks = vec![mc];
+        let out_rs0 = render(&mask_rs0)?;
+        let mut mask_rs1 = mask_rs0;
+        mask_rs1.masks[0].curves.refine_saturation = 1.;
+        let out_rs1 = render(&mask_rs1)?;
+        assert!(at(&out_rs0, 4).iter().all(|v| v.is_finite() && *v > 1.));
+        assert!(
+            (gray(&out_rs0, 4) - gray(&plain, 4)).abs() > 0.05,
+            "Refine Saturation 0% mask curve must change above-white column 4: {} vs {}",
+            gray(&out_rs0, 4),
+            gray(&plain, 4),
+        );
+        let (p0, p1) = (at(&out_rs0, 5), at(&out_rs1, 5));
+        assert!(
+            (0..3).any(|c| (p0[c] - p1[c]).abs() > 0.005),
+            "Refine Saturation 0% must differ from 100% on colored column 5: {p0:?} vs {p1:?}"
+        );
         for (name, adjust, amount) in [
             (
                 "Saturation",
@@ -2418,14 +2483,6 @@ mod tests {
                     ..Default::default()
                 },
                 1.5,
-            ),
-            (
-                "Blacks",
-                LocalAdjust {
-                    blacks: -0.3,
-                    ..Default::default()
-                },
-                1.,
             ),
             (
                 "Hue",
@@ -2820,9 +2877,8 @@ mod tests {
         use crate::model::panels::{Panel, PanelState};
         let im = grays(&[0.5]);
         let mut r = hdr_recipe(&im);
-        // Refine Saturation below 50%, which the master doesn't render.
-        r.curve.points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
-        r.curve_saturation = 0.2;
+        // A point curve ending steeply left of white, which the master doesn't render.
+        r.curve.points = vec![[0., 0.], [128. / 255., 140. / 255.], [220. / 255., 1.]];
         assert!(render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER).is_err());
         r.panels.set(Panel::ToneCurve, PanelState::Off);
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;

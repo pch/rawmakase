@@ -218,11 +218,6 @@ impl HdrSettings {
 
 /// The highest Whites (−1 to 1) the HDR master renders.
 const POSITIVE_WHITES_MEASURED: f32 = 0.5;
-/// The lowest Refine Saturation (0 to 1) the HDR master renders: SDR's rule without
-/// its bound at white is within the acceptance rule at 50% on the patches and at 0% on
-/// six photos, but at 0% on the patches adds more color error than SDR's
-/// (docs/records/hdr-stage1-results.md#tone-curves).
-const REFINE_SATURATION_MEASURED: f32 = 0.5;
 /// The largest Clarity, either sign (−1 to 1), the HDR master renders: up to ±50 the
 /// master's (the SDR operator, stronger beside light above white) departs from Camera
 /// Raw's HDR effect no further than the SDR rendition from its SDR one; at +100 it does
@@ -251,15 +246,15 @@ const MASK_DEHAZE_MIN: f32 = -0.5;
 /// Whites up to +50, Blacks, the HDR limit,
 /// Color Grading (the SDR curves in a domain that compresses the HDR range),
 /// the post-crop vignette (including a darkening vignette's Highlights) and grain,
-/// the master point curve, the channels' point curves (also those whose last point is
+/// the master point curve (at any Refine Saturation, 0–100%), the channels' point curves (also those whose last point is
 /// left of white, within [`crate::color::hdr_curve::LEFT_END_MEASURED`]) and the parametric curve, and
 /// Levels as a point curve of its shape ([`crate::color::hdr_curve`]), Texture (on the
 /// camera's samples, as in SDR), Clarity from −50 to +50 and Dehaze from −70 to +100
 /// (the SDR operators, unclipped),
 /// Point Color (its swatches in color grading's HDR domain),
 /// masks whose sliders are Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites,
-/// Texture, Color, Sharpness and Noise, Hue up to Amount 100%, Color Grading and Point
-/// Tone Curves up to Amount 100% (within the global point-curve bounds), Saturation within
+/// Blacks, Texture, Color, Sharpness and Noise, Hue up to Amount 100%, Color Grading and
+/// Point Tone Curves up to Amount 100% (within the global point-curve bounds), Saturation within
 /// [`masked_saturation_measured`], Clarity and Dehaze within [`masked_clarity_measured`]
 /// and [`masked_dehaze_measured`],
 /// camera profiles
@@ -295,8 +290,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
         anyhow::bail!("{name} is not supported in HDR yet");
     }
     if let Some(name) = r.masks.iter().filter(|g| g.is_active()).find_map(|g| {
-        unrendered_mask_slider(&g.adjust)
-            .or_else(|| unrendered_mask_hue(g.adjust.hue, g.amount))
+        unrendered_mask_hue(g.adjust.hue, g.amount)
             .or_else(|| unrendered_mask_grading(&g.adjust.grading, g.amount))
             .or_else(|| unrendered_mask_curve(&g.curves, g.amount))
     }) {
@@ -350,7 +344,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
 fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
     // The SDR rendition's sliders are not here: they never change the master (Camera
     // Raw 18.7's is bit-identical with each at ±50), so it renders with them set.
-    let unmeasured: [(&'static str, bool); 6] = [
+    let unmeasured: [(&'static str, bool); 5] = [
         // A converted negative renders as a print (the engine's `renders_as_print`):
         // without the profile's tone curve and the default white point and black, with
         // a shoulder that brings its highlights down to white. What a print renders
@@ -375,31 +369,12 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
                 }),
         ),
         (
-            "Refine Saturation below 50%",
-            r.curve_saturation < REFINE_SATURATION_MEASURED && !r.curve.is_identity(),
-        ),
-        (
             "Clarity beyond ±50",
             r.effects.clarity.abs() > CLARITY_MEASURED,
         ),
         ("Dehaze below −70", r.effects.dehaze < DEHAZE_MEASURED),
     ];
     unmeasured
-        .into_iter()
-        .find_map(|(name, used)| used.then_some(name))
-}
-
-/// The first slider of a mask's adjustment that the HDR master doesn't render, by its
-/// Lightroom name (docs/hdr.md#masks). A mask renders in the master with Temp and Tint,
-/// Exposure, Contrast, Highlights, Shadows, Whites, Texture, Color, Hue (up to Amount
-/// 100%), Color Grading (in the normalized HDR tone-curve encoding), Point Tone Curves
-/// (within the global point curve bounds), Sharpness and Noise. Camera Raw 18.7's HDR
-/// mask Blacks follows neither the SDR mask's curves nor the global slider's
-/// (docs/records/hdr-stage1-results.md#masks). A mask's Saturation, Clarity and Dehaze
-/// are bounded ([`masked_saturation_measured`], [`masked_clarity_measured`],
-/// [`masked_dehaze_measured`]).
-fn unrendered_mask_slider(a: &crate::model::masks::LocalAdjust) -> Option<&'static str> {
-    [("Blacks", a.blacks != 0.)]
         .into_iter()
         .find_map(|(name, used)| used.then_some(name))
 }
@@ -420,10 +395,10 @@ fn unrendered_mask_grading(
     (amount > 1. + 1e-5 && !grading.is_neutral()).then_some("Color Grading at Amount above 100%")
 }
 
-/// Why a mask's point tone curves cannot render in HDR: `Amount` above 100% (not yet
-/// calibrated above white), Refine Saturation below 50% on a non-identity master curve,
-/// or a curve (master or channel) whose last point is left of white and whose
-/// continuation at `amount` passes [`crate::color::hdr_curve::LEFT_END_MEASURED`] at white.
+/// Why a mask's point tone curves cannot render in HDR: `Amount` above 100% (Camera Raw's
+/// above-white slope jumps discontinuously above 100%), or a curve (master or channel)
+/// whose last point is left of white and whose continuation at `amount` passes
+/// [`crate::color::hdr_curve::LEFT_END_MEASURED`] at white.
 fn unrendered_mask_curve(
     curves: &crate::model::masks::LocalCurves,
     amount: f32,
@@ -433,9 +408,6 @@ fn unrendered_mask_curve(
     }
     if amount > 1. + 1e-5 {
         return Some("Curve at Amount above 100%");
-    }
-    if !curves.master.is_identity() && curves.refine_saturation < REFINE_SATURATION_MEASURED {
-        return Some("Curve Refine Saturation below 50%");
     }
     if std::iter::once(&curves.master)
         .chain(&curves.channels)
@@ -853,8 +825,8 @@ mod tests {
         effects.effects.vignette = 0.5;
         assert!(check_recipe(&effects).is_ok());
         // A mask renders with Temp, Tint, Exposure, Contrast, Highlights, Shadows,
-        // Texture, Color, Sharpness, Noise and Clarity (in the global slider's range); any
-        // other slider refuses the master by its name (docs/hdr.md#masks).
+        // Whites, Blacks, Texture, Color, Sharpness, Noise and Clarity (in the global
+        // slider's range); any other slider refuses the master by its name (docs/hdr.md#masks).
         let mut masked = r.clone();
         masked.masks = vec![crate::model::masks::MaskGroup {
             components: vec![crate::model::masks::MaskComponent::new(
@@ -872,6 +844,7 @@ mod tests {
                 texture: -0.3,
                 contrast: 0.3,
                 whites: 0.4,
+                blacks: -0.5,
                 color: [0.6, 0.4],
                 sharpness: 0.5,
                 noise: 0.4,
@@ -880,9 +853,15 @@ mod tests {
             ..Default::default()
         }];
         assert!(check_recipe(&masked).is_ok());
+        // Mask Blacks also renders at positive settings and Amount > 100%.
+        let mut blacks_hi = masked.clone();
+        blacks_hi.masks[0].adjust.blacks = 1.0;
+        blacks_hi.masks[0].amount = 2.0;
+        assert!(check_recipe(&blacks_hi).is_ok());
+        blacks_hi.masks[0].adjust.blacks = -1.0;
+        assert!(check_recipe(&blacks_hi).is_ok());
         type Slider = fn(&mut crate::model::masks::LocalAdjust);
-        let refused: [(&str, Slider); 3] = [
-            ("Blacks", |a| a.blacks = -0.2),
+        let refused: [(&str, Slider); 2] = [
             ("Clarity", |a| a.clarity = -0.2),
             ("Dehaze", |a| a.dehaze = -0.6),
         ];
@@ -1011,7 +990,8 @@ mod tests {
             "a hidden mask renders nothing"
         );
         // A mask's Curve renders in HDR with the same bounds as global point curves:
-        // Refine Saturation from 50% and left-of-white curves up to LEFT_END_MEASURED.
+        // Refine Saturation 0–100%, Amount up to 100%, and left-of-white curves up to
+        // LEFT_END_MEASURED.
         let mut mask_curve = r.clone();
         mask_curve.masks = vec![crate::model::masks::MaskGroup {
             components: vec![crate::model::masks::MaskComponent::new(
@@ -1022,17 +1002,14 @@ mod tests {
             )],
             ..Default::default()
         }];
-        mask_curve.masks[0].curves.refine_saturation = 0.2;
+        mask_curve.masks[0].curves.refine_saturation = 0.0;
+        mask_curve.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
         assert!(
             check_recipe(&mask_curve).is_ok(),
-            "identity curve with Refine Saturation < 50% is allowed"
+            "mask point curve at Refine Saturation 0% renders in HDR"
         );
-        mask_curve.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
-        let error = check_recipe(&mask_curve).unwrap_err().to_string();
-        assert!(
-            error.contains("Curve Refine Saturation below 50%"),
-            "{error}"
-        );
+        mask_curve.masks[0].curves.refine_saturation = 0.25;
+        assert!(check_recipe(&mask_curve).is_ok());
         mask_curve.masks[0].curves.refine_saturation = 0.5;
         assert!(check_recipe(&mask_curve).is_ok());
         mask_curve.masks[0].curves.master.points = vec![
@@ -1065,15 +1042,11 @@ mod tests {
         assert!(check_recipe(&defringe).is_ok());
         defringe.effects.monochrome = true;
         assert!(check_recipe(&defringe).is_ok());
-        let unmeasured: [fn(&mut Recipe); 5] = [
+        let unmeasured: [fn(&mut Recipe); 4] = [
             |r| r.effects.clarity = 0.6,
             |r| r.effects.clarity = -0.6,
             |r| r.effects.dehaze = -0.71,
             |r| r.effects.dehaze = -1.0,
-            |r| {
-                r.curve.points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
-                r.curve_saturation = 0.49;
-            },
         ];
         for change in unmeasured {
             let mut edit = r.clone();
@@ -1084,7 +1057,7 @@ mod tests {
             edit.hdr.enabled = false;
             assert!(check_recipe(&edit).is_ok());
         }
-        // Point and parametric curves render, with Refine Saturation from 50% to 100%,
+        // Point and parametric curves render, at any Refine Saturation (0% to 100%),
         // and so does a curve whose first point is right of black, and one whose last
         // point is left of white as far as it was measured: continued from that point,
         // it reaches at most 1.06 at white. Camera Raw's curves through (128, 128) and
@@ -1098,11 +1071,10 @@ mod tests {
         r.white_point = 0.9;
         r.midtone = 1.2;
         assert!(check_recipe(&r).is_ok());
-        r.curve_saturation = 0.5;
-        assert!(check_recipe(&r).is_ok());
-        r.curve_saturation = 0.4;
-        let error = check_recipe(&r).unwrap_err().to_string();
-        assert!(error.contains("Refine Saturation below 50%"), "{error}");
+        for rs in [0., 0.25, 0.49, 0.5, 1.] {
+            r.curve_saturation = rs;
+            assert!(check_recipe(&r).is_ok(), "Refine Saturation {rs}");
+        }
         r.curve_saturation = 1.;
         r.curve.points = vec![[0.2, 0.], [1., 1.]];
         assert!(check_recipe(&r).is_ok());

@@ -1257,7 +1257,7 @@ fn hdr_white(x: f32) -> f32 {
 fn hdr_toe(x: f32) -> f32 {
     return select(white_curve(0.0, x), x, x >= HDR_IDENTITY_FROM);
 }
-// global::mask_curve: a mask's Whites (`kind` 0) or Blacks (1) at `s` on output `y`.
+// global::mask_curve: a mask's Whites (`kind` 0) at `s` on output `y`.
 fn mask_row(kind: u32, row: u32, y: f32) -> f32 {
     let n = u32(SCENE_Y.z);
     let base = offset(P_SCENE_TABLES) + i32((kind * 8u + row) * n);
@@ -1446,9 +1446,9 @@ fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
     }
     return out;
 }
-// GlobalTone::apply_at: a mask's Whites (RGBTone) and Blacks (per channel) after the
-// global curves.
-fn scene_mask(q_in: vec3<f32>, whites: f32, blacks: f32) -> vec3<f32> {
+// GlobalTone::apply_at: a mask's Whites (RGBTone) after the global curves.
+// A mask's Blacks runs later in the color stage (`local_blacks_sdr`).
+fn scene_mask(q_in: vec3<f32>, whites: f32) -> vec3<f32> {
     var out = q_in;
     if whites != 0.0 {
         let q = max(q_in, vec3(0.0));
@@ -1461,10 +1461,44 @@ fn scene_mask(q_in: vec3<f32>, whites: f32, blacks: f32) -> vec3<f32> {
             out = ya + (yb - ya) * (q - lo) / (hi - lo);
         }
     }
-    if blacks != 0.0 {
-        out = vec3(mask_curve(1u, blacks, out.x), mask_curve(1u, blacks, out.y), mask_curve(1u, blacks, out.z));
-    }
     return out;
+}
+// masks::local::blacks_slope: affine slope `k(s)` for Camera Raw 19.0.1's Mask Blacks.
+fn local_blacks_slope(s: f32) -> f32 {
+    let a = abs(s);
+    if a == 0.0 {
+        return 1.0;
+    }
+    var b: f32;
+    if a <= 1.0 {
+        b = 0.368414 * a - 0.093429 * a * a;
+    } else {
+        let t = min(a - 1.0, 1.0);
+        let base = 0.274985 + 0.184296 * t - 0.046794 * t * t;
+        if a <= 2.0 {
+            b = base;
+        } else {
+            let extra = a - 2.0;
+            let room = 0.85 - base;
+            b = base + room * (1.0 - exp(-0.0907 * extra / room));
+        }
+    }
+    let kp = 1.0 - b;
+    return select(1.0 / kp, kp, s > 0.0);
+}
+// masks::local::blacks_sdr: Camera Raw 19.0.1's SDR Mask Blacks per channel in linear ProPhoto RGB.
+fn local_blacks_sdr(s: f32, rgb: vec3<f32>) -> vec3<f32> {
+    if s == 0.0 {
+        return rgb;
+    }
+    let k = local_blacks_slope(s);
+    let pro = RGB_TO_PRO * rgb;
+    let out = vec3(
+        srgb_decode(max(1.0 + k * (srgb_encode(max(pro.x, 0.0)) - 1.0), 0.0)),
+        srgb_decode(max(1.0 + k * (srgb_encode(max(pro.y, 0.0)) - 1.0), 0.0)),
+        srgb_decode(max(1.0 + k * (srgb_encode(max(pro.z, 0.0)) - 1.0), 0.0)),
+    );
+    return PRO_TO_RGB * out;
 }
 // local_tone::LocalToneMap::gain
 fn local_curve(i: u32, base: f32) -> f32 {
@@ -2497,17 +2531,6 @@ fn adjust(lab_in: vec3<f32>) -> vec3<f32> {
     }
     return lab;
 }
-// pixel::toning: a look's RGB table, then color grading, on linear display RGB.
-fn toning(rgb_in: vec3<f32>) -> vec3<f32> {
-    var rgb = rgb_in;
-    if V_COLOR && offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0 {
-        rgb = rgb_table(rgb);
-    }
-    if V_COLOR && offset(P_GRADE) >= 0 {
-        rgb = grade(rgb);
-    }
-    return rgb;
-}
 // rendered::rendered_from_scene: a rendered file's linear values from its pseudo-scene
 // `s`, Camera Raw's default rendering of it: the white curve (DNG RGBTone), then the
 // ACR3 tone curve (PV2012's operator), both from `rendered::gpu_tables` at `base`.
@@ -2639,8 +2662,8 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
             }
             pro *= g_hp;
             let toned = scene_global(pro);
-            if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
-                return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);
+            if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
+                return scene_mask(toned, delta[L_WHITES]);
             }
             return toned;
         }
@@ -2658,8 +2681,8 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
         }
         let hp = dehazed + (vec3(white * tone_gain) - dehazed) * opacity;
         let toned = scene_global(hp);
-        if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
-            return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);
+        if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
+            return scene_mask(toned, delta[L_WHITES]);
         }
         return toned;
     }
@@ -2675,8 +2698,8 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
         pro = dehaze_negative(pro, dehaze, pos, tone_gain);
     }
     let toned = scene_global(pro);
-    if (V_MASKS && masked) && (delta[L_WHITES] != 0.0 || delta[L_BLACKS] != 0.0) {
-        return scene_mask(toned, delta[L_WHITES], delta[L_BLACKS]);
+    if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
+        return scene_mask(toned, delta[L_WHITES]);
     }
     return toned;
 }
@@ -2748,6 +2771,9 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
             lab.z = (a * sin(angle) + b * cos(angle)) * k;
             rgb = lab_to_srgb(lab);
         }
+        if (V_MASKS && masked) && delta[L_BLACKS] != 0.0 {
+            rgb = local_blacks_sdr(delta[L_BLACKS], rgb);
+        }
         if V_COLOR && offset(P_GRADE) >= 0 {
             rgb = grade(rgb);
         }
@@ -2778,9 +2804,17 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
         if black_white
             && (offset(P_GRADE) >= 0
                 || (offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0)
-                || (V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0)))
+                || (V_MASKS && masked && (delta[L_BLACKS] != 0.0 || V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0)))
         {
-            rgb = toning(rgb);
+            if V_COLOR && offset(P_RGB) >= 0 && p(P_RGB + 5u) != 0.0 {
+                rgb = rgb_table(rgb);
+            }
+            if (V_MASKS && masked) && delta[L_BLACKS] != 0.0 {
+                rgb = local_blacks_sdr(delta[L_BLACKS], rgb);
+            }
+            if V_COLOR && offset(P_GRADE) >= 0 {
+                rgb = grade(rgb);
+            }
             if V_MASKS && masked && (V_LOCAL_CURVES || offset(P_MASK_GRADES) >= 0) {
                 rgb = local_curves_and_grades(rgb, i);
             }

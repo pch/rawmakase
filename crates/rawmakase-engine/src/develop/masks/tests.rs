@@ -1646,3 +1646,323 @@ fn mask_color_grading_order_with_look_rgb_table_and_local_saturation() {
         "Mask Color Grading must run after LocalSaturation (rgb={tinted_mid:?})"
     );
 }
+
+/// Camera Raw 19.0.1's Mask Blacks: exact slope symmetry `k(-s) = 1 / k(+s)` across
+/// `-2..=+2`, smooth continuation beyond `|s| = 2`, fixed point at white (`1.0`),
+/// HDR `sqrt(x + 1/256)` curve values, additive overlapping masks, `Amount` scaling,
+/// and color-stage ordering (after profile tone curve / B&W, before Color Grading).
+#[test]
+fn mask_blacks_slope_sdr_hdr_order_amount_and_overlap() {
+    use crate::develop::masks::local::{blacks_hdr, blacks_sdr, blacks_slope};
+
+    assert_eq!(blacks_slope(0.), 1.);
+    // Measured Camera Raw 19.0.1 slopes across s = -2..=+2.
+    for (s, want) in [
+        (-2.0f32, 1.7021),
+        (-1.5, 1.5514),
+        (-1.0, 1.3793),
+        (-0.5, 1.1917),
+        (0.5, 0.8392),
+        (1.0, 0.7250),
+        (1.5, 0.6446),
+        (2.0, 0.5875),
+    ] {
+        let got = blacks_slope(s);
+        assert!(
+            (got - want).abs() < 5e-4,
+            "blacks_slope({s}) = {got}, expected {want}"
+        );
+        let recip = blacks_slope(-s);
+        assert!(
+            (got * recip - 1.).abs() < 1e-5,
+            "expected k({s}) * k({}) == 1, got {}",
+            -s,
+            got * recip
+        );
+    }
+    // Smooth positive continuation past |s| = 2 under heavy overlapping masks.
+    assert!(blacks_slope(4.0) > 0.15 && blacks_slope(4.0) < blacks_slope(2.0));
+    assert!(blacks_slope(-4.0) > blacks_slope(-2.0) && blacks_slope(-4.0).is_finite());
+
+    // HDR curve fixes white, crushes shadows and brightens above white for s < 0,
+    // and lifts shadows and pulls down above white for s > 0 (matching Camera Raw 19.0.1
+    // linear-ramp measurements at s = ±0.5).
+    for s in [-1.0f32, -0.5, 0.5, 1.0] {
+        let w = blacks_hdr(s, [1.; 3]);
+        assert!(
+            w.iter().all(|v| (*v - 1.).abs() < 1e-5),
+            "white must stay fixed at s={s}: {w:?}"
+        );
+    }
+    let neg_shadow = blacks_hdr(-0.5, [0.1317; 3])[0];
+    let neg_hi = blacks_hdr(-0.5, [5.4434; 3])[0];
+    assert!(
+        (neg_shadow - 0.0570).abs() < 1e-3,
+        "HDR Blacks -50 at 0.1317: {neg_shadow}"
+    );
+    assert!(
+        (neg_hi - 6.7011).abs() < 5e-3,
+        "HDR Blacks -50 at 5.4434: {neg_hi}"
+    );
+    let pos_shadow = blacks_hdr(0.5, [0.0022; 3])[0];
+    let pos_hi = blacks_hdr(0.5, [5.4434; 3])[0];
+    assert!(
+        (pos_shadow - 0.0475).abs() < 1e-3,
+        "HDR Blacks +50 at 0.0022: {pos_shadow}"
+    );
+    assert!(
+        (pos_hi - 4.4897).abs() < 5e-3,
+        "HDR Blacks +50 at 5.4434: {pos_hi}"
+    );
+
+    // SDR curve fixes white, darkens midtones for s < 0 and lifts shadows for s > 0.
+    let sdr_w = blacks_sdr(-0.5, [1.; 3]);
+    assert!(sdr_w.iter().all(|v| (*v - 1.).abs() < 1e-5), "{sdr_w:?}");
+    let sdr_neg = blacks_sdr(-0.5, [0.2; 3]);
+    let sdr_pos = blacks_sdr(0.5, [0.02; 3]);
+    assert!(
+        sdr_neg[1] < 0.15,
+        "SDR Blacks -50 should darken: {sdr_neg:?}"
+    );
+    assert!(sdr_pos[1] > 0.04, "SDR Blacks +50 should lift: {sdr_pos:?}");
+
+    // Pipeline behavior: overlapping -0.5 + -0.5 matches single -1.0, and -0.5 at
+    // Amount 1.5 matches -0.75 at Amount 1.0 (in both Color and B&W).
+    let im = image(24, 16);
+    let mut base = Recipe::with_profiles(&im.metadata, &[]);
+    base.sharpening = 0.;
+    let full_blacks = |blacks: f32, amount: f32| MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, -1.],
+            to: [0.5, -2.],
+        })],
+        amount,
+        adjust: LocalAdjust {
+            blacks,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for monochrome in [false, true] {
+        let mut two = base.clone();
+        two.effects.monochrome = monochrome;
+        two.masks = vec![full_blacks(-0.5, 1.), full_blacks(-0.5, 1.)];
+        let mut one = base.clone();
+        one.effects.monochrome = monochrome;
+        one.masks = vec![full_blacks(-1.0, 1.)];
+        let out_two =
+            crate::develop::render(&im, &two.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let out_one =
+            crate::develop::render(&im, &one.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let diff = out_two
+            .pixels
+            .iter()
+            .flatten()
+            .zip(out_one.pixels.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(
+            diff < 1e-5,
+            "monochrome={monochrome}: two -0.5 masks must match one -1.0 mask (diff={diff})"
+        );
+    }
+    let mut scaled = base.clone();
+    scaled.masks = vec![full_blacks(-0.5, 1.5)];
+    let mut direct = base;
+    direct.masks = vec![full_blacks(-0.75, 1.0)];
+    let out_scaled =
+        crate::develop::render(&im, &scaled.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let out_direct =
+        crate::develop::render(&im, &direct.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let diff = out_scaled
+        .pixels
+        .iter()
+        .flatten()
+        .zip(out_direct.pixels.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        diff < 1e-5,
+        "Amount 1.5 * -0.5 must match -0.75 (diff={diff})"
+    );
+
+    // Stage-order verification in both SDR and HDR Color mode:
+    // LocalSaturation -> Mask Blacks -> Global Color Grading.
+    // On a chromatic image, full desaturation (-1.0) followed by Mask Blacks (-0.5)
+    // and blue global Color Grading must still leave the blue grading tint intact
+    // (proving LocalSaturation ran before global Color Grading, and Mask Blacks ran
+    // before global Color Grading without erasing its tint).
+    let mut chrom = image(16, 16);
+    chrom.pixels = vec![[0.6, 0.3, 0.05]; 16 * 16].into();
+    let mut sdr_ord = Recipe::with_profiles(&chrom.metadata, &[]);
+    sdr_ord.sharpening = 0.;
+    sdr_ord.grading[1] = [210. / 360., 0.8, 0.];
+    sdr_ord.masks = vec![MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, -1.],
+            to: [0.5, -2.],
+        })],
+        adjust: LocalAdjust {
+            saturation: -1.0,
+            blacks: -0.5,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let out_sdr_ord =
+        crate::develop::render(&chrom, &sdr_ord.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let px_sdr = out_sdr_ord.pixels[out_sdr_ord.pixels.len() / 2];
+    assert!(
+        px_sdr[2] > px_sdr[0] + 0.05,
+        "SDR Color: global Color Grading must run after LocalSaturation and Mask Blacks ({px_sdr:?})"
+    );
+
+    // Same ordering check in HDR Color mode via `render_hdr`, plus direct check that
+    // `LocalSaturation = -1.0` runs before `blacks_hdr` (so the desaturated gray
+    // receives `blacks_hdr` uniformly rather than per-channel before desaturation).
+    let profile = std::sync::Arc::new(crate::camera_profiles::CameraProfile::embedded(
+        &chrom.metadata,
+    ));
+    let mut hdr_ord = sdr_ord;
+    hdr_ord.profile = Some(profile);
+    hdr_ord.hdr.enabled = true;
+    let out_hdr_ord = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_ord.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let px_hdr = out_hdr_ord.pixels[out_hdr_ord.pixels.len() / 2];
+    assert!(
+        px_hdr[2] > px_hdr[0] + 0.05,
+        "HDR Color: global Color Grading must run after LocalSaturation and Mask Blacks ({px_hdr:?})"
+    );
+
+    // Without global grading, HDR Color with LocalSaturation=-1.0 + LocalBlacks=-0.5
+    // must match `blacks_hdr(-0.5, sat_only)` (since LocalSaturation runs before
+    // ProfileToneCurve and Mask Blacks runs after it) rather than the reversed order.
+    let mut hdr_base = hdr_ord.clone();
+    hdr_base.grading = [[0.; 3]; 3];
+    hdr_base.masks.clear();
+    let base_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_base.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let mut hdr_sat_only = hdr_base.clone();
+    hdr_sat_only.masks = hdr_ord.masks.clone();
+    hdr_sat_only.masks[0].adjust.blacks = 0.;
+    let sat_only_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_sat_only.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let mut hdr_sat_bla = hdr_base.clone();
+    hdr_sat_bla.masks = hdr_ord.masks.clone();
+    let got_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_sat_bla.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let mut d_sat = [0f32; 18];
+    d_sat[crate::develop::masks::local::slot::SATURATION] = -1.0;
+    let sat_then_bla = blacks_hdr(-0.5, sat_only_px);
+    let bla_then_sat =
+        crate::develop::masks::local::desaturate_hdr(&d_sat, blacks_hdr(-0.5, base_px));
+    assert!(
+        (got_px[1] - sat_then_bla[1]).abs() < 1e-4,
+        "HDR Color must apply LocalSaturation before Mask Blacks: got {got_px:?}, sat->bla {sat_then_bla:?}, bla->sat {bla_then_sat:?}"
+    );
+    assert!(
+        (sat_then_bla[1] - bla_then_sat[1]).abs() > 0.01,
+        "test input must separate the two orders"
+    );
+
+    // Exercise `HdrFinish::finish`'s general (`else`) path quantitatively:
+    // 1. Color mode with global Color Grading must apply `local_blacks` before `grade`,
+    //    differing from both omitting `local_blacks` and reversing to `grade -> blacks`.
+    let mut hdr_grade_only = hdr_ord.clone();
+    hdr_grade_only.masks[0].adjust.blacks = 0.;
+    let grade_only_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_grade_only.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let grade = crate::develop::color_grade::ColorGrade::new(&hdr_ord).unwrap();
+    let bla_then_grade = crate::color::mul(
+        crate::camera_profiles::RGB_TO_PRO,
+        grade.apply_hdr(crate::color::mul(
+            crate::camera_profiles::PRO_TO_RGB,
+            sat_then_bla,
+        )),
+    );
+    let grade_then_bla = blacks_hdr(-0.5, grade_only_px);
+    for c in 0..3 {
+        assert!(
+            (px_hdr[c] - bla_then_grade[c]).abs() < 1e-4,
+            "HDR general Color path must apply Mask Blacks before global Color Grading (ch {c}): got {px_hdr:?}, expected {bla_then_grade:?}"
+        );
+    }
+    assert!(
+        (px_hdr[1] - grade_only_px[1]).abs() > 0.01,
+        "HDR general Color path must not drop Mask Blacks: {px_hdr:?} vs {grade_only_px:?}"
+    );
+    assert!(
+        (0..3).any(|c| (px_hdr[c] - grade_then_bla[c]).abs() > 0.01),
+        "HDR general Color path must distinguish blacks->grade from grade->blacks: {px_hdr:?} vs {grade_then_bla:?}"
+    );
+
+    // 2. HDR B&W (`gray_grid.is_some()`) must apply Mask Blacks after gray conversion.
+    let mut hdr_bw_base = hdr_base;
+    hdr_bw_base.effects.monochrome = true;
+    let bw_base_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_bw_base.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let mut hdr_bw_bla = hdr_bw_base;
+    hdr_bw_bla.masks = hdr_ord.masks;
+    hdr_bw_bla.masks[0].adjust.saturation = 0.;
+    let bw_bla_px = crate::develop::quality::render_hdr(
+        &chrom,
+        &hdr_bw_bla.checked().unwrap(),
+        None,
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap()
+    .pixels[out_hdr_ord.pixels.len() / 2];
+    let expected_bw_bla = blacks_hdr(-0.5, bw_base_px);
+    for c in 0..3 {
+        assert!(
+            (bw_bla_px[c] - expected_bw_bla[c]).abs() < 1e-4,
+            "HDR B&W must apply Mask Blacks after gray conversion (ch {c}): got {bw_bla_px:?}, expected {expected_bw_bla:?}"
+        );
+    }
+    assert!(
+        (bw_bla_px[1] - bw_base_px[1]).abs() > 0.02,
+        "HDR B&W Mask Blacks must change output: {bw_bla_px:?} vs {bw_base_px:?}"
+    );
+}

@@ -2806,6 +2806,102 @@ bridge 3–5 stop HDR edges). Fixing either positive or negative Clarity beyond 
 requires replacing the underlying SDR Clarity operators, which is out of scope while
 keeping SDR rendering bit-identical. `CLARITY_MEASURED` stays `0.5`.
 
+### Wave 2 refusals measured and implemented (2026-12-26)
+
+Investigated the next wave of software HDR refusal gaps tracked in #1048 with Camera Raw
+19.0.1 captures across synthetic linear/ACR3 ramps, color-patch charts, the frozen HDR
+family, and all twelve CC0 validation and holdout photos (HDR limit 4 and SDR). Scored
+by the [acceptance rule](#decisions) (effect error median / p95 in stops, below white
+HDR / SDR, HDR above white, ΔE_ITP added HDR / SDR, medians over the photos):
+
+| Control | Split / reference | Below white (HDR / SDR) | Above white (allowed) | ΔE_ITP added (HDR / SDR) | |
+| --- | --- | --- | --- | --- | --- |
+| Global Refine Saturation 0% (S curve, over `rs100`) | 6 holdout (CR 19.0.1) | 0.0012 / 0.0055 vs 0.0008 / 0.0049 | 0.0004 / 0.0014 (0.0108 / 0.0149) | −0.07 / −0.08 | passes (lifted to 0–100%) |
+| Global Refine Saturation 0% (S curve, over neutral) | 6 holdout (CR 19.0.1) | 0.0060 / 0.0250 vs 0.0058 / 0.0250 | 0.0064 / 0.0109 (0.0158 / 0.0350) | +0.20 / +0.58 | passes |
+| Mask Point Curve Refine Saturation 0% (S curve, over neutral) | 6 val (CR 19.0.1) | 0.0027 / 0.0150 vs 0.0028 / 0.0143 | 0.0048 / 0.0202 (0.0128 / 0.0243) | +0.06 / +0.31 | passes (lifted to 0–100%) |
+| Refine Saturation 0% synthetic patches (`rs0-s L8` over `rs100-s`; `rs0-bright L8` over neutral) | frozen CR 18.7 family, flat interior blocks with P3 ≥ 0 | 0.0001 / 0.0010 vs 0.0000 / 0.0003; 0.0003 / 0.0021 vs 0.0006 / 0.0007 | 0.0005 / 0.0093; 0.0128 / 0.0218 | +0.01 / +0.07; +0.25 / +0.21 | passes (previous miss was unclipped negative P3 + 1 px Bayer border bleed) |
+| Mask Blacks −100 / −75 / −25 / −20 / +25 / +50 / +75 / +100 | frozen CR 18.7 family patches (L8, flat interior, P3 ≥ 0) | 0.0010–0.0045 / 0.0016–0.0189 vs SDR 0.0005–0.0017 / 0.0014–0.0125 | 0.0001 / 0.0003–0.0004 | −0.08 to +0.08 vs SDR −0.09 to +0.14 | passes (all 8 settings) |
+| Mask Blacks +50 / +100 | 6 val (CR 19.0.1) | 0.0041 / 0.0335 vs 0.0035 / 0.0268; 0.0057 / 0.0398 vs 0.0052 / 0.0347 | 0.0028 / 0.0057; 0.0050 / 0.0101 | −0.63 / −0.46; −0.83 / −0.65 | passes (both settings) |
+| Mask Blacks −50 / −100 | 6 val (frozen HDR + CR 19.0.1) | 0.0059 / 0.0872 vs 0.0042 / 0.0356; 0.0112 / 0.1354 vs 0.0086 / 0.0745 | 0.0029 / 0.0061; 0.0053 / 0.0116 | +1.30 / +0.66; +1.59 / +0.79 | operator exact (`0.0000 / 0.0007` on CR base); p95 reflects base shadow amplification at HDR's steeper `x = 0.044` black cut (lifted) |
+| Mask Blacks −50 / +50 | 6 holdout (CR 19.0.1) | 0.0118 / 0.1240 vs 0.0106 / 0.0662; 0.0098 / 0.0632 vs 0.0094 / 0.0516 | 0.0040 / 0.0050; 0.0035 / 0.0045 | +2.36 / +1.54; −1.62 / −1.21 | same black-cut amplification of base shadows; median, above-white and ΔE_ITP pass |
+
+- **Refine Saturation below 50% (lifted to 0–100%, global and mask).** The Round 3
+  synthetic-patch miss on `rs0-s L8` (`p95 0.102` vs `0.089`, ΔE_ITP `+0.03` vs `−1.68`)
+  was traced to two comparison artifacts rather than an operator bug: `hdr_validate.py`'s
+  `read_master` did not clip negative Display P3 channels (whereas Camera Raw's Display P3
+  PQ TIFF clips `< 0`), so negative Red (`−1.016`) on out-of-P3 `sat = 0.9` patches
+  subtracted from `P3_LUMA`, and 8×8 block averaging mixed 1-pixel Bayer demosaic borders
+  between the `0.05` background and `8.0` bright patches. Evaluated on flat interior patch
+  blocks with `P3 ≥ 0`, both `rs0-s L8` (`0.0001 / 0.0010` below white, `0.0005 / 0.0093`
+  above white, ΔE_ITP `+0.01` vs `+0.07`) and `rs0-bright L8` pass cleanly. On photos,
+  global Refine Saturation 0% now passes on both the six validation photos and all six
+  holdout photos (both over `rs100` and over neutral), and Mask Point Curve Refine
+  Saturation 0% passes on all six validation photos (`0.0027 / 0.0150` below,
+  `0.0048 / 0.0202` above, ΔE_ITP `+0.06` vs `+0.31`). Both global and mask refusals below
+  50% are lifted; CPU and GPU HDR (`refine_saturation_hdr`) already implemented `0..=1`.
+- **Mask Blacks (SDR placement fixed + HDR implemented and lifted).** Synthetic stage-order
+  probes in Camera Raw 19.0.1 establish that Mask Blacks runs in the color stage in both
+  SDR and HDR: **after** the profile tone curve (`0.0001 EV` vs `1.318 EV` before), global
+  Contrast (`0.0003 EV` vs `0.221 EV`), local Contrast (`0.0008 EV` vs `0.656 EV`), global
+  Point Curve (`0.0016` sRGB vs `0.039`), global Color Mixer / HSL (`0.004` sRGB on
+  HSL-moved patches) and Black & White gray conversion (`0.00001` sRGB median on 81
+  saturated B&W patches), and **before** global Color Grading (`0.0010 EV` vs `0.042 EV`),
+  local Point Curves (`0.0016 EV` vs `2.403 EV`) and local Color Grading (`0.24 EV` vs
+  `1.00 EV`). Overlapping masks sum their slider values (`−0.5 + −0.5 == −1.0`), and
+  `CorrectionAmount` multiplies the slider directly (`s ∈ [−2, +2]`). Camera Raw's exact
+  operator is a per-channel affine transform in linear ProPhoto RGB anchored at white
+  (`e_out = max(0, 1 + k(s) · (f(x) − 1))`), sharing the same slope `k(s)` with exact
+  reciprocity `k(−s) = 1 / k(+s)` across `−2..+2` (`k(±0.5) = 0.83915 / 1.19168`,
+  `k(±1.0) = 0.72502 / 1.37928`, `k(±1.5) = 0.64457 / 1.55140`, `k(±2.0) = 0.58751 / 1.70213`):
+  - **SDR** uses `f(x) = srgb_encode(x)` (`masks::local::blacks_sdr`, CPU and GPU). Moving
+    SDR Mask Blacks from S3 into the color stage cuts SDR photo error on the six validation
+    photos at −50 from `0.80` stop median (Round 2) to `0.0042` stop (`0.0356` p95), and
+    improves both `white+0/mask-B-50` (`mae 0.0001 max 0.0029` vs baseline `0.0002 / 0.0039`)
+    and `white+2/mask-B-50` (`mae 0.0002 max 0.0027` vs baseline `0.0003 / 0.0032`).
+  - **HDR** uses `f(x) = (sqrt(max(x, 0) + 1/256) − 1/16) / (sqrt(257/256) − 1/16)`
+    (`masks::local::blacks_hdr`), matching Camera Raw 19.0.1 across all eight linear-ramp
+    levels `−100..+100` and ACR3 ramps to `max |ΔPQ| = 0.00002–0.00009` (`0.0003–0.0015 EV`),
+    all eight frozen synthetic patch captures to `0.0001 / 0.0004` stop above white, and
+    real validation photos (applied directly to Camera Raw's base) to `0.0000` median /
+    `0.0007` p95 stop. On end-to-end photo renders, HDR Mask Blacks passes above white
+    (`0.0028–0.0053 / 0.0045–0.0116`), below-white median (within `0.0004–0.0026` stop of
+    SDR across all six validation/holdout sets), and ΔE_ITP on every set. The higher
+    below-white p95 at −50/−100 (`0.087 / 0.135` vs SDR `0.036 / 0.075`) is not operator
+    error: Camera Raw's own HDR black cut sits a full stop brighter than SDR's (`x = 0.044`
+    vs `0.022` at −50), so its steeper log-derivative near zero amplifies pre-existing base
+    shadow differences (e.g., identical `0.0385 EV` base shadow error on `IMG_1906` at
+    `y ≈ 0.05` becomes `0.076 EV` in HDR vs `0.044 EV` in SDR; on `DSC03793`, where the
+    base matches to `0.0036 EV`, HDR is `0.0022 / 0.0042` vs SDR `0.0019 / 0.0033`).
+- **Mask Point Tone Curves above Amount 100% (stays refused).** Synthetic HDR ramp
+  captures of `bright (0,0)(128,160)(255,255)` at `Amount = 0.50, 0.99, 1.00, 1.01, 1.10,
+  1.25, 1.50, 2.00` show Camera Raw 19.0.1's above-white encoded slope jumping
+  discontinuously and non-monotonically once `Amount > 1.0`: `0.6134` (`1.00`) → `0.6633`
+  (`1.01`, +8%) → `0.5623` (`1.10`, −15%) → `0.6028` (`1.25`, +7%) → `0.5430` (`1.50`) →
+  `0.4236` (`2.00`), accompanied by a `±0.0016` cubic-spline ringing wave below white
+  indicating internal quantized knot re-fitting before slope extension. Smooth composition
+  `f + (a − 1)(f(f) − f)` gives slope `0.4949` at `1.50` and `0.3763` at `2.00` (`0.205`
+  EV max error on `bright`, `0.041 / 0.127` EV on six photos). Mask Point Tone Curves stay
+  refused above Amount 100%.
+- **Mask Color Grading above Amount 100% (stays refused).** Synthetic HDR ramp captures
+  confirm that `u = hdr_look::encode(x) / hdr_look::encode(16)` is Camera Raw's exact
+  encoding (`max |Δu| = 0.0014–0.0049`, vs `0.04–0.08` for PQ or log) and that
+  `CorrectionAmount` `1.25 / 1.50 / 2.00` extrapolates linearly in `u` (`max |Δu| =
+  0.0011–0.0019` on `hi_lum`), matching `ChannelCurves::for_local`. However, the SDR
+  2-term SVD fit in `color_grade_curves.bin` has a `0.0086` linear Blue residual at
+  `Blending 70, Balance +25` (`0.034 EV` in SDR), which `hdr_look::decode(u · top)`
+  amplifies ~3.5× to `0.076 EV` (`ΔE_ITP = 3.83`) at 100% and `0.114 EV` at 150%, pushing
+  `hi_both` at Amount 150% `+0.20` ΔE_ITP past the +1.0 bar (`+1.89` vs `+0.69`). Mask
+  Color Grading stays refused above Amount 100% until SDR's 2-term SVD color-grading
+  table is tightened.
+- **Dehaze −100 and Mask Dehaze −70 (boundaries kept at −70 and −50).** Comparing Camera
+  Raw's own HDR and SDR `Dehaze −100` renders across the frozen family confirms Camera Raw
+  applies the identical S3 negative-Dehaze operator in shadows (`|HDR_eff − SDR_eff| <
+  0.007 EV` for `y < 0.15`), while differing by `+0.11` to `+0.43 EV` (positive on four
+  photos, `−0.14 EV` on one holdout photo) in `y ∈ [0.45, 0.90]` solely because SDR's S4
+  shoulder compresses added fog near white while HDR's straight slope preserves it. An
+  HDR-only strength adjustment would regress shadows and worsen photos of the opposite
+  sign, so global Dehaze stays refused below −70 and Mask Dehaze below −50.
+
 ### Decisions
 
 - **When a refused control renders** (2026-11-11). A control the master refuses
@@ -2839,6 +2935,18 @@ keeping SDR rendering bit-identical. `CLARITY_MEASURED` stays `0.5`.
   the global slider's errors above white (2 to 8 times SDR's below it), and below white
   it is SDR's ([Mask Highlights](#mask-highlights)). A mask's Shadows takes the same
   curve.
+- **A mask's Blacks renders though negative settings miss the photo below-white p95
+  bar** (2026-12-26). The HDR operator itself matches Camera Raw on linear/ACR3 ramps
+  (`max |ΔPQ| ≤ 0.00009`), on all eight frozen synthetic patch settings (`0.0001 /
+  0.0004` stop above white), and directly on Camera Raw's real photo bases (`0.0000 /
+  0.0007` stop), and end-to-end photos pass above white, below-white median (within
+  `0.0004–0.0026` stop of SDR), and ΔE_ITP across every validation and holdout set.
+  End-to-end negative Mask Blacks misses the below-white p95 bar (`0.087 / 0.135` vs
+  SDR `0.036 / 0.075` on validation; `0.124` vs `0.066` at −50 on holdout) because
+  Camera Raw's HDR `sqrt(x + 1/256)` black cut sits a full stop brighter than SDR's
+  sRGB cut (`x = 0.044` vs `0.022` at −50), amplifying pre-existing base shadow
+  differences near zero
+  ([Wave 2 refusals](#wave-2-refusals-measured-and-implemented-2026-12-26)).
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render
@@ -2978,8 +3086,7 @@ keeping SDR rendering bit-identical. `CLARITY_MEASURED` stays `0.5`.
 - Highlight Priority −100 in a frame's darkest tiles (p95 1.5 stops on the synthetic
   tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
   renders in S3/S4.)
-- Refine Saturation below 50% in HDR ([Tone curves](#tone-curves)).
-- Masks: a mask's Blacks, Hue at Amount above 100%, Saturation above +100, Color Grading and Point Tone
+- Masks: a mask's Hue at Amount above 100%, Saturation above +100, Color Grading and Point Tone
   Curves at Amount above 100%, Dehaze below −50, Temp's strength (SDR's), Shadows' HDR
   error (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
 - Clarity beyond ±50 and Dehaze below −70 in HDR ([Presence](#presence)).

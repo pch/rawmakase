@@ -746,22 +746,18 @@ impl GlobalTone {
             None => p,
         }
     }
-    /// As [`Self::apply`], then a mask's Whites and Blacks (−1 to 1) on the result, as
-    /// their own curves.
-    pub(crate) fn apply_at(&self, p: [f32; 3], whites: f32, blacks: f32, shadows: f32) -> [f32; 3] {
+    /// As [`Self::apply`], then a mask's Whites (−1 to 1) on the result, as its own
+    /// curve. A mask's Blacks runs later, in the color stage (`masks::local::blacks_sdr` /
+    /// `blacks_hdr`), after the profile tone curve and global curves.
+    pub(crate) fn apply_at(&self, p: [f32; 3], whites: f32, shadows: f32) -> [f32; 3] {
         let p = self.apply_with_shadow(p, shadows);
-        let p = match (whites != 0., self.hdr.is_some()) {
+        match (whites != 0., self.hdr.is_some()) {
             (false, _) => p,
             (true, false) => rgb_tone(p, |y| mask_curve(0, whites, y)),
             (true, true) => {
                 let gain = hdr_mask_whites(whites, super::luminance(p)).exp2();
                 p.map(|v| v * gain)
             }
-        };
-        if blacks != 0. {
-            p.map(|y| mask_curve(1, blacks, y))
-        } else {
-            p
         }
     }
     /// What the GPU reads with the curves: the photo's maximum, the black key, whether
@@ -807,8 +803,8 @@ impl GlobalTone {
         self.blacks_curve.as_deref().map(|b| &b[..])
     }
 }
-/// A mask's Whites (`kind` 0) or Blacks (1) at slider `s` applied to output `y`:
-/// between the measured positions, with the identity at 0.
+/// A mask's Whites (`kind` 0; `masks.bin` still carries the legacy `kind` 1 rows) at
+/// slider `s` applied to output `y`: between the measured positions, with the identity at 0.
 fn mask_curve(kind: usize, s: f32, y: f32) -> f32 {
     if s == 0. {
         return y;
@@ -1252,19 +1248,17 @@ mod tests {
     }
 
     #[test]
-    fn a_masks_whites_and_blacks_follow_the_global_curves() {
+    fn a_masks_whites_follows_the_global_curves() {
         let render = GlobalTone::new([1.3, 0.2, 0.2, 1.2], 0.2, -0.1, -5., -5., true, false);
         let p = [0.4f32, 0.3, 0.6];
-        assert_eq!(render.apply_at(p, 0., 0., 0.), render.apply(p));
+        assert_eq!(render.apply_at(p, 0., 0.), render.apply(p));
         // Measured: a mask's Whites +50 takes 0.18 (default output 0.177) to 0.240.
         let plain = reaching(0., 0., 0., true);
-        let lifted = plain.apply_at([0.18; 3], 0.5, 0., 0.)[0];
+        let lifted = plain.apply_at([0.18; 3], 0.5, 0.)[0];
         assert!((lifted - 0.240).abs() < 0.005, "{lifted}");
         // Continuous through 0.
-        let small = plain.apply_at([0.18; 3], 0.01, 0., 0.)[0];
+        let small = plain.apply_at([0.18; 3], 0.01, 0.)[0];
         assert!((small - plain.apply([0.18; 3])[0]).abs() < 0.005);
-        let dark = plain.apply_at([0.05; 3], 0., -0.5, 0.)[0];
-        assert!(dark < plain.apply([0.05; 3])[0]);
     }
 
     /// Camera Raw's default black adapts to the photo's darkest level (its 0.1th

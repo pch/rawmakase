@@ -539,7 +539,7 @@ HDR reference family):
 | Levels | RAWmakase's own (Camera Raw has none), after Contrast: as a point curve of its shape renders, as in SDR up to white and along its slope at white above it (none when the white point is below white). |
 | Parametric curve | After Levels, RGBTone on the same encoding, its regions and splits laid over black to four stops above white (16); values above 16 are left alone. |
 | Point curve | `color::hdr_curve::apply_master`, after the parametric curve: the master curve via Camera Raw's C1-smooth hue-preserving secant on the look curve's encoding, as in SDR up to white; above it, along the curve's slope at its last point (a natural spline's own derivative there, before clamping), held back above 16 times white toward about 49 times (`hdr_curve::hold`), as Camera Raw holds steep curves. A curve whose last point is left of white continues along that slope from its last point, below white too, where SDR holds its value; it renders when that reaches at most 1.06 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), and steeper ones are refused. |
-| Refine Saturation | `color::hdr_curve::apply_master`, on the master point curve from 50% to 100%: SDR's rule on the same encoded values — keeping the color's channel differences from before the curve around the Photoshop luma (`0.30 R + 0.59 G + 0.11 B`) of the per-channel curved color `[f(R), f(G), f(B)]`, without SDR's bound at white (with it light above white loses its color). |
+| Refine Saturation | `color::hdr_curve::apply_master`, on the master point curve from 0% to 100%: SDR's rule on the same encoded values — keeping the color's channel differences from before the curve around the Photoshop luma (`0.30 R + 0.59 G + 0.11 B`) of the per-channel curved color `[f(R), f(G), f(B)]`, without SDR's bound at white (with it light above white loses its color). |
 | Channel curves | `color::hdr_curve::channel`, after the master curve: each channel's own curve on that channel of the look curve's encoding of ProPhoto RGB, by the master curve's rule, its output held at 16. An identity curve leaves its channel alone. |
 | Look's channel curves | After the user's channel curves (`tone::LookChannels`, docs/lightroom-profiles.md#channel-curves-in-looks): each of the look's Red, Green and Blue curves on that channel of the same encoding, by the rule of the look's curve above. An identity curve leaves its channel alone. |
 | Saturation, Vibrance, the color mixer | The SDR grids of `develop::color_mixer`, after Contrast, the tone curves and Levels, as in SDR, on unclipped linear values ([The color stage](#the-color-stage)): looked up at the color's value up to 0.2 and at 0.2 above it; Vibrance's value change fades out from 0.5 to white; band Luminance, from −100 to +100, is looked up up to 0.5 and its value change applied per channel, fading out by the channel's scene level from 0.6 to white; negative Luminance is up to 1.2 times stronger as the color's brightest channel goes from 0.5 to white, and positive Luminance up to 1.5 times where the profile's curve brightens the color. |
@@ -776,13 +776,25 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   about 0.32, 0.59 and 0.81 of ±100), in SDR and HDR; the mask's Amount scales the value
   before the curve and a partial weight after it
   ([record](records/hdr-stage1-results.md#mask-highlights)).
+- **Blacks**: Camera Raw 19.0.1's per-channel ProPhoto RGB affine transform in
+  `f(x) = (sqrt(max(x, 0) + 1/256) - 1/16) / (sqrt(257/256) - 1/16)` (`masks::local::blacks_hdr`),
+  running in the color stage after the profile tone curve, Contrast, global curves, Color
+  Mixer, Black & White gray conversion and a look's RGB table, and before global Color
+  Grading and per-mask Point Curves / Color Grading (matching SDR's `masks::local::blacks_sdr`,
+  which uses the same slope `k(s)` in sRGB-encoded ProPhoto RGB). White (`x = 1`) stays fixed;
+  negative Blacks crushes shadows and brightens above white, positive Blacks lifts shadows
+  and pulls down above white, overlapping masks sum before `k(s)`, and `Amount` scales the
+  slider directly (`k(-s) = 1 / k(+s)` across `−2..+2`). Matches Camera Raw 19.0.1 to
+  `0.0001 / 0.0004` stop above white across all eight synthetic patch settings (`−100..+100`)
+  and `0.0028–0.0053 / 0.0045–0.0116` stop above white across twelve validation and holdout
+  photos ([record](records/hdr-stage1-results.md#wave-2-refusals-measured-and-implemented-2026-12-26)).
 - **Point Tone Curves** (up to Amount 100%, within the global point-curve bounds):
   master (`MainCurve`) and channel (`RedCurve`/`GreenCurve`/`BlueCurve`) curves run in
   `hdr_curve::encode` space via `hdr_curve::apply_master` (with Refine Saturation
-  50–100%) and `HdrPointCurve::evaluate_scaled` (capped at `hdr_curve::CEILING`),
+  0–100%) and `HdrPointCurve::evaluate_scaled` (capped at `hdr_curve::CEILING`),
   matching Camera Raw 19.0.1 in HDR (`0.001–0.005` stop median above white on six
-  photos). Amount above 100%, Refine Saturation below 50%, and curves ending steeply
-  left of white (`> LEFT_END_MEASURED`) stay refused.
+  photos). Amount above 100% and curves ending steeply left of white
+  (`> LEFT_END_MEASURED`) stay refused.
 - **Color Grading** (up to Amount 100%): runs after the mask's point curves in linear
   ProPhoto RGB (and after Black & White conversion, as in SDR), grading each channel in
   the normalized HDR tone-curve encoding `u = hdr_look::encode(x) / hdr_look::encode(16)`
@@ -792,12 +804,9 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   by the spatial mask weight (`0.004–0.008` stop median above white across six photos).
   Amount above 100% stays refused.
 
-Blacks in an active mask refuses the master by name ("A mask's Blacks …"), and so do
 Hue at Amount above 100%, Saturation above +100, Color Grading at Amount above 100%,
-and Curve at Amount above 100%, with Refine Saturation below 50%, or ending steeply
-left of white. Camera Raw's HDR mask Blacks
-−50 brightens light above white (+0.39 stop at 16 times) and crushes the shadows harder
-than its SDR one. A mask's Clarity renders where, with the photo's own and a look's, every
+and Curve at Amount above 100% or ending steeply left of white refuse the master by
+name. A mask's Clarity renders where, with the photo's own and a look's, every
 pixel stays from 0 to +50, the global slider's range: it adds to the photo's in the
 global slider's stage. The check is conservative, taking each mask's Clarity at its
 Amount as reaching every pixel. A mask's Dehaze renders from −50 up to +100, and within
@@ -814,12 +823,11 @@ photos), while −30 and −50 pass cleanly. A masked master renders on the CPU.
 `model::hdr::check_recipe` refuses the master, not the edit, when the edit uses
 something without a measured HDR rendering: a negative conversion (its positive is a
 print, [negative conversion](negative-conversion.md#limits)), Whites above
-+50, Refine Saturation below 50% (global or in a mask), a point curve (global or in a
++50, a point curve (global or in a
 mask, master or channel) whose last point is left of white and which, continued from
 it, passes 1.06 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`),
 Clarity beyond ±50, Dehaze below −70,
-a mask's Blacks, a mask's Hue at Amount above 100%, a mask's Saturation above +100,
-a mask's Color Grading or Curve
+a mask's Hue at Amount above 100%, a mask's Saturation above +100, a mask's Color Grading or Curve
 at Amount above 100%, a mask's Clarity outside 0 to +50 with the photo's own, a mask's
 Dehaze below −50 or outside −70 to +100 with the photo's own, a look that sets any of
 these ("Clarity beyond ±50, which the look sets, …"; Adobe

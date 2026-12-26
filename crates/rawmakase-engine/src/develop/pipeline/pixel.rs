@@ -426,6 +426,11 @@ pub(super) fn color_stage(
         } else {
             rgb
         };
+    let rgb = if let Some(d) = local_delta.filter(|d| d[slot::BLACKS] != 0.) {
+        local::blacks_sdr(d[slot::BLACKS], rgb)
+    } else {
+        rgb
+    };
     let rgb = lut.grade.as_ref().map_or(rgb, |g| g.apply(rgb));
     let rgb = mask_curves_and_grades(rgb, local);
     if lut.output == PixelOutput::LocalCurveInput {
@@ -497,10 +502,12 @@ fn black_white_stage(
     let lab = adjust_color(lab, r);
     // Linear sRGB, so the gray's Oklab lightness is the cube root of its luminance.
     let gray = crate::develop::black_white::gray(grid, lab_to_srgb(lab)).clamp(0., 1.);
+    let has_local_blacks = local.is_some_and(|l| l.delta[slot::BLACKS] != 0.);
     let has_local_finish = local.is_some_and(|l| l.finish.is_some());
     let lab = if lut.rgb_table.is_none()
         && lut.grade.is_none()
         && lut.sdr_rendition.is_none()
+        && !has_local_blacks
         && !has_local_finish
     {
         if lut.output == PixelOutput::LocalCurveInput {
@@ -513,6 +520,11 @@ fn black_white_stage(
             .rgb_table
             .as_ref()
             .map_or([gray; 3], |t| t.apply([gray; 3]));
+        let rgb = if let Some(d) = local.map(|l| l.delta).filter(|d| d[slot::BLACKS] != 0.) {
+            local::blacks_sdr(d[slot::BLACKS], rgb)
+        } else {
+            rgb
+        };
         let rgb = lut.grade.as_ref().map_or(rgb, |g| g.apply(rgb));
         let rgb = mask_curves_and_grades(rgb, local);
         if lut.output == PixelOutput::LocalCurveInput {
