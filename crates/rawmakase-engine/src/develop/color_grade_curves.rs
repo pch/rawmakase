@@ -296,7 +296,7 @@ fn compose(first: &Gains, then: &Gains) -> Gains {
 pub(crate) struct ChannelCurves {
     pub(crate) gain: Gains,
     /// Optional HDR local-grading gains when non-default Blending/Balance combines
-    /// with a region's Luminance slider ([`luminance_hdr_local`]).
+    /// with positive Highlights Luminance ([`luminance_hdr_local`]).
     hdr_gain: Option<Box<Gains>>,
 }
 impl ChannelCurves {

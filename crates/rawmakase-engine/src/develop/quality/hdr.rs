@@ -3778,7 +3778,7 @@ mod tests {
             r50.effects.vignette_highlights = 0.5;
             let out50 = render_hdr(&im, &r50.checked()?, None, 0, Cancel::NEVER)?;
 
-            let mut r100 = r0.clone();
+            let mut r100 = r0;
             r100.effects.vignette_highlights = 1.0;
             let r100_checked = r100.checked()?;
             let out100 = render_hdr(&im, &r100_checked, None, 0, Cancel::NEVER)?;
@@ -3815,7 +3815,7 @@ mod tests {
                 }
             }
             // Grain still applies alongside S3/S4 darkening vignette.
-            let mut with_grain = r50.clone();
+            let mut with_grain = r50;
             with_grain.effects.grain = 0.6;
             let grained = render_hdr(&im, &with_grain.checked()?, None, 0, Cancel::NEVER)?;
             let max_diff = grained
