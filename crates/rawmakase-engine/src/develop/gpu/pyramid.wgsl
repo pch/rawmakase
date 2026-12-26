@@ -2,9 +2,8 @@
 // (`color_noise.rs`), Luminance Noise Reduction (`luminance_noise.rs`), Texture
 // (`texture.rs`), and crop-clamped box reduction (`pipeline/sampling.rs`).
 //
-// Every entry point uses a single 4-binding layout (`src_a` read, `src_b` read,
-// `dst` read_write, `u` uniform) with no buffer aliasing and 16x16 workgroups
-// over `(u.dst_w, u.dst_h)`.
+// Passes use 16x16 workgroups over `(u.dst_w, u.dst_h)`. Only luminance block
+// stats read the extra `guide` binding.
 
 struct Params {
     src_w: u32,
@@ -25,6 +24,7 @@ struct Params {
 @group(0) @binding(1) var<storage, read> src_b: array<f32>;
 @group(0) @binding(2) var<storage, read_write> dst: array<f32>;
 @group(0) @binding(3) var<uniform> u: Params;
+@group(0) @binding(4) var<storage, read> guide: array<f32>;
 
 fn mirror(v_in: i32, n_u: u32) -> u32 {
     let n = i32(n_u);
@@ -296,6 +296,15 @@ fn up_vec2_v_sub(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[out + 1u] = dst[out + 1u] - up.y;
 }
 
+// Measurability in camera RGB: a negative mask entry marks a clipped color,
+// otherwise the value is its share of black.
+fn camera_noise_mask(p: vec3<f32>) -> f32 {
+    if (!all(p / vec3<f32>(u.f0, u.f1, u.f2) < vec3<f32>(u.f3))) {
+        return -1.0;
+    }
+    return select(0.0, 1.0, any(clip_at_black(p) <= vec3<f32>(0.0)));
+}
+
 // Level-0 chroma 8x8 block stats reading detail from `src_a` and camera RGB from `src_b`.
 // `u.f0..f2` = wb, `u.f3` = MEASURABLE_PEAK, `u.aux0` = output float offset.
 @compute @workgroup_size(16, 16)
@@ -313,18 +322,13 @@ fn chroma_block_stats_l0(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var dx = 0u; dx < 8u; dx++) {
             let i = row + dx;
             let p = i * 3u;
-            let r = src_b[p];
-            let g = src_b[p + 1u];
-            let b = src_b[p + 2u];
-            if (!(r / u.f0 < u.f3 && g / u.f1 < u.f3 && b / u.f2 < u.f3)) {
+            let mask = camera_noise_mask(vec3<f32>(src_b[p], src_b[p + 1u], src_b[p + 2u]));
+            if (mask < 0.0) {
                 dst[out_idx] = -1.0;
                 dst[out_idx + 1u] = 0.0;
                 return;
             }
-            let c = clip_at_black(vec3<f32>(r, g, b));
-            if (c.x <= 0.0 || c.y <= 0.0 || c.z <= 0.0) {
-                black += 1.0;
-            }
+            black += mask;
             let d = read_vec2(i);
             sum += d.x * d.x + d.y * d.y;
         }
@@ -378,15 +382,11 @@ fn mask_down_l0(@builtin(global_invocation_id) gid: vec3<u32>) {
         let row = mirror(iy + dy, u.src_h) * u.src_w;
         for (var dx = -2; dx <= 2; dx++) {
             let p = (row + mirror(ix + dx, u.src_w)) * 3u;
-            let r = src_a[p];
-            let g = src_a[p + 1u];
-            let b = src_a[p + 2u];
-            if (!(r / u.f0 < u.f3 && g / u.f1 < u.f3 && b / u.f2 < u.f3)) {
+            let mask = camera_noise_mask(vec3<f32>(src_a[p], src_a[p + 1u], src_a[p + 2u]));
+            if (mask < 0.0) {
                 unclipped = false;
-            }
-            let c = clip_at_black(vec3<f32>(r, g, b));
-            if (c.x <= 0.0 || c.y <= 0.0 || c.z <= 0.0) {
-                black += 1.0 / 25.0;
+            } else {
+                black += mask / 25.0;
             }
         }
     }
@@ -561,34 +561,47 @@ fn up_f32_v_sub(@builtin(global_invocation_id) gid: vec3<u32>) {
 // Luminance Noise Reduction
 // ============================================================================
 
-// Luminance 8x8 block stats: `src_a` = Gaussian plane, `src_b` = detail band, `u.f0` = white.
+// `src_a` is the detail band and `guide` is its Gaussian level. At level zero
+// `src_b` holds camera RGB and we also write a luminance-only fallback estimate.
+// At coarser levels `src_b` carries clipping through the Gaussian footprint.
 @compute @workgroup_size(16, 16)
 fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bx = gid.x;
     let by = gid.y;
     if (bx >= u.dst_w || by >= u.dst_h) { return; }
     let out_idx = u.aux0 + by * u.dst_w + bx;
-    let x0 = bx * 8u;
-    let y0 = by * 8u;
+    let finest = u.aux1 == 1u;
+    let white = bitcast<f32>(u.aux2);
+    let wb = vec3<f32>(u.f0, u.f1, u.f2);
+    let peak = vec3<f32>(u.f3);
     var energy = 0.0;
     var valid = 0u;
+    var unclipped = true;
+    var below_white = true;
     for (var dy = 0u; dy < 8u; dy++) {
-        let row = (y0 + dy) * u.src_w + x0;
+        let row = (by * 8u + dy) * u.src_w + bx * 8u;
         for (var dx = 0u; dx < 8u; dx++) {
             let i = row + dx;
-            let v = src_a[i];
-            if (v >= u.f0) {
-                dst[out_idx] = -1.0;
-                return;
+            let lum = guide[i];
+            if (finest) {
+                let p = i * 3u;
+                let rgb = vec3<f32>(src_b[p], src_b[p + 1u], src_b[p + 2u]);
+                unclipped = unclipped && all(rgb / wb < peak);
+                below_white = below_white && !(lum >= white);
+            } else {
+                unclipped = unclipped && src_b[i] >= 0.0;
             }
-            if (v > 1e-5) {
-                valid += 1u;
-            }
-            let b = src_b[i];
+            valid += select(0u, 1u, lum > 1e-5);
+            let b = src_a[i];
             energy += b * b;
         }
     }
-    dst[out_idx] = select(-1.0, energy / 64.0, valid >= 8u);
+    let enough_light = valid >= 8u;
+    dst[out_idx] = select(-1.0, energy / 64.0, enough_light && unclipped);
+    if (finest) {
+        dst[out_idx + u.dst_w * u.dst_h] =
+            select(-1.0, energy / 64.0, enough_light && below_white);
+    }
 }
 
 // Reconstruct luminance level: `src_a` = horizontally expanded coarse, `src_b` = detail band,

@@ -128,6 +128,7 @@ impl GpuPyramid {
                 storage(0, true),
                 storage(1, true),
                 storage(2, false),
+                storage(4, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -220,6 +221,30 @@ impl GpuPyramid {
         dst: &wgpu::Buffer,
         uniform: PyramidParams,
     ) {
+        self.dispatch_with_guide(
+            device,
+            encoder,
+            pipeline,
+            src_a,
+            src_b,
+            dst,
+            uniform,
+            &self.dummy,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_with_guide(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pipeline: usize,
+        src_a: &wgpu::Buffer,
+        src_b: &wgpu::Buffer,
+        dst: &wgpu::Buffer,
+        uniform: PyramidParams,
+        guide: &wgpu::Buffer,
+    ) {
         if uniform.dst_w == 0 || uniform.dst_h == 0 {
             return;
         }
@@ -247,6 +272,10 @@ impl GpuPyramid {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: u_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: guide.as_entire_binding(),
                 },
             ],
         });
@@ -869,12 +898,17 @@ impl GpuPyramid {
         Self::check_limits(host, n0 * 4, width, height)?;
 
         let device = host.device();
-        let white = luminance_noise::white_threshold(wb);
+        let wb_safe = wb.map(|v| v.max(0.001));
 
         // Ping-pong Gaussian/reconstructed buffers (`plane_a` holds level 0, `plane_b` holds level 1+).
         let plane_a = Self::alloc_storage(device, "Luma plane A", n0 * 4, false);
         let n1 = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
         let plane_b = Self::alloc_storage(device, "Luma plane B", n1 * 4, false);
+        // The finest band reads clipping from the camera buffer. Coarser
+        // bands carry it through the same filter footprint as chroma.
+        let n2 = u64::from(width.div_ceil(4)) * u64::from(height.div_ceil(4));
+        let mask_a = Self::alloc_storage(device, "Luma noise mask A", n1 * 4, false);
+        let mask_b = Self::alloc_storage(device, "Luma noise mask B", n2 * 4, false);
 
         // Detail bands (`levels.len()` buffers) and residual buffer.
         let mut bands: Vec<wgpu::Buffer> = Vec::with_capacity(levels.len());
@@ -896,7 +930,13 @@ impl GpuPyramid {
             let bw = lw / 8;
             let bh = lh / 8;
             stats_offsets.push((total_stat_floats, bw, bh));
-            total_stat_floats += (bw as usize) * (bh as usize);
+            let count = (bw as usize) * (bh as usize);
+            // The finest band also supplies the luminance-only fallback.
+            total_stat_floats += if stats_offsets.len() == 1 {
+                2 * count
+            } else {
+                count
+            };
         }
         let stats_buf = Self::alloc_storage(
             device,
@@ -993,13 +1033,19 @@ impl GpuPyramid {
                 },
             );
             let (stat_off, bw, bh) = stats_offsets[l];
+            let (mask, next_mask) = if l.is_multiple_of(2) {
+                (&mask_b, &mask_a)
+            } else {
+                (&mask_a, &mask_b)
+            };
+            let mask_input = if l == 0 { photo } else { mask };
             if bw > 0 && bh > 0 {
-                self.dispatch(
+                self.dispatch_with_guide(
                     device,
                     &mut encoder,
                     P_LUMA_STATS,
-                    cur,
                     &bands[l],
+                    mask_input,
                     &stats_buf,
                     PyramidParams {
                         src_w: lw,
@@ -1007,7 +1053,35 @@ impl GpuPyramid {
                         dst_w: bw,
                         dst_h: bh,
                         aux0: stat_off as u32,
-                        f0: white,
+                        aux1: u32::from(l == 0),
+                        aux2: luminance_noise::white_threshold(wb_safe).to_bits(),
+                        f0: wb_safe[0],
+                        f1: wb_safe[1],
+                        f2: wb_safe[2],
+                        f3: color_noise::MEASURABLE_PEAK,
+                        ..Default::default()
+                    },
+                    cur,
+                );
+            }
+            if l + 1 < levels.len() {
+                let pass = if l == 0 { P_MASK_DOWN_L0 } else { P_MASK_DOWN };
+                self.dispatch(
+                    device,
+                    &mut encoder,
+                    pass,
+                    mask_input,
+                    &self.dummy,
+                    next_mask,
+                    PyramidParams {
+                        src_w: lw,
+                        src_h: lh,
+                        dst_w: cw,
+                        dst_h: ch,
+                        f0: wb_safe[0],
+                        f1: wb_safe[1],
+                        f2: wb_safe[2],
+                        f3: color_noise::MEASURABLE_PEAK,
                         ..Default::default()
                     },
                 );
@@ -1021,25 +1095,30 @@ impl GpuPyramid {
             host.wait(sub, cancel)?;
             Vec::new()
         };
+        drop(mask_a);
+        drop(mask_b);
         drop(stats_buf);
 
         // --- CPU exact quantile & per-level thresholds ---
         let mut thresholds = vec![0f32; levels.len()];
-        let mut finer_noise = 0f32;
+        let mut finer_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
-            let mut energies: Vec<f32> = raw_stats[off..off + count]
-                .iter()
-                .copied()
-                .filter(|&e| e >= 0.)
-                .collect();
-            let noise = luminance_noise::chain_level_noise(
-                l,
-                luminance_noise::band_noise_from_blocks(&mut energies),
-                finer_noise,
-            );
-            finer_noise = noise;
+            let estimate = |start| {
+                let mut energies: Vec<f32> = raw_stats[start..start + count]
+                    .iter()
+                    .copied()
+                    .filter(|&e| e >= 0.)
+                    .collect();
+                luminance_noise::band_noise_from_blocks(&mut energies)
+            };
+            let mut measured = estimate(off);
+            if l == 0 && measured.is_none() {
+                measured = estimate(off + count);
+            }
+            let noise = luminance_noise::chain_level_noise(measured, finer_noise);
+            finer_noise = Some(noise);
             thresholds[l] = denoise.threshold_at(photo_level, noise);
         }
 

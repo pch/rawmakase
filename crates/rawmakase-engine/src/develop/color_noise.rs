@@ -523,10 +523,10 @@ fn noise(detail: &Plane, measurable: &Mask) -> Option<f32> {
             for y in y0..y0 + BLOCK {
                 for x in x0..x0 + BLOCK {
                     let i = y * detail.w + x;
-                    if !measurable.data[i].unclipped {
+                    if measurable.data[i] < 0. {
                         return None;
                     }
-                    black += measurable.data[i].black;
+                    black += measurable.data[i];
                     let d = detail.data[i];
                     sum += d[0].powi(2) + d[1].powi(2);
                 }
@@ -563,46 +563,42 @@ pub(crate) fn smoothest(blocks: Vec<(f32, f32)>) -> Option<f32> {
 /// noise to take out, while black areas have none to measure.
 const MAX_BLACK: f32 = 0.9;
 /// Where the noise can be measured at one pyramid level.
-struct Mask {
+pub(super) struct Mask {
     w: usize,
     h: usize,
-    data: Vec<MaskPixel>,
+    // The same representation as the GPU mask. A negative entry cannot measure noise.
+    pub(super) data: Vec<f32>,
 }
 /// A level's [`Mask`], or the photo the finest level's is made from when the
 /// filter comes to measure its noise: made up front, it would lie beside the
 /// planes of the level's blur, each as large as the image.
-enum Measurable<'a> {
+pub(super) enum Measurable<'a> {
     Photo(&'a CameraImage, Option<&'a PreDenoiseCa>),
     Level(Mask),
 }
 impl Measurable<'_> {
-    fn mask(self) -> Mask {
+    pub(super) fn mask(self) -> Mask {
         match self {
             Self::Photo(im, ca) => Mask::of(im, ca),
             Self::Level(mask) => mask,
         }
     }
 }
-#[derive(Clone, Copy)]
-struct MaskPixel {
-    /// No channel near the sensor's clipping.
-    unclipped: bool,
-    /// The share of pixels black in a channel.
-    black: f32,
-}
 impl Mask {
     /// Where `im`'s noise can be measured: below the sensor's clipping, and above
     /// black (see [`noise`]).
-    fn of(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> Self {
+    pub(super) fn of(im: &CameraImage, ca: Option<&PreDenoiseCa>) -> Self {
         let wb = im.metadata.wb.map(|v| v.max(0.001));
         let (w, h) = (im.width as usize, im.height as usize);
         let classify = |p: [f32; 3]| {
-            // Match the clipped pixels `planes()` filters so Bayer Color
-            // NR measures identical noise blocks and thresholds (#802).
-            let q = clip_at_black(p);
-            MaskPixel {
-                unclipped: (0..3).all(|c| p[c] / wb[c] < MEASURABLE_PEAK),
-                black: if q.iter().any(|v| *v <= 0.) { 1. } else { 0. },
+            if !(0..3).all(|c| p[c] / wb[c] < MEASURABLE_PEAK) {
+                return -1.;
+            }
+            // Use the same black point as the filtered camera samples.
+            if clip_at_black(p).iter().any(|v| *v <= 0.) {
+                1.
+            } else {
+                0.
             }
         };
         let data = match ca {
@@ -616,25 +612,24 @@ impl Mask {
     }
     /// Halved as [`Plane::down`] halves: unclipped where every pixel its filter reads
     /// is, with their share of black.
-    fn down(&self) -> Self {
+    pub(super) fn down(&self) -> Self {
         let (w, h) = (self.w.div_ceil(2), self.h.div_ceil(2));
         let data = (0..w * h)
             .into_par_iter()
             .map(|i| {
                 let (x, y) = ((i % w) as isize, (i / w) as isize);
-                let mut out = MaskPixel {
-                    unclipped: true,
-                    black: 0.,
-                };
+                let mut black = 0.;
                 for dy in -2..=2 {
                     for dx in -2..=2 {
                         let p = self.data
                             [mirror(2 * y + dy, self.h) * self.w + mirror(2 * x + dx, self.w)];
-                        out.unclipped &= p.unclipped;
-                        out.black += p.black / 25.;
+                        if p < 0. {
+                            return -1.;
+                        }
+                        black += p / 25.;
                     }
                 }
-                out
+                black
             })
             .collect();
         Self { w, h, data }
@@ -1053,10 +1048,10 @@ mod tests {
                 for y in y0..y0 + BLOCK {
                     for x in x0..x0 + BLOCK {
                         let i = y * plane.w + x;
-                        if !measurable.data[i].unclipped {
+                        if measurable.data[i] < 0. {
                             return None;
                         }
-                        black += measurable.data[i].black;
+                        black += measurable.data[i];
                         let (v, u) = (plane.data[i], up.data[i]);
                         sum += (v[0] - u[0]).powi(2) + (v[1] - u[1]).powi(2);
                     }

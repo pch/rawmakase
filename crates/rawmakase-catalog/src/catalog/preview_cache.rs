@@ -66,14 +66,16 @@ const VERSION: i64 = 1;
 // 22: DNGs whose embedded XMP sets aux:DistortionCorrectionAlreadyApplied="True"
 //     skip profile distortion, which saved edits with Enable Profile Corrections on
 //     render differently (#1391).
-const GENERATION: i64 = 22;
+// 23: exclude clipped camera channels from luminance noise estimates.
+const GENERATION: i64 = 23;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
 // 6: Highlights, as `GENERATION` 6.
 // 7: a mask's Shadows and Highlights through Camera Raw's mask curve, as `GENERATION`
 //    21.
-const RASTER_GENERATION: i64 = 7;
+// 8: luminance noise estimation, as `GENERATION` 23.
+const RASTER_GENERATION: i64 = 8;
 /// A TIFF's thumbnails and previews: a generation ahead of the other rendered
 /// formats', since a scan SilverFast declares linear decodes as linear light rather
 /// than as sRGB (`raster::linear_scan`), which its thumbnails and edited previews show
@@ -197,7 +199,8 @@ impl Previews {
 //     21.
 // 20: DNGs with aux:DistortionCorrectionAlreadyApplied="True" skipping profile
 //     distortion, as `GENERATION` 22.
-const SIZED_GENERATION: i64 = 20;
+// 21: exclude clipped camera channels from luminance noise estimates.
+const SIZED_GENERATION: i64 = 21;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.
