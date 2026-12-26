@@ -308,8 +308,8 @@ impl HdrFinish {
     }
     /// Linear ProPhoto RGB from the scene tone stage to the HDR master before its
     /// limit: linear ProPhoto RGB, 1 = graphics white, not negative.
-    /// A mask's Contrast, Hue, Saturation, Point Curves and Color Grading (`local`)
-    /// apply where SDR's do.
+    /// A mask's Contrast, Hue, Saturation, Blacks, Point Curves and Color Grading
+    /// (`local`) apply where SDR's do.
     pub(super) fn finish(
         &self,
         scene: [f32; 3],
@@ -362,15 +362,21 @@ impl HdrFinish {
             _ => pro,
         };
         let pro = self.curves.as_ref().map_or(pro, |c| c.apply(pro));
+        let local_blacks = local_delta.filter(|d| d[slot::BLACKS] != 0.);
         // The color mixer and the black & white mix follow Contrast and the tone
-        // curves, as in SDR's color stage.
+        // curves, as in SDR's color stage. A mask's Blacks runs right after a look's
+        // RGB table (and B&W gray conversion) and before global Color Grading and
+        // per-mask Point Curves / Color Grading, matching Camera Raw 19.0.1.
         let pro = if lut.mixer.is_none()
             && lut.point_colors.is_none()
             && lut.rgb_table.is_none()
             && lut.grade.is_none()
             && lut.gray_grid.is_none()
         {
-            pro
+            match local_blacks {
+                Some(d) => local::blacks_hdr(d[slot::BLACKS], pro),
+                None => pro,
+            }
         } else {
             let rgb = mul(crate::camera_profiles::PRO_TO_RGB, pro);
             // Band Luminance fades by the scene's level, before the profile's curve.
@@ -387,13 +393,26 @@ impl HdrFinish {
                 // A look's RGB table follows the mixer, as in SDR, on overrange-encoded
                 // values.
                 let rgb = lut.rgb_table.as_ref().map_or(rgb, |t| t.apply_hdr(rgb));
-                // Color grading follows the color mixer and a look's RGB table, as in SDR.
+                // A mask's Blacks follows a look's RGB table (and B&W gray conversion)
+                // and precedes global Color Grading, matching Camera Raw 19.0.1.
+                let rgb = match local_blacks {
+                    Some(d) => mul(
+                        crate::camera_profiles::PRO_TO_RGB,
+                        local::blacks_hdr(
+                            d[slot::BLACKS],
+                            mul(crate::camera_profiles::RGB_TO_PRO, rgb),
+                        ),
+                    ),
+                    None => rgb,
+                };
+                // Color grading follows the color mixer, a look's RGB table and mask
+                // Blacks, as in SDR.
                 lut.grade.as_ref().map_or(rgb, |g| g.apply_hdr(rgb))
             };
             let rgb = match &lut.gray_grid {
-                // Black & white: the gray first, then a look's table and grading tone it, as
-                // in SDR (#1187). The gray's luminance is unclipped: SDR renders clip it at
-                // white.
+                // Black & white: the gray first, then a look's table, mask Blacks and
+                // global Color Grading tone it, as in SDR (#1187). The gray's luminance
+                // is unclipped: SDR renders clip it at white.
                 Some(g) => {
                     let lookup = crate::develop::color_mixer::Lookup::Hdr(None, None);
                     toning([crate::develop::black_white::gray_in(g, rgb, lookup); 3])

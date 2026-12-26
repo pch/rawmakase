@@ -266,9 +266,16 @@ model's; removing the sky model removes it.
   - Highlights, Shadows, Dehaze and Clarity run in the scene tone stage with the
     global sliders, at the pixel's summed slider values, and Contrast with the
     global Contrast after the profile curve: a mask covering the whole photo renders
-    like the global slider, as in Camera Raw. A mask's Whites and Blacks are Camera
-    Raw's separate curves, applied after the global ones
+    like the global slider, as in Camera Raw. A mask's Whites is Camera Raw's
+    separate scene-tone curve applied after the global curves
     ([scene-tone-stage.md](scene-tone-stage.md#masks)).
+  - **Blacks** runs in the color stage, after the profile tone curve, Contrast,
+    global tone curves, Color Mixer, Black & White gray conversion and a look's RGB
+    table, and before global Color Grading and per-mask Point Curves / Color Grading
+    (`masks::local::blacks_sdr` / `blacks_hdr`). Measured against Camera Raw 19.0.1,
+    it applies a per-channel affine transform anchored at white (`1 + k(s)(f(x) − 1)`)
+    in sRGB-encoded ProPhoto RGB (SDR) or `(sqrt(x + 1/256) − 1/16) / (sqrt(257/256) − 1/16)`
+    ProPhoto RGB (HDR), with overlapping masks summed before `k(s)` and `k(−s) = 1 / k(+s)`.
   - Temp and Tint scale the camera channels by the white balance change of a
     ±50 mired or ±50 tint shift at ±100.
   - Texture and Clarity scale the samples by the local-contrast detail the global
@@ -323,17 +330,15 @@ model's; removing the sky model removes it.
 
 ## Not verified against Lightroom
 
-- Local point curves, local Refine Saturation, and mask Color Grading are
-  measured against Camera Raw 19.0.1 in both SDR (`synthetic-d65.dng`, above)
-  and HDR (synthetic ramps and six CC0 validation photos, up to Amount 100%;
-  [HDR masks](hdr.md#masks)). Mask Hue (up to Amount 100%) and Mask Saturation
-  (−100 to +100) are measured against Camera Raw 19.0.1 in HDR on synthetic
-  color cubes, six validation photos, and six holdout photos
+- Mask Blacks, local point curves, local Refine Saturation, and mask Color Grading are
+  measured against Camera Raw 19.0.1 in both SDR and HDR (synthetic ramps/patches and
+  CC0 validation/holdout photos; [HDR masks](hdr.md#masks)). Mask Hue (up to Amount
+  100%) and Mask Saturation (−100 to +100) are measured against Camera Raw 19.0.1 in
+  HDR on synthetic color cubes, six validation photos, and six holdout photos
   ([HDR masks](hdr.md#masks)). None of the other local sliders have been measured
-  against Camera Raw in SDR: Contrast, Highlights, Shadows, Whites, Blacks and Dehaze
-  reuse the global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture,
-  Clarity, Sharpness and Noise are our own approximations of Lightroom's
-  behaviour.
+  against Camera Raw in SDR: Contrast, Highlights, Shadows, Whites and Dehaze reuse the
+  global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture, Clarity,
+  Sharpness and Noise are our own approximations of Lightroom's behaviour.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

@@ -38,8 +38,8 @@ pub(crate) mod slot {
         SCENE_DEFAULT_BLACK: 1,
         SCENE_SHADOW_BLACK: 2,
         SCENE_BLACKS: 1,
-        // For masks' Whites and Blacks: their curves (`gpu_mask_table`), or -1; and
-        // `GlobalTone::gpu_keys`.
+        // For masks' Whites: its curves (`gpu_mask_table`), or -1; and
+        // `GlobalTone::gpu_keys`. (Mask Blacks runs analytically in the color stage.)
         SCENE_TABLES: 1,
         SCENE_KEYS: 6,
         // A print's curve (`GlobalTone::gpu_print`), prepared on the CPU: paper black,

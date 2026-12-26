@@ -3004,8 +3004,8 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
     let mut channels = curves.clone();
     channels.effects.channels[0].points = vec![[0., 0.], [0.5, 0.63], [1., 1.]];
     channels.effects.channels[2].points = vec![[0., 0.], [0.5, 0.39], [1., 1.]];
-    // Refine Saturation at 50% (strong S-curve) and 60% (gentle S-curve), light above
-    // white included.
+    // Refine Saturation at 0%, 50% (strong S-curve) and 60% (gentle S-curve), light
+    // above white included.
     let mut refine = curves.clone();
     refine.curve.points = vec![
         [0., 0.],
@@ -3014,6 +3014,8 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
         [192. / 255., 228. / 255.],
         [1., 1.],
     ];
+    let mut refine_0 = refine.clone();
+    refine_0.curve_saturation = 0.0;
     refine.curve_saturation = 0.5;
     let mut refine_60 = curves.clone();
     refine_60.curve_saturation = 0.6;
@@ -3101,6 +3103,7 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
         curves,
         parametric,
         channels,
+        refine_0,
         refine,
         refine_60,
         together,
@@ -8162,6 +8165,57 @@ fn gpu_local_mask_curves_match_cpu() -> Result<()> {
             ..Default::default()
         });
         cases.push((name, r));
+    }
+    // Mask Blacks on GPU vs CPU: negative/positive, Amount > 100%, overlapping masks,
+    // V_COLOR == false, B&W, and combined with global Color Grading and Mask Point Curves.
+    for (name, blacks, amount, monochrome, with_grade) in [
+        ("blacks_m50", -0.5f32, 1.0f32, false, false),
+        ("blacks_p50", 0.5, 1.0, false, false),
+        ("blacks_m100_a15", -1.0, 1.5, false, false),
+        ("blacks_bw_m50", -0.5, 1.0, true, false),
+        ("blacks_with_grade_and_curve", -0.5, 1.0, false, true),
+    ] {
+        let mut r = base.clone();
+        r.effects.monochrome = monochrome;
+        if with_grade {
+            r.grading[0] = [210. / 360., 0.5, -0.2];
+            r.grading[2] = [40. / 360., 0.5, 0.2];
+        }
+        r.masks.push(MaskGroup {
+            components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+            amount,
+            adjust: crate::model::masks::LocalAdjust {
+                blacks,
+                ..Default::default()
+            },
+            curves: if with_grade {
+                LocalCurves {
+                    master: s_curve.clone(),
+                    ..Default::default()
+                }
+            } else {
+                LocalCurves::default()
+            },
+            ..Default::default()
+        });
+        cases.push((name, r));
+    }
+    // Overlapping Mask Blacks masks summing past |s| = 2.0 (exercising multi-mask
+    // `delta[L_BLACKS]` accumulation and the `a > 2.0` continuation branch on GPU).
+    {
+        let mut r = base.clone();
+        for (from, to) in [([0.0, 0.5], [0.75, 0.5]), ([0.25, 0.5], [1.0, 0.5])] {
+            r.masks.push(MaskGroup {
+                components: vec![grad(from, to)],
+                amount: 1.5,
+                adjust: crate::model::masks::LocalAdjust {
+                    blacks: -1.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        }
+        cases.push(("blacks_overlapping_over_2", r));
     }
     {
         let mut r = base;

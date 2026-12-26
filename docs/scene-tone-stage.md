@@ -1017,7 +1017,9 @@ Positive Clarity (`clarity > 0`) runs on a lazily built full-depth (`1×1`) symm
 A full-frame mask's Shadows, Highlights, Dehaze, Clarity and Contrast render like the
 global sliders in Camera Raw (within 0.006–0.012 encoded, against effects of
 0.03–0.12); its Whites and Blacks do not (Blacks +50 differs by 0.07 for an effect of
-0.013). Lightroom Classic 16's renders (2026-12-11) refine Shadows and Highlights:
+0.013, and Camera Raw applies a mask's Blacks later in the color stage after the
+profile curve, global curves, Color Mixer and B&W, as `masks::local::blacks_sdr` /
+`blacks_hdr`, rather than in S3). Lightroom Classic 16's renders (2026-12-11) refine Shadows and Highlights:
 Camera Raw takes a mask's value through a curve of its own before the global operator
 (a mask's ±25, ±50 and ±75 are the global ±32, ±59 and ±81, `masks::local::mask_tone`),
 the same at ±100 but for a mask's Shadows −100, 0.108 stop from the global −100
