@@ -490,6 +490,11 @@ impl MaskTool {
     pub(in crate::app) fn has_active_drag(&self) -> bool {
         !matches!(self.drag, Drag::None)
     }
+    /// Starts a held gradient handle drag for tests.
+    #[cfg(test)]
+    pub(in crate::app) fn begin_handle_drag_for_tests(&mut self, shape: MaskShape) {
+        self.drag = Drag::Handle(Handle::Middle, [0.5, 0.5], shape);
+    }
     /// The mask whose overlay shows while the pointer is over its pin or its row in
     /// the mask list, as in Lightroom, whether or not Show Overlay is on.
     pub(in crate::app) fn hovered(&self) -> Option<usize> {

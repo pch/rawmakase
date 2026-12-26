@@ -2682,6 +2682,7 @@ impl Editor {
                 // The picking goes on with the component it made selected.
                 p.at = Some((id, component));
             }
+            self.view.masking.end_drag();
             self.view
                 .masking
                 .select_after_selection(id, component, &self.context);

@@ -4168,15 +4168,21 @@ fn create_and_add_mask_end_active_mask_drag() {
     use rawmakase_protocol::request::{MaskOp as WireMaskOp, MaskSource};
 
     let (mut e, ctx) = editor();
+    let radial = MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.25, 0.2],
+        angle: 0.,
+        feather: 0.5,
+    };
     e.change_edit(None, |r| {
         r.masks.push(MaskGroup {
-            name: "Brush".into(),
-            components: vec![MaskComponent::new(MaskShape::Brush { strokes: vec![] })],
+            name: "Radial".into(),
+            components: vec![MaskComponent::new(radial.clone())],
             ..Default::default()
         });
     });
     e.select_mask(Some(0), Some(0));
-    e.paint_for_tests(&[[0.2, 0.2], [0.4, 0.4]], false);
+    e.view.masking.begin_handle_drag_for_tests(radial.clone());
     assert!(e.view.masking.has_active_drag());
 
     let state = e.command_state();
@@ -4201,7 +4207,7 @@ fn create_and_add_mask_end_active_mask_drag() {
     assert!(!e.view.masking.has_active_drag());
 
     e.select_mask(Some(0), Some(0));
-    e.paint_for_tests(&[[0.3, 0.3], [0.5, 0.5]], false);
+    e.view.masking.begin_handle_drag_for_tests(radial.clone());
     assert!(e.view.masking.has_active_drag());
     let state = e.command_state();
     e.execute_command(
@@ -4213,6 +4219,25 @@ fn create_and_add_mask_end_active_mask_drag() {
                     to: [0.5, 1.0],
                 },
             },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                mask: Some(0),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.begin_handle_drag_for_tests(radial);
+    assert!(e.view.masking.has_active_drag());
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: Some(1) },
             target: Target {
                 generation: Some(state.generation),
                 revision: Some(state.revision),

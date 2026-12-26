@@ -5048,7 +5048,20 @@ fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
         "busy"
     );
 
+    // A gradient handle drag started while the AI selection is in flight must
+    // end when the selection completes and selects the new AI mask.
+    e.view
+        .masking
+        .begin_handle_drag_for_tests(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.25, 0.2],
+            angle: 0.,
+            feather: 0.5,
+        });
+    assert!(e.view.masking.has_active_drag());
+
     pump(e, "background control selection", settled);
+    assert!(!e.view.masking.has_active_drag());
     let done = serde_json::to_value(
         e.execute_command(Command::new(Operation::Selection(id)), &ctx)
             .unwrap(),
