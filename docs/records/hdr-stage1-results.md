@@ -2577,6 +2577,51 @@ Decision, 2026-11-14: Whites above +50, a darkening vignette's Highlights, a mas
 mask's Saturation above +50, Refine Saturation below 50% and the curves unlike the family
 stay refused.
 
+### Round 3 refusals re-measured (2026-12-26)
+
+Re-measured the three refusals whose underlying SDR operators were overhauled after Round 2
+(unified dark-channel Dehaze #1282, C1-smooth master point curve and Refine Saturation
+luma weights `a035c6f8e`, and S3/S4 Highlight and Color Priority vignettes #1738) on
+`main` (`e7fe9fb83`) against the frozen Camera Raw 18.7 HDR family. Scored by the
+[acceptance rule](#decisions) (effect error median / p95 in stops, below white HDR / SDR,
+HDR above white, ΔE_ITP added HDR / SDR):
+
+| Control | Rendering tested | Below white (HDR / SDR) | Above white (allowed) | ΔE_ITP added (HDR / SDR) | |
+| --- | --- | --- | --- | --- | --- |
+| Dehaze −50, 12 photos (control) | `main` unified dark-channel Dehaze | 0.141 / 0.407, 0.138 / 0.407 | 0.044 / 0.094 (0.148 / 0.417) | +3.21 / +2.90 | passes |
+| Dehaze −70, 6 val / 6 holdout / 12 all | `main` (refusal lifted) | 0.170 / 0.670 vs 0.165 / 0.669; 0.170 / 0.562 vs 0.166 / 0.562; 0.170 / 0.562 vs 0.165 / 0.562 | 0.038 / 0.147; 0.060 / 0.166; 0.052 / 0.149 (0.175 / 0.572) | +5.55 / +5.35; +2.15 / +2.13; +4.77 / +4.31 | passes (all splits) |
+| Dehaze −100, 6 val / 6 holdout / 12 all | `main` (refusal lifted) | 0.154 / 0.858 vs 0.145 / 0.859; 0.165 / 0.742 vs 0.154 / 0.742; 0.161 / 0.742 vs 0.146 / 0.742 | 0.026 / 0.165; 0.124 / 0.287; 0.059 / 0.215 (0.156 / 0.752) | +5.39 / +5.41; +4.24 / +3.80; +5.39 / +4.49 | misses below white on holdout |
+| Mask Dehaze −30, 6 val photos | `main` (refusal lifted) | 0.242 / 0.611, 0.242 / 0.611 | 0.028 / 0.107 (0.252 / 0.621) | +7.30 / +7.22 | passes |
+| Refine Saturation 0%, S curve, 6 val photos | `main` (`a035c6f8e`, over S curve / over neutral) | 0.001 / 0.003 vs 0.001 / 0.003; 0.003 / 0.015 vs 0.003 / 0.014 | 0.001 / 0.002 (0.011 / 0.013); 0.004 / 0.020 (0.013 / 0.024) | −0.05 / −0.10; +0.06 / +0.09 | passes on photos |
+| Refine Saturation 0%, S curve, patches (`rs0-s L8`) | `main` (`a035c6f8e`, over `rs100-s`) | 0.001 / 0.102, 0.000 / 0.089 | 0.001 / 0.122 (0.010 / 0.099) | +0.03 / −1.68 | misses on patches |
+| Vignette Highlights 0 / 25 / 50 / 75 / 100 (HP −30), 6 photos, over neutral | probe: #1738 S3 Highlight Priority in HDR (`white = 2^(exposure + camera_exposure)`) | 0.014 / 0.041, 0.014 / 0.041 (all five levels) | 0.011 / 0.028 (`0`) → 0.008 / 0.022 (`25`) → 0.006 / 0.016 (`50`) → 0.004 / 0.014 (`75`) → 0.002 / 0.015 (`100`) (0.024 / 0.051) | +0.30 to +0.33 / +0.34 to +0.37 | passes (all five levels) |
+| Vignette Highlights 25 / 50 / 75 / 100 (HP −30), 6 photos, over `hl0` | same probe | 0.000 / 0.002–0.004, 0.000 / 0.001–0.003 | 0.003 / 0.014 (`25`), 0.006 / 0.022 (`50`), 0.009 / 0.029 (`75`), 0.012 / 0.037 (`100`) | +0.02 to +0.03 / −0.00 to −0.02 | residual is `hl0`'s own corner error |
+| Vignette Highlights 25 / 50 / 75 / 100 (HP −50), tile checker, over `hl0` | same probe (`baseline_exposure = +4`, `white = 16`) | 0.000 / 0.000, 0.000 / 0.000 | 0.001 / 0.005 (`25`), 0.001 / 0.009 (`50`), 0.002 / 0.012 (`75`), 0.002 / 0.015 (`100`) | −0.01 to −0.03 / −0.00 to −0.01 | matches formula to 0.001 |
+
+- **Dehaze below −50 and negative mask Dehaze.** With the unified dark-channel operator
+  (#1282), global `Dehaze −70` now passes on validation, holdout and all twelve photos,
+  and `mask-dhz-30` passes on all six validation photos with 0.000 stop difference from
+  SDR below white. Global `Dehaze −100` still misses below white on holdout by 0.001 stop
+  under the edited mask (and by more under a base-only mask), so `−70` (global) and `−30`
+  (mask) are ready to lift in follow-up PRs while `−100` remains refused.
+- **Refine Saturation below 50%.** With `a035c6f8e`, 0% now passes on all six photos both
+  over the S curve and over neutral (`+0.06` vs `+0.09` ΔE_ITP, down from `+2.22` before),
+  but on the saturated synthetic patches (`rs0-s L8`) it still misses on p95 (`0.102` vs
+  `0.089`) and ΔE_ITP added (`+0.03` vs `−1.68`, because SDR's S curve has a larger color
+  error that 0% shrinks). Stays refused below 50% under the patch rule.
+- **A darkening vignette's Highlights.** #1738's S3 Highlight Priority rule
+  (`darkening_gain_for` keyed on `max(R, G, B) / 2^(exposure + camera_exposure)`) resolves
+  the per-photo variation Round 2 could not explain at the end of the pipeline: on the
+  linear-profile tile checker (`baseline_exposure = +4` stops, `white = 16`), linear
+  recovery `(peak / 16 − 0.18) / 0.82` predicts Camera Raw's measured 0.000 / 0.086 /
+  0.392 at 2 / 4 / 8× white to 0.002 (0.000 / 0.085 / 0.390), and on the six photos the
+  full vignette effect over neutral passes at every Highlights setting (0 to 100) with
+  above-white median error shrinking to `0.002` stop at Highlights 100. Color Priority's
+  S4 `white = 1.0` rule likewise matches Camera Raw's `cp-50-hl50` and `cp-100-hl100`
+  tile captures (`0.557` vs `0.559` at 0.5, `0.725` vs `0.725` at ≥1 for `cp-50-hl50`;
+  `0.533` vs `0.532` at 0.5, `1.000` vs `1.000` at ≥1 for `cp-100-hl100`). Ready to wire
+  into HDR in a follow-up PR.
+
 ### Decisions
 
 - **When a refused control renders** (2026-11-11). A control the master refuses

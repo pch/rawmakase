@@ -103,9 +103,10 @@ with the reason when the master can't render.
 
 ## Display
 
-**Coverage.** Light above SDR white has been seen on macOS only, on a MacBook Pro XDR
-display. Windows (Advanced Color, scRGB) and Linux under Wayland (the color-management
-protocol) have HDR display paths, tested in code and, for Windows, in a virtual
+**Coverage.** Light above SDR white has been seen on macOS (on a MacBook Pro XDR
+display) and on Linux under Wayland (on Hyprland 0.57.2 with an NVIDIA RTX 3080 and an
+OLED HDR monitor, #1703 / #1721). Windows (Advanced Color, scRGB) and other Wayland
+compositors have HDR display paths tested in code and, for Windows, in a virtual
 machine without an HDR display; neither has been seen on a real HDR display. Linux
 under X11 has no HDR display path: an HDR edit shows its SDR rendition there, and the
 Basic panel's note says the display shows no HDR. On every platform an HDR edit's
@@ -164,7 +165,9 @@ connection and refreshed on `preferred_changed`, focus regain, or `RECHECK`
 wait up to `RECHECK` or focus). Hyprland's `render:cm_auto_hdr` (which keeps
 `colorManagementPreset` non-HDR in `j/monitors`) and `sdrbrightness` other than
 1.0 (applied in encoded output space) are not followed. Light above SDR white on
-a Wayland HDR display has not been seen yet: no HDR display was available.
+Wayland has been verified on Hyprland 0.57.2 (NVIDIA RTX 3080, OLED HDR monitor,
+#1703 / #1721); other Wayland compositors have not yet been checked on a real HDR
+display.
 
 On Windows the surface is 16-bit float when a display can show HDR as the window
 opens, its HDR switch on or not (`DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`'s
@@ -764,8 +767,9 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   before the curve and a partial weight after it
   ([record](records/hdr-stage1-results.md#mask-highlights)).
 
-Blacks, Hue, and Curve in an active mask refuse the master by name ("A mask's
-Blacks …", "A mask's Curve …"), and so does Saturation above +50. Camera Raw's HDR mask Blacks
+Blacks, Hue, Color Grading, and Curve in an active mask refuse the master by name
+("A mask's Blacks …", "A mask's Color Grading …", "A mask's Curve …"), and so does
+Saturation above +50. Camera Raw's HDR mask Blacks
 −50 brightens light above white (+0.39 stop at 16 times) and crushes the shadows harder
 than its SDR one. SDR's mask Saturation brightens saturated colors (×1.11 in value at
 +50, Camera Raw's ×1.004), which white's clip hides in SDR; the master's own operator
@@ -790,7 +794,7 @@ print, [negative conversion](negative-conversion.md#limits)), Whites above
 +50, Refine Saturation below 50%, a point curve (the master's or a
 channel's) whose last point is left of white and which, continued from it, passes 1.06
 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), Clarity beyond ±50, Dehaze below −50, a darkening vignette's Highlights,
-a mask's Blacks, Hue, or Curve, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
+a mask's Blacks, Hue, Color Grading, or Curve, a mask's Saturation above +50, a mask's Clarity outside 0 to +50 with the photo's own, a mask's negative Dehaze or Dehaze above +100 with the photo's own, a look that sets any of these ("Clarity beyond ±50, which the look sets, …"; Adobe
 Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
 its SDR rendition renders all of it, and the reason is shown where the master is
 asked for.
