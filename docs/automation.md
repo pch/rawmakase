@@ -244,8 +244,9 @@ immediately for polling with `selection <ID>`; `--timeout` sets the wait limit).
 coordinates (`-4..=4`, where `0..=1` is the oriented photo before crop and
 transform, and radial `radii` are fractions of the long edge). `invert-mask` and
 `delete-mask` act on the whole mask unless `--component N` is given; deleting a
-mask's last component deletes the mask. Deleting a mask over external control
-affects only the open photo and never opens an Auto Sync confirmation dialog.
+mask's last component deletes the mask. Deleting a mask or component over
+external control affects only the open photo and never opens an Auto Sync
+confirmation dialog.
 
 Mask Temperature and Tint use local −100…100 units, rather than global kelvin
 and tint units. Local Exposure is −4…4 EV. Unsupported local parameters fail;
@@ -410,7 +411,7 @@ use target guards for a sequence that must refer to the same edit.
 | `delete_mask` | optional `component`, required `target` with `mask`, `generation` and `revision` | `mask`, optional `component`, `status: "completed"` |
 | `selection` | `selection_id` | Asynchronous AI mask selection status (`running`, `completed` with `mask`/`component`/`generation`/`revision`, or `failed` with `code`/`error`) |
 | `build_previews` | optional `kind`: `standard` (the default) or `one_to_one` | `queued` and `skipped` (offline or not RAW) counts for the selection, as the thumbnail menu's Build Standard-Sized Previews; state's `building_previews` (`done`, `total`) shows progress while they build |
-| `wait` | `until`: `loaded` with `photo_id`, `job` with `job_id`, or `selection` with `selection_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened), the job finished, or the selection finished, status `applied`; or at `timeout_ms`, status `timed_out` |
+| `wait` | `until`: `loaded` with `photo_id`, `job` with `job_id`, or `selection` with `selection_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened), the job finished, or the selection is no longer running (query `selection` afterward to distinguish completion, failure, and `unknown_selection`), status `applied`; or at `timeout_ms`, status `timed_out` |
 | `cc` | integer `cc`, `value` (0…127) | Legacy device mapping |
 | `note` | integer `note` (0…127), `press`: `click`, `down`, `up` | Legacy device mapping |
 

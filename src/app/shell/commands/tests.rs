@@ -3920,3 +3920,158 @@ fn color_range_command_samples_committed_recipe_ignoring_crop_tool_and_before_co
     assert_eq!(under_crop_before_pt, baseline_pt);
     assert_eq!(under_crop_before_area, baseline_area);
 }
+
+#[test]
+fn color_range_point_sampling_uses_ai_denoise_source() {
+    use crate::camera_data::CameraImage;
+    use crate::develop::AiSource;
+    use crate::model::masks::MaskShape;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    let (w, h) = (12usize, 8usize);
+    let metadata = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    let blue = Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: vec![[0.1, 0.2, 0.7]; w * h].into(),
+        metadata: metadata.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    });
+    e.core.document.metadata = Some(metadata.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&metadata);
+    e.core.document.set_image(blue.clone());
+
+    let denoised = CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: vec![[0.1, 0.7, 0.2]; w * h].into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
+    e.core.document.ai.begin_test_request(&blue);
+    e.ai_denoise_update(crate::ai_denoise::Update {
+        plain: Arc::downgrade(&blue),
+        state: crate::ai_denoise::State::Ready(source),
+    });
+    e.core.document.edit.setup_mut().ai_denoise.enabled = true;
+    e.core.document.edit.setup_mut().ai_denoise.amount = 1.;
+
+    let sample_point = |e: &mut Editor| {
+        let state = e.command_state();
+        e.execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: MaskSource::ColorRange {
+                        point: Some([0.5, 0.5]),
+                        area: None,
+                        samples: Vec::new(),
+                        amount: 0.5,
+                    },
+                },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap();
+        let last = e.core.document.edit.recipe().masks.last().unwrap();
+        match &last.components[0].shape {
+            MaskShape::ColorRange { samples, .. } => samples[0].colors()[0],
+            other => panic!("expected ColorRange, got {other:?}"),
+        }
+    };
+
+    let ai_lab = sample_point(&mut e);
+    assert!(
+        ai_lab[1] < -0.05 && ai_lab[2] > 0.,
+        "expected green from AI Denoise source, got {ai_lab:?}"
+    );
+
+    e.core.document.edit.setup_mut().ai_denoise.enabled = false;
+    let raw_lab = sample_point(&mut e);
+    assert!(
+        raw_lab[2] < -0.05,
+        "expected blue from un-denoised image once AI Denoise is off, got {raw_lab:?}"
+    );
+}
+
+#[test]
+fn duplicate_create_mask_name_does_not_apply_remembered_crop() {
+    use super::Tool;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    let linear = MaskSource::Linear {
+        from: [0.0, 0.0],
+        to: [1.0, 1.0],
+    };
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: Some("Sky".into()),
+                source: linear.clone(),
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    // Activate Crop with a remembered aspect ratio that hasn't been read yet.
+    e.view.set_tool(Tool::Crop);
+    e.view.remember_aspect = true;
+    e.view.aspect_read = false;
+    e.view.aspect_carried = false;
+    e.view.chosen_aspect = 1.0;
+
+    let before_state = e.command_state();
+    let before_crop = e.core.document.edit.recipe().crop;
+    assert_eq!(before_crop, [0., 0., 1., 1.]);
+
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: Some("Sky".into()),
+                    source: linear,
+                },
+                target: Target {
+                    generation: Some(before_state.generation),
+                    revision: Some(before_state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "already_exists");
+    assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(e.command_state().revision, before_state.revision);
+}

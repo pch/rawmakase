@@ -1283,7 +1283,20 @@ fn run_mask_command(
             Err(e) => return e,
         };
         match reply["result"]["status"].as_str() {
-            Some("completed") => return result(reply),
+            Some("completed") => {
+                if reply["result"]["generation"] != reply["state"]["generation"]
+                    || reply["result"]["revision"] != reply["state"]["revision"]
+                {
+                    return CallToolResult::structured_error(json!({
+                        "ok": false,
+                        "code": "stale_target",
+                        "error": "The open photo or edit changed after the AI mask selection completed; inspect get_state before editing",
+                        "state": reply["state"],
+                        "result": reply["result"],
+                    }));
+                }
+                return result(reply);
+            }
             Some("failed") => {
                 let code = reply["result"]["code"]
                     .as_str()

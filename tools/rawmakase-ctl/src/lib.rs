@@ -1636,7 +1636,17 @@ pub fn run(cli: Cli) -> Result<(), String> {
             })?);
             state = connection.ask(to_json(&Request::Selection { selection_id: id })?)?;
             match state["result"]["status"].as_str() {
-                Some("completed") => break,
+                Some("completed") => {
+                    if state["result"]["generation"] != state["generation"]
+                        || state["result"]["revision"] != state["revision"]
+                    {
+                        return Err(
+                            "stale_target: The open photo or edit changed after the AI mask selection completed; inspect state before editing"
+                                .into(),
+                        );
+                    }
+                    break;
+                }
                 Some("failed") => {
                     return Err(format!(
                         "{}: {}",
@@ -2852,5 +2862,116 @@ mod tests {
         ])
         .unwrap();
         assert!(requests(&too_many.command).is_err());
+    }
+
+    #[test]
+    fn create_mask_rejects_stale_ai_selection_completion() {
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "rawmakase-ctl-stale-selection-{}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::fs::write(
+            dir.0.join("control.json"),
+            json!({
+                "protocol": 1,
+                "port": listener.local_addr().unwrap().port(),
+                "token": "test-token",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let end = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !end.load(Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    line.clear();
+                    let (state, result) = match req["cmd"].as_str().unwrap() {
+                        "create_mask" if req["kind"] == "background" => (
+                            json!({"generation":3,"revision":7}),
+                            json!({"selection_id":1,"status":"running"}),
+                        ),
+                        "create_mask" if req["kind"] == "subject" => (
+                            json!({"generation":3,"revision":7}),
+                            json!({"selection_id":2,"status":"running"}),
+                        ),
+                        "wait" => (
+                            json!({"generation":3,"revision":8}),
+                            json!({"status":"applied"}),
+                        ),
+                        "selection" if req["selection_id"] == 1 => (
+                            json!({"generation":3,"revision":8}),
+                            json!({"selection_id":1,"status":"completed","mask":0,"component":0,"generation":3,"revision":8}),
+                        ),
+                        "selection" if req["selection_id"] == 2 => (
+                            json!({"generation":4,"revision":0}),
+                            json!({"selection_id":2,"status":"completed","mask":0,"component":0,"generation":3,"revision":8}),
+                        ),
+                        other => panic!("unexpected cmd: {other}"),
+                    };
+                    let reply = json!({
+                        "ok": true,
+                        "protocol": 1,
+                        "request_id": req["request_id"],
+                        "state": state,
+                        "result": result,
+                    });
+                    writeln!(stream, "{reply}").unwrap();
+                }
+            }
+        });
+
+        let data_dir = dir.0.to_str().unwrap();
+        let ok_cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            data_dir,
+            "create-mask",
+            "background",
+        ])
+        .unwrap();
+        run(ok_cli).unwrap();
+
+        let stale_cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            data_dir,
+            "create-mask",
+            "subject",
+        ])
+        .unwrap();
+        let err = run(stale_cli).unwrap_err();
+        assert!(err.contains("stale_target"), "unexpected: {err}");
+
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap();
     }
 }

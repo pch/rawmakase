@@ -783,6 +783,32 @@ pub fn render(
     )
     .and_then(Rendering::into_pixels)
 }
+/// [`render`](fn@render) of `region` of a photo whose AI Denoise source is `ai`.
+pub fn render_region_with_ai(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    region: [u32; 4],
+    cancel: Cancel<'_>,
+) -> Result<Rendered> {
+    let (im, ai) = crate::develop::effective_base(im, r, ai);
+    let srgb = crate::color::OutputSpace::Srgb;
+    let empty = crate::develop::filters::ResolvedFilters::none();
+    let mut notices = Vec::new();
+    render_preview(
+        im,
+        &resolve(im, r),
+        ai,
+        0,
+        Some(region),
+        srgb,
+        &empty,
+        &mut notices,
+        cancel,
+        None,
+    )
+    .and_then(Rendering::into_pixels)
+}
 /// [`render`](fn@render) of a photo whose AI Denoise source is `ai`.
 pub fn render_with_ai(
     im: &CameraImage,

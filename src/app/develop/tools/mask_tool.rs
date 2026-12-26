@@ -1663,11 +1663,21 @@ impl Editor {
         let Some(im) = self.effective_image_for(&r) else {
             return Ok(None);
         };
-        let (im, _) = self.range_source(&im, &mut r)?;
-        Ok(
-            Self::lab_at_uv(&im, &r, at[0].clamp(0., 1.), at[1].clamp(0., 1.))
-                .map(ColorSample::point),
+        let healing = crate::model::recipe::Recipe {
+            infrared_dust: r.infrared_dust.clone(),
+            film_dust: r.film_dust.clone(),
+            ..Default::default()
+        };
+        let (base, _) = self.range_source(&im, &mut r)?;
+        let ai = self.range_ai_source(&im, &healing, &r)?;
+        Ok(Self::lab_at_uv(
+            &base,
+            &r,
+            ai.as_ref(),
+            at[0].clamp(0., 1.),
+            at[1].clamp(0., 1.),
         )
+        .map(ColorSample::point))
     }
     /// Samples one Color Range area from normalized `[x0, y0, x1, y1]`
     /// coordinates on the committed developed photo (matching `preview_photo`,
@@ -1699,13 +1709,14 @@ impl Editor {
     ) -> Option<[f32; 3]> {
         let u = ((pos.x - rect.left()) / rect.width()).clamp(0., 1.);
         let v = ((pos.y - rect.top()) / rect.height()).clamp(0., 1.);
-        Self::lab_at_uv(im, r, u, v)
+        Self::lab_at_uv(im, r, None, u, v)
     }
     /// [`Self::developed_lab`] at normalized `[u, v]` in `0..=1` over the
-    /// rendered photo.
+    /// rendered photo, using `ai` when AI Denoise applies.
     fn lab_at_uv(
         im: &crate::camera_data::CameraImage,
         r: &crate::model::recipe::Recipe,
+        ai: Option<&crate::develop::AiSource>,
         u: f32,
         v: f32,
     ) -> Option<[f32; 3]> {
@@ -1717,7 +1728,8 @@ impl Editor {
         let y = ((v * g.height as f32) as u32)
             .saturating_sub(1)
             .min(g.height - h);
-        let out = crate::develop::render_region(im, &r.checked().ok()?, [x, y, w, h]).ok()?;
+        let out =
+            crate::develop::render_region_with_ai(im, &r.checked().ok()?, ai, [x, y, w, h]).ok()?;
         let n = out.pixels.len() as f32;
         let mean = out
             .pixels
@@ -1774,6 +1786,39 @@ impl Editor {
         recipe.film_dust = Default::default();
         Ok((source, (ir_dust, ai_dust)))
     }
+    /// AI Denoise source healed to match `healing`, or [`SampleDeferred`] while
+    /// a scan's dust heal on that source is still pending. When AI Upscale is
+    /// ready, `im` is already the 2× image and `shown_ai_source` is `None`.
+    fn range_ai_source(
+        &mut self,
+        im: &Arc<crate::camera_data::CameraImage>,
+        healing: &crate::model::recipe::Recipe,
+        recipe: &crate::model::recipe::Recipe,
+    ) -> Result<Option<crate::develop::AiSource>, SampleDeferred> {
+        let Some(ai) = self
+            .shown_ai_source(im, &recipe.ai_denoise)
+            .filter(|a| a.fits(im))
+        else {
+            return Ok(None);
+        };
+        match ai.healed_now(im, healing) {
+            Some(healed) => Ok(Some(healed)),
+            None => {
+                let (ir_dust, film_dust) = (&healing.infrared_dust, &healing.film_dust);
+                let failed = self
+                    .film_dust_heal_error(im, ir_dust, film_dust)
+                    .map(str::to_string);
+                match failed {
+                    Some(why) => self.core.messages.warn(why),
+                    None => {
+                        self.core.messages.warn(DUST_PENDING);
+                        self.heal_film_dust(im, ir_dust, film_dust, Some(ai));
+                    }
+                }
+                Err(SampleDeferred)
+            }
+        }
+    }
     /// The recipe ranges select from in the UI: the screen edit without its
     /// masks, sharpening or the SDR rendition's sliders, as the renderer weighs
     /// range masks.
@@ -1823,33 +1868,7 @@ impl Editor {
             ..Default::default()
         };
         let (base, dust) = self.range_source(&im, &mut recipe)?;
-        // AI Denoise's blend takes its pixels from its source, so the dust healed
-        // on the photo is healed on the source too, as a render heals it. Like
-        // the photo's, that heal is never run on this thread. When AI Upscale is
-        // ready, `im` is already the 2× image and `shown_ai_source` is `None`.
-        let ai = match self
-            .shown_ai_source(&im, &recipe.ai_denoise)
-            .filter(|a| a.fits(&im))
-        {
-            Some(ai) => match ai.healed_now(&im, &healing) {
-                Some(healed) => Some(healed),
-                None => {
-                    let (ir_dust, film_dust) = (&healing.infrared_dust, &healing.film_dust);
-                    let failed = self
-                        .film_dust_heal_error(&im, ir_dust, film_dust)
-                        .map(str::to_string);
-                    match failed {
-                        Some(why) => self.core.messages.warn(why),
-                        None => {
-                            self.core.messages.warn(DUST_PENDING);
-                            self.heal_film_dust(&im, ir_dust, film_dust, Some(ai));
-                        }
-                    }
-                    return Err(SampleDeferred);
-                }
-            },
-            None => None,
-        };
+        let ai = self.range_ai_source(&im, &healing, &recipe)?;
         let same_ai = |kept: &Option<std::sync::Weak<crate::camera_data::CameraImage>>| match (
             kept.as_ref(),
             ai.as_ref(),

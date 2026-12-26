@@ -291,6 +291,9 @@ impl Desktop {
                         "create_mask" if request["kind"] == "sky" => {
                             reply["result"] = json!({"selection_id":2,"status":"running"});
                         }
+                        "create_mask" if request["kind"] == "subject" => {
+                            reply["result"] = json!({"selection_id":3,"status":"running"});
+                        }
                         "create_mask" => {
                             reply["result"] = json!({"mask":0,"component":0,"status":"completed"});
                         }
@@ -304,8 +307,21 @@ impl Desktop {
                             reply["result"] = json!({"mask":0,"status":"completed"});
                         }
                         "selection" if request["selection_id"] == 1 => {
+                            reply["state"]["revision"] = 8.into();
                             reply["result"] = json!({
                                 "selection_id":1,
+                                "status":"completed",
+                                "mask":0,
+                                "component":0,
+                                "generation":3,
+                                "revision":8
+                            });
+                        }
+                        "selection" if request["selection_id"] == 3 => {
+                            reply["state"]["generation"] = 4.into();
+                            reply["state"]["revision"] = 0.into();
+                            reply["result"] = json!({
+                                "selection_id":3,
                                 "status":"completed",
                                 "mask":0,
                                 "component":0,
@@ -537,6 +553,22 @@ fn mask_tools_create_combine_invert_delete_and_wait_for_ai_selections() {
     let sky = client.tool("create_mask", json!({"kind":"sky","target":target}));
     assert_eq!(sky["result"]["isError"], true, "{sky}");
     assert_eq!(sky["result"]["structuredContent"]["code"], "needs_setup");
+
+    // Stale AI selection completion (photo or edit moved on before polling) is rejected.
+    let stale_ai = client.tool("create_mask", json!({"kind":"subject","target":target}));
+    assert_eq!(stale_ai["result"]["isError"], true, "{stale_ai}");
+    assert_eq!(
+        stale_ai["result"]["structuredContent"]["code"],
+        "stale_target"
+    );
+    assert_eq!(
+        stale_ai["result"]["structuredContent"]["state"]["generation"],
+        4
+    );
+    assert_eq!(
+        stale_ai["result"]["structuredContent"]["result"]["generation"],
+        3
+    );
 
     // Combine, invert, delete require target.mask.
     let missing_mask = client.tool("invert_mask", json!({"target":target}));

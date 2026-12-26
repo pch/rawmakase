@@ -94,6 +94,15 @@ pub fn render_export_with_sharpening(
 pub fn render_region(im: &CameraImage, r: &ValidRecipe, region: [u32; 4]) -> Result<Rendered> {
     crate::develop::quality::render(im, r, 0, Some(region), Cancel::NEVER)
 }
+/// [`render_region`] of a photo whose AI Denoise source is `ai`.
+pub fn render_region_with_ai(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    region: [u32; 4],
+) -> Result<Rendered> {
+    crate::develop::quality::render_region_with_ai(im, r, ai, region, Cancel::NEVER)
+}
 /// Unsharpened render of `region` of the output described by `g`, and the mask weights
 /// the finishing stages need. A `spread` above zero averages each sample over a
 /// footprint (see [`footprint_spread`]).

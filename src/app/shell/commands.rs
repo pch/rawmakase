@@ -406,6 +406,14 @@ impl Editor {
         // first before finalizing any active gesture or touching aspect_read.
         let resolved_crop = match operation {
             Operation::Crop(cmd) => Some(self.resolve_crop(cmd)?),
+            Operation::CreateMask { .. }
+            | Operation::AddMaskComponent { .. }
+            | Operation::InvertMask { .. }
+            | Operation::DeleteMask { .. } => {
+                // Mask commands run their own refusal checks before mutating
+                // and call `ensure_aspect_read` only once they commit.
+                None
+            }
             _ => {
                 self.ensure_aspect_read();
                 None

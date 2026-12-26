@@ -184,8 +184,8 @@ coordinates (`-4..=4`, where `0..=1` is the oriented photo before crop and
 transform, and radial `radii` are fractions of the long edge). AI masks
 (`subject`, `sky`, `background`) run through the bundled AI Masks extension on a
 cataloged photo with its models installed, and wait up to 60 seconds until ready.
-Deleting a mask with `delete_mask` affects only the open photo and never opens
-an Auto Sync confirmation dialog. Use fresh guards returned in
+Deleting a mask or component with `delete_mask` affects only the open photo and
+never opens an Auto Sync confirmation dialog. Use fresh guards returned in
 `structuredContent.state` after each edit. Library rating, flag and label
 actions always require an explicit `photo_id` from `find_photos`, even if a
 photo is selected. Stale guards produce a tool error without applying the command.

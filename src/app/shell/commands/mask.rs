@@ -128,10 +128,12 @@ impl Editor {
         }
         let shape = self.build_mask_shape(source)?;
         let component = MaskComponent::new(shape);
-        let mut draft = self.core.document.edit.recipe().clone();
         let group_name = match name {
             Some(custom) => custom,
-            None => crate::model::masks::new_name(&draft.masks, component.shape.kind()),
+            None => crate::model::masks::new_name(
+                &self.core.document.edit.recipe().masks,
+                component.shape.kind(),
+            ),
         };
         let group = MaskGroup {
             name: group_name,
@@ -141,9 +143,13 @@ impl Editor {
         group
             .validate()
             .map_err(|e| Error::new("invalid_request", e.to_string()))?;
-        let index = crate::model::masks::add_mask(&mut draft.masks, group)
+        let mut preview_masks = self.core.document.edit.recipe().masks.clone();
+        let index = crate::model::masks::add_mask(&mut preview_masks, group.clone())
             .map_err(|full| Error::new("limit_reached", full.message()))?;
-        self.change_edit(None, |r| *r = draft);
+        self.ensure_aspect_read();
+        self.change_edit(None, |r| {
+            let _ = crate::model::masks::add_mask(&mut r.masks, group);
+        });
         self.select_mask(Some(index), Some(0));
         Ok(Outcome::Mask {
             mask: Some(index),
@@ -189,14 +195,19 @@ impl Editor {
         let shape = self.build_mask_shape(source)?;
         let mut component = MaskComponent::new(shape);
         component.op = op;
-        let mut draft = self.core.document.edit.recipe().clone();
-        let component_index = draft.masks[mask_index]
+        let mut preview_group = self.core.document.edit.recipe().masks[mask_index].clone();
+        let component_index = preview_group
             .add_component(component)
             .map_err(|full| Error::new("limit_reached", full.message()))?;
-        draft.masks[mask_index]
+        preview_group
             .validate()
             .map_err(|e| Error::new("invalid_request", e.to_string()))?;
-        self.change_edit(None, |r| *r = draft);
+        self.ensure_aspect_read();
+        self.change_edit(None, |r| {
+            if let Some(mask) = r.masks.get_mut(mask_index) {
+                *mask = preview_group;
+            }
+        });
         self.select_mask(Some(mask_index), Some(component_index));
         Ok(Outcome::Mask {
             mask: Some(mask_index),
@@ -227,6 +238,7 @@ impl Editor {
                 format!("Component {c} does not exist on mask {mask_index}"),
             ));
         }
+        self.ensure_aspect_read();
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(mask_index) {
                 match component {
@@ -269,10 +281,16 @@ impl Editor {
             ));
         }
         let deleted_mask = component.is_none() || mask.components.len() == 1;
+        self.ensure_aspect_read();
+        // Flush any earlier pending steps (such as a remembered crop) before
+        // recording this control deletion as an unsynced undo step so Auto Sync
+        // never alters masks on other selected photos.
+        self.sync_undo();
         match component {
             Some(c) => self.remove_component_direct(mask_index, c),
             None => self.delete_mask_direct(mask_index),
         }
+        let _ = self.record_unsynced_steps();
         Ok(Outcome::Mask {
             mask: Some(mask_index),
             component: (!deleted_mask).then_some(component).flatten(),

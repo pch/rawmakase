@@ -1186,6 +1186,7 @@ impl Editor {
                 format!("{} isn't installed", request.generator.extension),
             ));
         }
+        self.ensure_aspect_read();
         self.selection.prompt = None;
         self.selection.failure = None;
         let job_id = self.selection.begin_job();
