@@ -24,6 +24,7 @@ It is a personal project in active development. It develops photos from almost e
 - **Film dust removal (experimental)**: heal dust and hairs before conversion with [Infrared Dust Removal](docs/retouching.md#infrared-dust-removal) for SilverFast 64-bit HDRi TIFFs and RAWmakase Scanner DNGs, or [AI Film Dust Removal](docs/retouching.md#ai-film-dust-removal) — a local, custom-trained MIT-licensed ONNX model for color and silver B&W negatives with no infrared channel needed, with instant sensitivity tuning and click-to-exclude overlays.
 - **Denoise**: Luminance and Color noise reduction fitted to Camera Raw's, using the noise measured in each photo.
 - **AI Denoise**: a neural model denoises and demosaics the RAW in one pass, on this computer (on the GPU on Apple Silicon), blended in by Amount as in Lightroom's Denoise; see [AI Denoise](docs/rendering-quality.md#ai-denoise).
+- **AI Upscale**: a local neural model non-destructively doubles width and height (2×, 4× total pixels) for RAW and rendered files, on this computer (on the GPU on Apple Silicon), leaving Sharpening and Noise Reduction untouched and importing Lightroom's Super Resolution; see [AI Upscale](docs/rendering-quality.md#ai-upscale).
 - **Spot removal and masks**: Heal and Clone spots and brushed areas with automatic sources, and brush, gradient and range masks with local adjustments, also imported from Lightroom.
 - **AI masks**: one-click Select Subject, Sky and Background, made by models running on this computer or on a [remote worker](docs/remote-inference.md), and refined with brushes, ranges and gradients; see [masking](docs/masking.md#select-subject-sky-and-background).
 - **AI object removal (experimental)**: AI Remove and AI Replace regenerate what you paint over, with a prompt, through the AI Retouch extension and your own API key; see [AI Retouch](docs/retouching.md#ai-remove-and-ai-replace-experimental).
@@ -78,7 +79,7 @@ Update with `brew upgrade --cask rawmakase`.
 
 Or install the DMG directly:
 
-Download `rawmakase-v<version>-macos-arm64.dmg`. Open the DMG, drag **RAWmakase** into **Applications**, and launch it there. Release DMGs are signed and notarized and carry the ONNX Runtime library that subject, sky and background selection and AI Denoise need; Homebrew is not required.
+Download `rawmakase-v<version>-macos-arm64.dmg`. Open the DMG, drag **RAWmakase** into **Applications**, and launch it there. Release DMGs are signed and notarized and carry the ONNX Runtime library that subject, sky and background selection, AI Denoise and AI Upscale need; Homebrew is not required.
 
 ### Linux (x86_64 and aarch64)
 
@@ -138,7 +139,7 @@ make install PREFIX="$HOME/.local"    # binary, desktop entry, icon and licenses
 
 On Linux, HEIC photos are decoded by the system's libheif with its HEVC decoder (libde265), opened when RAWmakase first needs it: install `libheif` on Arch, `libheif1` and `libheif-plugin-libde265` on Debian or Ubuntu, or `libheif-freeworld` from RPM Fusion on Fedora. Without it HEIC photos are listed with their metadata, and opening one says what to install (see [dependencies](docs/dependencies.md)).
 
-On macOS, `packaging/macos/app.sh` builds `target/release/RAWmakase.app`, which you can open from Finder. It is not signed and does not include ONNX Runtime: to run the selection models or AI Denoise on this Mac, place `libonnxruntime.dylib` in the bundle's `Contents/Frameworks` (`packaging/onnxruntime.py` fetches the pinned library).
+On macOS, `packaging/macos/app.sh` builds `target/release/RAWmakase.app`, which you can open from Finder. It is not signed and does not include ONNX Runtime: to run the selection models, AI Denoise or AI Upscale on this Mac, place `libonnxruntime.dylib` in the bundle's `Contents/Frameworks` (`packaging/onnxruntime.py` fetches the pinned library).
 
 ## Usage
 
@@ -231,7 +232,7 @@ rawmakase-cli serve --config /etc/rawmakase/server.toml --listen 127.0.0.1:8484
 rawmakase-cli worker --allow-root /srv/photos --allow-output-root /srv/exports < jobs.jsonl
 ```
 
-Prebuilt `rawmakase-cli` Linux archives (`rawmakase-cli-<version>-x86_64-linux.tar.gz` and `rawmakase-cli-<version>-aarch64-linux.tar.gz`, targeting glibc 2.34+ such as Amazon Linux 2023 / AWS Lambda, RHEL 9, Ubuntu 22.04+, Debian 12+) ship on the Releases page; on macOS and Windows, build from source with `cargo build --release -p rawmakase-cli` or use the desktop `rawmakase` release packages. See [Headless rendering](docs/headless.md) for server configuration, S3 profiles, folders, AI Denoise's model, a container example and the limits.
+Prebuilt `rawmakase-cli` Linux archives (`rawmakase-cli-<version>-x86_64-linux.tar.gz` and `rawmakase-cli-<version>-aarch64-linux.tar.gz`, targeting glibc 2.34+ such as Amazon Linux 2023 / AWS Lambda, RHEL 9, Ubuntu 22.04+, Debian 12+) ship on the Releases page; on macOS and Windows, build from source with `cargo build --release -p rawmakase-cli` or use the desktop `rawmakase` release packages. See [Headless rendering](docs/headless.md) for server configuration, S3 profiles, folders, the AI Denoise and AI Upscale models, a container example and the limits.
 
 ### Where data lives
 

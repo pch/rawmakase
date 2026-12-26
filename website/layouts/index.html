@@ -178,10 +178,11 @@
   "xmp": {"path": "presets/portrait.xmp"},
   "max_edge": 2400, "quality": 85
 }</code></pre>
-            <pre class="code-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" data-panel="cli" hidden><code><span class="c"># Import profiles and AI Denoise once in your container</span>
+            <pre class="code-panel" role="tabpanel" id="panel-cli" aria-labelledby="tab-cli" data-panel="cli" hidden><code><span class="c"># Import profiles and AI models once in your container</span>
 <span class="k">export</span> RAWMAKASE_DATA_DIR=/opt/rawmakase/data
 <span class="k">rawmakase-cli</span> import-profiles /path/to/profiles/
 <span class="k">rawmakase-cli</span> install-model
+<span class="k">rawmakase-cli</span> install-model ai-upscale
 
 <span class="c"># Develop a photo directly — no window, display or GPU</span>
 <span class="k">rawmakase-cli</span> render photo.ARW out.jpg \

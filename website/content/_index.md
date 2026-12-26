@@ -1,7 +1,7 @@
 ---
 title: "RAWmakase"
 tagline: "A fast RAW photo editor. Free and open source."
-lede: "RAWmakase is a free RAW photo editor for macOS, Linux and Windows, with no subscription and no lock-in. Library and Develop tools, AI Denoise and one-click subject and sky masks, all on a GPU that keeps up with you. Bring your existing catalog, presets and camera profiles along — or run the same engine headless on a Linux server."
+lede: "RAWmakase is a free RAW photo editor for macOS, Linux and Windows, with no subscription and no lock-in. Library and Develop tools, AI Denoise, 2× AI Upscale and one-click subject and sky masks, all on a GPU that keeps up with you. Bring your existing catalog, presets and camera profiles along — or run the same engine headless on a Linux server."
 free:
   - name: "Free"
     text: "No price, no subscription, no trial. Every feature, for everyone."
@@ -26,8 +26,8 @@ film:
 more:
   - name: "Develop"
     text: "White balance, Auto WB and tone, exposure, Shadows and Highlights, Clarity, Dehaze, curves, HSL, color grading, sharpening, crop, Transform and lens corrections."
-  - name: "Denoise"
-    text: "Luminance and Color noise reduction matched to Camera Raw's, plus AI Denoise: a neural model that cleans up high-ISO RAWs on your own computer."
+  - name: "Denoise & AI Upscale"
+    text: "Luminance and Color noise reduction matched to Camera Raw's, local AI Denoise for high-ISO RAWs, and non-destructive 2× AI Upscale for RAW and rendered photos."
   - name: "AI masks"
     text: "Select Subject, Sky or Background in one click, then refine with brushes, ranges and gradients. The models run locally, or on another machine you choose."
   - name: "Spots & AI removal"
@@ -48,7 +48,7 @@ server:
   - name: "Predictable under load"
     text: "Per-job memory limits, allow-listed folders, deterministic render digests for caching, disconnect cancellation and graceful shutdown."
   - name: "Built for containers & Lambda"
-    text: "Ready-to-run Linux `x86_64` and `aarch64` builds for Amazon Linux 2023, AWS Lambda, RHEL 9, Ubuntu 22.04+ and Debian 12+, with AI Denoise support."
+    text: "Ready-to-run Linux `x86_64` and `aarch64` builds for Amazon Linux 2023, AWS Lambda, RHEL 9, Ubuntu 22.04+ and Debian 12+, with AI Denoise and AI Upscale support."
 use_cases:
   - name: "Studio & event pipelines"
     text: "Auto-render RAW uploads from S3 into web galleries, proofs and client exports using your Lightroom presets."
