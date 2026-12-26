@@ -2770,3 +2770,320 @@ fn crop_commands_report_state_fit_aspect_validate_and_undo() {
         "no_document"
     );
 }
+
+fn wait_for_job(e: &mut Editor, ctx: &egui::Context, id: u64) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let job = json(
+            e.execute_command(Command::new(Operation::Job(id)), ctx)
+                .unwrap(),
+        );
+        if job["status"] != "running" {
+            return job;
+        }
+        assert!(std::time::Instant::now() < deadline, "job {id} timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Measuring the rendered edit runs in memory without writing a file, tracks
+/// generation and revision, reflects subsequent edits (like exposure or
+/// temperature), reports preview vs. full size, and leaves edit history and
+/// open gestures untouched.
+#[test]
+fn measure_reports_edit_changes_without_mutating_state_or_writing_files() {
+    use crate::app::develop::gestures::HoldKind;
+    use crate::rendered::{MeasureOptions, MeasureRect, MeasureSpace};
+
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    e.onboarding.visible = false;
+    let dir = tempfile::tempdir().unwrap();
+    let photo_dir = dir.path().join("photos");
+    let cache_dir = dir.path().join("decode-cache");
+    std::fs::create_dir_all(&photo_dir).unwrap();
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    e.core.document.path = Some(photo_dir.join("blue.dng"));
+    e.core.libraries.decoded =
+        crate::decode_cache::DecodeCache::new(cache_dir.clone(), u64::MAX, "test");
+    let region = MeasureRect {
+        label: Some("center".into()),
+        x: 0.25,
+        y: 0.25,
+        width: 0.5,
+        height: 0.5,
+    };
+
+    // Start an open pointer gesture and verify read-only measure does not close it
+    // or advance history/revision.
+    e.edit_gesture(
+        crate::app::develop::gestures::id::INSPECTOR,
+        HoldKind::Pointer,
+        None,
+        |r| r.exposure = 0.25,
+    );
+    assert!(
+        e.core.document.edit.history().in_gesture(),
+        "test setup must have an active gesture"
+    );
+    let rev_before = json(e.command_state())["revision"].as_u64().unwrap();
+    let gen_before = json(e.command_state())["generation"].as_u64().unwrap();
+
+    // Preview render downscaled to max_edge = 16 (photo is 32×24).
+    let started = json(
+        e.execute_command(
+            Command {
+                operation: Operation::Measure(MeasureOptions {
+                    max_edge: 16,
+                    full: false,
+                    space: MeasureSpace::Srgb,
+                    histogram: true,
+                    regions: vec![region.clone()],
+                }),
+                target: Target {
+                    generation: Some(gen_before),
+                    revision: Some(rev_before),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap(),
+    );
+    assert!(started.get("path").is_none(), "measure writes no file");
+    assert!(
+        e.core.document.edit.history().in_gesture(),
+        "read-only measure must not commit or end an active gesture"
+    );
+    let done1 = wait_for_job(&mut e, &ctx, started["job_id"].as_u64().unwrap());
+    assert_eq!(done1["status"], "completed", "{done1}");
+    assert_eq!(done1["generation"], gen_before);
+    assert_eq!(done1["revision"], rev_before);
+    let m1 = &done1["measurement"];
+    assert_eq!(m1["source"], "preview");
+    assert_eq!(m1["color_space"], "srgb");
+    assert_eq!(m1["width"], 16);
+    assert_eq!(m1["height"], 12);
+    assert_eq!(m1["full_width"], 32);
+    assert_eq!(m1["full_height"], 24);
+    assert_eq!(m1["histogram"]["luminance"].as_array().unwrap().len(), 256);
+    assert_eq!(m1["regions"][0]["label"], "center");
+    let before_luma = m1["regions"][0]["luma_mean"].as_f64().unwrap();
+    assert!(before_luma > 0.0, "expected non-black photo: {m1}");
+
+    // Raise exposure, then measure at full resolution in Melissa RGB without histogram.
+    set(&mut e, &ctx, 1.5).unwrap();
+    let rev_after = json(e.command_state())["revision"].as_u64().unwrap();
+    assert!(rev_after > rev_before);
+
+    let started2 = json(
+        e.execute_command(
+            Command {
+                operation: Operation::Measure(MeasureOptions {
+                    max_edge: 1600,
+                    full: true,
+                    space: MeasureSpace::Melissa,
+                    histogram: false,
+                    regions: vec![region],
+                }),
+                target: Target {
+                    generation: Some(gen_before),
+                    revision: Some(rev_after),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap(),
+    );
+    let done2 = wait_for_job(&mut e, &ctx, started2["job_id"].as_u64().unwrap());
+    assert_eq!(done2["status"], "completed", "{done2}");
+    assert_eq!(done2["revision"], rev_after);
+    let m2 = &done2["measurement"];
+    assert_eq!(m2["source"], "full");
+    assert_eq!(m2["color_space"], "melissa");
+    assert_eq!(m2["width"], 32);
+    assert_eq!(m2["height"], 24);
+    assert!(m2.get("histogram").is_none());
+    let after_luma = m2["regions"][0]["luma_mean"].as_f64().unwrap();
+    assert!(
+        after_luma > before_luma,
+        "raising exposure must brighten measured region: before={before_luma}, after={after_luma}"
+    );
+    assert_eq!(std::fs::read_dir(&photo_dir).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&cache_dir).unwrap().count(), 0);
+}
+
+/// Measure enforces target guards, refuses masks, and respects protected and
+/// unready edit states just like output jobs.
+#[test]
+fn measure_enforces_guards_scope_and_readiness() {
+    use crate::rendered::{MeasureOptions, MeasureSpace};
+
+    let (mut e, ctx) = editor();
+    let make = |target| Command {
+        operation: Operation::Measure(MeasureOptions {
+            max_edge: 16,
+            full: false,
+            space: MeasureSpace::Srgb,
+            histogram: false,
+            regions: vec![],
+        }),
+        target,
+    };
+
+    // Stale revision.
+    let err = e
+        .execute_command(
+            make(Target {
+                revision: Some(999),
+                ..Default::default()
+            }),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "stale_target");
+
+    // Mask scope refused.
+    let state = json(e.command_state());
+    let err = e
+        .execute_command(
+            make(Target {
+                generation: state["generation"].as_u64(),
+                revision: state["revision"].as_u64(),
+                mask: Some(0),
+                ..Default::default()
+            }),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "unsupported_scope");
+
+    // Unready (Lightroom edit still being applied).
+    e.core.document.pending_lightroom = Some("<x:xmpmeta/>".into());
+    let err = e
+        .execute_command(make(Target::default()), &ctx)
+        .unwrap_err();
+    assert_eq!(err.code, "not_ready");
+
+    // Protected edit.
+    e.core.document.pending_lightroom = None;
+    e.core
+        .document
+        .edit
+        .save_state_mut()
+        .protect("from a newer RAWmakase".into());
+    let err = e
+        .execute_command(make(Target::default()), &ctx)
+        .unwrap_err();
+    assert_eq!(err.code, "protected");
+
+    // Capabilities advertises `measure`.
+    let caps = json(
+        e.execute_command(Command::new(Operation::Capabilities), &ctx)
+            .unwrap(),
+    );
+    assert!(
+        caps["commands"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("measure"))
+    );
+}
+
+/// A photo opened from an offline editable preview refuses `full: true`
+/// immediately with `not_editable`, while preview measurement stays available,
+/// reports the original's `full_width`/`full_height` from metadata, and never
+/// reads `document.path` on disk.
+#[test]
+fn measure_on_editable_preview_refuses_full_and_keeps_preview_with_original_dimensions() {
+    use crate::app::worker::{EditablePreviewSource, OpenedFrom};
+    use crate::rendered::{MeasureOptions, MeasureSpace};
+
+    let ctx = egui::Context::default();
+    let (mut e, image) = crate::app::testing::editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    e.onboarding.visible = false;
+    let dir = tempfile::tempdir().unwrap();
+    let reappeared = dir.path().join("original.dng");
+    std::fs::write(&reappeared, b"unverified replacement bytes").unwrap();
+    let mut reduced = (*image).clone();
+    reduced.fast = true;
+    reduced.metadata.width = 640;
+    reduced.metadata.height = 480;
+    e.core.document.metadata = Some(reduced.metadata.clone());
+    e.core.document.set_image(Arc::new(reduced));
+    let original_id = crate::storage::Identity {
+        size: 100,
+        modified_ns: 0,
+        prefix_hash: "original".into(),
+    };
+    let copy_id = crate::storage::Identity {
+        size: 50,
+        modified_ns: 0,
+        prefix_hash: "copy".into(),
+    };
+    e.core.document.path = Some(reappeared);
+    e.core.document.file = Some(original_id.clone());
+    e.core.document.image_file = Some(copy_id);
+    e.core.document.from = OpenedFrom::EditablePreview(EditablePreviewSource {
+        file: dir.path().join("copy.dng"),
+        original: original_id.clone(),
+    });
+    assert_eq!(
+        e.export_photo().unwrap().file.as_ref(),
+        Some(&original_id),
+        "export_photo must bind Photo::file to the original RAW, not the editable preview copy"
+    );
+    assert_eq!(
+        e.measure_photo().unwrap().file.as_ref(),
+        Some(&original_id),
+        "measure_photo must bind Photo::file to the original RAW, not the editable preview copy"
+    );
+
+    // `full: true` is refused immediately before spawning a job.
+    let err = e
+        .execute_command(
+            Command::new(Operation::Measure(MeasureOptions {
+                max_edge: 1600,
+                full: true,
+                space: MeasureSpace::Srgb,
+                histogram: false,
+                regions: vec![],
+            })),
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "not_editable");
+
+    // Preview measurement succeeds without reading `reappeared` and reports the
+    // original's 640×480 dimensions beside `source: "preview"`.
+    let started = json(
+        e.execute_command(
+            Command::new(Operation::Measure(MeasureOptions {
+                max_edge: 1600,
+                full: false,
+                space: MeasureSpace::Srgb,
+                histogram: false,
+                regions: vec![],
+            })),
+            &ctx,
+        )
+        .unwrap(),
+    );
+    let done = wait_for_job(&mut e, &ctx, started["job_id"].as_u64().unwrap());
+    assert_eq!(done["status"], "completed", "{done}");
+    let m = &done["measurement"];
+    assert_eq!(m["source"], "preview");
+    assert_eq!(m["width"], 32);
+    assert_eq!(m["height"], 24);
+    assert_eq!(m["full_width"], 640);
+    assert_eq!(m["full_height"], 480);
+}

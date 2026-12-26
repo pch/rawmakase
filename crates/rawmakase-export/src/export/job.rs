@@ -285,6 +285,114 @@ pub struct Prepared {
     pub sdr_fallback: Option<String>,
 }
 
+/// Floating-point pixels rendered in memory for tone and color measurement,
+/// without file I/O, EXIF/XMP assembly, or watermarking.
+pub struct MeasuredRender {
+    pub image: crate::develop::ExportImage,
+    pub full_size: (u32, u32),
+    pub is_full: bool,
+    pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
+    pub sdr_fallback: Option<String>,
+}
+
+/// Renders `photo` in memory for tone and color measurement in `space`, at
+/// `max_edge` (ignored when `full` is true, which renders at full cropped
+/// resolution). Stops between stages once `cancel` is set.
+///
+/// Uncovered canvas pixels (e.g., Transform with `constrain_crop: false`,
+/// manual lens distortion, or uncropped panoramas) are marked `NaN` so
+/// downstream measurement excludes them rather than counting them as clipped
+/// white.
+///
+/// When `upgrade_draft` is false (an offline editable preview), keeps
+/// `photo.image` without reading `photo.source` from disk — refusing edits that
+/// require full resolution — reports the original's cropped `full_size` from
+/// metadata, and sets `is_full: false`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_for_measure(
+    photo: &Photo,
+    max_edge: u32,
+    full: bool,
+    upgrade_draft: bool,
+    space: crate::color::OutputSpace,
+    sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    cancel: Cancel<'_>,
+    progress: impl Fn(f32),
+) -> Result<MeasuredRender> {
+    photo
+        .recipe
+        .validate()
+        .map_err(rawmakase_model::error::Invalid::from_error)?;
+    let cancelled = || -> Result<()> {
+        cancel.check("Cancelled")?;
+        Ok(())
+    };
+    progress(0.05);
+    let (image, verified_file) = if upgrade_draft {
+        full_size(
+            photo.image.clone(),
+            &photo.source,
+            photo.file.as_ref(),
+            &photo.lenses,
+            photo.demosaic,
+            photo.cache.as_ref(),
+            cancel,
+        )?
+    } else {
+        check_reduced_image(&photo.recipe, &photo.image)?;
+        (photo.image.clone(), None)
+    };
+    cancelled()?;
+    progress(0.35);
+    let ai = ai_source(
+        photo,
+        &image,
+        verified_file.as_ref().or(photo.file.as_ref()),
+        cancel,
+    )?;
+    cancelled()?;
+    let recipe = photo.recipe.checked()?;
+    let full_size = if image.fast && image.metadata.width > 0 && image.metadata.height > 0 {
+        let g = crate::develop::Geometry::for_metadata(
+            &image.metadata,
+            &recipe.resolved(&image.metadata),
+        );
+        (g.width, g.height)
+    } else {
+        crate::develop::quality::rendered_size_with_ai(&image, &photo.recipe, ai.as_ref(), 0)?
+    };
+    let target_edge = if full { 0 } else { max_edge };
+    let mut filter_notices: Vec<_> = photo
+        .filters
+        .notices
+        .iter()
+        .filter(|n| n.kind != crate::develop::filters::FilterNoticeKind::DisabledExtension)
+        .cloned()
+        .collect();
+    let (rendered, rt_notices, sdr_fallback) =
+        crate::develop::quality::render_measure_with_filters(
+            &image,
+            &recipe,
+            ai.as_ref(),
+            target_edge,
+            space,
+            sdr_rendition,
+            &photo.filters,
+            cancel,
+        )?;
+    filter_notices.extend(rt_notices);
+    cancelled()?;
+    progress(0.9);
+    let is_full = !image.fast && (rendered.width(), rendered.height()) == full_size;
+    Ok(MeasuredRender {
+        image: rendered,
+        full_size,
+        is_full,
+        filter_notices,
+        sdr_fallback,
+    })
+}
+
 /// Renders `photo` for an export with `settings` on the CPU reference backend in
 /// floating-point pixels, reporting progress up to 0.85. Stops between stages once
 /// `cancel` is set. Settings whose color space can't be exported (in their format, or
@@ -388,10 +496,11 @@ fn prepare_inner(
         Some(w) => Some(w.ready(&photo.watermarks)?),
         None => None,
     };
-    let image = if upgrade_draft {
+    let (image, verified_file) = if upgrade_draft {
         full_size(
             photo.image.clone(),
             &photo.source,
+            photo.file.as_ref(),
             &photo.lenses,
             photo.demosaic,
             photo.cache.as_ref(),
@@ -399,12 +508,17 @@ fn prepare_inner(
         )?
     } else {
         check_reduced_image(&photo.recipe, &photo.image)?;
-        photo.image.clone()
+        (photo.image.clone(), None)
     };
     cancelled()?;
     progress(0.4);
     let options = settings.options();
-    let ai = ai_source(photo, &image, cancel)?;
+    let ai = ai_source(
+        photo,
+        &image,
+        verified_file.as_ref().or(photo.file.as_ref()),
+        cancel,
+    )?;
     cancelled()?;
     let recipe = photo.recipe.checked()?;
     // Resize to Fit as a long edge, from the photo's cropped size (accounting for 2×
@@ -642,6 +756,7 @@ fn check_reduced_image(recipe: &Recipe, image: &CameraImage) -> Result<()> {
 fn ai_source(
     photo: &Photo,
     image: &Arc<CameraImage>,
+    file: Option<&crate::storage::Identity>,
     cancel: Cancel<'_>,
 ) -> Result<Option<crate::develop::AiSource>> {
     let rendered = photo.recipe.as_rendered();
@@ -651,7 +766,7 @@ fn ai_source(
                 rawmakase_model::error::Invalid::new("AI Upscale needs a full-size image").into(),
             );
         }
-        let file = photo.file.clone().ok_or_else(|| {
+        let file = file.ok_or_else(|| {
             anyhow::anyhow!(
                 "AI Upscale: the photo's file could not be identified when it was opened; open it again"
             )
@@ -659,7 +774,7 @@ fn ai_source(
         let upscaled = photo
             .ai_upscale
             .0
-            .get(&photo.source, &file, image, cancel)
+            .get(&photo.source, file, image, cancel)
             .map_err(rawmakase_decode::ai::upscale::failed)?;
         return Ok(Some(crate::develop::AiSource::upscale(upscaled)));
     }
@@ -671,7 +786,7 @@ fn ai_source(
             rawmakase_model::error::Invalid::new("AI Denoise needs a full-size image").into(),
         );
     }
-    let file = photo.file.clone().ok_or_else(|| {
+    let file = file.ok_or_else(|| {
         anyhow::anyhow!(
             "AI Denoise: the photo's file could not be identified when it was opened; open it again"
         )
@@ -679,41 +794,75 @@ fn ai_source(
     let ai = photo
         .ai
         .0
-        .get(&photo.source, &file, image, cancel)
+        .get(&photo.source, file, image, cancel)
         .map_err(rawmakase_decode::ai::failed)?;
     let ai = Arc::try_unwrap(ai).unwrap_or_else(|shared| (*shared).clone());
     crate::develop::AiSource::recover(ai, cancel).map(Some)
 }
 
 /// The full-resolution image: the open one, the decode cache's, or a new decode.
+/// When `expected_file` is `Some`, verifies `source` still names the same photo
+/// ([`crate::storage::Identity::same_photo`]) before loading, keys the decode
+/// cache by the verified on-disk identity, and re-checks that identity did not
+/// change during the read so a file replaced after capture is never mixed with
+/// the captured recipe and identifiers. Missing or unreadable files propagate
+/// their I/O error rather than reporting a file change.
 fn full_size(
     image: Arc<CameraImage>,
     source: &Path,
+    expected_file: Option<&crate::storage::Identity>,
     lenses: &crate::photo::LensProfiles,
     demosaic: Demosaic,
     cache: Option<&DecodeCache>,
     cancel: Cancel<'_>,
-) -> Result<Arc<CameraImage>> {
+) -> Result<(Arc<CameraImage>, Option<crate::storage::Identity>)> {
     if !image.fast {
-        return Ok(image);
+        return Ok((image, None));
     }
-    let Some(cache) = cache else {
-        return Ok(Arc::new(crate::develop::quality::with_recovered(
+    let before = match expected_file {
+        Some(expected) => {
+            let current = crate::storage::Identity::read(source)?;
+            if !current.same_photo(expected) {
+                return Err(rawmakase_model::error::Changed::new(
+                    "The photo's file changed after it was opened; open it again",
+                )
+                .into());
+            }
+            Some(current)
+        }
+        None => None,
+    };
+    let verify_unchanged = || -> Result<()> {
+        if let Some(before) = &before
+            && crate::storage::Identity::read(source)? != *before
+        {
+            return Err(rawmakase_model::error::Changed::new(
+                "The photo's file changed after it was opened; open it again",
+            )
+            .into());
+        }
+        Ok(())
+    };
+    let decoded = if let Some(cache) = cache {
+        let full = match &before {
+            Some(file) => FullSize::of_version(Some(file), demosaic, cache.clone()),
+            None => FullSize::with_cache(source, demosaic, cache.clone()),
+        };
+        // Looked for before the file is opened, which a copy in the cache spares.
+        if let Some(cached) = full.cached(&image.metadata) {
+            verify_unchanged()?;
+            return Ok((Arc::new(cached), before));
+        }
+        full.recovered(crate::photo::open(source, lenses)?, false, cancel)?
+    } else {
+        crate::develop::quality::with_recovered(
             crate::photo::open(source, lenses)?
                 .develop(crate::camera_data::Decode::Full(demosaic), cancel)?,
             cancel,
-        )?));
+        )?
     };
-    let full = FullSize::with_cache(source, demosaic, cache.clone());
-    // Looked for before the file is opened, which a copy in the cache spares.
-    if let Some(cached) = full.cached(&image.metadata) {
-        return Ok(Arc::new(cached));
-    }
-    Ok(Arc::new(full.recovered(
-        crate::photo::open(source, lenses)?,
-        false,
-        cancel,
-    )?))
+    verify_unchanged()?;
+    Ok((Arc::new(decoded), before))
 }
 
 /// How many stretches each edge of a face's box is sampled in, corners included: at
@@ -1507,9 +1656,10 @@ mod tests {
             .metadata
             .lateral_ca
             .set(Some([measured.clone(), measured]));
-        let full = full_size(
+        let (full, _) = full_size(
             half,
             &chart,
+            None,
             &crate::photo::LensProfiles::none(),
             Demosaic::default(),
             Some(&cache),
@@ -1813,6 +1963,288 @@ mod tests {
             "expected Invalid for infrared dust on reduced image, got {err:#}"
         );
         assert!(!ir_target.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn render_for_measure_tracks_preview_vs_full_and_respects_cancel() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("missing.dng");
+        let p = photo(&source, &dir.path().join("cache"));
+
+        // Downscaled preview render reports is_full = false (photo is 4×2).
+        let preview = render_for_measure(
+            &p,
+            2,
+            false,
+            true,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert!(!preview.is_full);
+        assert_eq!(preview.image.width().max(preview.image.height()), 2);
+        assert!(preview.full_size.0.max(preview.full_size.1) > 2);
+
+        // Full render reports is_full = true.
+        let full = render_for_measure(
+            &p,
+            2,
+            true,
+            true,
+            crate::color::OutputSpace::ProPhoto,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert!(full.is_full);
+        assert_eq!((full.image.width(), full.image.height()), full.full_size);
+
+        // Offline reduced image (upgrade_draft = false) never reads photo.source
+        // even if a file exists there, reports metadata's full dimensions, and
+        // never claims is_full = true.
+        let bogus_on_disk = dir.path().join("reappeared.dng");
+        std::fs::write(&bogus_on_disk, b"not a valid raw file")?;
+        let mut offline = photo(&bogus_on_disk, &dir.path().join("cache"));
+        let mut reduced = (*offline.image).clone();
+        reduced.fast = true;
+        reduced.metadata.width = 40;
+        reduced.metadata.height = 20;
+        offline.image = Arc::new(reduced);
+        let offline_preview = render_for_measure(
+            &offline,
+            1600,
+            false,
+            false,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert!(!offline_preview.is_full);
+        assert_eq!(offline_preview.full_size, (40, 20));
+
+        // Pre-set cancel flag stops immediately.
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let err = render_for_measure(
+            &p,
+            4,
+            false,
+            true,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::new(&cancelled),
+            |_| {},
+        )
+        .err()
+        .expect("cancelled render_for_measure must error");
+        assert!(err.to_string().contains("Cancelled"), "{err:#}");
+        Ok(())
+    }
+
+    #[test]
+    fn render_for_measure_marks_uncovered_transform_corners_nan_without_white_clipping()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("transform.dng");
+        let mut p = photo(&source, &dir.path().join("cache"));
+        let metadata = crate::camera_data::Metadata {
+            width: 32,
+            height: 32,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            ..Default::default()
+        };
+        p.image = Arc::new(CameraImage {
+            width: 32,
+            height: 32,
+            recovered: Default::default(),
+            pixels: vec![[0.18; 3]; 32 * 32].into(),
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        });
+        p.recipe.transform.scale = 0.5;
+        p.recipe.transform.rotate = 10.;
+        p.recipe.constrain_crop = false;
+
+        let corner = rawmakase_model::rendered::MeasureRect {
+            label: Some("corner".into()),
+            x: 0.0,
+            y: 0.0,
+            width: 0.1,
+            height: 0.1,
+        };
+        for mode in [
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            crate::model::hdr::SdrRenditionMode::CameraRaw,
+        ] {
+            p.recipe.hdr.enabled = mode == crate::model::hdr::SdrRenditionMode::CameraRaw;
+            for (edge, full, want_source) in [
+                (16, false, rawmakase_model::rendered::MeasureSource::Preview),
+                (16, true, rawmakase_model::rendered::MeasureSource::Full),
+            ] {
+                let rendered = render_for_measure(
+                    &p,
+                    edge,
+                    full,
+                    true,
+                    crate::color::OutputSpace::Srgb,
+                    mode,
+                    Cancel::NEVER,
+                    |_| {},
+                )?;
+                let m = rawmakase_model::rendered::measure_rendered(
+                    rendered.image.width(),
+                    rendered.image.height(),
+                    rendered.image.pixels(),
+                    rendered.full_size,
+                    if rendered.is_full {
+                        rawmakase_model::rendered::MeasureSource::Full
+                    } else {
+                        rawmakase_model::rendered::MeasureSource::Preview
+                    },
+                    rawmakase_model::rendered::MeasureSpace::Srgb,
+                    true,
+                    std::slice::from_ref(&corner),
+                );
+                assert_eq!(m.source, want_source);
+                let total = u64::from(m.width) * u64::from(m.height);
+                assert!(
+                    m.valid_pixels < total && m.valid_pixels > 0,
+                    "uncovered corners must be excluded ({mode:?}): valid={} total={total}",
+                    m.valid_pixels
+                );
+                assert_eq!(
+                    m.clipping.highlights_percent, 0.,
+                    "uncovered corners must not count as clipped white ({mode:?}): {m:?}"
+                );
+                assert_eq!(
+                    m.histogram.as_ref().unwrap().luminance[255],
+                    0,
+                    "bin 255 must have no white spike from uncovered corners ({mode:?})"
+                );
+                assert_eq!(m.regions[0].pixels, 0);
+                assert_eq!(m.regions[0].mean, None);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn render_for_measure_refuses_replaced_file_when_upgrading_draft() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("photo.dng");
+        std::fs::write(&source, b"photo-a-contents")?;
+        let identity_a = crate::storage::Identity::read(&source)?;
+
+        let cache = DecodeCache::new(dir.path().join("cache"), u64::MAX, "test");
+        let mut p = photo(&source, &dir.path().join("cache"));
+        let mut full_img = (*p.image).clone();
+        full_img.fast = false;
+        let _ = full_img.recovered.set(Arc::new(full_img.clone()));
+        // Populate the cache for photo A and then replace source on disk with photo B
+        // (also cached under B's identity).
+        cache.store(&cache.key_of(&identity_a, Demosaic::default()), &full_img)?;
+        std::fs::write(&source, b"photo-b-replacement-contents")?;
+        cache.store(&cache.key(&source, Demosaic::default())?, &full_img)?;
+
+        let mut draft = (*p.image).clone();
+        draft.fast = true;
+        p.image = Arc::new(draft);
+        p.file = Some(identity_a);
+        p.cache = Some(cache);
+
+        let err = match render_for_measure(
+            &p,
+            16,
+            false,
+            true,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        ) {
+            Ok(_) => panic!("upgrading a draft after source replacement must fail"),
+            Err(err) => err,
+        };
+        assert!(
+            err.is::<rawmakase_model::error::Changed>(),
+            "replacement must fail as Changed: {err:#}"
+        );
+
+        // A same-content file with a different mtime (e.g. remount or touch) still
+        // matches `same_photo` and succeeds via the verified on-disk cache key.
+        let mut stale_mtime = p.file.clone().unwrap();
+        stale_mtime.modified_ns = stale_mtime.modified_ns.saturating_sub(1_000_000_000);
+        std::fs::write(&source, b"photo-a-contents")?;
+        let touched_id = crate::storage::Identity::read(&source)?;
+        p.cache.as_ref().unwrap().store(
+            &p.cache
+                .as_ref()
+                .unwrap()
+                .key_of(&touched_id, Demosaic::default()),
+            &full_img,
+        )?;
+        p.file = Some(stale_mtime);
+        let touched = render_for_measure(
+            &p,
+            16,
+            false,
+            true,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert!(touched.is_full);
+
+        // Missing source propagates the I/O NotFound error rather than Changed.
+        std::fs::remove_file(&source)?;
+        let missing = match render_for_measure(
+            &p,
+            16,
+            false,
+            true,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        ) {
+            Ok(_) => panic!("upgrading a draft with a missing source must fail"),
+            Err(err) => err,
+        };
+        assert!(
+            !missing.is::<rawmakase_model::error::Changed>(),
+            "missing file must not be reported as Changed: {missing:#}"
+        );
+        assert_eq!(
+            missing
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "expected NotFound I/O error: {missing:#}"
+        );
+
+        // Offline editable preview path (`upgrade_draft: false`) stays disk-free and
+        // succeeds even when the original path is absent.
+        let offline = render_for_measure(
+            &p,
+            16,
+            false,
+            false,
+            crate::color::OutputSpace::Srgb,
+            crate::model::hdr::SdrRenditionMode::HdrOff,
+            Cancel::NEVER,
+            |_| {},
+        )?;
+        assert!(!offline.is_full);
         Ok(())
     }
 }

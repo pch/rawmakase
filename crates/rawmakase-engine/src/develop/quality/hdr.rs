@@ -480,6 +480,67 @@ pub fn render_camera_raw_sdr_with_sharpening(
     })
 }
 
+/// Renders an HDR edit's Camera Raw SDR rendition in `space` for tone and color
+/// measurement, marking uncovered canvas pixels (`unlimited.outside`) as `NaN`
+/// and downscaling via [`super::resize_masked`] so outside white never bleeds
+/// into interior edge pixels. Returns `Ok(None)` with `fallback_reason` when
+/// [`check_hdr_master`] refuses the HDR master so the caller can fall back to
+/// HDR-off.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_camera_raw_sdr_for_measure(
+    im: &CameraImage,
+    r: &ValidRecipe,
+    ai: Option<&crate::develop::AiSource>,
+    max_edge: u32,
+    space: crate::color::OutputSpace,
+    filters: &crate::develop::filters::ResolvedFilters,
+    cancel: Cancel<'_>,
+) -> Result<(
+    Option<crate::develop::ExportImage>,
+    Vec<crate::develop::filters::FilterNotice>,
+    Option<String>,
+)> {
+    let (im, ai) = develop::effective_base(im, r, ai);
+    if let Err(why) = check_hdr_master(im, r) {
+        return Ok((None, Vec::new(), Some(why.to_string())));
+    }
+    let resolved_hdr = super::resolve_hdr(im, r);
+    let may_uncover = resolved_hdr.geometry.uncovers() || im.metadata.coverage.is_some();
+    let mut notices = Vec::new();
+    let unlimited = master_unlimited(
+        im,
+        develop::filters::photo_dimensions(im),
+        r,
+        ai,
+        Part::Whole(if may_uncover { 0 } else { max_edge }),
+        filters,
+        &mut notices,
+        cancel,
+    )?;
+    let mut pixels = crate::develop::sdr_tonemap::tone_map_hdr_to_sdr_rendered(
+        &unlimited.image,
+        &unlimited.recipe,
+        space,
+        unlimited.outside.as_deref(),
+        cancel,
+    )?;
+    if let Some(outside) = unlimited.outside.as_deref() {
+        for (p, &out) in pixels.pixels.iter_mut().zip(outside) {
+            if out {
+                *p = [f32::NAN; 3];
+            }
+        }
+    }
+    if may_uncover {
+        pixels = super::resize_masked(pixels, max_edge);
+    }
+    Ok((
+        Some(crate::develop::ExportImage::rendered_in(pixels, space)),
+        notices,
+        None,
+    ))
+}
+
 /// Renders a whole-photo sRGB preview of `im` within `max_edge` using Camera Raw–style
 /// HDR-to-SDR tone mapping when `r` has HDR enabled and [`check_hdr_master`] passes,
 /// reducing the decoded image to twice `max_edge` first (as [`render_hdr_preview`] does)

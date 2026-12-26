@@ -749,6 +749,11 @@ impl Editor {
         };
         let recipe = self.core.document.edit.recipe().clone();
         let filters = self.core.extensions.filters.resolve(&recipe);
+        let file = if self.core.document.opened_from_copy() {
+            self.core.document.file.clone()
+        } else {
+            self.core.document.image_file.clone()
+        };
         Some(Photo {
             image: self.core.document.full()?.clone(),
             source: self.core.document.path.clone()?,
@@ -761,7 +766,34 @@ impl Editor {
             lenses: self.core.libraries.lenses.clone(),
             ai: self.ai_service(),
             ai_upscale: self.ai_upscale_service(),
-            file: self.core.document.image_file.clone(),
+            file,
+            filters,
+        })
+    }
+
+    /// Captures the open photo and live recipe for an in-memory measurement
+    /// without touching the catalog, watermarks, or editor messages.
+    pub(in crate::app) fn measure_photo(&self) -> Option<Photo> {
+        let recipe = self.core.document.edit.recipe().clone();
+        let filters = self.core.extensions.filters.resolve(&recipe);
+        let file = if self.core.document.opened_from_copy() {
+            self.core.document.file.clone()
+        } else {
+            self.core.document.image_file.clone()
+        };
+        Some(Photo {
+            image: self.core.document.full()?.clone(),
+            source: self.core.document.path.clone().unwrap_or_default(),
+            recipe,
+            values: Values::default(),
+            watermark: None,
+            watermarks: Default::default(),
+            demosaic: self.core.session.demosaic,
+            cache: Some(self.core.libraries.decoded.clone()),
+            lenses: self.core.libraries.lenses.clone(),
+            ai: self.ai_service(),
+            ai_upscale: self.ai_upscale_service(),
+            file,
             filters,
         })
     }

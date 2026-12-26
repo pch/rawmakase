@@ -263,6 +263,7 @@ pub enum Operation {
         /// Post-resize output sharpening; `None` disables it.
         output_sharpening: Option<crate::export_settings::OutputSharpening>,
     },
+    Measure(crate::rendered::MeasureOptions),
     Job(u64),
     /// Builds previews of the selection, as the thumbnail menu does.
     BuildPreviews(crate::catalog::preview_cache::PreviewKind),

@@ -117,6 +117,7 @@ fn stdio_discovery_and_missing_app_return_useful_results() {
         "run_action",
         "save_photo",
         "preview_photo",
+        "measure_photo",
         "export_photo",
         "get_job",
     ] {
@@ -219,6 +220,54 @@ impl Desktop {
                             preview = Some(path.to_owned());
                             reply["result"] = json!({"job_id":1,"status":"running","revision":7});
                         }
+                        "measure" => {
+                            reply["result"] =
+                                json!({"job_id":2,"status":"running","generation":3,"revision":7});
+                        }
+                        "job" if request["job_id"] == 2 => {
+                            reply["result"] = json!({
+                                "job_id": 2,
+                                "status": "completed",
+                                "generation": 3,
+                                "revision": 7,
+                                "progress": 1.0,
+                                "measurement": {
+                                    "color_space": "srgb",
+                                    "source": "preview",
+                                    "width": 1600,
+                                    "height": 1067,
+                                    "full_width": 6000,
+                                    "full_height": 4000,
+                                    "valid_pixels": 1707200,
+                                    "clipping": {
+                                        "shadows_percent": 0.0,
+                                        "highlights_percent": 0.5,
+                                        "shadows_channels_percent": [0.0, 0.0, 0.0],
+                                        "highlights_channels_percent": [0.5, 0.1, 0.0]
+                                    },
+                                    "regions": [{
+                                        "label": "shirt",
+                                        "x": 0.4,
+                                        "y": 0.6,
+                                        "width": 0.1,
+                                        "height": 0.1,
+                                        "pixels": 17072,
+                                        "mean": [0.83, 0.85, 0.87],
+                                        "median": [0.83, 0.85, 0.87],
+                                        "mean_255": [211.65, 216.75, 221.85],
+                                        "median_255": [211.65, 216.75, 221.85],
+                                        "luma_mean": 0.847,
+                                        "luma_median": 0.847,
+                                        "clipping": {
+                                            "shadows_percent": 0.0,
+                                            "highlights_percent": 0.0,
+                                            "shadows_channels_percent": [0.0, 0.0, 0.0],
+                                            "highlights_channels_percent": [0.0, 0.0, 0.0]
+                                        }
+                                    }]
+                                }
+                            });
+                        }
                         "job" => {
                             reply["result"] =
                                 json!({"job_id":1,"status":"completed","revision":7,"path":preview})
@@ -310,6 +359,33 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
         !Path::new(path).exists(),
         "preview temporary files must be cleaned up"
     );
+    let measured = client.tool(
+        "measure_photo",
+        json!({
+            "target": target,
+            "color_space": "srgb",
+            "regions": [{"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1}]
+        }),
+    );
+    assert_ne!(measured["result"]["isError"], true, "{measured}");
+    assert_eq!(
+        measured["result"]["structuredContent"]["result"]["measurement"]["source"],
+        "preview"
+    );
+    assert_eq!(
+        measured["result"]["structuredContent"]["result"]["measurement"]["regions"][0]["label"],
+        "shirt"
+    );
+    // Combining full: true and max_edge is refused before contacting the app.
+    let bad_measure = client.tool(
+        "measure_photo",
+        json!({"target": target, "full": true, "max_edge": 800}),
+    );
+    assert_eq!(bad_measure["result"]["isError"], true, "{bad_measure}");
+    assert_eq!(
+        bad_measure["result"]["structuredContent"]["code"],
+        "invalid_request"
+    );
     // A photo that can't be opened fails at once, with the reason, rather than
     // after 30 s of waiting for it to load.
     let started = std::time::Instant::now();
@@ -340,6 +416,15 @@ fn tools_forward_guards_preserve_errors_and_return_preview_pixels() {
     assert_eq!(profile_req["group"], "Fujifilm");
     assert_eq!(profile_req["amount"], 75.0);
     assert_eq!(profile_req["target"]["revision"], 7);
+    let measure_req = requests.iter().find(|r| r["cmd"] == "measure").unwrap();
+    assert_eq!(measure_req["target"]["photo_id"], 17);
+    assert_eq!(measure_req["target"]["generation"], 3);
+    assert_eq!(measure_req["target"]["revision"], 7);
+    assert_eq!(measure_req["color_space"], "srgb");
+    assert_eq!(
+        measure_req["regions"],
+        json!([{"label": "shirt", "x": 0.4, "y": 0.6, "width": 0.1, "height": 0.1}])
+    );
     // A failed mutation was sent once; the adapter never retries it.
     assert_eq!(
         requests
