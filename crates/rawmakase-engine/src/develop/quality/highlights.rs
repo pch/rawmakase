@@ -50,6 +50,9 @@ fn saturation_scale(pixels: &[[f32; 3]], wb: [f32; 3], cancel: Cancel<'_>) -> Op
         if i.is_multiple_of(4096) && cancel.is_cancelled() {
             return None;
         }
+        if p.iter().any(|v| !v.is_finite()) {
+            continue;
+        }
         for c in 0..3 {
             let level = p[c] / wb[c];
             if level > 1. {
@@ -93,7 +96,7 @@ fn fade(value: f32, from: f32, to: f32) -> f32 {
 /// different tint as the pixels come into range of a new group of donors.
 struct Opposed {
     white: [f32; 3],
-    offset: [f32; 3],
+    offset: [Option<f32>; 3],
 }
 
 impl Opposed {
@@ -116,6 +119,9 @@ impl Opposed {
             .step_by(step)
             .flat_map(|row| row.iter().step_by(step))
             .map(|p| {
+                if p.iter().any(|v| !v.is_finite()) {
+                    return 0;
+                }
                 (0..3).fold(0, |bits, c| {
                     bits | (u8::from(p[c] >= white[c] * 0.988) << c)
                 })
@@ -132,19 +138,21 @@ impl Opposed {
                 let start = y * step * width;
                 let row = &pixels[start..start + width];
                 for (x, p) in row.iter().step_by(step).enumerate() {
+                    if mask[y * grid_w + x] != 0 || p.iter().any(|v| !v.is_finite()) {
+                        continue;
+                    }
                     let mut near = 0;
                     for yy in y.saturating_sub(1)..=(y + 1).min(grid_h - 1) {
                         for xx in x.saturating_sub(1)..=(x + 1).min(grid_w - 1) {
                             near |= mask[yy * grid_w + xx];
                         }
                     }
-                    let eligible = near & !mask[y * grid_w + x];
-                    if eligible == 0 {
+                    if near == 0 {
                         continue;
                     }
                     let mean = opposed_mean(*p);
                     for c in 0..3 {
-                        if eligible & (1 << c) != 0 && p[c] > 0.2 * white[c] {
+                        if near & (1 << c) != 0 && p[c] > 0.2 * white[c] {
                             let delta = f64::from((p[c] - mean[c]) / white[c]);
                             sum[c] += delta;
                             squares[c] += delta * delta;
@@ -164,36 +172,47 @@ impl Opposed {
                 count[c] += row_count[c];
             }
         }
-        let mut offset = [0.; 3];
-        for c in 0..3 {
+        let offset = std::array::from_fn(|c| {
             if count[c] < 100 {
                 return None;
             }
             let mean = sum[c] / f64::from(count[c]);
             let variance = squares[c] / f64::from(count[c]) - mean * mean;
-            if variance > 0.15f64.powi(2) {
-                return None;
-            }
-            offset[c] = mean as f32 * white[c];
-        }
-        Some(Self { white, offset })
+            let value = mean as f32 * white[c];
+            (variance.is_finite() && variance <= 0.15f64.powi(2) && value.is_finite())
+                .then_some(value)
+        });
+        offset
+            .iter()
+            .any(Option::is_some)
+            .then_some(Self { white, offset })
     }
 
-    fn recover(&self, p: [f32; 3], base: [f32; 3]) -> [f32; 3] {
-        let levels: [f32; 3] = std::array::from_fn(|c| p[c] / self.white[c]);
-        let blend = fade(levels.into_iter().fold(0., f32::max), 0.925, 0.985);
-        // Where even the least exposed channel reaches saturation, the image
-        // supplies less evidence of color. Give the neutral fallback more weight.
-        let blend =
-            blend * (1. - fade(levels.into_iter().fold(f32::INFINITY, f32::min), 0.88, 0.99));
-        if blend == 0. || p.iter().any(|v| !v.is_finite()) {
+    fn recover(&self, p: [f32; 3], wb: [f32; 3], base: [f32; 3]) -> [f32; 3] {
+        if p.iter().any(|v| !v.is_finite()) {
             return base;
         }
+        let levels: [f32; 3] = std::array::from_fn(|c| p[c] / self.white[c]);
+        const BLEND_FLOOR: f32 = 0.925;
+        let neutral = fade(levels.into_iter().fold(f32::INFINITY, f32::min), 0.88, 0.99);
+        if neutral >= 1. || levels.iter().all(|&level| level <= BLEND_FLOOR) {
+            return base;
+        }
+        // Keep the neutral reconstruction up to the start of the transition.
+        // Clamping its inputs there gives a floor that cannot fall along a
+        // brightening gradient, while preserving the original sub-clip tones.
+        let anchor = std::array::from_fn(|c| p[c].min(BLEND_FLOOR * self.white[c]));
+        let floor = reconstruct(anchor, std::array::from_fn(|c| anchor[c] / wb[c]));
         let mean = opposed_mean(p);
         std::array::from_fn(|c| {
-            let lift = (mean[c] + self.offset[c] - p[c]).max(0.);
-            let recovered = p[c] + fade(levels[c], 0.94, 0.99) * lift;
-            base[c] + blend * (recovered - base[c])
+            let partial = self.offset[c].map_or(p[c], |offset| {
+                p[c] + fade(levels[c], 0.94, 0.99) * (mean[c] + offset - p[c]).max(0.)
+            });
+            // The partial correction and the neutral fallback both increase as
+            // the recorded channels increase. Bound the partial result so
+            // fading toward neutral as all channels saturate can only lift it.
+            let partial = partial.max(floor[c]).min(base[c]);
+            partial + neutral * (base[c] - partial)
         })
     }
 }
@@ -205,7 +224,7 @@ fn recovered_pixel(p: [f32; 3], wb: [f32; 3], opposed: Option<&Opposed>) -> Opti
     let sensor = std::array::from_fn(|c| p[c] / wb[c]);
     (!sensor.iter().all(|s| *s <= PULL_FLOOR)).then(|| {
         let base = reconstruct(p, sensor);
-        opposed.map_or(base, |opposed| opposed.recover(p, base))
+        opposed.map_or(base, |opposed| opposed.recover(p, wb, base))
     })
 }
 
@@ -380,6 +399,34 @@ mod tests {
     }
 
     #[test]
+    fn measured_headroom_keeps_brightening_gradients_monotonic() {
+        let wb = [1.8, 1., 1.4];
+        let opposed = Opposed {
+            white: wb.map(|channel| channel * 1.2),
+            offset: [Some(0.2), Some(-0.3), Some(0.1)],
+        };
+        let below_transition = [1.5, 0.65, 1.05];
+        assert_eq!(
+            recovered_pixel(below_transition, wb, Some(&opposed)),
+            recovered_pixel(below_transition, wb, None),
+        );
+        let mut previous = [0.; 3];
+        for i in 0..=200 {
+            let t = i as f32 / 200.;
+            let pixel = [1.89 + 0.27 * t, 0.86 + 0.02 * t, 1.316 + 0.014 * t];
+            let recovered = recovered_pixel(pixel, wb, Some(&opposed)).unwrap();
+            assert!(
+                recovered
+                    .iter()
+                    .zip(previous)
+                    .all(|(&v, before)| v >= before - 1e-6),
+                "{pixel:?}: {recovered:?} fell below {previous:?}"
+            );
+            previous = recovered;
+        }
+    }
+
+    #[test]
     fn donor_measurement_includes_the_last_sampled_row() {
         let mut im = crate::develop::quality::tests::fixture();
         im.width = 150;
@@ -400,6 +447,29 @@ mod tests {
         // Rows 0 and 6 each contribute 50 donors. Row 6 starts the final
         // partial sampling block.
         assert!(Opposed::measure(&im.pixels, &im, [1.; 3], Cancel::NEVER).is_some());
+    }
+
+    #[test]
+    fn two_clipped_channels_can_use_finite_unclipped_donors() {
+        let mut im = crate::develop::quality::tests::fixture();
+        im.width = 360;
+        im.height = 21;
+        im.metadata.width = im.width;
+        im.metadata.height = im.height;
+        im.pixels = (0..im.width * im.height)
+            .map(|i| match i / im.width {
+                6..=8 => [1.2, 1.2, 0.84],
+                _ => [0.94, 1.06, 0.84],
+            })
+            .collect();
+        let expected = Opposed::measure(&im.pixels, &im, [1.; 3], Cancel::NEVER).unwrap();
+        assert!(expected.offset[0].is_some() && expected.offset[1].is_some());
+        assert_eq!(expected.offset[2], None);
+
+        // This pixel is sampled by both the histogram and the donor grid.
+        im.pixels[3 * im.width as usize + 60] = [f32::INFINITY, f32::NAN, f32::INFINITY];
+        let measured = Opposed::measure(&im.pixels, &im, [1.; 3], Cancel::NEVER).unwrap();
+        assert_eq!(measured.offset, expected.offset);
     }
 
     #[test]
@@ -428,6 +498,10 @@ mod tests {
             96,
             Cancel::NEVER,
         )?;
+        assert!(
+            im.recovered.get().is_none(),
+            "do not retain full-size recovery"
+        );
         let actual = super::super::recovered(&reduced, Cancel::NEVER)?;
         let i = 16 * 96 + 16;
         let recovered_after_reduction = recover_highlights(&small, Cancel::NEVER)?;

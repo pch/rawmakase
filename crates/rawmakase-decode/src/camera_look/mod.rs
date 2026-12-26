@@ -47,7 +47,8 @@ type Rgb = [f32; 3];
 // 9: RAWmakase Standard clamps negative linear ProPhoto channels toward achromatic,
 //    which changes the scene colors a fit over it sees for out-of-gamut pixels.
 // 10: measured highlight recovery changes the scene colors and score renders.
-pub const FIT_VERSION: u32 = 10;
+// 11: keep measured highlight recovery monotonic.
+pub const FIT_VERSION: u32 = 11;
 /// The proxy's long edge, and how much larger its renders are.
 const PROXY_EDGE: u32 = 192;
 const RENDER_FACTOR: u32 = 4;

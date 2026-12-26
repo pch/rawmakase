@@ -230,6 +230,7 @@ struct BoxSource {
     ai: Option<std::sync::Weak<crate::camera_data::CameraImage>>,
     /// The Infrared and AI Film Dust Removal `reduced` was healed by.
     dust: DustKeys,
+    uses_full_recovery: bool,
     reduced: crate::camera_data::CameraImage,
     renderer: crate::develop::PreviewRenderer,
 }
@@ -1797,16 +1798,28 @@ impl Editor {
             _ => false,
         };
         let ai_weak = || ai.as_ref().map(|a| Arc::downgrade(a.image()));
+        let uses_full_recovery = Arc::ptr_eq(&base, &im) && base.recovered.get().is_some();
         let kept = &mut self.view.masking.box_source;
-        if !kept
-            .as_ref()
-            .is_some_and(|k| std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im)) && k.dust == dust)
-        {
+        if !kept.as_ref().is_some_and(|k| {
+            std::ptr::eq(k.photo.as_ptr(), Arc::as_ptr(&im))
+                && k.dust == dust
+                && k.uses_full_recovery == uses_full_recovery
+        }) {
             // The last photo's copy goes before the next is reduced.
             *kept = None;
             let mut renderer = crate::develop::PreviewRenderer::default();
             renderer.set_ai(ai.as_ref().map(|a| a.reduced(BOX_SOURCE_EDGE)));
-            let mut reduced = crate::develop::preview(&base, BOX_SOURCE_EDGE);
+            let mut reduced = if uses_full_recovery {
+                crate::develop::quality::healed_preview(
+                    &base,
+                    &recipe,
+                    BOX_SOURCE_EDGE,
+                    rawmakase_cancel::Cancel::NEVER,
+                )
+                .map_err(|_| SampleDeferred)?
+            } else {
+                crate::develop::preview(&base, BOX_SOURCE_EDGE)
+            };
             if dust.0.is_some() || dust.1.is_some() {
                 // Healed already: a copy at the photo's size would heal again.
                 reduced.infrared = Default::default();
@@ -1814,8 +1827,8 @@ impl Editor {
             // A healed image (another image than the photo) is made of recovered
             // pixels and says so, and its reduced copy is as recovered: the
             // render below must not rebuild a RAW's highlights on pixels that
-            // have them already. The photo itself, handed over when nothing was
-            // healed, is recovered by the render as before.
+            // have them already. Without healing, reuse an available recovery
+            // without computing full-resolution recovery on the interface thread.
             let recovered_already = !Arc::ptr_eq(&base, &im) && base.recovered.get().is_some();
             if recovered_already {
                 reduced.pixels.share();
@@ -1825,6 +1838,7 @@ impl Editor {
                 photo: Arc::downgrade(&im),
                 ai: ai_weak(),
                 dust,
+                uses_full_recovery,
                 reduced,
                 renderer,
             });

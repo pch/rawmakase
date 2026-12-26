@@ -72,8 +72,16 @@ pub(super) fn recovered_preview(
         && !im.metadata.is_rendered()
         && im.metadata.hdr_source.is_none()
     {
-        let full = recovered(im, cancel)?;
-        let reduced = develop::preview(&full, max);
+        let reduced = if let Some(full) = im.recovered.get() {
+            develop::preview(full, max)
+        } else {
+            // A preview-only request should not pin a second full-size image.
+            let mut full = recover_highlights(im, cancel)?;
+            if (small.width, small.height) == (im.width, im.height) {
+                full.pixels.share();
+            }
+            develop::preview(&full, max)
+        };
         cancel.check("Render superseded")?;
         let _ = small.recovered.set(Arc::new(reduced));
     }

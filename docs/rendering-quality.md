@@ -251,11 +251,14 @@ curve-input samples downsample the recovered image so they use the same saturati
 evidence as full-size renders. If two sensor channels
 agree on a narrow saturation plateau above nominal white, the renderer can use
 an approach inspired by darktable's Inpaint Opposed. It estimates one correction
-per channel from samples near saturation and uses the other two channels to
-fill a clipped channel. Smooth weights cover the transition into saturation.
-Fully clipped pixels use the per-pixel fallback. The
-per-pixel fallback is also used when the RAW lacks a clear plateau or the
-neighboring samples give inconsistent estimates.
+per channel from entirely unclipped samples near saturation. Each supported
+channel gains recovery as it approaches its measured white. Through the transition,
+its output stays between the neutral reconstruction at the start of the transition
+and the neutral reconstruction of the current pixel. It fades toward the latter
+as all channels saturate.
+The per-pixel fallback is used when the RAW lacks a clear plateau or none of the
+channels have a consistent estimate. This measured path can differ from Camera
+Raw's rendering. A half-size decode can lose the evidence needed to select it.
 
 The fallback follows Camera Raw 18.7's rule as measured on flat patches with a
 linear profile and an As Shot neutral (`scripts/corpus/probe_dng.py`).

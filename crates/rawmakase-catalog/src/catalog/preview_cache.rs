@@ -67,7 +67,8 @@ const VERSION: i64 = 1;
 //     skip profile distortion, which saved edits with Enable Profile Corrections on
 //     render differently (#1391).
 // 24: camera-space highlight recovery with measured sensor headroom.
-const GENERATION: i64 = 24;
+// 25: keep measured highlight recovery monotonic.
+const GENERATION: i64 = 25;
 // 3: a JPEG, PNG or TIFF is converted from its embedded ICC profile.
 // 4: the one engine, as `GENERATION` 3.
 // 5: an edited JPEG, PNG or TIFF renders from the scene its rendering is of.
@@ -199,7 +200,8 @@ impl Previews {
 // 20: DNGs with aux:DistortionCorrectionAlreadyApplied="True" skipping profile
 //     distortion, as `GENERATION` 22.
 // 22: camera-space highlight recovery with measured sensor headroom.
-const SIZED_GENERATION: i64 = 22;
+// 23: keep measured highlight recovery monotonic.
+const SIZED_GENERATION: i64 = 23;
 const SIZED_QUALITY: u8 = 85;
 /// Tables added after version 1, created on open so older builds, which ignore
 /// them, keep opening the file.
