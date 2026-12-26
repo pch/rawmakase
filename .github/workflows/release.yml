@@ -1153,7 +1153,7 @@ jobs:
       # checksums.txt and its Ed25519 signature, which the app's updater
       # verifies against assets/update-public-key.hex before installing.
       - name: Sign update manifest
-        uses: crmne/native-packages/.github/actions/sign-release@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/sign-release@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           directory: dist
           public-key: release-source/assets/update-public-key.hex
@@ -1161,7 +1161,7 @@ jobs:
         env:
           RAWMAKASE_UPDATE_SIGNING_KEY: ${{ secrets.RAWMAKASE_UPDATE_SIGNING_KEY }}
       - name: Attest packages
-        uses: crmne/native-packages/.github/actions/attest@76cc4b13f7d7cb02bfe69d520b90623bfe9c1f51 # v0.16.1
+        uses: crmne/native-packages/.github/actions/attest@7291d6b20a6f94d31b12ef995ae524ce4a46b1af # v0.17.0
         with:
           subject-path: dist/*
       # Preserve the exact bytes prepared for upload, including the signed
