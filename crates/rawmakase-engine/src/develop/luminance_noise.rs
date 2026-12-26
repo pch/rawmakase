@@ -7,7 +7,7 @@
 //! filtered with the settings of the photo's bands its own bands show, and fades out
 //! where the photo stops.
 use super::{
-    color_noise::Mask,
+    color_noise::{Mask, Measurable},
     laplacian::{Plane, filtered_share, mirror, partial_gain, photo_level_offset},
 };
 use crate::camera_data::CameraImage;
@@ -48,7 +48,7 @@ impl LuminanceDenoise {
             offset,
             None,
             white_threshold(im.metadata.wb),
-            Mask::of(im, None),
+            Measurable::Photo(im, None),
             cancel,
         )?;
         let mut out = im.clone();
@@ -99,7 +99,7 @@ impl LuminanceDenoise {
         offset: f32,
         finer_noise: Option<f32>,
         white: f32,
-        measurable: Mask,
+        measurable: Measurable<'_>,
         cancel: Cancel<'_>,
     ) -> Result<Plane> {
         check(cancel)?;
@@ -122,22 +122,32 @@ impl LuminanceDenoise {
             .par_iter_mut()
             .zip(&plane.data)
             .for_each(|(b, p)| *b = p - *b);
+        let measurable = measurable.mask();
         let mut measured = band_noise(plane, &band, Some(&measurable), white, cancel)?;
         if finer_noise.is_none() && measured.is_none() {
             measured = band_noise(plane, &band, None, white, cancel)?;
         }
         let noise = chain_level_noise(measured, finer_noise);
-        let next_mask = measurable.down();
-        drop(measurable);
-        let coarse = self.filter(
-            &coarse,
-            level + 1,
-            offset,
-            Some(noise),
-            white,
-            next_mask,
-            cancel,
-        )?;
+        let next_level = level + 1;
+        let coarse = if filtered_share(next_level as f32 + offset, LEVELS) > 0.
+            && coarse.w >= 4
+            && coarse.h >= 4
+        {
+            let next_mask = measurable.down();
+            drop(measurable);
+            self.filter(
+                &coarse,
+                next_level,
+                offset,
+                Some(noise),
+                white,
+                Measurable::Level(next_mask),
+                cancel,
+            )?
+        } else {
+            drop(measurable);
+            coarse
+        };
         let mut out = up(&coarse, plane.w, plane.h, cancel)?;
         let threshold = self.threshold_at(photo_level, noise);
         out.data

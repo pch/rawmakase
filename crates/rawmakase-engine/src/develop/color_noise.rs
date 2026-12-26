@@ -572,12 +572,12 @@ pub(super) struct Mask {
 /// A level's [`Mask`], or the photo the finest level's is made from when the
 /// filter comes to measure its noise: made up front, it would lie beside the
 /// planes of the level's blur, each as large as the image.
-enum Measurable<'a> {
+pub(super) enum Measurable<'a> {
     Photo(&'a CameraImage, Option<&'a PreDenoiseCa>),
     Level(Mask),
 }
 impl Measurable<'_> {
-    fn mask(self) -> Mask {
+    pub(super) fn mask(self) -> Mask {
         match self {
             Self::Photo(im, ca) => Mask::of(im, ca),
             Self::Level(mask) => mask,

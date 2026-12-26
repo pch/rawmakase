@@ -1095,6 +1095,8 @@ impl GpuPyramid {
             host.wait(sub, cancel)?;
             Vec::new()
         };
+        drop(mask_a);
+        drop(mask_b);
         drop(stats_buf);
 
         // --- CPU exact quantile & per-level thresholds ---
