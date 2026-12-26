@@ -217,14 +217,36 @@ Scripts sharing the app with a person should read `state` and pass its identity:
 
 ```sh
 rawmakase control --photo-id 17 --generation 8 --revision 23 set exposure 0.5
-rawmakase control --photo-id 17 --generation 8 --revision 24 --mask 0 set temperature 35
+rawmakase control --photo-id 17 --generation 8 --revision 24 create-mask background
+rawmakase control --photo-id 17 --generation 8 --revision 25 --mask 0 set temperature 35
+rawmakase control --photo-id 17 --generation 8 --revision 26 --mask 0 add-mask-component subtract linear --from 0.5 0 --to 0.5 0.5
+rawmakase control --photo-id 17 --generation 8 --revision 27 --mask 0 invert-mask
+rawmakase control --photo-id 17 --generation 8 --revision 28 --mask 0 delete-mask
 ```
 
 These numbers are examples: use values returned by your running app. A mismatch
 returns `stale_target` without applying the edit. A mask is an index into `masks`
-in the state response. Since masks have no persistent IDs, **generation and
-revision are mandatory for mask edits**. Each edit may advance the revision;
+in the state response (each entry lists `index`, `name`, `hidden`, `invert`,
+`components` — with `op`, `kind`, `invert`, and `invert_after` when true — and
+`values`). Since masks have no persistent IDs, **generation and
+revision are mandatory for mask edits**, including `add-mask-component`,
+`invert-mask` and `delete-mask`. A custom `--name` already used by another mask
+on the photo is refused with `already_exists`. Each edit may advance the revision;
 use `--state` to obtain the next target guards from the same reply.
+
+`create-mask` and `add-mask-component` accept `subject`, `sky`, `background`,
+`luminance-range`, `color-range`, `linear` and `radial`. AI masks (`subject`,
+`sky`, `background`) run through the bundled AI Masks extension on a cataloged
+photo and wait up to 60 seconds by default (`--no-wait` returns `selection_id`
+immediately for polling with `selection <ID>`; `--timeout` sets the wait limit).
+`color-range` samples normalized `0..=1` coordinates on the developed photo
+(matching `preview`), while `linear` and `radial` use normalized image-space
+coordinates (`-4..=4`, where `0..=1` is the oriented photo before crop and
+transform, and radial `radii` are fractions of the long edge). `invert-mask` and
+`delete-mask` act on the whole mask unless `--component N` is given; deleting a
+mask's last component deletes the mask. Deleting a mask or component over
+external control affects only the open photo and never opens an Auto Sync
+confirmation dialog.
 
 Mask Temperature and Tint use local −100…100 units, rather than global kelvin
 and tint units. Local Exposure is −4…4 EV. Unsupported local parameters fail;
@@ -383,8 +405,13 @@ use target guards for a sequence that must refer to the same edit.
 | `preview`, `export` | absolute `path`, optional `max_edge`, optional `target`; `export` also optional `fit` (`mode`, sizes and optional `unit`), `color_space` (`srgb`, `adobe-rgb` or `prophoto`, TIFF only), `quality` (1–100, JPEG/JPEG XL only), `ppi` (1–10000, default 240), and `output_sharpening` (`media`, `amount` or custom parameters) | Captured output job |
 | `measure` | optional `max_edge` (1…16384, default 1600) or `full: true`, optional `color_space`: `srgb` (default), `melissa`, `adobe-rgb` or `prophoto`, optional `histogram: true`, optional `regions` (up to 32 `{label?, x, y, width, height}` in `[0, 1]`), optional `target` | Captured in-memory measurement job (`measurement` on completion) |
 | `job` | `job_id` | Output status |
+| `create_mask` | `kind` (`subject`, `sky`, `background`, `luminance_range`, `color_range`, `linear`, `radial`) with its fields, optional `name`, optional `target` (without `mask`) | `mask`, `component` and `status: "completed"` for ranges/gradients, or `selection_id` and `status: "running"` for AI masks |
+| `add_mask_component` | `op` (`add`, `subtract`, `intersect`), `kind` with its fields, required `target` with `mask`, `generation` and `revision` | `mask`, `component` and `status: "completed"`, or `selection_id` and `status: "running"` |
+| `invert_mask` | optional `component`, required `target` with `mask`, `generation` and `revision` | `mask`, optional `component`, `status: "completed"` |
+| `delete_mask` | optional `component`, required `target` with `mask`, `generation` and `revision` | `mask`, optional `component`, `status: "completed"` |
+| `selection` | `selection_id` | Asynchronous AI mask selection status (`running`, `completed` with `mask`/`component`/`generation`/`revision`, or `failed` with `code`/`error`) |
 | `build_previews` | optional `kind`: `standard` (the default) or `one_to_one` | `queued` and `skipped` (offline or not RAW) counts for the selection, as the thumbnail menu's Build Standard-Sized Previews; state's `building_previews` (`done`, `total`) shows progress while they build |
-| `wait` | `until`: `loaded` with `photo_id`, or `job` with `job_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened) or the job finished, status `applied`; or at `timeout_ms`, status `timed_out` |
+| `wait` | `until`: `loaded` with `photo_id`, `job` with `job_id`, or `selection` with `selection_id`; optional `timeout_ms` (1…5000, default 1000) | State once the photo is loaded (or replaced by another, or could not be opened), the job finished, or the selection is no longer running (query `selection` afterward to distinguish completion, failure, and `unknown_selection`), status `applied`; or at `timeout_ms`, status `timed_out` |
 | `cc` | integer `cc`, `value` (0…127) | Legacy device mapping |
 | `note` | integer `note` (0…127), `press`: `click`, `down`, `up` | Legacy device mapping |
 
@@ -412,7 +439,8 @@ Common error codes include `invalid_request`, `unsupported_protocol`,
 `unauthorized`, `adapter_disabled`, `busy`, `stale_target`, `target_required`, `no_document`,
 `not_ready`, `unsupported_parameter`, `unsupported_amount`, `not_editable`, `protected`, `save_failed`,
 `already_exists`, `not_found`, `ambiguous`, `no_catalog`, `not_applied` (the catalog refused
-the change, with its reason) and `unknown_job`. `open` returns `not_editable` for a photo whose
+the change, with its reason), `limit_reached`, `extension_unavailable`,
+`needs_setup`, `selection_failed`, `unknown_selection` and `unknown_job`. `open` returns `not_editable` for a photo whose
 file is offline, or a JPEG, PNG or TIFF Develop can't edit (a CMYK JPEG, say);
 any other JPEG, PNG or TIFF opens as a RAW does. On a JPEG, PNG or TIFF,
 `temperature` and `tint` move its relative Temp and Tint (−100 to 100).

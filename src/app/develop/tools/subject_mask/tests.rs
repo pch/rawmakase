@@ -312,6 +312,8 @@ fn start(editor: &mut Editor, request: Request, aimed: bool) -> u64 {
         edge_open: false,
         anchor_bounds: None,
         cached_input: None,
+        job_id: None,
+        custom_name: None,
     });
     generation
 }
@@ -4991,4 +4993,311 @@ fn sync_ai_mask_without_installed_model_warns_cleanly() {
         line.contains("Background left off 1 photo"),
         "expected left-off warning, got: {line}"
     );
+}
+
+#[test]
+fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
+    use crate::app::shell::commands::{Command, Operation, Target};
+    use rawmakase_protocol::request::{MaskOp as WireMaskOp, MaskSource};
+
+    // 1. Happy path: Background mask + Subtract Sky component through the real AI Masks extension.
+    let mut f = fixture(0.41);
+    let e = &mut f.editor;
+    e.core.module = crate::app::Module::Develop;
+    e.onboarding.visible = false;
+    e.core.document.metadata = Some(e.core.document.full().unwrap().metadata.clone());
+    let ctx = e.context.clone();
+
+    let state = e.command_state();
+    let started = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: MaskSource::Background,
+                },
+                target: Target {
+                    photo_id: state.photo_id,
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    mask: None,
+                },
+            },
+            &ctx,
+        )
+        .unwrap();
+    let started = serde_json::to_value(&started).unwrap();
+    assert_eq!(started["status"], "running");
+    let id = started["selection_id"].as_u64().unwrap();
+    assert!(e.command_state().selection_running);
+    assert_eq!(
+        e.open_photo_unready(),
+        Some("a mask selection is still running")
+    );
+    // Concurrent AI selection is refused with busy.
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Sky,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "busy"
+    );
+
+    // A gradient handle drag started while the AI selection is in flight must
+    // end when the selection completes and selects the new AI mask.
+    e.view
+        .masking
+        .begin_handle_drag_for_tests(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.25, 0.2],
+            angle: 0.,
+            feather: 0.5,
+        });
+    assert!(e.view.masking.has_active_drag());
+
+    pump(e, "background control selection", settled);
+    assert!(!e.view.masking.has_active_drag());
+    let done = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done["status"], "completed");
+    assert_eq!(done["mask"], 0);
+    assert_eq!(done["component"], 0);
+    let state = e.command_state();
+    assert!(!state.selection_running);
+    assert_eq!(done["generation"], state.generation);
+    assert_eq!(done["revision"], state.revision);
+    assert_eq!(state.masks.len(), 1);
+    assert_eq!(state.masks[0].components[0].kind, "background");
+    assert!(!state.masks[0].components[0].invert);
+
+    // Subtract Sky onto mask 0.
+    let started2 = serde_json::to_value(
+        e.execute_command(
+            Command {
+                operation: Operation::AddMaskComponent {
+                    op: WireMaskOp::Subtract,
+                    source: MaskSource::Sky,
+                },
+                target: Target {
+                    photo_id: state.photo_id,
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    mask: Some(0),
+                },
+            },
+            &ctx,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id2 = started2["selection_id"].as_u64().unwrap();
+    pump(e, "subtract sky control selection", settled);
+    let done2 = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id2)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done2["status"], "completed");
+    assert_eq!(done2["mask"], 0);
+    assert_eq!(done2["component"], 1);
+    let state = e.command_state();
+    assert_eq!(state.masks[0].components.len(), 2);
+    assert_eq!(state.masks[0].components[1].op, "subtract");
+    assert_eq!(state.masks[0].components[1].kind, "sky");
+
+    // 1b. Concurrent 256-byte custom-name collision during an async AI mask
+    // selection stays unique and within MAX_NAME_BYTES.
+    let long_name = "a".repeat(crate::model::masks::MAX_NAME_BYTES);
+    let started_long = serde_json::to_value(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: Some(long_name.clone()),
+                source: MaskSource::Sky,
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id_long = started_long["selection_id"].as_u64().unwrap();
+    // Another mask takes the same 256-byte name while Sky is in flight.
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            name: long_name.clone(),
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.0],
+                to: [1.0, 0.0],
+            })],
+            ..Default::default()
+        });
+    });
+    pump(e, "256-byte collision sky selection", settled);
+    let done_long = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id_long)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(done_long["status"], "completed");
+    let added_idx = done_long["mask"].as_u64().unwrap() as usize;
+    let added_name = &e.core.document.edit.recipe().masks[added_idx].name;
+    assert!(added_name.len() <= crate::model::masks::MAX_NAME_BYTES);
+    assert_ne!(added_name, &long_name);
+    let names = crate::model::masks::display_names(&e.core.document.edit.recipe().masks);
+    let unique: std::collections::HashSet<&String> = names.iter().collect();
+    assert_eq!(unique.len(), names.len(), "mask names must remain unique");
+
+    // 2. Cancellation transitions a tracked selection job to failed (cancelled).
+    let started3 = serde_json::to_value(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Subject,
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id3 = started3["selection_id"].as_u64().unwrap();
+    e.cancel_selection();
+    let cancelled = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id3)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cancelled["status"], "failed");
+    assert_eq!(cancelled["code"], "cancelled");
+
+    // 3. Document change transitions a tracked selection job to failed (stale_target).
+    let started4 = serde_json::to_value(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Subject,
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id4 = started4["selection_id"].as_u64().unwrap();
+    e.selection.clear_document();
+    let stale = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id4)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stale["status"], "failed");
+    assert_eq!(stale["code"], "stale_target");
+
+    // 4. Disabling AI Masks while a selection is in Phase::Sent fails that job
+    // with extension_unavailable (not cancelled), and subsequent requests fail
+    // immediately with extension_unavailable.
+    let started4b = serde_json::to_value(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Subject,
+            }),
+            &ctx,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id4b = started4b["selection_id"].as_u64().unwrap();
+    // Pump only `events` (not `extensions_frame`) so `mask_prepared` transitions
+    // deterministically to `Phase::Sent` without `mask_answered` completing first.
+    let until = Instant::now() + Duration::from_secs(20);
+    while !matches!(
+        e.selection.pending.as_ref().map(|p| &p.call.phase),
+        Some(Phase::Sent { .. })
+    ) {
+        assert!(
+            Instant::now() < until,
+            "selection never reached Phase::Sent"
+        );
+        e.events(&ctx);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    e.set_extension_enabled(ID, false);
+    pump(e, "disabled selection to settle", settled);
+    let disabled_midflight = serde_json::to_value(
+        e.execute_command(Command::new(Operation::Selection(id4b)), &ctx)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disabled_midflight["status"], "failed");
+    assert_eq!(disabled_midflight["code"], "extension_unavailable");
+
+    assert_eq!(
+        e.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Subject,
+            }),
+            &ctx,
+        )
+        .unwrap_err()
+        .code,
+        "extension_unavailable"
+    );
+
+    // 5. Missing models report needs_setup without leaving self.selection.prompt
+    // set, so subsequent AI mask commands are not locked out with busy.
+    let mut f_missing = fixture_with(
+        0.42,
+        Setup {
+            models: false,
+            ..Default::default()
+        },
+    );
+    let em = &mut f_missing.editor;
+    em.core.module = crate::app::Module::Develop;
+    em.onboarding.visible = false;
+    em.core.document.metadata = Some(em.core.document.full().unwrap().metadata.clone());
+    let ctxm = em.context.clone();
+    let started5 = serde_json::to_value(
+        em.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Subject,
+            }),
+            &ctxm,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id5 = started5["selection_id"].as_u64().unwrap();
+    pump(em, "needs_setup control selection", settled);
+    let missing = serde_json::to_value(
+        em.execute_command(Command::new(Operation::Selection(id5)), &ctxm)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(missing["status"], "failed");
+    assert_eq!(missing["code"], "needs_setup");
+    assert!(em.selection.prompt.is_none());
+    assert!(em.selection.failure.is_none());
+    // A follow-up AI mask command starts cleanly rather than failing with busy.
+    let followup = serde_json::to_value(
+        em.execute_command(
+            Command::new(Operation::CreateMask {
+                name: None,
+                source: MaskSource::Sky,
+            }),
+            &ctxm,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(followup["status"], "running");
+    em.cancel_selection();
 }

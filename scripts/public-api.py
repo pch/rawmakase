@@ -95,10 +95,15 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # ProfileCandidate, ProfileSummary, AppliedProfile, candidates, summaries,
 # find, applied}`, `commands::types::{ProfileTarget, Operation::{Profiles,
 # Profile}}`, `commands::reply::{State::{profile, profile_amount},
-# Outcome::{Profiles, Profile}}`), and control/MCP rendered measurements
-# (`Operation::Measure`, `Outputs::start_measure`), which the app reads across
-# the crate boundary.
-APP_ITEM_BUDGET = 4487
+# Outcome::{Profiles, Profile}}`), control/MCP rendered measurements
+# (`Operation::Measure`, `Outputs::start_measure`), and control/MCP mask
+# creation, combination, inversion and deletion (`Operation::{CreateMask,
+# AddMaskComponent, InvertMask, DeleteMask, Selection}`, `Until::Selection`,
+# `ViewCommandState::selection_running`, `State::selection_running`,
+# `MaskState::{invert, components}`, `MaskComponentState`, `SelectionState`,
+# `Outcome::{Mask, Selection}`), which the app reads across the crate
+# boundary.
+APP_ITEM_BUDGET = 4511
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

@@ -341,12 +341,24 @@ fn messages_from(request: &Value, raw: Option<&str>) -> commands::Result<Vec<Msg
             wire::PreviewKind::OneToOne => crate::catalog::preview_cache::PreviewKind::OneToOne,
         }),
         Request::Job { job_id } => Operation::Job(job_id),
-        // Answered once the photo is loaded or the job finished, or after
-        // timeout_ms, within clients' read timeout.
+        Request::CreateMask { name, source } => {
+            source.validate().map_err(invalid)?;
+            Operation::CreateMask { name, source }
+        }
+        Request::AddMaskComponent { op, source } => {
+            source.validate().map_err(invalid)?;
+            Operation::AddMaskComponent { op, source }
+        }
+        Request::InvertMask { component } => Operation::InvertMask { component },
+        Request::DeleteMask { component } => Operation::DeleteMask { component },
+        Request::Selection { selection_id } => Operation::Selection(selection_id),
+        // Answered once the photo is loaded, the job finished, or the selection
+        // finished, or after timeout_ms, within clients' read timeout.
         Request::Wait { until, timeout_ms } => Operation::Wait(
             match until {
                 WireUntil::Loaded { photo_id } => Until::Loaded(PhotoId(photo_id)),
                 WireUntil::Job { job_id } => Until::Job(job_id),
+                WireUntil::Selection { selection_id } => Until::Selection(selection_id),
             },
             Duration::from_millis(timeout_ms.unwrap_or(wire::DEFAULT_WAIT_MS)),
         ),

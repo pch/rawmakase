@@ -62,6 +62,9 @@ pub struct State {
     /// Previews being built: how many are done of how many queued.
     pub building_previews: Option<BuildProgress>,
     pub auto_running: bool,
+    /// Whether an AI mask selection (Select Subject, Sky, Background, etc.) is
+    /// currently running.
+    pub selection_running: bool,
     /// Why `preview` and `export` would answer `not_ready` now: the open
     /// photo's edit isn't final yet.
     pub output_waits: Option<&'static str>,
@@ -83,7 +86,37 @@ pub struct MaskState {
     pub index: usize,
     pub name: String,
     pub hidden: bool,
+    pub invert: bool,
+    pub components: Vec<MaskComponentState>,
     pub values: BTreeMap<String, f32>,
+}
+#[derive(Debug, Serialize)]
+pub struct MaskComponentState {
+    pub index: usize,
+    pub op: &'static str,
+    pub kind: &'static str,
+    pub invert: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub invert_after: bool,
+}
+/// Status of an asynchronous AI mask selection started by `create_mask` or
+/// `add_mask_component`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SelectionState {
+    pub selection_id: u64,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub component: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Curves {
@@ -147,6 +180,19 @@ pub enum Outcome {
         saved: bool,
     },
     Output(OutputState),
+    /// A mask created, combined, inverted, or deleted, or an asynchronous AI
+    /// selection started for one.
+    Mask {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mask: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        component: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        selection_id: Option<u64>,
+        status: &'static str,
+    },
+    /// Status of an asynchronous AI mask selection.
+    Selection(SelectionState),
     /// Previews queued by `build_previews`; queueing is not building.
     Previews {
         queued: usize,

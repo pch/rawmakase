@@ -285,6 +285,8 @@ fn shots_object_masks() {
             edge_open: false,
             anchor_bounds: None,
             cached_input: None,
+            job_id: None,
+            custom_name: None,
             request,
             call: Call {
                 load: e.core.document.load_id(),
@@ -594,6 +596,8 @@ fn running_selection_does_not_shift_mask_list() {
                                 edge_open: false,
                                 anchor_bounds: None,
                                 cached_input: None,
+                                job_id: None,
+                                custom_name: None,
                                 request,
                                 call: Call {
                                     load: editor.core.document.load_id(),

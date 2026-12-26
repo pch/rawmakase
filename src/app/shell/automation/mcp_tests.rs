@@ -327,6 +327,75 @@ fn an_mcp_client_edits_through_the_bundled_extension_until_it_is_disabled() {
     assert!((e.core.document.edit.recipe().exposure - 0.75).abs() < 1e-6);
     assert!((e.core.document.edit.recipe().highlights).abs() < 1e-6);
 
+    // Mask creation, component combination, local parameter edit, invert and
+    // delete through the real MCP server and desktop editor.
+    let state = &reply["result"]["structuredContent"]["state"];
+    let target = json!({
+        "photo_id": state["photo_id"],
+        "generation": state["generation"],
+        "revision": state["revision"],
+    });
+    let create = client.call(
+        "create_mask",
+        json!({
+            "kind": "luminance_range",
+            "name": "Highlights",
+            "low": 0.5,
+            "high": 1.0,
+            "target": target,
+        }),
+    );
+    let reply = pump(e, &client, &mut early, create);
+    assert_eq!(code(&reply), None, "{reply}");
+    assert_eq!(reply["result"]["structuredContent"]["result"]["mask"], 0);
+    let state = &reply["result"]["structuredContent"]["state"];
+    assert_eq!(state["masks"].as_array().unwrap().len(), 1);
+    assert_eq!(state["masks"][0]["name"], "Highlights");
+
+    let mask_target = json!({
+        "photo_id": state["photo_id"],
+        "generation": state["generation"],
+        "revision": state["revision"],
+        "mask": 0,
+    });
+    let add = client.call(
+        "add_mask_component",
+        json!({
+            "op": "subtract",
+            "kind": "linear",
+            "from": [0.5, 0.0],
+            "to": [0.5, 0.5],
+            "target": mask_target,
+        }),
+    );
+    let reply = pump(e, &client, &mut early, add);
+    assert_eq!(code(&reply), None, "{reply}");
+    let state = &reply["result"]["structuredContent"]["state"];
+    assert_eq!(state["masks"][0]["components"].as_array().unwrap().len(), 2);
+
+    let mask_target = json!({
+        "photo_id": state["photo_id"],
+        "generation": state["generation"],
+        "revision": state["revision"],
+        "mask": 0,
+    });
+    let inv = client.call("invert_mask", json!({"target": mask_target}));
+    let reply = pump(e, &client, &mut early, inv);
+    assert_eq!(code(&reply), None, "{reply}");
+    let state = &reply["result"]["structuredContent"]["state"];
+    assert_eq!(state["masks"][0]["invert"], true);
+
+    let mask_target = json!({
+        "photo_id": state["photo_id"],
+        "generation": state["generation"],
+        "revision": state["revision"],
+        "mask": 0,
+    });
+    let del = client.call("delete_mask", json!({"target": mask_target}));
+    let reply = pump(e, &client, &mut early, del);
+    assert_eq!(code(&reply), None, "{reply}");
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+
     // A wait parked: opening the second photo waits for it to load, which
     // it can't while only control requests run.
     let open = client.call("open_photo", json!({"id": f.photos[1].0.0}));

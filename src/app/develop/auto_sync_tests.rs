@@ -2802,3 +2802,69 @@ fn auto_sync_skips_target_with_failed_autosave_without_blocking_navigation() -> 
     );
     Ok(())
 }
+
+#[test]
+fn control_delete_mask_component_does_not_auto_sync_other_photos() -> anyhow::Result<()> {
+    use crate::app::shell::commands::{Command, Operation, Target};
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    let (_d, mut e, photos) = editor_of(2)?;
+    let two_part_mask = || MaskGroup {
+        name: "Grad".into(),
+        components: vec![
+            MaskComponent::new(MaskShape::Linear {
+                from: [0.0, 0.0],
+                to: [0.5, 0.5],
+            }),
+            MaskComponent::new(MaskShape::Linear {
+                from: [1.0, 0.0],
+                to: [0.5, 0.5],
+            }),
+        ],
+        ..Default::default()
+    };
+    open(&mut e, &photos[1]);
+    edit(&mut e, |r| r.masks.push(two_part_mask()));
+    assert!(e.flush(), "{}", e.core.messages.line());
+
+    open(&mut e, &photos[0]);
+    edit(&mut e, |r| r.masks.push(two_part_mask()));
+    assert!(e.flush(), "{}", e.core.messages.line());
+
+    select(&mut e, &photos[0], &photos[1]);
+    let mut chosen = GroupSelection::none();
+    chosen.set(SettingGroup::Masking, GroupInclusion::Included);
+    e.core.session.sync_groups = Some(chosen);
+    e.core.session.auto_sync = true;
+
+    let ctx = e.context.clone();
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: Some(1) },
+            target: Target {
+                photo_id: state.photo_id,
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                mask: Some(0),
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    settle(&mut e);
+
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert!(e.modal.is_none());
+    assert_eq!(e.auto_sync.started, 0);
+    assert_eq!(
+        saved(&e, &photos[1]).masks[0].components.len(),
+        2,
+        "other selected photo must not lose its component via Auto Sync"
+    );
+
+    // Undo still restores the deleted component on the open photo.
+    e.undo();
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
+    Ok(())
+}

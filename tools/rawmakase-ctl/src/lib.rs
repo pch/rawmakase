@@ -11,7 +11,8 @@
 #![warn(missing_docs)]
 use clap::{Parser, Subcommand};
 use rawmakase_protocol::request::{
-    CollectionKind, MAX_PARAMETERS, MAX_PROFILE_AMOUNT, MAX_TICKS, Module, Press,
+    CollectionKind, MAX_PARAMETERS, MAX_PROFILE_AMOUNT, MAX_TICKS, MaskOp as WireMaskOp,
+    MaskSource, Module, Press, Until,
 };
 use rawmakase_protocol::{Endpoint, PROTOCOL, Request, Target};
 use serde_json::{Value, json};
@@ -244,6 +245,51 @@ enum Command {
     },
     /// Inspect an output job (completed means its file has been published)
     Job { id: u64 },
+    /// Create a mask on the open photo (Subject/Sky/Background, luminance or
+    /// color range, linear or radial gradient)
+    CreateMask {
+        /// Optional mask name (at most 256 UTF-8 bytes)
+        #[arg(long)]
+        name: Option<String>,
+        /// For AI masks, return as soon as selection starts instead of waiting
+        #[arg(long)]
+        no_wait: bool,
+        /// Seconds to wait for an AI mask selection to complete
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        #[command(subcommand)]
+        kind: MaskSourceArgs,
+    },
+    /// Add, subtract, or intersect a component on the mask named by --mask
+    /// (requires --generation and --revision)
+    AddMaskComponent {
+        #[arg(value_enum)]
+        op: CliMaskOp,
+        /// For AI masks, return as soon as selection starts instead of waiting
+        #[arg(long)]
+        no_wait: bool,
+        /// Seconds to wait for an AI mask selection to complete
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        #[command(subcommand)]
+        kind: MaskSourceArgs,
+    },
+    /// Invert the mask named by --mask, or one component with --component
+    /// (requires --generation and --revision)
+    InvertMask {
+        /// Optional component index within the mask; omit to invert the whole mask
+        #[arg(long)]
+        component: Option<usize>,
+    },
+    /// Delete the mask named by --mask, or one component with --component
+    /// (requires --generation and --revision)
+    DeleteMask {
+        /// Optional component index within the mask; omit to delete the whole mask
+        #[arg(long)]
+        component: Option<usize>,
+    },
+    /// Inspect an asynchronous AI mask selection started with --no-wait
+    Selection { id: u64 },
     /// Print one slider's value
     Get {
         /// exposure, temperature, tint, contrast, highlights, shadows, whites,
@@ -483,6 +529,147 @@ enum PreviewSize {
     Standard,
     /// 1:1 Previews
     OneToOne,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CliMaskOp {
+    Add,
+    Subtract,
+    Intersect,
+}
+
+#[derive(Subcommand)]
+enum MaskSourceArgs {
+    /// Select Subject (via the AI Masks extension)
+    Subject,
+    /// Select Sky (via the AI Masks extension)
+    Sky,
+    /// Select Background (via the AI Masks extension)
+    Background,
+    /// Display luminance range (0..=1)
+    LuminanceRange {
+        #[arg(long)]
+        low: f32,
+        #[arg(long)]
+        high: f32,
+        #[arg(long, default_value_t = 0.15)]
+        falloff_low: f32,
+        #[arg(long, default_value_t = 0.0)]
+        falloff_high: f32,
+    },
+    /// Color range sampled on the developed photo (normalized 0..=1 coordinates)
+    ColorRange {
+        /// Point sample X Y in 0..=1 developed-photo coordinates (may be repeated, up to 5 total)
+        #[arg(long, num_args = 2, value_names = ["X", "Y"], action = clap::ArgAction::Append)]
+        point: Vec<f32>,
+        /// Box sample X0 Y0 X1 Y1 in 0..=1 developed-photo coordinates (may be repeated, up to 5 total)
+        #[arg(long, num_args = 4, value_names = ["X0", "Y0", "X1", "Y1"], action = clap::ArgAction::Append)]
+        area: Vec<f32>,
+        /// Refine amount in 0..=1
+        #[arg(long, default_value_t = 0.5)]
+        amount: f32,
+    },
+    /// Linear gradient in normalized image-space coordinates (-4..=4)
+    Linear {
+        #[arg(long, required = true, num_args = 2, value_names = ["X", "Y"], action = clap::ArgAction::Set, allow_negative_numbers = true)]
+        from: Vec<f32>,
+        #[arg(long, required = true, num_args = 2, value_names = ["X", "Y"], action = clap::ArgAction::Set, allow_negative_numbers = true)]
+        to: Vec<f32>,
+    },
+    /// Radial gradient in normalized image-space coordinates (-4..=4)
+    Radial {
+        #[arg(long, required = true, num_args = 2, value_names = ["X", "Y"], action = clap::ArgAction::Set, allow_negative_numbers = true)]
+        center: Vec<f32>,
+        #[arg(long, required = true, num_args = 2, value_names = ["RX", "RY"], action = clap::ArgAction::Set)]
+        radii: Vec<f32>,
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        angle: f32,
+        #[arg(long, default_value_t = 0.5)]
+        feather: f32,
+    },
+}
+
+impl MaskSourceArgs {
+    fn to_wire(&self) -> Result<MaskSource, String> {
+        use rawmakase_protocol::request::MaskColorSample;
+        let pair = |vals: &[f32], flag: &str| -> Result<[f32; 2], String> {
+            match vals {
+                [a, b] => Ok([*a, *b]),
+                _ => Err(format!("{flag} requires exactly 2 numbers")),
+            }
+        };
+        let source = match self {
+            Self::Subject => MaskSource::Subject,
+            Self::Sky => MaskSource::Sky,
+            Self::Background => MaskSource::Background,
+            Self::LuminanceRange {
+                low,
+                high,
+                falloff_low,
+                falloff_high,
+            } => MaskSource::LuminanceRange {
+                low: *low,
+                high: *high,
+                falloff: [*falloff_low, *falloff_high],
+            },
+            Self::ColorRange {
+                point,
+                area,
+                amount,
+            } => {
+                let (points, point_rem) = point.as_chunks::<2>();
+                if !point_rem.is_empty() {
+                    return Err("--point requires pairs of X Y coordinates".into());
+                }
+                let (areas, area_rem) = area.as_chunks::<4>();
+                if !area_rem.is_empty() {
+                    return Err("--area requires 4 coordinates X0 Y0 X1 Y1".into());
+                }
+                match (points, areas) {
+                    ([p], []) => MaskSource::ColorRange {
+                        point: Some(*p),
+                        area: None,
+                        samples: Vec::new(),
+                        amount: *amount,
+                    },
+                    ([], [a]) => MaskSource::ColorRange {
+                        point: None,
+                        area: Some(*a),
+                        samples: Vec::new(),
+                        amount: *amount,
+                    },
+                    _ => {
+                        let mut samples = Vec::with_capacity(points.len() + areas.len());
+                        samples.extend(points.iter().copied().map(MaskColorSample::Point));
+                        samples.extend(areas.iter().copied().map(MaskColorSample::Area));
+                        MaskSource::ColorRange {
+                            point: None,
+                            area: None,
+                            samples,
+                            amount: *amount,
+                        }
+                    }
+                }
+            }
+            Self::Linear { from, to } => MaskSource::Linear {
+                from: pair(from, "--from")?,
+                to: pair(to, "--to")?,
+            },
+            Self::Radial {
+                center,
+                radii,
+                angle,
+                feather,
+            } => MaskSource::Radial {
+                center: pair(center, "--center")?,
+                radii: pair(radii, "--radii")?,
+                angle: *angle,
+                feather: *feather,
+            },
+        };
+        source.validate().map_err(str::to_owned)?;
+        Ok(source)
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -860,6 +1047,25 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
             }]
         }
         Command::Job { id } => vec![Request::Job { job_id: *id }],
+        Command::CreateMask { name, kind, .. } => vec![Request::CreateMask {
+            name: name.clone(),
+            source: kind.to_wire()?,
+        }],
+        Command::AddMaskComponent { op, kind, .. } => vec![Request::AddMaskComponent {
+            op: match op {
+                CliMaskOp::Add => WireMaskOp::Add,
+                CliMaskOp::Subtract => WireMaskOp::Subtract,
+                CliMaskOp::Intersect => WireMaskOp::Intersect,
+            },
+            source: kind.to_wire()?,
+        }],
+        Command::InvertMask { component } => vec![Request::InvertMask {
+            component: *component,
+        }],
+        Command::DeleteMask { component } => vec![Request::DeleteMask {
+            component: *component,
+        }],
+        Command::Selection { id } => vec![Request::Selection { selection_id: *id }],
         Command::State | Command::Get { .. } | Command::Controls => vec![Request::State],
         Command::Set { args } => vec![parse_set_args(args)?],
         Command::Curve { channel, points } => {
@@ -1407,6 +1613,60 @@ pub fn run(cli: Cli) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
+    if let Command::CreateMask {
+        no_wait: false,
+        timeout,
+        ..
+    }
+    | Command::AddMaskComponent {
+        no_wait: false,
+        timeout,
+        ..
+    } = &cli.command
+        && state["result"]["status"] == "running"
+    {
+        let id = state["result"]["selection_id"]
+            .as_u64()
+            .ok_or("Missing selection ID")?;
+        let deadline = Instant::now() + Duration::from_secs(*timeout);
+        loop {
+            let _ = connection.ask(to_json(&Request::Wait {
+                until: Until::Selection { selection_id: id },
+                timeout_ms: Some(1000),
+            })?);
+            state = connection.ask(to_json(&Request::Selection { selection_id: id })?)?;
+            match state["result"]["status"].as_str() {
+                Some("completed") => {
+                    if state["result"]["generation"] != state["generation"]
+                        || state["result"]["revision"] != state["revision"]
+                    {
+                        return Err(
+                            "stale_target: The open photo or edit changed after the AI mask selection completed; inspect state before editing"
+                                .into(),
+                        );
+                    }
+                    break;
+                }
+                Some("failed") => {
+                    return Err(format!(
+                        "{}: {}",
+                        state["result"]["code"]
+                            .as_str()
+                            .unwrap_or("selection_failed"),
+                        state["result"]["error"]
+                            .as_str()
+                            .unwrap_or("Mask selection failed")
+                    ));
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "Mask selection {id} is still running; poll with selection {id}"
+                ));
+            }
+        }
+    }
     match &cli.command {
         Command::Capabilities
         | Command::Photos { .. }
@@ -1419,6 +1679,11 @@ pub fn run(cli: Cli) -> Result<(), String> {
         | Command::Profiles { .. }
         | Command::Profile { .. }
         | Command::Job { .. }
+        | Command::CreateMask { .. }
+        | Command::AddMaskComponent { .. }
+        | Command::InvertMask { .. }
+        | Command::DeleteMask { .. }
+        | Command::Selection { .. }
         | Command::BuildPreviews { .. }
         | Command::Export { .. }
         | Command::Preview { .. }
@@ -2357,5 +2622,356 @@ mod tests {
         let err = run(cli).unwrap_err();
         assert!(err.contains("invalid value"), "{err}");
         assert!(!err.contains("control.json"), "{err}");
+    }
+
+    #[test]
+    fn mask_commands_become_requests() {
+        let parse = |args: &[&str]| {
+            let mut all = vec!["rawmakase-ctl"];
+            all.extend_from_slice(args);
+            requests(&Cli::try_parse_from(all).unwrap().command).unwrap()
+        };
+        assert_eq!(
+            parse(&["create-mask", "background"]),
+            [json!({"cmd":"create_mask","kind":"background"})]
+        );
+        assert_eq!(
+            parse(&[
+                "create-mask",
+                "--name",
+                "Window",
+                "luminance-range",
+                "--low",
+                "0.7",
+                "--high",
+                "1.0"
+            ]),
+            [
+                json!({"cmd":"create_mask","name":"Window","kind":"luminance_range","low":0.7f32,"high":1.0f32,"falloff":[0.15f32,0.0f32]})
+            ]
+        );
+        assert_eq!(
+            parse(&[
+                "create-mask",
+                "color-range",
+                "--point",
+                "0.25",
+                "0.5",
+                "--amount",
+                "0.4"
+            ]),
+            [
+                json!({"cmd":"create_mask","kind":"color_range","point":[0.25f32,0.5f32],"amount":0.4f32})
+            ]
+        );
+        assert_eq!(
+            parse(&[
+                "create-mask",
+                "linear",
+                "--from",
+                "-0.2",
+                "0.0",
+                "--to",
+                "0.5",
+                "0.8"
+            ]),
+            [
+                json!({"cmd":"create_mask","kind":"linear","from":[-0.2f32,0.0f32],"to":[0.5f32,0.8f32]})
+            ]
+        );
+        assert_eq!(
+            parse(&[
+                "--generation",
+                "2",
+                "--revision",
+                "5",
+                "--mask",
+                "0",
+                "add-mask-component",
+                "subtract",
+                "radial",
+                "--center",
+                "0.5",
+                "0.5",
+                "--radii",
+                "0.25",
+                "0.2",
+                "--angle",
+                "-15",
+                "--feather",
+                "0.6"
+            ]),
+            [
+                json!({"cmd":"add_mask_component","op":"subtract","kind":"radial","center":[0.5f32,0.5f32],"radii":[0.25f32,0.2f32],"angle":-15.0f32,"feather":0.6f32})
+            ]
+        );
+        assert_eq!(
+            parse(&[
+                "--generation",
+                "2",
+                "--revision",
+                "5",
+                "--mask",
+                "0",
+                "invert-mask"
+            ]),
+            [json!({"cmd":"invert_mask"})]
+        );
+        assert_eq!(
+            parse(&[
+                "--generation",
+                "2",
+                "--revision",
+                "5",
+                "--mask",
+                "0",
+                "invert-mask",
+                "--component",
+                "1"
+            ]),
+            [json!({"cmd":"invert_mask","component":1})]
+        );
+        assert_eq!(
+            parse(&[
+                "--generation",
+                "2",
+                "--revision",
+                "5",
+                "--mask",
+                "0",
+                "delete-mask"
+            ]),
+            [json!({"cmd":"delete_mask"})]
+        );
+        assert_eq!(
+            parse(&["selection", "3"]),
+            [json!({"cmd":"selection","selection_id":3})]
+        );
+        // Validation rejects low > high and empty color-range before sending.
+        let bad = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "create-mask",
+            "luminance-range",
+            "--low",
+            "0.8",
+            "--high",
+            "0.2",
+        ])
+        .unwrap();
+        assert!(requests(&bad.command).is_err());
+        let bad_color =
+            Cli::try_parse_from(["rawmakase-ctl", "create-mask", "color-range"]).unwrap();
+        assert!(requests(&bad_color.command).is_err());
+
+        // Missing required linear/radial flags are rejected by clap (never panic).
+        for args in [
+            vec!["rawmakase-ctl", "create-mask", "linear"],
+            vec!["rawmakase-ctl", "create-mask", "linear", "--from", "0", "0"],
+            vec!["rawmakase-ctl", "create-mask", "radial"],
+            vec![
+                "rawmakase-ctl",
+                "create-mask",
+                "radial",
+                "--center",
+                "0.5",
+                "0.5",
+            ],
+            // Duplicate --from / --center flags are rejected instead of silently dropped.
+            vec![
+                "rawmakase-ctl",
+                "create-mask",
+                "linear",
+                "--from",
+                "0",
+                "0",
+                "--from",
+                "0.2",
+                "0.2",
+                "--to",
+                "1",
+                "1",
+            ],
+            vec![
+                "rawmakase-ctl",
+                "create-mask",
+                "radial",
+                "--center",
+                "0.5",
+                "0.5",
+                "--center",
+                "0.4",
+                "0.4",
+                "--radii",
+                "0.2",
+                "0.2",
+            ],
+        ] {
+            assert!(Cli::try_parse_from(args.clone()).is_err(), "{args:?}");
+        }
+
+        // Repeated --point / --area flags forward all samples (and reject > 5).
+        assert_eq!(
+            parse(&[
+                "create-mask",
+                "color-range",
+                "--point",
+                "0.1",
+                "0.2",
+                "--point",
+                "0.8",
+                "0.9",
+                "--area",
+                "0.2",
+                "0.3",
+                "0.6",
+                "0.7"
+            ]),
+            [json!({
+                "cmd": "create_mask",
+                "kind": "color_range",
+                "samples": [
+                    [0.1f32, 0.2f32],
+                    [0.8f32, 0.9f32],
+                    [0.2f32, 0.3f32, 0.6f32, 0.7f32]
+                ],
+                "amount": 0.5f32
+            })]
+        );
+        let too_many = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "create-mask",
+            "color-range",
+            "--point",
+            "0.1",
+            "0.1",
+            "--point",
+            "0.2",
+            "0.2",
+            "--point",
+            "0.3",
+            "0.3",
+            "--point",
+            "0.4",
+            "0.4",
+            "--point",
+            "0.5",
+            "0.5",
+            "--point",
+            "0.6",
+            "0.6",
+        ])
+        .unwrap();
+        assert!(requests(&too_many.command).is_err());
+    }
+
+    #[test]
+    fn create_mask_rejects_stale_ai_selection_completion() {
+        use std::net::TcpListener;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = TempDir(std::env::temp_dir().join(format!(
+            "rawmakase-ctl-stale-selection-{}",
+            std::process::id()
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        std::fs::write(
+            dir.0.join("control.json"),
+            json!({
+                "protocol": 1,
+                "port": listener.local_addr().unwrap().port(),
+                "token": "test-token",
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let end = stop.clone();
+        let server = std::thread::spawn(move || {
+            while !end.load(Ordering::Relaxed) {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    line.clear();
+                    let (state, result) = match req["cmd"].as_str().unwrap() {
+                        "create_mask" if req["kind"] == "background" => (
+                            json!({"generation":3,"revision":7}),
+                            json!({"selection_id":1,"status":"running"}),
+                        ),
+                        "create_mask" if req["kind"] == "subject" => (
+                            json!({"generation":3,"revision":7}),
+                            json!({"selection_id":2,"status":"running"}),
+                        ),
+                        "wait" => (
+                            json!({"generation":3,"revision":8}),
+                            json!({"status":"applied"}),
+                        ),
+                        "selection" if req["selection_id"] == 1 => (
+                            json!({"generation":3,"revision":8}),
+                            json!({"selection_id":1,"status":"completed","mask":0,"component":0,"generation":3,"revision":8}),
+                        ),
+                        "selection" if req["selection_id"] == 2 => (
+                            json!({"generation":4,"revision":0}),
+                            json!({"selection_id":2,"status":"completed","mask":0,"component":0,"generation":3,"revision":8}),
+                        ),
+                        other => panic!("unexpected cmd: {other}"),
+                    };
+                    let reply = json!({
+                        "ok": true,
+                        "protocol": 1,
+                        "request_id": req["request_id"],
+                        "state": state,
+                        "result": result,
+                    });
+                    writeln!(stream, "{reply}").unwrap();
+                }
+            }
+        });
+
+        let data_dir = dir.0.to_str().unwrap();
+        let ok_cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            data_dir,
+            "create-mask",
+            "background",
+        ])
+        .unwrap();
+        run(ok_cli).unwrap();
+
+        let stale_cli = Cli::try_parse_from([
+            "rawmakase-ctl",
+            "--data-dir",
+            data_dir,
+            "create-mask",
+            "subject",
+        ])
+        .unwrap();
+        let err = run(stale_cli).unwrap_err();
+        assert!(err.contains("stale_target"), "unexpected: {err}");
+
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap();
     }
 }

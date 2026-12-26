@@ -266,6 +266,27 @@ pub enum Operation {
     },
     Measure(crate::rendered::MeasureOptions),
     Job(u64),
+    /// Creates a new mask on the open photo (synchronous shape or asynchronous
+    /// AI selection).
+    CreateMask {
+        name: Option<String>,
+        source: rawmakase_protocol::request::MaskSource,
+    },
+    /// Adds, subtracts, or intersects a component on `target.mask`.
+    AddMaskComponent {
+        op: rawmakase_protocol::request::MaskOp,
+        source: rawmakase_protocol::request::MaskSource,
+    },
+    /// Inverts `target.mask`, or one component when `component` is set.
+    InvertMask {
+        component: Option<usize>,
+    },
+    /// Deletes `target.mask`, or one component when `component` is set.
+    DeleteMask {
+        component: Option<usize>,
+    },
+    /// Status of an asynchronous AI mask selection started via control.
+    Selection(u64),
     /// Builds previews of the selection, as the thumbnail menu does.
     BuildPreviews(crate::catalog::preview_cache::PreviewKind),
     /// Answers once `Until` holds, or after the time given, so a client waiting
@@ -299,6 +320,8 @@ pub enum Until {
     Loaded(PhotoId),
     /// The output job has finished, or does not exist.
     Job(u64),
+    /// The asynchronous AI mask selection has finished, or does not exist.
+    Selection(u64),
 }
 
 #[derive(Clone, Debug)]

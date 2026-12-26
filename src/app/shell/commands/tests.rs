@@ -3427,3 +3427,826 @@ fn set_parameters_enables_switched_off_panels_in_mixed_batches_and_undoes_in_one
     assert_eq!(undone.panels.state(Panel::Detail), PanelState::Off);
     assert_eq!(undone.panels.state(Panel::ColorMixer), PanelState::Off);
 }
+
+#[test]
+fn mask_commands_create_combine_invert_delete_and_undo() {
+    use crate::model::masks::{MaskOp, MaskShape};
+    use rawmakase_protocol::request::{MaskColorSample, MaskOp as WireMaskOp, MaskSource};
+
+    let (mut e, ctx) = editor();
+    let fresh_target = |e: &mut Editor, mask: Option<usize>| {
+        let state = e.command_state();
+        Target {
+            photo_id: state.photo_id,
+            generation: Some(state.generation),
+            revision: Some(state.revision),
+            mask,
+        }
+    };
+
+    // 1. Create Luminance Range mask with custom name.
+    let target = fresh_target(&mut e, None);
+    let outcome = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: Some("Highlights".into()),
+                    source: MaskSource::LuminanceRange {
+                        low: 0.6,
+                        high: 1.0,
+                        falloff: [0.15, 0.0],
+                    },
+                },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap();
+    let val = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(val["mask"], 0);
+    assert_eq!(val["component"], 0);
+    assert_eq!(val["status"], "completed");
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+    assert_eq!(e.core.document.edit.recipe().masks[0].name, "Highlights");
+
+    // 2. Subtract a Linear Gradient and Intersect a Radial Gradient on mask 0.
+    let target = fresh_target(&mut e, Some(0));
+    let out = e
+        .execute_command(
+            Command {
+                operation: Operation::AddMaskComponent {
+                    op: WireMaskOp::Subtract,
+                    source: MaskSource::Linear {
+                        from: [0.5, 0.0],
+                        to: [0.5, 0.5],
+                    },
+                },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(&out).unwrap()["component"], 1);
+
+    let target = fresh_target(&mut e, Some(0));
+    let out = e
+        .execute_command(
+            Command {
+                operation: Operation::AddMaskComponent {
+                    op: WireMaskOp::Intersect,
+                    source: MaskSource::Radial {
+                        center: [0.5, 0.5],
+                        radii: [0.3, 0.2],
+                        angle: 15.0,
+                        feather: 0.4,
+                    },
+                },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(&out).unwrap()["component"], 2);
+    let mask = &e.core.document.edit.recipe().masks[0];
+    assert_eq!(mask.components.len(), 3);
+    assert_eq!(mask.components[1].op, MaskOp::Subtract);
+    assert_eq!(mask.components[2].op, MaskOp::Intersect);
+
+    // 3. Create Color Range mask from point and area samples.
+    let target = fresh_target(&mut e, None);
+    let out = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: MaskSource::ColorRange {
+                        point: Some([0.5, 0.5]),
+                        area: Some([0.2, 0.2, 0.8, 0.8]),
+                        samples: vec![MaskColorSample::Point([0.1, 0.9])],
+                        amount: 0.4,
+                    },
+                },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(serde_json::to_value(&out).unwrap()["mask"], 1);
+    match &e.core.document.edit.recipe().masks[1].components[0].shape {
+        MaskShape::ColorRange { samples, amount } => {
+            assert_eq!(samples.len(), 3);
+            assert!((amount - 0.4).abs() < 1e-6);
+        }
+        other => panic!("expected ColorRange, got {other:?}"),
+    }
+
+    // 4. Invert mask 0, then invert component 1, and verify State.masks.
+    let target = fresh_target(&mut e, Some(0));
+    e.execute_command(
+        Command {
+            operation: Operation::InvertMask { component: None },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    let state = e.command_state();
+    assert!(state.masks[0].invert);
+    assert_eq!(state.masks[0].components.len(), 3);
+    assert_eq!(state.masks[0].components[0].kind, "luminance_range");
+    assert_eq!(state.masks[0].components[1].op, "subtract");
+    assert_eq!(state.masks[0].components[1].kind, "linear");
+    assert_eq!(state.masks[0].components[2].op, "intersect");
+    assert_eq!(state.masks[0].components[2].kind, "radial");
+
+    let target = fresh_target(&mut e, Some(0));
+    e.execute_command(
+        Command {
+            operation: Operation::InvertMask { component: Some(1) },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(e.core.document.edit.recipe().masks[0].components[1].invert);
+
+    // 5. Adding a component to an inverted mask preserves invert_after.
+    let target = fresh_target(&mut e, Some(0));
+    e.execute_command(
+        Command {
+            operation: Operation::AddMaskComponent {
+                op: WireMaskOp::Add,
+                source: MaskSource::LuminanceRange {
+                    low: 0.0,
+                    high: 0.3,
+                    falloff: [0.0, 0.1],
+                },
+            },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.core.document.edit.recipe().masks[0].invert);
+    assert!(e.core.document.edit.recipe().masks[0].components[2].invert_after);
+    let state = e.command_state();
+    assert!(state.masks[0].components[2].invert_after);
+
+    // 5b. Duplicate custom mask names are refused with already_exists.
+    let target = fresh_target(&mut e, None);
+    let dup = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: Some("Highlights".into()),
+                    source: MaskSource::LuminanceRange {
+                        low: 0.2,
+                        high: 0.5,
+                        falloff: [0.0, 0.0],
+                    },
+                },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(dup.code, "already_exists");
+
+    // 5c. Deleting a component on an unselected mask preserves the selected
+    // mask's selected component index.
+    let target = fresh_target(&mut e, Some(1));
+    e.execute_command(
+        Command {
+            operation: Operation::AddMaskComponent {
+                op: WireMaskOp::Add,
+                source: MaskSource::Linear {
+                    from: [0.0, 0.0],
+                    to: [1.0, 0.0],
+                },
+            },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    e.select_mask(Some(0), Some(2));
+    assert_eq!(e.selected_component(), Some((0, 2)));
+    let target = fresh_target(&mut e, Some(1));
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: Some(1) },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(e.selected_component(), Some((0, 2)));
+
+    // 6. Delete a single component, then delete a single-component mask via component: Some(0).
+    let target = fresh_target(&mut e, Some(0));
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: Some(3) },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 3);
+    assert!(e.core.document.edit.recipe().masks[0].invert);
+
+    let target = fresh_target(&mut e, Some(1));
+    let deleted_last = e
+        .execute_command(
+            Command {
+                operation: Operation::DeleteMask { component: Some(0) },
+                target,
+            },
+            &ctx,
+        )
+        .unwrap();
+    let deleted_last = serde_json::to_value(&deleted_last).unwrap();
+    assert_eq!(deleted_last["mask"], 1);
+    assert!(deleted_last.get("component").is_none());
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+    assert!(e.modal.is_none());
+
+    // 7. Delete the remaining mask and undo it cleanly.
+    let target = fresh_target(&mut e, Some(0));
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: None },
+            target,
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(e.core.document.edit.recipe().masks.is_empty());
+
+    e.execute_command(Command::new(Operation::Action(Action::Undo)), &ctx)
+        .unwrap();
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+}
+
+#[test]
+fn mask_commands_enforce_guards_scope_limits_and_protected_edits() {
+    use rawmakase_protocol::request::{MaskOp as WireMaskOp, MaskSource};
+
+    let (mut e, ctx) = editor();
+    let linear = MaskSource::Linear {
+        from: [0.0, 0.0],
+        to: [1.0, 0.0],
+    };
+
+    // create_mask rejects target.mask.
+    let state = e.command_state();
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: linear.clone(),
+                },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    mask: Some(0),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "unsupported_scope");
+
+    // add_mask_component / invert_mask / delete_mask require target.mask.
+    for op in [
+        Operation::AddMaskComponent {
+            op: WireMaskOp::Add,
+            source: linear.clone(),
+        },
+        Operation::InvertMask { component: None },
+        Operation::DeleteMask { component: None },
+    ] {
+        let state = e.command_state();
+        let err = e
+            .execute_command(
+                Command {
+                    operation: op,
+                    target: Target {
+                        generation: Some(state.generation),
+                        revision: Some(state.revision),
+                        ..Default::default()
+                    },
+                },
+                &ctx,
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "target_required");
+    }
+
+    // Out-of-bounds mask and component return not_found.
+    let state = e.command_state();
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::DeleteMask { component: None },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    mask: Some(0),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "not_found");
+
+    // Create MAX_GROUPS masks; the next one returns limit_reached.
+    for _ in 0..crate::model::masks::MAX_GROUPS {
+        let state = e.command_state();
+        e.execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: linear.clone(),
+                },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap();
+    }
+    let state = e.command_state();
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: linear,
+                },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "limit_reached");
+
+    // Protected edits refuse mask mutations.
+    let prev = e.core.document.edit.recipe().clone();
+    e.core
+        .document
+        .edit
+        .save_state_mut()
+        .protect("newer release".into());
+    let state = e.command_state();
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::DeleteMask { component: None },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    mask: Some(0),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "protected");
+    assert_eq!(*e.core.document.edit.recipe(), prev);
+}
+
+#[test]
+fn color_range_command_samples_committed_recipe_ignoring_crop_tool_and_before_compare() {
+    use crate::app::develop::before_after::Compare;
+    use crate::app::develop::state::Tool;
+    use crate::model::masks::MaskShape;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    // Build a two-tone image: left half dark, right half bright, then crop to
+    // the right half so committed `[0.25, 0.5]` is bright whereas uncropped
+    // `[0.25, 0.5]` (when Tool::Crop is active) would be dark.
+    let mut pixels = Vec::with_capacity(64 * 48);
+    for _y in 0..48 {
+        for x in 0..64 {
+            let v = if x < 32 { 0.02 } else { 0.8 };
+            pixels.push([v, v, v]);
+        }
+    }
+    let metadata = crate::camera_data::Metadata {
+        width: 64,
+        height: 48,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let im = Arc::new(crate::camera_data::CameraImage {
+        recovered: Default::default(),
+        width: 64,
+        height: 48,
+        pixels: pixels.into(),
+        metadata: metadata.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    });
+    e.core.document.metadata = Some(metadata);
+    e.core.document.set_image(im);
+    e.change_edit(None, |r| {
+        r.crop = [0.5, 0.0, 1.0, 1.0];
+        r.exposure = 1.0;
+    });
+
+    let sample_at = |e: &mut Editor, point: [f32; 2], area: Option<[f32; 4]>| {
+        let state = e.command_state();
+        let source = match area {
+            Some(rect) => MaskSource::ColorRange {
+                point: None,
+                area: Some(rect),
+                samples: Vec::new(),
+                amount: 0.5,
+            },
+            None => MaskSource::ColorRange {
+                point: Some(point),
+                area: None,
+                samples: Vec::new(),
+                amount: 0.5,
+            },
+        };
+        e.execute_command(
+            Command {
+                operation: Operation::CreateMask { name: None, source },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap();
+        let last = e.core.document.edit.recipe().masks.last().unwrap();
+        match &last.components[0].shape {
+            MaskShape::ColorRange { samples, .. } => samples[0].clone(),
+            other => panic!("expected ColorRange, got {other:?}"),
+        }
+    };
+
+    // Baseline in normal view.
+    let baseline_pt = sample_at(&mut e, [0.25, 0.5], None);
+    let baseline_area = sample_at(&mut e, [0.0, 0.0], Some([0.1, 0.2, 0.4, 0.8]));
+
+    // With Crop tool active and BeforeOnly compare active, control sampling
+    // must still match the committed recipe (`preview_photo`).
+    e.view.set_tool(Tool::Crop);
+    e.set_compare(Compare::BeforeOnly);
+    let under_crop_before_pt = sample_at(&mut e, [0.25, 0.5], None);
+    let under_crop_before_area = sample_at(&mut e, [0.0, 0.0], Some([0.1, 0.2, 0.4, 0.8]));
+    assert_eq!(under_crop_before_pt, baseline_pt);
+    assert_eq!(under_crop_before_area, baseline_area);
+}
+
+#[test]
+fn color_range_point_sampling_uses_ai_denoise_source() {
+    use crate::camera_data::CameraImage;
+    use crate::develop::AiSource;
+    use crate::model::masks::MaskShape;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    let (w, h) = (12usize, 8usize);
+    let metadata = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    let blue = Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: vec![[0.1, 0.2, 0.7]; w * h].into(),
+        metadata: metadata.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    });
+    e.core.document.metadata = Some(metadata.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&metadata);
+    e.core.document.set_image(blue.clone());
+
+    let denoised = CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: vec![[0.1, 0.7, 0.2]; w * h].into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let source = AiSource::recover(denoised, rawmakase_cancel::Cancel::NEVER).unwrap();
+    e.core.document.ai.begin_test_request(&blue);
+    e.ai_denoise_update(crate::ai_denoise::Update {
+        plain: Arc::downgrade(&blue),
+        state: crate::ai_denoise::State::Ready(source),
+    });
+    e.core.document.edit.setup_mut().ai_denoise.enabled = true;
+    e.core.document.edit.setup_mut().ai_denoise.amount = 1.;
+
+    let sample_point = |e: &mut Editor| {
+        let state = e.command_state();
+        e.execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: None,
+                    source: MaskSource::ColorRange {
+                        point: Some([0.5, 0.5]),
+                        area: None,
+                        samples: Vec::new(),
+                        amount: 0.5,
+                    },
+                },
+                target: Target {
+                    generation: Some(state.generation),
+                    revision: Some(state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap();
+        let last = e.core.document.edit.recipe().masks.last().unwrap();
+        match &last.components[0].shape {
+            MaskShape::ColorRange { samples, .. } => samples[0].colors()[0],
+            other => panic!("expected ColorRange, got {other:?}"),
+        }
+    };
+
+    let ai_lab = sample_point(&mut e);
+    assert!(
+        ai_lab[1] < -0.05 && ai_lab[2] > 0.,
+        "expected green from AI Denoise source, got {ai_lab:?}"
+    );
+
+    e.core.document.edit.setup_mut().ai_denoise.enabled = false;
+    let raw_lab = sample_point(&mut e);
+    assert!(
+        raw_lab[2] < -0.05,
+        "expected blue from un-denoised image once AI Denoise is off, got {raw_lab:?}"
+    );
+}
+
+#[test]
+fn duplicate_create_mask_name_does_not_apply_remembered_crop() {
+    use super::Tool;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    let linear = MaskSource::Linear {
+        from: [0.0, 0.0],
+        to: [1.0, 1.0],
+    };
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: Some("Sky".into()),
+                source: linear.clone(),
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    // Activate Crop with a remembered aspect ratio that hasn't been read yet.
+    e.view.set_tool(Tool::Crop);
+    e.view.remember_aspect = true;
+    e.view.aspect_read = false;
+    e.view.aspect_carried = false;
+    e.view.chosen_aspect = 1.0;
+
+    let before_state = e.command_state();
+    let before_crop = e.core.document.edit.recipe().crop;
+    assert_eq!(before_crop, [0., 0., 1., 1.]);
+
+    let err = e
+        .execute_command(
+            Command {
+                operation: Operation::CreateMask {
+                    name: Some("Sky".into()),
+                    source: linear,
+                },
+                target: Target {
+                    generation: Some(before_state.generation),
+                    revision: Some(before_state.revision),
+                    ..Default::default()
+                },
+            },
+            &ctx,
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "already_exists");
+    assert_eq!(e.core.document.edit.recipe().crop, [0., 0., 1., 1.]);
+    assert_eq!(e.command_state().revision, before_state.revision);
+}
+
+#[test]
+fn color_range_sampling_uses_pending_remembered_crop() {
+    use super::Tool;
+    use crate::camera_data::CameraImage;
+    use crate::model::masks::MaskShape;
+    use rawmakase_protocol::request::MaskSource;
+
+    let (mut e, ctx) = editor();
+    // 24x8 image: outer thirds blue, center 8x8 square green.
+    let (w, h) = (24usize, 8usize);
+    let mut pixels = Vec::with_capacity(w * h);
+    for _y in 0..h {
+        for x in 0..w {
+            if (8..16).contains(&x) {
+                pixels.push([0.1, 0.7, 0.2]);
+            } else {
+                pixels.push([0.1, 0.2, 0.7]);
+            }
+        }
+    }
+    let metadata = crate::camera_data::Metadata {
+        source: crate::camera_data::Source::Rendered,
+        width: w as u32,
+        height: h as u32,
+        wb: [1.; 3],
+        ..Default::default()
+    };
+    e.core.document.metadata = Some(metadata.clone());
+    *e.core.document.edit.setup_mut() = crate::model::recipe::Recipe::for_rendered(&metadata);
+    e.core.document.set_image(Arc::new(CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: pixels.into(),
+        metadata,
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    }));
+
+    // Unread 1:1 remembered crop will crop to the center 8x8 green square.
+    e.view.set_tool(Tool::Crop);
+    e.view.remember_aspect = true;
+    e.view.aspect_read = false;
+    e.view.aspect_carried = false;
+    e.view.chosen_aspect = 1.0;
+
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: None,
+                source: MaskSource::ColorRange {
+                    // [0.1, 0.5] is blue on the uncropped 24x8 image, but green
+                    // inside the committed 1:1 center square.
+                    point: Some([0.1, 0.5]),
+                    area: None,
+                    samples: Vec::new(),
+                    amount: 0.5,
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+
+    let crop = e.core.document.edit.recipe().crop;
+    assert!((crop[0] - 1.0 / 3.0).abs() < 1e-4, "crop={crop:?}");
+    assert!((crop[2] - 2.0 / 3.0).abs() < 1e-4, "crop={crop:?}");
+    let lab = match &e.core.document.edit.recipe().masks[0].components[0].shape {
+        MaskShape::ColorRange { samples, .. } => samples[0].colors()[0],
+        other => panic!("expected ColorRange, got {other:?}"),
+    };
+    assert!(
+        lab[1] < -0.05 && lab[2] > 0.,
+        "expected green from committed square crop, got {lab:?}"
+    );
+}
+
+#[test]
+fn create_and_add_mask_end_active_mask_drag() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    use rawmakase_protocol::request::{MaskOp as WireMaskOp, MaskSource};
+
+    let (mut e, ctx) = editor();
+    let radial = MaskShape::Radial {
+        center: [0.5, 0.5],
+        radii: [0.25, 0.2],
+        angle: 0.,
+        feather: 0.5,
+    };
+    e.change_edit(None, |r| {
+        r.masks.push(MaskGroup {
+            name: "Radial".into(),
+            components: vec![MaskComponent::new(radial.clone())],
+            ..Default::default()
+        });
+    });
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.begin_handle_drag_for_tests(radial.clone());
+    assert!(e.view.masking.has_active_drag());
+
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::CreateMask {
+                name: None,
+                source: MaskSource::Linear {
+                    from: [0.0, 0.0],
+                    to: [1.0, 1.0],
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.begin_handle_drag_for_tests(radial.clone());
+    assert!(e.view.masking.has_active_drag());
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::AddMaskComponent {
+                op: WireMaskOp::Subtract,
+                source: MaskSource::Linear {
+                    from: [0.5, 0.0],
+                    to: [0.5, 1.0],
+                },
+            },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                mask: Some(0),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.begin_handle_drag_for_tests(radial);
+    assert!(e.view.masking.has_active_drag());
+    let state = e.command_state();
+    e.execute_command(
+        Command {
+            operation: Operation::DeleteMask { component: Some(1) },
+            target: Target {
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                mask: Some(0),
+                ..Default::default()
+            },
+        },
+        &ctx,
+    )
+    .unwrap();
+    assert!(!e.view.masking.has_active_drag());
+}

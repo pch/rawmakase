@@ -137,6 +137,10 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |
 | `set_crop` | Sets an explicit normalized `[left, top, right, bottom]` crop rectangle (`rect`) or fits the largest crop of a literal width/height ratio (`aspect`, with optional `center`), as one undo step |
 | `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
+| `create_mask` | Creates a mask from Select Subject, Sky or Background (waiting up to 60 seconds via AI Masks), luminance or color range, or a linear or radial gradient; returns the mask index and fresh state |
+| `add_mask_component` | Adds, subtracts or intersects a Subject, Sky, Background, range or gradient component on an existing `target.mask` |
+| `invert_mask` | Inverts `target.mask`, or one component when `component` is given, as one undo step |
+| `delete_mask` | Deletes `target.mask`, or one component when `component` is given (deleting the last component deletes the mask), as one undo step |
 | `list_presets` | Lists develop presets with ids, groups and how they fit the open photo |
 | `apply_preset` | Applies a develop preset by id or name as one undo step and reports skipped settings |
 | `list_profiles` | Lists camera profiles and looks that fit the open photo with ids, groups, Profile Amount support and active state |
@@ -169,10 +173,22 @@ with an optional `[x, y]` `center` clamped inside the frame. `get_state` reports
 lie in −1…2). Crop tools are global only.
 
 All editing tools require a `target` containing the latest `generation` and
-`revision`; include `photo_id` for catalog photos. Only parameter edits accept
-an optional `mask` index. Use fresh guards returned in `structuredContent.state`
-after each edit. Library rating, flag and label actions always require an explicit
-`photo_id` from `find_photos`, even if a photo is selected. Stale guards produce a tool error without applying the command.
+`revision`; include `photo_id` for catalog photos. Parameter edits accept an
+optional `mask` index, while `add_mask_component`, `invert_mask` and
+`delete_mask` require `target.mask`. `create_mask` creates a new mask (omit
+`target.mask`) and returns its index in `result.mask` alongside the fresh guards
+in `structuredContent.state`. For `color_range`, `point` (`[x, y]`) and `area`
+(`[x0, y0, x1, y1]`) use normalized `0..=1` coordinates on the developed photo
+(matching `preview_photo`); `linear` and `radial` use normalized image-space
+coordinates (`-4..=4`, where `0..=1` is the oriented photo before crop and
+transform, and radial `radii` are fractions of the long edge). AI masks
+(`subject`, `sky`, `background`) run through the bundled AI Masks extension on a
+cataloged photo with its models installed, and wait up to 60 seconds until ready.
+Deleting a mask or component with `delete_mask` affects only the open photo and
+never opens an Auto Sync confirmation dialog. Use fresh guards returned in
+`structuredContent.state` after each edit. Library rating, flag and label
+actions always require an explicit `photo_id` from `find_photos`, even if a
+photo is selected. Stale guards produce a tool error without applying the command.
 
 ## Example workflow
 
@@ -246,6 +262,5 @@ already-applied edit or completed file export. Preview polling stops on
 cancellation and removes its temporary directory.
 
 A minimized or suspended desktop may not process commands; queued requests
-expire safely. This server does not provide a headless editor, remote HTTP
-access, or tools for creating/deleting masks. Existing masks can be adjusted.
-For shell automation without MCP, see [External control](automation.md).
+expire safely. This server does not provide a headless editor or remote HTTP
+access. For shell automation without MCP, see [External control](automation.md).

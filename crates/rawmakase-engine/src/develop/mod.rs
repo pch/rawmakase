@@ -85,8 +85,8 @@ pub use negative::{
 pub(crate) use pipeline::{Camera, camera_stage, render_base};
 pub use pipeline::{
     MeasureCrop, neutral_pick, pick_fringe, preview, render, render_export,
-    render_export_with_filters, render_export_with_sharpening, render_region, render_with_ai,
-    render_with_filters,
+    render_export_with_filters, render_export_with_sharpening, render_region,
+    render_region_with_ai, render_with_ai, render_with_filters,
 };
 pub use quality::{
     CameraRawSdrRender, check_hdr_master, render_camera_raw_sdr_preview_with_filters,
