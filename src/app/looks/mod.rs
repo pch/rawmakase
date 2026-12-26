@@ -362,26 +362,51 @@ impl Editor {
     /// Chooses `profile` for the photo as the Profile menu does, in the edit
     /// frame drawing the tab: one History step, the Treatment following.
     pub(in crate::app) fn apply_look(&mut self, profile: Option<Arc<CameraProfile>>) {
+        let _ = self.apply_look_with_amount(profile, None);
+    }
+
+    /// Chooses `profile` (and optional Profile Amount `0.0..=2.0`) as one
+    /// History step, with Treatment following. Returns whether the recipe
+    /// changed, or an error message if `amount` is given for a profile that
+    /// does not support Profile Amount.
+    pub(in crate::app) fn apply_look_with_amount(
+        &mut self,
+        profile: Option<Arc<CameraProfile>>,
+        amount: Option<f32>,
+    ) -> Result<bool, &'static str> {
+        if amount.is_some() && !profile.as_ref().is_some_and(|p| p.supports_amount()) {
+            return Err("This profile does not support Profile Amount");
+        }
         let previewed =
             self.core.looks.hover.take().is_some() && self.core.presets.preview.take().is_some();
-        // The photo's own look again changes nothing, its Amount included, as
-        // choosing it again in the menu does.
+        // The photo's own look again changes nothing when no amount is given,
+        // keeping its Amount as choosing it again in the menu does.
         if same(
             self.core.document.edit.recipe().profile.as_ref(),
             profile.as_ref(),
         ) {
+            if let Some(amount) = amount
+                && self.core.document.edit.recipe().profile_amount != amount
+            {
+                self.change_edit(None, |r| r.profile_amount = amount);
+                return Ok(true);
+            }
             if previewed {
                 self.schedule();
             }
-            return;
+            return Ok(false);
         }
         let m = self.core.document.metadata.clone();
         let mut draft = self.core.document.edit.recipe().clone();
         let old = draft.choose_profile(profile, m.as_ref());
+        if let Some(amount) = amount {
+            draft.profile_amount = amount;
+        }
         if m.is_some() {
             self.apply_profile_treatment(&mut draft, old.as_deref());
         }
         self.change_edit(None, |r| *r = draft);
+        Ok(true)
     }
 
     /// The pointer rests on tile `key`: once it has for [`HOVER_PREVIEW`], the

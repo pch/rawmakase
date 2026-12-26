@@ -10,7 +10,7 @@
 // and clients build on.
 #![warn(missing_docs)]
 use clap::{Parser, Subcommand};
-use rawmakase_protocol::request::{CollectionKind, MAX_TICKS, Module, Press};
+use rawmakase_protocol::request::{CollectionKind, MAX_PROFILE_AMOUNT, MAX_TICKS, Module, Press};
 use rawmakase_protocol::{Endpoint, PROTOCOL, Request, Target};
 use serde_json::{Value, json};
 use std::{
@@ -123,6 +123,29 @@ enum Command {
         /// `name` is the preset's id, as `presets` lists it
         #[arg(long)]
         id: bool,
+    },
+    /// List camera profiles that fit the open photo, as the Develop Profile menu does
+    Profiles {
+        /// Only the profiles in this group (submenu)
+        #[arg(long)]
+        group: Option<String>,
+    },
+    /// Set the open photo's camera profile by name or id (and optionally its
+    /// Profile Amount, 0–200%), or adjust the current profile's amount alone
+    Profile {
+        /// Profile name (or part of it when unique), or its id with --id;
+        /// omit with --amount to adjust the current profile's amount
+        #[arg(required_unless_present = "amount")]
+        name: Option<String>,
+        /// Only look in this group (submenu)
+        #[arg(long, conflicts_with = "id", requires = "name")]
+        group: Option<String>,
+        /// `name` is the profile's id, as `profiles` lists it
+        #[arg(long, requires = "name")]
+        id: bool,
+        /// Profile Amount in percent (0–200), for a profile that supports Amount
+        #[arg(long, allow_negative_numbers = true)]
+        amount: Option<f64>,
     },
     /// Run a named application action (see capabilities)
     Action { name: String },
@@ -664,6 +687,38 @@ fn commands(command: &Command) -> Result<Vec<Request>, String> {
                 }]
             }
         }
+        Command::Profiles { group } => vec![Request::Profiles {
+            group: group.clone(),
+        }],
+        Command::Profile {
+            name,
+            group,
+            id,
+            amount,
+        } => {
+            if let Some(a) = *amount
+                && !(a.is_finite() && (0. ..=MAX_PROFILE_AMOUNT).contains(&a))
+            {
+                return Err(format!(
+                    "amount must be between 0 and {MAX_PROFILE_AMOUNT:.0}"
+                ));
+            }
+            if *id {
+                vec![Request::Profile {
+                    id: name.clone(),
+                    name: None,
+                    group: None,
+                    amount: *amount,
+                }]
+            } else {
+                vec![Request::Profile {
+                    id: None,
+                    name: name.clone(),
+                    group: group.clone(),
+                    amount: *amount,
+                }]
+            }
+        }
         Command::Action { name } => vec![action(name)],
         Command::Save => vec![Request::Save],
         Command::BuildPreviews { kind } => vec![Request::BuildPreviews {
@@ -1187,6 +1242,8 @@ pub fn run(cli: Cli) -> Result<(), String> {
         | Command::RemoveFromCollection { .. }
         | Command::Presets { .. }
         | Command::Preset { .. }
+        | Command::Profiles { .. }
+        | Command::Profile { .. }
         | Command::Job { .. }
         | Command::BuildPreviews { .. }
         | Command::Export { .. }
@@ -1280,6 +1337,7 @@ mod tests {
             (vec!["rawmakase-ctl", "photos", "example"], "photos"),
             (vec!["rawmakase-ctl", "job", "1"], "job"),
             (vec!["rawmakase-ctl", "presets"], "presets"),
+            (vec!["rawmakase-ctl", "profiles"], "profiles"),
             (vec!["rawmakase-ctl", "build-previews"], "build_previews"),
             (vec!["rawmakase-ctl", "collections"], "collections"),
             (
@@ -1329,6 +1387,50 @@ mod tests {
         assert!(
             Cli::try_parse_from(["rawmakase-ctl", "preset", "x", "--id", "--group", "g"]).is_err()
         );
+    }
+
+    #[test]
+    fn profiles_are_listed_and_set_by_name_id_or_amount() {
+        let request = |args: &[&str]| {
+            let cli = Cli::try_parse_from(args).unwrap();
+            requests(&cli.command).unwrap().remove(0)
+        };
+        assert_eq!(
+            request(&["rawmakase-ctl", "profiles", "--group", "Fujifilm"]),
+            json!({"cmd":"profiles","group":"Fujifilm"})
+        );
+        assert_eq!(
+            request(&[
+                "rawmakase-ctl",
+                "profile",
+                "Classic Chrome",
+                "--group",
+                "Fujifilm",
+                "--amount",
+                "75"
+            ]),
+            json!({"cmd":"profile","name":"Classic Chrome","group":"Fujifilm","amount":75.0})
+        );
+        assert_eq!(
+            request(&["rawmakase-ctl", "profile", "--id", "camera-matrix"]),
+            json!({"cmd":"profile","id":"camera-matrix"})
+        );
+        assert_eq!(
+            request(&["rawmakase-ctl", "profile", "--amount", "125"]),
+            json!({"cmd":"profile","amount":125.0})
+        );
+        assert!(Cli::try_parse_from(["rawmakase-ctl", "profile"]).is_err());
+        assert!(
+            Cli::try_parse_from(["rawmakase-ctl", "profile", "x", "--id", "--group", "g"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["rawmakase-ctl", "profile", "--group", "g", "--amount", "50"])
+                .is_err()
+        );
+        let bad = Cli::try_parse_from(["rawmakase-ctl", "profile", "--amount", "250"]).unwrap();
+        assert!(requests(&bad.command).is_err());
+        let neg = Cli::try_parse_from(["rawmakase-ctl", "profile", "--amount", "-5"]).unwrap();
+        assert!(requests(&neg.command).is_err());
     }
 
     #[test]

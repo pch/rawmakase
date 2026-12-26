@@ -64,6 +64,8 @@ pub const DEFAULT_PREVIEW_EDGE: u32 = 1600;
 pub const MAX_WAIT_MS: u64 = 5000;
 /// How long a `wait` waits when it is not told, in milliseconds.
 pub const DEFAULT_WAIT_MS: u64 = 1000;
+/// The largest Profile Amount in displayed percent (`0..=200`).
+pub const MAX_PROFILE_AMOUNT: f64 = 200.;
 
 /// One command, tagged by `cmd`. Fields marked optional may be left out;
 /// those read leniently (`photos`, `presets`, `preset`, `open` and `note`'s
@@ -219,6 +221,50 @@ pub enum Request {
             skip_serializing_if = "Option::is_none"
         )]
         group: Option<String>,
+    },
+    /// The camera profiles that fit the open photo in Develop, of one group or all.
+    Profiles {
+        /// Only the profiles of this group, by its name as the Profile menu shows it.
+        #[serde(
+            default,
+            deserialize_with = "profile_group",
+            skip_serializing_if = "Option::is_none"
+        )]
+        group: Option<String>,
+    },
+    /// Sets the open photo's camera profile by `id`, or else by `name` within an
+    /// optional `group`, as one undo step. Optionally sets Profile Amount
+    /// (`0..=200` percent) in the same step for a profile that supports Amount,
+    /// or adjusts the current profile's amount when `id` and `name` are left out.
+    Profile {
+        /// The profile's id, as `profiles` lists it.
+        #[serde(
+            default,
+            deserialize_with = "profile_id",
+            skip_serializing_if = "Option::is_none"
+        )]
+        id: Option<String>,
+        /// The profile's name, when there is no `id`.
+        #[serde(
+            default,
+            deserialize_with = "profile_name",
+            skip_serializing_if = "Option::is_none"
+        )]
+        name: Option<String>,
+        /// The group `name` is looked for in; every group when left out.
+        #[serde(
+            default,
+            deserialize_with = "profile_group",
+            skip_serializing_if = "Option::is_none"
+        )]
+        group: Option<String>,
+        /// Optional Profile Amount in displayed percent (`0..=200`).
+        #[serde(
+            default,
+            deserialize_with = "profile_amount",
+            skip_serializing_if = "Option::is_none"
+        )]
+        amount: Option<f64>,
     },
     /// Sets a tone curve's points.
     Curve {
@@ -932,6 +978,28 @@ fn caption<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 }
 fn note_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     string(d, "note").map(Some)
+}
+fn optional_string<'de, D: Deserializer<'de>>(d: D, key: &str) -> Result<Option<String>, D::Error> {
+    Option::<String>::deserialize(d)
+        .map_err(|_| D::Error::custom(format!("{key} must be a string")))
+}
+fn profile_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_string(d, "id")
+}
+fn profile_name<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_string(d, "name")
+}
+fn profile_group<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    optional_string(d, "group")
+}
+fn profile_amount<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D::Error> {
+    match Option::<f64>::deserialize(d) {
+        Ok(None) => Ok(None),
+        Ok(Some(n)) if n.is_finite() && (0. ..=MAX_PROFILE_AMOUNT).contains(&n) => Ok(Some(n)),
+        _ => Err(D::Error::custom(format!(
+            "amount must be a number from 0 to {MAX_PROFILE_AMOUNT:.0}"
+        ))),
+    }
 }
 fn collection_id<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
     integer(d, "collection_id", 1, i64::MAX)
@@ -1714,6 +1782,105 @@ mod tests {
             (
                 json!({"cmd":"crop","reset":"yes"}),
                 "reset must be a boolean",
+            ),
+        ] {
+            let error = parse(value.clone()).unwrap_err();
+            assert!(error.contains(message), "{value}: {error}");
+        }
+    }
+
+    #[test]
+    fn profile_requests_parse_and_validate_bounds() {
+        assert_eq!(
+            parse(json!({"cmd":"profiles"})).unwrap(),
+            Request::Profiles { group: None }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profiles","group":"Fujifilm"})).unwrap(),
+            Request::Profiles {
+                group: Some("Fujifilm".into())
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profiles","group":null})).unwrap(),
+            Request::Profiles { group: None }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profile","id":"camera-matrix","name":null,"amount":null})).unwrap(),
+            Request::Profile {
+                id: Some("camera-matrix".into()),
+                name: None,
+                group: None,
+                amount: None,
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profile","name":"Classic Chrome","group":"Fujifilm","amount":75}))
+                .unwrap(),
+            Request::Profile {
+                id: None,
+                name: Some("Classic Chrome".into()),
+                group: Some("Fujifilm".into()),
+                amount: Some(75.),
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profile","amount":0})).unwrap(),
+            Request::Profile {
+                id: None,
+                name: None,
+                group: None,
+                amount: Some(0.),
+            }
+        );
+        assert_eq!(
+            parse(json!({"cmd":"profile","amount":200})).unwrap(),
+            Request::Profile {
+                id: None,
+                name: None,
+                group: None,
+                amount: Some(200.),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(Request::Profiles { group: None }).unwrap(),
+            json!({"cmd":"profiles"})
+        );
+        assert_eq!(
+            serde_json::to_value(Request::Profile {
+                id: None,
+                name: Some("Classic Chrome".into()),
+                group: Some("Fujifilm".into()),
+                amount: Some(80.),
+            })
+            .unwrap(),
+            json!({"cmd":"profile","name":"Classic Chrome","group":"Fujifilm","amount":80.0})
+        );
+        for (value, message) in [
+            (
+                json!({"cmd":"profiles","group":42}),
+                "group must be a string",
+            ),
+            (json!({"cmd":"profile","id":42}), "id must be a string"),
+            (
+                json!({"cmd":"profile","name":true}),
+                "name must be a string",
+            ),
+            (
+                json!({"cmd":"profile","group":[]}),
+                "group must be a string",
+            ),
+            (
+                json!({"cmd":"profile","amount":-1}),
+                "amount must be a number from 0 to 200",
+            ),
+            (
+                json!({"cmd":"profile","amount":201}),
+                "amount must be a number from 0 to 200",
+            ),
+            (
+                json!({"cmd":"profile","amount":"75"}),
+                "amount must be a number from 0 to 200",
             ),
         ] {
             let error = parse(value.clone()).unwrap_err();

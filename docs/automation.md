@@ -105,6 +105,28 @@ rawmakase control presets --group "My Presets"
 rawmakase control preset "Ett B&W New"
 ```
 
+Camera profiles and looks that fit the open photo in Develop are listed by
+`profiles` and chosen by `profile`, as the Develop Profile menu does: one
+History step when the profile or amount changes (including white-balance/baseline
+sync and Color/B&W treatment transitions; an unchanged selection returns
+`changed: false` and adds no History step, so scripts should check `changed`
+before undoing), with `state.profile` reporting the active profile's displayed name
+(`"Default (camera matrix)"` when none is chosen on a RAW) and
+`state.profile_amount` reporting Profile Amount in displayed percent (`0..=200`)
+when the active profile supports it (or `null` otherwise). A name matches in any
+case, or part of one when only one fitting profile has it; an ambiguous match
+fails and lists the matches, so add `--group` or use `--id`. Ids name profiles
+in the open photo's list only and are never read as file paths. Pass `--amount`
+(`0..=200`) to set Profile Amount in the same undo step, or omit the name to
+adjust only the current profile's amount; profiles without Profile Amount
+support refuse `--amount`.
+
+```bash
+rawmakase control profiles --group Fuji-ish
+rawmakase control profile "Classic Chrome-ish" --group Fuji-ish --amount 75
+rawmakase control profile --amount 100
+```
+
 Point curves can be set on `rgb`, `red`, `green` or `blue` with `curve` (as well
 as the `curve` protocol command and MCP tools), changing one channel per undo
 step and leaving the others untouched. `state.tone_curve` includes RGB and
@@ -319,6 +341,8 @@ use target guards for a sequence that must refer to the same edit.
 | `set_photo_metadata` | `photo_id`; at least one of `title`, `caption`, `note` (empty text clears the field; one left out stays) | `photo`: its `id` and the fields set, as they are after the change (never a field not asked about); one undo step |
 | `presets` | optional `group` | Develop presets: `id`, `name`, `group`, `builtin`, `issue` |
 | `preset` | `id`, or `name` with optional `group`; optional `target` | `applied` preset and skipped settings |
+| `profiles` | optional `group` | Fitting camera profiles for the open Develop photo: `id`, `name`, `group`, optional `section`, `supports_amount`, `monochrome`, `active` |
+| `profile` | `id`, or `name` with optional `group`, and/or `amount` (0…200); optional `target` | `profile`: `id`, `name`, `group`, `supports_amount`, `amount`, `changed`; one undo step when `changed` is true (no step when unchanged) |
 | `set` | `param`, finite `value`, optional `target` | Post-edit state |
 | `curve` | `channel`: `rgb`, `red`, `green` or `blue`; `points`: 2–32 normalized input/output pairs; optional `target` | Post-edit state |
 | `crop` | exactly one of `rect` (`[left, top, right, bottom]` in 0–1, width/height ≥ 0.01), `aspect` (positive number or `W:H` string, with optional `center`: `[x, y]` in 0–1), or `reset: true`; optional `target` | Post-edit state |
@@ -358,8 +382,8 @@ different command ends that group. Auto tone and white-balance commands return
 
 Common error codes include `invalid_request`, `unsupported_protocol`,
 `unauthorized`, `adapter_disabled`, `busy`, `stale_target`, `target_required`, `no_document`,
-`not_ready`, `unsupported_parameter`, `not_editable`, `protected`, `save_failed`,
-`already_exists`, `not_found`, `no_catalog`, `not_applied` (the catalog refused
+`not_ready`, `unsupported_parameter`, `unsupported_amount`, `not_editable`, `protected`, `save_failed`,
+`already_exists`, `not_found`, `ambiguous`, `no_catalog`, `not_applied` (the catalog refused
 the change, with its reason) and `unknown_job`. `open` returns `not_editable` for a photo whose
 file is offline, or a JPEG, PNG or TIFF Develop can't edit (a CMYK JPEG, say);
 any other JPEG, PNG or TIFF opens as a RAW does. On a JPEG, PNG or TIFF,

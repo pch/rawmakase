@@ -124,7 +124,7 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | Tool | What it does |
 | --- | --- |
 | `get_capabilities` | Lists parameter names, displayed units/ranges, supported actions and curve limits |
-| `get_state` | Reads current photo, generation/revision, values, crop rectangle, curves, masks, loading and saving state |
+| `get_state` | Reads current photo, camera profile and amount, generation/revision, values, crop rectangle, curves, masks, loading and saving state |
 | `find_photos` | Searches catalog filenames and capture dates (`captured`: `2026-09-25`, `2026-09` or `2026`) with pagination |
 | `list_collections` | Lists collection sets, collections and smart collections with ids, parents and photo counts |
 | `create_collection_set` | Makes a collection set, at the top or in another set, and returns its id |
@@ -138,6 +138,8 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
 | `list_presets` | Lists develop presets with ids, groups and how they fit the open photo |
 | `apply_preset` | Applies a develop preset by id or name as one undo step and reports skipped settings |
+| `list_profiles` | Lists camera profiles and looks that fit the open photo with ids, groups, Profile Amount support and active state |
+| `set_profile` | Sets the open photo's camera profile by id or name (and optional Profile Amount, 0–200%) as one undo step, or adjusts the active profile's amount |
 | `apply_curve_preset` | Applies linear, medium-contrast or strong-contrast RGB curves, retaining the individual color channels |
 | `auto_tone` | Starts automatic tone adjustment |
 | `auto_white_balance` | Starts automatic white balance |

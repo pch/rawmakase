@@ -5,6 +5,7 @@ use rawmakase_app::app::shell::commands::parameter;
 mod photo_text;
 use crate::app::Module;
 use rawmakase_app::app::shell::commands::preset;
+use rawmakase_app::app::shell::commands::profile;
 pub(in crate::app) use rawmakase_app::app::shell::commands::registry;
 pub(in crate::app) use rawmakase_app::app::shell::commands::reply;
 pub(in crate::app) use rawmakase_app::app::shell::commands::types;
@@ -17,7 +18,7 @@ pub(in crate::app) use types::{
     Target, Until,
 };
 #[cfg(test)]
-use types::{CurveChannel, PresetTarget};
+use types::{CurveChannel, PresetTarget, ProfileTarget};
 use types::{TURN_PAUSE, TurnScope};
 
 use crate::app::{Editor, develop::state::Tool};
@@ -128,6 +129,8 @@ impl Editor {
                         "set_photo_metadata",
                         "presets",
                         "preset",
+                        "profiles",
+                        "profile",
                         "curve",
                         "crop",
                         "set",
@@ -263,6 +266,27 @@ impl Editor {
                     ),
                 });
             }
+            Operation::Profiles { group } => {
+                self.require_develop()?;
+                let include_matrix = !self
+                    .core
+                    .document
+                    .metadata
+                    .as_ref()
+                    .is_some_and(crate::camera_data::Metadata::is_rendered);
+                let candidates = profile::candidates(
+                    &self.core.document.profiles,
+                    &self.core.document.profile_groups,
+                    include_matrix,
+                );
+                return Ok(Outcome::Profiles {
+                    profiles: profile::summaries(
+                        &candidates,
+                        self.core.document.edit.recipe().profile.as_ref(),
+                        group.as_deref(),
+                    ),
+                });
+            }
             _ => {}
         }
         self.core.check_command_target_core(&operation, &target)?;
@@ -381,6 +405,38 @@ impl Editor {
                     .apply_preset(i)
                     .map_err(|e| Error::new("not_applied", format!("{e:#}")))?;
                 return Ok(Outcome::Preset { applied });
+            }
+            Operation::Profile { target, amount } => {
+                self.require_develop()?;
+                let include_matrix = !self
+                    .core
+                    .document
+                    .metadata
+                    .as_ref()
+                    .is_some_and(crate::camera_data::Metadata::is_rendered);
+                let candidates = profile::candidates(
+                    &self.core.document.profiles,
+                    &self.core.document.profile_groups,
+                    include_matrix,
+                );
+                let chosen = match target {
+                    types::ProfileTarget::Current => {
+                        self.core.document.edit.recipe().profile.clone()
+                    }
+                    other => profile::find(&candidates, &other)?,
+                };
+                let changed = self
+                    .apply_look_with_amount(chosen, amount)
+                    .map_err(|msg| Error::new("unsupported_amount", msg))?;
+                return Ok(Outcome::Profile {
+                    profile: profile::applied(
+                        self.core.document.edit.recipe(),
+                        self.core.document.metadata.as_ref(),
+                        &self.core.document.profile_groups,
+                        &candidates,
+                        changed,
+                    ),
+                });
             }
             Operation::Curve(channel, points) => {
                 self.require_develop()?;
@@ -537,6 +593,7 @@ impl Editor {
             | Operation::ChangeCollection { .. }
             | Operation::PhotoText { .. }
             | Operation::Presets { .. }
+            | Operation::Profiles { .. }
             | Operation::Job(_)
             | Operation::Extension(_)
             | Operation::BuildPreviews(_)

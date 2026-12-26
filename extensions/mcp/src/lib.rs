@@ -4,7 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use rawmakase_ctl::{Connection, default_data_dir};
 use rawmakase_protocol::{
     Request,
-    request::{CollectionKind, Until},
+    request::{CollectionKind, MAX_PROFILE_AMOUNT, Until},
 };
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -338,6 +338,25 @@ struct DevelopPreset {
     group: Option<String>,
     target: McpTarget,
 }
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ProfileQuery {
+    /// Only the profiles in this group (submenu); omit to list all.
+    group: Option<String>,
+}
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CameraProfile {
+    /// Profile id from list_profiles. Takes precedence over name.
+    id: Option<String>,
+    /// Profile name as list_profiles shows it, in any case, or part of it when only one fitting profile has it.
+    name: Option<String>,
+    /// Only look for name in this group.
+    group: Option<String>,
+    /// Optional Profile Amount in percent (0–200), for profiles with supports_amount. Omit id and name to adjust only the current profile's amount.
+    amount: Option<f64>,
+    target: McpTarget,
+}
 
 #[derive(Clone)]
 struct Server {
@@ -431,7 +450,7 @@ impl Server {
         }
     }
     #[tool(
-        description = "Read the app state, current photo, recipe revision, parameters, crop rectangle, masks and loading/saving state.",
+        description = "Read the app state, current photo, camera profile and amount, recipe revision, parameters, crop rectangle, masks and loading/saving state.",
         annotations(read_only_hint = true)
     )]
     async fn get_state(&self) -> CallToolResult {
@@ -676,6 +695,33 @@ impl Server {
             id: p.id,
             name: p.name,
             group: p.group,
+        };
+        self.send(request, Some(p.target)).await
+    }
+    #[tool(
+        description = "List the camera profiles and looks that fit the open photo in Develop, with ids, names, groups, whether each supports Profile Amount, whether it is monochrome, and which one is active.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_profiles(&self, Parameters(p): Parameters<ProfileQuery>) -> CallToolResult {
+        self.send(Request::Profiles { group: p.group }, None).await
+    }
+    #[tool(
+        description = "Set the open photo's camera profile by id or name (with an optional group) as one undo step, and optionally set Profile Amount (0–200%) for profiles that support Amount. Omit id and name with amount to adjust only the current profile's amount. Returns an error when no matching profile fits the open photo or when amount is unsupported."
+    )]
+    async fn set_profile(&self, Parameters(p): Parameters<CameraProfile>) -> CallToolResult {
+        if let Some(amount) = p.amount
+            && !(amount.is_finite() && (0. ..=MAX_PROFILE_AMOUNT).contains(&amount))
+        {
+            return error(
+                "invalid_request",
+                format!("amount must be between 0 and {MAX_PROFILE_AMOUNT:.0}"),
+            );
+        }
+        let request = Request::Profile {
+            id: p.id,
+            name: p.name,
+            group: p.group,
+            amount: p.amount,
         };
         self.send(request, Some(p.target)).await
     }

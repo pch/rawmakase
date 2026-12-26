@@ -138,6 +138,15 @@ impl AppCore {
                 }
             })
             .collect();
+        let (profile, profile_amount) = if develop {
+            crate::app::shell::commands::profile::current_state(
+                &recipe,
+                self.document.metadata.as_ref(),
+                &self.document.profile_groups,
+            )
+        } else {
+            (None, None)
+        };
         State {
             protocol: PROTOCOL,
             message: self.messages.line().to_string(),
@@ -171,6 +180,8 @@ impl AppCore {
                 })
                 .flatten()
                 .map(|p| crate::presets::display_name(&p.name)),
+            profile,
+            profile_amount,
             values,
             crop: develop.then_some(recipe.crop),
             masks,
