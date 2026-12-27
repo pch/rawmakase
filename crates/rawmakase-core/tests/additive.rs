@@ -4,7 +4,7 @@
 //!
 //! This file is that app's code. It is a crate of its own, so the library's
 //! `#[non_exhaustive]` binds it as it binds an app. `make check` and CI's
-//! "Lint and test" job run it with no features, the default ones, `ai-denoise`
+//! Linux test jobs run it with no features, the default ones, `ai-denoise`
 //! and the three `gpu-*` together, and check it with `edit`, `export` and
 //! `ai-denoise` each alone and each `gpu-*` beside the default ones; every
 //! feature at once is reached where the desktop app joins the build (it turns

@@ -44,67 +44,104 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  check:
-    name: Lint and test
+  lint:
+    name: Lint
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
-    # The MSRV is compiled in this job as well, which is a second full
-    # dependency build; cold builds after a lockfile or compiler bump take
-    # just over an hour.
-    timeout-minutes: 75
+    timeout-minutes: 30
     steps:
-      # rustup replaces Arch's rolling rust package: the lints a clippy release
-      # adds would otherwise break the lint job on an ordinary day. rustup
-      # conflicts with the rust package, so it takes its place here. libheif
-      # (with its built-in HEVC decoder) lets the HEIC pixel tests run here;
-      # the Ubuntu jobs have none and skip them.
-      - name: Install dependencies
-        run: >-
-          pacman -Syu --noconfirm --needed
-          rustup git pkgconf desktop-file-utils perl-image-exiftool libheif
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source-ref || github.sha }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libvulkan1 libxkbcommon-dev libwayland-dev desktop-file-utils
       # The stable toolchain AGENTS.md tells contributors to use ("Before every
       # push"), so the lint job and the local checks agree on the lints.
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
-          rustup target add wasm32-unknown-unknown
-      # Only pushes to main save caches: pull requests restore main's, and
-      # release validation would save caches nothing else restores.
+      # Restore the Ubuntu `crates` cache read-only so this job stays warm
+      # without creating a second Linux target cache toward GitHub's 10 GiB cap.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+          shared-key: crates
+          save-if: false
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy --locked --all-targets -p rawmakase --no-default-features -- -D warnings
+      # Check `rawmakase-catalog` without the `unsynced-commits` / `test-support`
+      # features that workspace dev-dependencies unify onto it.
+      - run: cargo clippy --locked --all-targets -p rawmakase-catalog -- -D warnings
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/applications/rawmakase.desktop
+
+  msrv:
+    name: Minimum Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libvulkan1 libxkbcommon-dev libwayland-dev
       # Compiling the declared MSRV is what makes it a minimum: comparing
       # version strings only proves this job is not older than the claim, and
       # compared nothing at all while Cargo.toml carried no rust-version.
-      - name: Build with the minimum Rust version
+      - name: Rust
+        id: rust
         run: |
           msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
           test -n "$msrv" || { echo "Cargo.toml declares no rust-version"; exit 1; }
           rustup toolchain install "$msrv" --profile minimal
-          cargo +"$msrv" check --locked --all-targets
-          cargo +"$msrv" check --locked -p rawmakase-app --all-targets
-          cargo +"$msrv" check --locked -p rawmakase --no-default-features --all-targets
-          cargo +"$msrv" check --locked -p rawmakase-cli --all-targets
-      - run: cargo fmt --check
-      # The model, file formats, the catalog, the protocol crate, the standalone
-      # client and the extension protocol, SDK, host and cargo-rawmakase build
-      # without the RAW decoders, wgpu or GUI, and the renderer without the RAW
-      # decoders or GUI; fmt above covers the whole workspace.
-      # The tests build every target but the examples, which only link the app
-      # again (clippy --all-targets checks them); the doctests run after them.
-      - name: Check the model, file formats, catalog, renderer, control protocol, remote worker, client and extension crates
+          rustup default "$msrv"
+          echo "msrv=$msrv" >> "$GITHUB_OUTPUT"
+      # Cache only the Cargo registry, not the MSRV target directory, so a
+      # second compiler's artifacts never bloat GitHub's 10 GiB repo cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
+      - name: Build with the minimum Rust version
+        env:
+          MSRV: ${{ steps.rust.outputs.msrv }}
         run: |
-          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
-          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
-          cargo clippy --locked --all-targets -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-model -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}" -- -D warnings
+          cargo +"$MSRV" check --locked --all-targets
+          cargo +"$MSRV" check --locked -p rawmakase-app --all-targets
+          cargo +"$MSRV" check --locked -p rawmakase --no-default-features --all-targets
+          cargo +"$MSRV" check --locked -p rawmakase-cli --all-targets
+
+  test-core-wasm:
+    name: Test core and wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustup target add wasm32-unknown-unknown
+      # Restore the Ubuntu `crates` cache read-only so this job stays warm
+      # without creating a separate target cache toward GitHub's 10 GiB cap.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: crates
+          save-if: false
+      - name: Check rawmakase-model and rawmakase-core feature matrix
+        run: |
           cargo test --locked --lib --bins --tests -p rawmakase-model --all-features
           cargo test --locked --doc -p rawmakase-model --all-features
-          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
-          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+          # Check `rawmakase-core`, `rawmakase-engine`, and `rawmakase-editing`
+          # with default features alone, without the GPU, AI, or `test-support`
+          # features the desktop crate turns on.
+          cargo clippy --locked --all-targets -p rawmakase-core -p rawmakase-engine -p rawmakase-editing -- -D warnings
           # The library without its optional parts, which neither reference app
           # builds, and with each of them alone.
           cargo clippy --locked --all-targets -p rawmakase-core --no-default-features -- -D warnings
@@ -130,19 +167,82 @@ jobs:
           done
           cargo clippy --locked --all-targets -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12 -- -D warnings
           cargo test --locked --lib --tests -p rawmakase-core --features gpu-metal,gpu-vulkan,gpu-dx12
-          cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
-          cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
       - name: Check rawmakase-wasm (native + wasm32)
         run: |
           cargo clippy --locked --all-targets -p rawmakase-wasm -- -D warnings
           cargo test --locked --lib -p rawmakase-wasm
           cargo clippy --locked --target wasm32-unknown-unknown -p rawmakase-wasm -- -D warnings
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --locked --all-targets -p rawmakase --no-default-features -- -D warnings
+
+  test-crates:
+    name: Test library and extension crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          # `rawmakase-filter-runtime`'s reference extension tests compile
+          # filter extensions with `rustc --target=wasm32-unknown-unknown`.
+          rustup target add wasm32-unknown-unknown
+      # Restore the Ubuntu `crates` cache read-only so this job stays warm
+      # without creating a separate target cache toward GitHub's 10 GiB cap.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: crates
+          save-if: false
+      # The model, file formats, the catalog, the protocol crate, the standalone
+      # client and the extension protocol, SDK, host and cargo-rawmakase build
+      # without the RAW decoders, wgpu or GUI, and the renderer without the RAW
+      # decoders or GUI. The tests build every target but the examples, which
+      # only link the app again (`lint` checks them with `clippy --all-targets`);
+      # the doctests run after them.
+      - name: Test library, protocol and extension crates
+        run: |
+          # S3 Upload only where the source has it: release rebuilds of older tags run this too.
+          if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
+          cargo test --locked --lib --bins --tests -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+          cargo test --locked --doc -p rawmakase-cancel -p rawmakase-pack -p rawmakase-s3 -p rawmakase-core -p rawmakase-fs -p rawmakase-tiff -p rawmakase-raw -p rawmakase-interop -p rawmakase-editing -p rawmakase-catalog -p rawmakase-engine
+          cargo test --locked --lib --bins --tests -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
+          cargo test --locked --doc -p rawmakase-protocol -p rawmakase-remote -p rawmakase-ctl -p rawmakase-mcp -p rawmakase-extension-protocol -p rawmakase-extension -p rawmakase-extensions -p rawmakase-filter-kernel -p rawmakase-filter-runtime -p cargo-rawmakase -p rawmakase-example -p rawmakase-midi "${s3[@]}"
+
+  test-app:
+    name: Test app (Linux)
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # rustup replaces Arch's rolling rust package so the stable toolchain
+      # matches the other Linux jobs. libheif (with its built-in HEVC decoder)
+      # lets the HEIC pixel tests run here; the Ubuntu jobs have none and skip
+      # them.
+      - name: Install dependencies
+        run: >-
+          pacman -Syu --noconfirm --needed
+          rustup git pkgconf perl-image-exiftool libheif
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source-ref || github.sha }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      # Only pushes to main save caches: pull requests restore main's, and
+      # release validation would save caches nothing else restores.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       # The app's tests run `rawmakase mcp`, which runs this program from
       # beside it in target/debug, and the MIDI and AI masks programs found
       # there.
-      - run: |
+      - name: Build bundled extension binaries
+        run: |
           # S3 Upload only where the source has it: release rebuilds of older tags run this too.
           if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
           cargo build --locked -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks "${s3[@]}"
@@ -151,16 +251,22 @@ jobs:
       # installs it in vendor_perl, outside PATH.
       # libheif, installed above, decodes the HEIC pixel tests, which fail
       # here rather than skip without it.
-      - run: |
+      - name: Test app, CLI, decode, export and AI crates
+        run: |
           if [ -d crates/rawmakase-upscale ]; then upscale=(-p rawmakase-upscale); else upscale=(); fi
           PATH="/usr/bin/vendor_perl:$PATH" cargo test --locked --lib --bins --tests -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise "${upscale[@]}" -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
+          # Also run rawmakase-core's HEIC small-stack test here under libheif
+          # (with `-p rawmakase` so dependencies reuse the unified build above),
+          # and assert it actually matched rather than silently running 0 tests.
+          heic_log=$(mktemp)
+          trap 'rm -f "$heic_log"' EXIT
+          cargo test --locked --lib -p rawmakase -p rawmakase-core -- --exact tests::a_rendered_file_runs_on_a_small_stack | tee "$heic_log"
+          grep -q 'test tests::a_rendered_file_runs_on_a_small_stack \.\.\. ok' "$heic_log"
           cargo test --locked --doc -p rawmakase -p rawmakase-app -p rawmakase-cli -p rawmakase-decode -p rawmakase-denoise "${upscale[@]}" -p rawmakase-dust -p rawmakase-export -p rawmakase-hdr-merge -p rawmakase-install -p rawmakase-selection -p rawmakase-faces -p rawmakase-ai-masks
           cargo test --locked --lib --bins -p rawmakase --no-default-features
         env:
           RAWMAKASE_REQUIRE_EXIFTOOL: "1"
           RAWMAKASE_REQUIRE_HEIF: "1"
-      - name: Validate desktop entry
-        run: desktop-file-validate packaging/applications/rawmakase.desktop
 
   check-arm64:
     name: Test on aarch64
@@ -185,7 +291,7 @@ jobs:
       # The app's tests run `rawmakase mcp`, which runs this program from
       # beside it in target/debug, and the MIDI and AI masks programs found
       # there.
-      # Every target but the examples, as in the lint job, then the doctests.
+      # Every target but the examples, as in the Linux test jobs, then the doctests.
       - name: Test
         run: |
           # S3 Upload only where the source has it: release rebuilds of older tags run this too.
@@ -245,7 +351,7 @@ jobs:
       # Tests that need private RAW files, camera profiles or a GPU are #[ignore]d.
       # The app's tests run `rawmakase mcp`, which runs rawmakase-mcp from
       # beside it in target/debug, and the MIDI program found there.
-      # Every target but the examples, as in the lint job, then the doctests.
+      # Every target but the examples, as in the Linux test jobs, then the doctests.
       # PowerShell goes on after a program fails, so each exit code is checked.
       # Not Git's bash: the extension programs the app's tests start (the test
       # binary itself) exited at once when the tests ran from it.
@@ -285,7 +391,7 @@ jobs:
       # Tests that need private RAW files, camera profiles or a GPU are #[ignore]d.
       # The app's tests run `rawmakase mcp`, which runs rawmakase-mcp from
       # beside it in target/debug, and the MIDI program found there.
-      # Every target but the examples, as in the lint job, then the doctests.
+      # Every target but the examples, as in the Linux test jobs, then the doctests.
       - run: |
           # S3 Upload only where the source has it: release rebuilds of older tags run this too.
           if [ -f extensions/s3/rawmakase-extension.toml ]; then s3=(-p rawmakase-s3-upload); else s3=(); fi
@@ -347,7 +453,7 @@ jobs:
           sed -i "s|git+https://github.com/pch/rawmakase.git|git+file://$GITHUB_WORKSPACE|" packaging/arch/rawmakase-git/PKGBUILD
           sed -i "s|export CARGO_TARGET_DIR=target|export CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target-arch|" packaging/arch/rawmakase-git/PKGBUILD
           sed -i "s|make install DESTDIR|make install BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase MCP_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-mcp MIDI_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-midi AI_MASKS_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-ai-masks S3_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-s3-upload DESTDIR|" packaging/arch/rawmakase-git/PKGBUILD
-          # The tests already run in the lint job; --nocheck skips a second full build.
+          # The tests already run in the Linux test jobs; --nocheck skips a second full build.
           su builder -c "export CARGO_HOME='$HOME/.cargo' && git config --global --add safe.directory '*' && cd packaging/arch/rawmakase-git && makepkg --noconfirm --nocheck"
           namcap packaging/arch/rawmakase-git/PKGBUILD packaging/arch/rawmakase-git/*.pkg.tar.zst
       # The release build's smoke test: install the package and run it.
@@ -494,11 +600,14 @@ jobs:
           rustup default stable
       # Only pushes to main save caches, as in the other jobs. The cached
       # dependencies are built here, where LibRaw and Little CMS are missing.
+      # `lint`, `test-core-wasm`, and `test-crates` restore this cache read-only
+      # (`shared-key: crates`, `save-if: false`) so Ubuntu x64 jobs stay warm
+      # without pushing the repository past GitHub's 10 GiB cache cap.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - run: scripts/crate-closures.sh
-      # Every target but the examples, as in the lint job, then the doctests.
+      # Every target but the examples, as in the Linux test jobs, then the doctests.
       - run: |
           cargo test --locked --lib --bins --tests -p rawmakase-model --all-features
           cargo test --locked --doc -p rawmakase-model --all-features
@@ -543,7 +652,7 @@ jobs:
       # No rust-cache here: this job finishes well ahead of the critical-path
       # platform jobs even cold, and caching both `.` and `examples/embed`
       # (~1.2 GiB) pushed the repository past GitHub's 10 GiB cache cap and
-      # evicted caches needed by `check` and `crates`.
+      # evicted caches needed by `test-app` and `crates`.
       - name: The desktop's binary, which an export is compared with
         run: cargo build --locked --bin rawmakase
       - name: examples/embed

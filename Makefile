@@ -22,7 +22,7 @@ all: build
 build:
 	cargo build --release --locked -p rawmakase -p rawmakase-mcp -p rawmakase-midi -p rawmakase-ai-masks -p rawmakase-s3-upload
 
-# The minimum Rust version Cargo.toml declares, compiled as CI's lint job does.
+# The minimum Rust version Cargo.toml declares, compiled as CI's MSRV job does.
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
 # rustup selects that toolchain with `cargo +$(MSRV)`. Where rustup's proxy is
 # unavailable, set MSRV_BIN to the toolchain's bin folder instead, for example
