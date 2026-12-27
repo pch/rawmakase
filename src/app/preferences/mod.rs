@@ -1820,6 +1820,7 @@ impl Editor {
             crate::session::InterfaceScale::Auto => "Auto".to_string(),
             crate::session::InterfaceScale::Percent(pct) => format!("{pct}%"),
         };
+        let mut picked = false;
         form_row(ui, "Scale", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "interface-scale")
@@ -1827,10 +1828,14 @@ impl Editor {
                     .selected_text(scale_label(scale))
                     .show_ui(ui, |ui| {
                         let auto = crate::session::InterfaceScale::Auto;
-                        ui.selectable_value(&mut scale, auto, scale_label(auto));
+                        picked |= ui
+                            .selectable_value(&mut scale, auto, scale_label(auto))
+                            .clicked();
                         for pct in crate::session::INTERFACE_SCALES {
                             let choice = crate::session::InterfaceScale::Percent(pct);
-                            ui.selectable_value(&mut scale, choice, scale_label(choice));
+                            picked |= ui
+                                .selectable_value(&mut scale, choice, scale_label(choice))
+                                .clicked();
                         }
                     }),
                 "Scale",
@@ -1846,9 +1851,33 @@ impl Editor {
                 },
             );
         });
-        if scale != current_scale {
-            self.ui_scale.choose(scale, &ctx);
-            let _ = self.save_session();
+        if picked || scale != current_scale {
+            const SCALE_SAVE_FAILURE: &str = "Interface scale not saved:";
+            if scale != current_scale {
+                self.ui_scale.choose(scale, &ctx);
+            }
+            match self.save_session() {
+                Ok(()) => {
+                    let had_failure = self
+                        .core
+                        .messages
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.text.starts_with(SCALE_SAVE_FAILURE))
+                        || self.core.messages.line().starts_with(SCALE_SAVE_FAILURE);
+                    self.core
+                        .messages
+                        .dismiss(|entry| entry.text.starts_with(SCALE_SAVE_FAILURE));
+                    if had_failure {
+                        self.core.messages.done("Interface scale saved");
+                    }
+                }
+                Err(error) => {
+                    self.core
+                        .messages
+                        .fail(format!("{SCALE_SAVE_FAILURE} {error:#}"));
+                }
+            }
         }
         gap(ui);
         // Lightroom's Interface › Background: the color behind the photo in
@@ -1891,18 +1920,20 @@ impl Editor {
         let mut choose = false;
         let mut chosen = None;
         form_row(ui, "", |ui| {
-            choose = ui.button("Choose Profile…").clicked();
-            for (choice, label) in [
-                (MonitorProfile::System, "Use System Profile"),
-                (MonitorProfile::Srgb, "Use sRGB"),
-            ] {
-                if ui
-                    .add_enabled(monitor != choice, egui::Button::new(label))
-                    .clicked()
-                {
-                    chosen = Some(choice);
+            ui.horizontal_wrapped(|ui| {
+                choose = ui.button("Choose Profile…").clicked();
+                for (choice, label) in [
+                    (MonitorProfile::System, "Use System Profile"),
+                    (MonitorProfile::Srgb, "Use sRGB"),
+                ] {
+                    if ui
+                        .add_enabled(monitor != choice, egui::Button::new(label))
+                        .clicked()
+                    {
+                        chosen = Some(choice);
+                    }
                 }
-            }
+            });
         });
         form_row(ui, "", |ui| {
             hint(
@@ -3100,11 +3131,124 @@ mod tests {
                 scale.y0 >= 0. && scale.y1 <= f64::from(viewport.y) + 0.5,
                 "Scale dropdown {scale:?} clipped vertically outside {viewport:?}"
             );
+            // Both tested viewports clamp width = viewport.x - 32 (< WIDTH)
+            // with page_margin = 16, so page.right() = viewport.x - 32 and
+            // content's clip rect (`page.expand(4.)`) ends at viewport.x - 28.
+            let page_clip_right = f64::from(viewport.x) - 28.;
             assert!(
-                scale.x0 >= 0. && scale.x1 <= f64::from(viewport.x) - 16.5,
-                "Scale dropdown {scale:?} clipped horizontally outside modal in {viewport:?}"
+                scale.x0 >= 0. && scale.x1 <= page_clip_right,
+                "Scale dropdown {scale:?} clipped horizontally past {page_clip_right} in {viewport:?}"
             );
+
+            // Scrolling to Monitor profile keeps all three action buttons inside
+            // the page clip even on the narrowest 600×433 zoomed viewport.
+            small.preferences.scroll_for_tests = Some(300.);
+            let mut scrolled_tree = None;
+            for _ in 0..3 {
+                let mut out = small_ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| small.preferences_window(ui.ctx()),
+                );
+                out.textures_delta.clear();
+                scrolled_tree = out.platform_output.accesskit_update;
+            }
+            let scrolled_tree = scrolled_tree.expect("accesskit enabled");
+            for label in ["Choose Profile…", "Use System Profile", "Use sRGB"] {
+                let bounds = scrolled_tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+                    .unwrap_or_else(|| panic!("missing AccessKit node '{label}'"));
+                assert!(
+                    bounds.x0 >= 0. && bounds.x1 <= page_clip_right,
+                    "Monitor profile button '{label}' {bounds:?} clipped past {page_clip_right} in {viewport:?}"
+                );
+            }
         }
+    }
+
+    #[test]
+    fn interface_scale_save_failure_is_reported_and_retried_on_reselect() {
+        use crate::session::InterfaceScale;
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unwritable = dir.path().to_path_buf();
+        let writable = dir.path().join("session.json");
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1100., 900.))
+            .build_ui_state(
+                move |ui, editor: &mut Option<Editor>| {
+                    let editor = editor.get_or_insert_with(|| {
+                        let mut e = Editor::with_context(
+                            ui.ctx(),
+                            None,
+                            crate::app::preferences::session::Session::default(),
+                            None,
+                        );
+                        e.core.session.set_file(Some(unwritable.clone()));
+                        e.onboarding.visible = false;
+                        e.preferences.open = true;
+                        e.preferences.tab = Tab::Display;
+                        e
+                    });
+                    editor.preferences_window(ui.ctx());
+                },
+                None,
+            );
+        harness.run_steps(4);
+
+        // Selecting 125% while session.json cannot be written keeps 125% active
+        // and reports the failure via core.messages.
+        harness.get_by_label("Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("125%").click();
+        harness.run_steps(3);
+
+        let editor = harness.state().as_ref().unwrap();
+        assert_eq!(editor.ui_scale.choice(), InterfaceScale::Percent(125));
+        assert_eq!(harness.ctx.zoom_factor(), 1.25);
+        assert!(
+            editor
+                .core
+                .messages
+                .line()
+                .contains("Interface scale not saved:"),
+            "expected failure message, got {:?}",
+            editor.core.messages.line()
+        );
+
+        // Once the session file is writable again, re-selecting 125% retries
+        // persistence even though the chosen scale did not change.
+        harness
+            .state_mut()
+            .as_mut()
+            .unwrap()
+            .core
+            .session
+            .set_file(Some(writable.clone()));
+        harness.get_by_label("Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("125%").click();
+        harness.run_steps(2);
+
+        let saved: crate::app::preferences::session::Session =
+            serde_json::from_slice(&std::fs::read(&writable).unwrap()).unwrap();
+        assert_eq!(saved.interface_scale(), InterfaceScale::Percent(125));
+        let editor = harness.state().as_ref().unwrap();
+        assert!(
+            !editor
+                .core
+                .messages
+                .has_entry_with("Interface scale not saved:"),
+            "stale failure entry should be dismissed after successful retry"
+        );
+        assert_eq!(editor.core.messages.line(), "Interface scale saved");
     }
 
     #[test]
@@ -3236,6 +3380,19 @@ mod tests {
                 e.onboarding.visible = false;
                 e.preferences.open = true;
                 e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-150-min-scrolled",
+            Vec2::new(900., 650.),
+            |e, ctx| {
+                e.ui_scale.choose(InterfaceScale::Percent(150), ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+                e.preferences.scroll_for_tests = Some(600.);
             },
             |e, ctx| e.preferences_window(ctx),
         );
