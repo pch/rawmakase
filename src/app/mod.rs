@@ -77,6 +77,7 @@ pub(crate) struct Editor {
     /// Report an Issue…: its dialog and the system probe.
     report_issue: crate::app::shell::report_issue::ReportIssue,
     themes: crate::app::ui::theme::Themes,
+    ui_scale: UiScale,
     exports: export::Exports,
     /// The window's main area this frame (grid, photo or setup), which files
     /// dragged over the window are dropped into.
@@ -362,10 +363,6 @@ impl Editor {
         }
         install_fonts(&cc.egui_ctx, &text);
         crate::app::ui::icons::install(&cc.egui_ctx);
-        // The desktop's text size (Omarchy's, GNOME's Large Text) zooms the
-        // interface, now and when it changes. The whole interface zooms rather
-        // than only its fonts, so panels sized for their labels grow with them.
-        follow_text_scale(&cc.egui_ctx);
         library::remember_drives_in(crate::environment::data_dir().join("drives.json"));
         let render_backend = match &cc.wgpu_render_state {
             Some(state) => {
@@ -450,6 +447,11 @@ impl Editor {
             .all_styles_mut(|style| text.apply_to_visuals(&mut style.visuals));
         editor.themes.text = text;
         editor.themes.start();
+        // The desktop's text size (Omarchy's, GNOME's Large Text) zooms the
+        // interface when Interface Scale is Auto, now and when it changes. The
+        // whole interface zooms rather than only its fonts, so panels sized
+        // for their labels grow with them.
+        editor.ui_scale.start_following_desktop(&cc.egui_ctx);
         editor
     }
     #[cfg(test)]
@@ -637,6 +639,8 @@ impl Editor {
             worker::reference_loader(tx.clone(), wake.clone(), decode_cache, libraries.clone());
         let standard_preview_size = session.standard_preview_size();
         let discard_one_to_one_after = session.discard_one_to_one_after();
+        let mut ui_scale = UiScale::new(session.interface_scale(), 1.0);
+        ui_scale.apply_initial(ctx);
         let export_backend = std::sync::Arc::new(crate::environment::export_backend());
         let stand_in_tx = tx.clone();
         let stand_ins = crate::app::develop::stand_in::StandIns::new(
@@ -802,6 +806,7 @@ impl Editor {
                 (session.theme_chosen || session.theme.is_some()).then(|| session.theme.clone()),
                 fastframe_text::TextRendering::platform_default(),
             ),
+            ui_scale,
             exports: crate::app::export::Exports::with_batch_subfolders(
                 !session.no_export_batch_subfolders,
             ),
@@ -892,6 +897,7 @@ impl Editor {
                 skipped_version: self.core.updates.skipped.clone(),
                 theme: self.themes.chosen().flatten(),
                 theme_chosen: self.themes.chosen().is_some(),
+                interface_scale: self.ui_scale.choice().to_session(),
                 no_lensfun_suggestions: !self.core.lensfun.suggest,
                 dismissed_community_profiles: self.core.profile_download.dismissed().clone(),
                 hidden_profile_groups: self.core.profile_menu.hidden_groups.clone(),
@@ -1593,18 +1599,136 @@ use rawmakase_app::app::activity;
 
 mod events;
 
-/// Zooms the interface to the desktop's text size, read through the portal
-/// under Wayland (1 elsewhere), and follows its changes on fastframe-text's
-/// watch thread, which lives as long as the process.
-fn follow_text_scale(ctx: &egui::Context) {
-    let scale = fastframe_text::text_scale();
-    ctx.set_zoom_factor(scale);
-    let watched = ctx.clone();
-    match fastframe_text::watch::watch_text_scale(scale, move |scale| {
-        watched.set_zoom_factor(scale);
-    }) {
-        Ok(()) | Err(fastframe_text::watch::WatchError::Unsupported) => {}
-        Err(error) => eprintln!("RAWmakase: not following the desktop's text size: {error}"),
+/// Interface zoom policy: either following the desktop's text scale (`Auto`)
+/// or holding a fixed percentage chosen in Preferences > Display.
+///
+/// Under Wayland, `fastframe-text`'s watch thread stores the latest desktop
+/// text scale in `desktop` and requests a repaint; the UI thread applies the
+/// effective factor in [`Self::sync`], so desktop updates never overwrite a
+/// fixed user choice and switching back to `Auto` immediately picks up the
+/// live desktop text scale.
+pub(in crate::app) struct UiScale {
+    choice: crate::session::InterfaceScale,
+    desktop: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    applied: Option<f32>,
+    observed_zoom: Option<f32>,
+    skipped_frame: Option<u64>,
+}
+
+impl UiScale {
+    fn new(choice: crate::session::InterfaceScale, desktop: f32) -> Self {
+        Self {
+            choice,
+            desktop: std::sync::Arc::new(std::sync::atomic::AtomicU32::new(
+                sanitize_desktop_scale(desktop).to_bits(),
+            )),
+            applied: None,
+            observed_zoom: None,
+            skipped_frame: None,
+        }
+    }
+
+    pub(in crate::app) fn choice(&self) -> crate::session::InterfaceScale {
+        self.choice
+    }
+
+    pub(in crate::app) fn desktop_scale(&self) -> f32 {
+        f32::from_bits(self.desktop.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Applies the initial zoom factor before the first pass runs.
+    ///
+    /// Setting `options.zoom_factor` directly before pass 0 avoids egui's
+    /// deferred `new_zoom_factor` path, which otherwise rescales the default
+    /// `10_000 × 10_000` placeholder `content_rect` over the real window size
+    /// on Frame 0.
+    fn apply_initial(&mut self, ctx: &egui::Context) {
+        let wanted = self.choice.factor(self.desktop_scale());
+        self.applied = Some(wanted);
+        ctx.options_mut(|o| o.zoom_factor = wanted);
+    }
+
+    pub(in crate::app) fn choose(
+        &mut self,
+        choice: crate::session::InterfaceScale,
+        ctx: &egui::Context,
+    ) {
+        self.choice = choice;
+        self.sync(ctx);
+    }
+
+    pub(in crate::app) fn sync(&mut self, ctx: &egui::Context) {
+        let wanted = self.choice.factor(self.desktop_scale());
+        if self
+            .applied
+            .is_none_or(|a| (a - wanted).abs() > f32::EPSILON)
+        {
+            self.applied = Some(wanted);
+            ctx.set_zoom_factor(wanted);
+        }
+    }
+
+    /// Records the active pass's `zoom_factor` and reports whether `frame` is a
+    /// zoom-transition frame.
+    ///
+    /// On a transition frame (including every subsequent pass after
+    /// `request_discard` inside the same `run_ui` frame), `egui-winit` computed
+    /// `ViewportInfo::monitor_size` with the previous zoom factor before
+    /// `Context::begin_pass` applied the new one, so callers should wait one
+    /// repaint for refreshed monitor dimensions rather than multiplying the old
+    /// `monitor_size` by the new `pixels_per_point`.
+    pub(in crate::app) fn zoom_changed(&mut self, zoom: f32, frame: u64) -> bool {
+        if self
+            .observed_zoom
+            .is_some_and(|prev| (prev - zoom).abs() > f32::EPSILON)
+        {
+            self.observed_zoom = Some(zoom);
+            self.skipped_frame = Some(frame);
+            return true;
+        }
+        self.observed_zoom = Some(zoom);
+        self.skipped_frame == Some(frame)
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn set_desktop_scale(&self, scale: f32) {
+        self.desktop.store(
+            sanitize_desktop_scale(scale).to_bits(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    /// Reads the desktop's text size through the portal under Wayland (1
+    /// elsewhere), applies the initial zoom factor before Frame 0, and follows
+    /// live changes on `fastframe-text`'s watch thread, which lives as long as
+    /// the process.
+    fn start_following_desktop(&mut self, ctx: &egui::Context) {
+        let initial = fastframe_text::text_scale();
+        self.desktop.store(
+            sanitize_desktop_scale(initial).to_bits(),
+            std::sync::atomic::Ordering::Release,
+        );
+        self.apply_initial(ctx);
+        let desktop = std::sync::Arc::clone(&self.desktop);
+        let watched = ctx.clone();
+        match fastframe_text::watch::watch_text_scale(initial, move |scale| {
+            desktop.store(
+                sanitize_desktop_scale(scale).to_bits(),
+                std::sync::atomic::Ordering::Release,
+            );
+            watched.request_repaint();
+        }) {
+            Ok(()) | Err(fastframe_text::watch::WatchError::Unsupported) => {}
+            Err(error) => eprintln!("RAWmakase: not following the desktop's text size: {error}"),
+        }
+    }
+}
+
+fn sanitize_desktop_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0. {
+        scale
+    } else {
+        1.
     }
 }
 

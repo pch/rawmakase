@@ -287,8 +287,11 @@ impl Editor {
             .frame(modal_frame(&palette))
             .show(ctx, |ui| {
                 crate::app::ui::widgets::name_dialog(ui, "Preferences");
-                let (rect, _) = ui.allocate_exact_size(Vec2::new(WIDTH, HEIGHT), Sense::hover());
-                let sidebar = egui::Rect::from_min_size(rect.min, Vec2::new(SIDEBAR, HEIGHT));
+                let avail = ctx.content_rect().size() - Vec2::splat(32.);
+                let width = WIDTH.min(avail.x.max(520.));
+                let height = HEIGHT.min(avail.y.max(360.));
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+                let sidebar = egui::Rect::from_min_size(rect.min, Vec2::new(SIDEBAR, height));
                 ui.painter().rect_filled(
                     sidebar,
                     egui::CornerRadius {
@@ -317,9 +320,10 @@ impl Editor {
                 if back {
                     self.leave_extension_page();
                 }
+                let page_margin = if width < WIDTH { 16. } else { 32. };
                 let page = egui::Rect::from_min_max(
-                    egui::pos2(sidebar.right() + 32., rect.top() + BAR + 20.),
-                    egui::pos2(rect.right() - 32., rect.bottom() - 72.),
+                    egui::pos2(sidebar.right() + page_margin, rect.top() + BAR + 20.),
+                    egui::pos2(rect.right() - page_margin, rect.bottom() - 72.),
                 );
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(page));
                 content.set_clip_rect(page.expand(4.));
@@ -351,7 +355,9 @@ impl Editor {
                             .auto_shrink(false)
                             .show(&mut content, |ui| cards(ui, |ui| self.performance_page(ui)));
                     }
-                    Tab::Display => cards(&mut content, |ui| self.display_page(ui)),
+                    Tab::Display => {
+                        scroll.show(&mut content, |ui| cards(ui, |ui| self.display_page(ui)));
+                    }
                     Tab::ExternalEditing => {
                         egui::ScrollArea::vertical()
                             .auto_shrink(false)
@@ -1758,6 +1764,10 @@ impl Editor {
 
     fn display_page(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // Match all three pickers on this page: 220 pt normally, shrinking
+        // together on narrow zoomed windows so their right edges still align.
+        let dropdown_width =
+            (ui.available_width() - 150. - ui.spacing().item_spacing.x).clamp(120., 220.);
         group(ui, "Interface");
         let choices = self.themes.choices();
         let name = |file: &Option<String>| match file {
@@ -1772,7 +1782,7 @@ impl Editor {
         form_row(ui, "Theme", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "interface-theme")
-                    .width(220.)
+                    .width(dropdown_width)
                     .selected_text(name(&chosen))
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut chosen, None, "RAWmakase");
@@ -1799,6 +1809,76 @@ impl Editor {
             self.themes.choose(chosen);
             let _ = self.save_session();
         }
+        ui.add_space(space::XS);
+        let current_scale = self.ui_scale.choice();
+        let mut scale = current_scale;
+        let desktop_pct = (self.ui_scale.desktop_scale() * 100.).round() as u32;
+        let scale_label = |choice| match choice {
+            crate::session::InterfaceScale::Auto if desktop_pct != 100 => {
+                format!("Auto ({desktop_pct}%)")
+            }
+            crate::session::InterfaceScale::Auto => "Auto".to_string(),
+            crate::session::InterfaceScale::Percent(pct) => format!("{pct}%"),
+        };
+        let mut picked = false;
+        form_row(ui, "Scale", |ui| {
+            crate::app::ui::widgets::named_menu(
+                crate::app::ui::widgets::dropdown(ui, "interface-scale")
+                    .width(dropdown_width)
+                    .selected_text(scale_label(scale))
+                    .show_ui(ui, |ui| {
+                        let auto = crate::session::InterfaceScale::Auto;
+                        picked |= ui
+                            .selectable_value(&mut scale, auto, scale_label(auto))
+                            .clicked();
+                        for pct in crate::session::INTERFACE_SCALES {
+                            let choice = crate::session::InterfaceScale::Percent(pct);
+                            picked |= ui
+                                .selectable_value(&mut scale, choice, scale_label(choice))
+                                .clicked();
+                        }
+                    }),
+                "Scale",
+            );
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                if cfg!(all(unix, not(target_os = "macos"))) {
+                    "Scales the interface on top of your display's DPI scaling. Auto follows the desktop's text size on Wayland."
+                } else {
+                    "Scales the interface on top of your display's scaling. Auto matches your system display scaling."
+                },
+            );
+        });
+        if picked || scale != current_scale {
+            const SCALE_SAVE_FAILURE: &str = "Interface scale not saved:";
+            if scale != current_scale {
+                self.ui_scale.choose(scale, &ctx);
+            }
+            match self.save_session() {
+                Ok(()) => {
+                    let had_failure = self
+                        .core
+                        .messages
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.text.starts_with(SCALE_SAVE_FAILURE))
+                        || self.core.messages.line().starts_with(SCALE_SAVE_FAILURE);
+                    self.core
+                        .messages
+                        .dismiss(|entry| entry.text.starts_with(SCALE_SAVE_FAILURE));
+                    if had_failure {
+                        self.core.messages.done("Interface scale saved");
+                    }
+                }
+                Err(error) => {
+                    self.core
+                        .messages
+                        .fail(format!("{SCALE_SAVE_FAILURE} {error:#}"));
+                }
+            }
+        }
         gap(ui);
         // Lightroom's Interface › Background: the color behind the photo in
         // Develop and the Loupe, also chosen with a right click there.
@@ -1807,7 +1887,7 @@ impl Editor {
         form_row(ui, "Fill Color", |ui| {
             crate::app::ui::widgets::named_menu(
                 crate::app::ui::widgets::dropdown(ui, "backdrop-fill")
-                    .width(220.)
+                    .width(dropdown_width)
                     .selected_text(backdrop.label())
                     .show_ui(ui, |ui| {
                         for choice in crate::app::view::backdrop::Backdrop::ALL {
@@ -1840,18 +1920,20 @@ impl Editor {
         let mut choose = false;
         let mut chosen = None;
         form_row(ui, "", |ui| {
-            choose = ui.button("Choose Profile…").clicked();
-            for (choice, label) in [
-                (MonitorProfile::System, "Use System Profile"),
-                (MonitorProfile::Srgb, "Use sRGB"),
-            ] {
-                if ui
-                    .add_enabled(monitor != choice, egui::Button::new(label))
-                    .clicked()
-                {
-                    chosen = Some(choice);
+            ui.horizontal_wrapped(|ui| {
+                choose = ui.button("Choose Profile…").clicked();
+                for (choice, label) in [
+                    (MonitorProfile::System, "Use System Profile"),
+                    (MonitorProfile::Srgb, "Use sRGB"),
+                ] {
+                    if ui
+                        .add_enabled(monitor != choice, egui::Button::new(label))
+                        .clicked()
+                    {
+                        chosen = Some(choice);
+                    }
                 }
-            }
+            });
         });
         form_row(ui, "", |ui| {
             hint(
@@ -2813,6 +2895,519 @@ mod tests {
                 |e, ctx| e.preferences_window(ctx),
             );
         }
+    }
+
+    #[test]
+    fn interface_scale_preference_loads_applies_and_saves_with_the_session() {
+        use crate::session::InterfaceScale;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let ctx = egui::Context::default();
+        let session = crate::app::preferences::session::Session {
+            interface_scale: InterfaceScale::Percent(125).to_session(),
+            ..Default::default()
+        };
+        let mut e = Editor::with_context(&ctx, None, session, None);
+        e.core.session.set_file(Some(path.clone()));
+        assert_eq!(e.ui_scale.choice(), InterfaceScale::Percent(125));
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 1.25);
+
+        e.ui_scale.choose(InterfaceScale::Percent(150), &ctx);
+        e.save_session().unwrap();
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        let saved: crate::app::preferences::session::Session =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.interface_scale(), InterfaceScale::Percent(150));
+
+        // Restarting from the saved session restores the fixed scale.
+        let restart_ctx = egui::Context::default();
+        let restarted = Editor::with_context(&restart_ctx, None, saved, None);
+        assert_eq!(restarted.ui_scale.choice(), InterfaceScale::Percent(150));
+        let mut out = restart_ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        assert_eq!(restart_ctx.zoom_factor(), 1.5);
+
+        // Returning to Auto omits interface_scale from session.json and restores
+        // the desktop text scale.
+        e.ui_scale.choose(InterfaceScale::Auto, &ctx);
+        e.save_session().unwrap();
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(raw.get("interface_scale").is_none());
+    }
+
+    #[test]
+    fn interface_scale_coordinates_fixed_choice_with_live_desktop_text_scale() {
+        use crate::session::InterfaceScale;
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.onboarding.visible = false;
+        let tick = |e: &mut Editor| {
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| e.draw(ui));
+                out.textures_delta.clear();
+            }
+        };
+
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+
+        // In Auto, desktop text scale updates flow straight to zoom_factor.
+        e.ui_scale.set_desktop_scale(1.25);
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.25);
+
+        // Choosing a fixed scale locks zoom_factor; subsequent desktop text
+        // scale updates are recorded without clobbering the fixed choice.
+        e.ui_scale.choose(InterfaceScale::Percent(150), &ctx);
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+
+        e.ui_scale.set_desktop_scale(1.1);
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+
+        // Switching back to Auto immediately applies the latest desktop scale.
+        e.ui_scale.choose(InterfaceScale::Auto, &ctx);
+        tick(&mut e);
+        assert!((ctx.zoom_factor() - 1.1).abs() < 1e-6);
+
+        // Non-finite or non-positive desktop scales fall back safely to 1.0.
+        e.ui_scale.set_desktop_scale(0.0);
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        e.ui_scale.set_desktop_scale(f32::NAN);
+        tick(&mut e);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+    }
+
+    #[test]
+    fn interface_scale_control_aligns_updates_on_click_and_fits_zoomed_window() {
+        use crate::session::InterfaceScale;
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let path_for_setup = path.clone();
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1100., 900.))
+            .build_ui_state(
+                move |ui, editor: &mut Option<Editor>| {
+                    let editor = editor.get_or_insert_with(|| {
+                        let mut e = Editor::with_context(
+                            ui.ctx(),
+                            None,
+                            crate::app::preferences::session::Session::default(),
+                            None,
+                        );
+                        e.core.session.set_file(Some(path_for_setup.clone()));
+                        e.onboarding.visible = false;
+                        e.preferences.open = true;
+                        e.preferences.tab = Tab::Display;
+                        e
+                    });
+                    editor.preferences_window(ui.ctx());
+                },
+                None,
+            );
+        harness.run_steps(4);
+
+        // Alignment: Scale dropdown lines up vertically with Theme and Fill Color
+        // (same left edge and width) and sits between them.
+        let theme_rect = harness.get_by_label("Theme").rect();
+        let scale_rect = harness.get_by_label("Scale").rect();
+        let fill_rect = harness.get_by_label("Fill Color").rect();
+        assert!(
+            (scale_rect.min.x - theme_rect.min.x).abs() <= 1.,
+            "Scale left {} != Theme left {}",
+            scale_rect.min.x,
+            theme_rect.min.x
+        );
+        assert!(
+            (scale_rect.width() - theme_rect.width()).abs() <= 1.,
+            "Scale width {} != Theme width {}",
+            scale_rect.width(),
+            theme_rect.width()
+        );
+        assert!(
+            (scale_rect.min.x - fill_rect.min.x).abs() <= 1.,
+            "Scale left {} != Fill Color left {}",
+            scale_rect.min.x,
+            fill_rect.min.x
+        );
+        assert!(
+            scale_rect.min.y > theme_rect.max.y && scale_rect.max.y < fill_rect.min.y,
+            "Scale ({scale_rect:?}) should sit between Theme ({theme_rect:?}) and Fill Color ({fill_rect:?})"
+        );
+
+        // Selecting 125% from the dropdown applies zoom_factor and saves session.json.
+        harness.get_by_label("Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("125%").click();
+        harness.run_steps(3);
+
+        let editor = harness.state().as_ref().unwrap();
+        assert_eq!(editor.ui_scale.choice(), InterfaceScale::Percent(125));
+        assert_eq!(harness.ctx.zoom_factor(), 1.25);
+        let saved: crate::app::preferences::session::Session =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.interface_scale(), InterfaceScale::Percent(125));
+
+        // At 150% scale on both a 1280×720 window (853×480 zoomed logical pt)
+        // and the minimum 900×650 window (600×433 zoomed logical pt), the modal
+        // clamps so Scale and Done stay inside the viewport without clipping,
+        // and Frame 0 uses the real window size rather than egui's 10_000/zoom
+        // placeholder.
+        for viewport in [Vec2::new(853., 480.), Vec2::new(600., 433.)] {
+            let small_ctx = egui::Context::default();
+            small_ctx.enable_accesskit();
+            let mut small = Editor::with_context(
+                &small_ctx,
+                None,
+                crate::app::preferences::session::Session {
+                    interface_scale: InterfaceScale::Percent(150).to_session(),
+                    ..Default::default()
+                },
+                None,
+            );
+            small.onboarding.visible = false;
+            small.preferences.open = true;
+            small.preferences.tab = Tab::Display;
+            let mut frame0_rect = None;
+            let mut tree = None;
+            for pass in 0..4 {
+                let mut out = small_ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        if pass == 0 {
+                            frame0_rect = Some(ui.ctx().content_rect());
+                        }
+                        small.preferences_window(ui.ctx());
+                    },
+                );
+                out.textures_delta.clear();
+                tree = out.platform_output.accesskit_update;
+            }
+            assert_eq!(
+                frame0_rect,
+                Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                "Frame 0 screen_rect should not be overwritten by 10_000 / zoom_factor"
+            );
+            let tree = tree.expect("accesskit enabled");
+            let node_bounds = |label: &str| {
+                tree.nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+                    .unwrap_or_else(|| panic!("missing AccessKit node '{label}'"))
+            };
+            let done = node_bounds("Done");
+            let scale = node_bounds("Scale");
+            assert!(
+                done.y0 >= 0. && done.y1 <= f64::from(viewport.y) + 0.5,
+                "Done button {done:?} clipped vertically outside {viewport:?}"
+            );
+            assert!(
+                done.x0 >= 0. && done.x1 <= f64::from(viewport.x) + 0.5,
+                "Done button {done:?} clipped horizontally outside {viewport:?}"
+            );
+            assert!(
+                scale.y0 >= 0. && scale.y1 <= f64::from(viewport.y) + 0.5,
+                "Scale dropdown {scale:?} clipped vertically outside {viewport:?}"
+            );
+            // Both tested viewports clamp width = viewport.x - 32 (< WIDTH)
+            // with page_margin = 16, so page.right() = viewport.x - 32 and
+            // content's clip rect (`page.expand(4.)`) ends at viewport.x - 28.
+            let page_clip_right = f64::from(viewport.x) - 28.;
+            assert!(
+                scale.x0 >= 0. && scale.x1 <= page_clip_right,
+                "Scale dropdown {scale:?} clipped horizontally past {page_clip_right} in {viewport:?}"
+            );
+
+            // Scrolling to Monitor profile keeps all three action buttons inside
+            // the page clip even on the narrowest 600×433 zoomed viewport.
+            small.preferences.scroll_for_tests = Some(300.);
+            let mut scrolled_tree = None;
+            for _ in 0..3 {
+                let mut out = small_ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                        ..Default::default()
+                    },
+                    |ui| small.preferences_window(ui.ctx()),
+                );
+                out.textures_delta.clear();
+                scrolled_tree = out.platform_output.accesskit_update;
+            }
+            let scrolled_tree = scrolled_tree.expect("accesskit enabled");
+            for label in ["Choose Profile…", "Use System Profile", "Use sRGB"] {
+                let bounds = scrolled_tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(label))
+                    .and_then(|(_, n)| n.bounds())
+                    .unwrap_or_else(|| panic!("missing AccessKit node '{label}'"));
+                assert!(
+                    bounds.x0 >= 0. && bounds.x1 <= page_clip_right,
+                    "Monitor profile button '{label}' {bounds:?} clipped past {page_clip_right} in {viewport:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interface_scale_save_failure_is_reported_and_retried_on_reselect() {
+        use crate::session::InterfaceScale;
+        use egui_kittest::kittest::Queryable;
+
+        let dir = tempfile::tempdir().unwrap();
+        let unwritable = dir.path().to_path_buf();
+        let writable = dir.path().join("session.json");
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(Vec2::new(1100., 900.))
+            .build_ui_state(
+                move |ui, editor: &mut Option<Editor>| {
+                    let editor = editor.get_or_insert_with(|| {
+                        let mut e = Editor::with_context(
+                            ui.ctx(),
+                            None,
+                            crate::app::preferences::session::Session::default(),
+                            None,
+                        );
+                        e.core.session.set_file(Some(unwritable.clone()));
+                        e.onboarding.visible = false;
+                        e.preferences.open = true;
+                        e.preferences.tab = Tab::Display;
+                        e
+                    });
+                    editor.preferences_window(ui.ctx());
+                },
+                None,
+            );
+        harness.run_steps(4);
+
+        // Selecting 125% while session.json cannot be written keeps 125% active
+        // and reports the failure via core.messages.
+        harness.get_by_label("Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("125%").click();
+        harness.run_steps(3);
+
+        let editor = harness.state().as_ref().unwrap();
+        assert_eq!(editor.ui_scale.choice(), InterfaceScale::Percent(125));
+        assert_eq!(harness.ctx.zoom_factor(), 1.25);
+        assert!(
+            editor
+                .core
+                .messages
+                .line()
+                .contains("Interface scale not saved:"),
+            "expected failure message, got {:?}",
+            editor.core.messages.line()
+        );
+
+        // Once the session file is writable again, re-selecting 125% retries
+        // persistence even though the chosen scale did not change.
+        harness
+            .state_mut()
+            .as_mut()
+            .unwrap()
+            .core
+            .session
+            .set_file(Some(writable.clone()));
+        harness.get_by_label("Scale").click();
+        harness.run_steps(2);
+        harness.get_by_label("125%").click();
+        harness.run_steps(2);
+
+        let saved: crate::app::preferences::session::Session =
+            serde_json::from_slice(&std::fs::read(&writable).unwrap()).unwrap();
+        assert_eq!(saved.interface_scale(), InterfaceScale::Percent(125));
+        let editor = harness.state().as_ref().unwrap();
+        assert!(
+            !editor
+                .core
+                .messages
+                .has_entry_with("Interface scale not saved:"),
+            "stale failure entry should be dismissed after successful retry"
+        );
+        assert_eq!(editor.core.messages.line(), "Interface scale saved");
+    }
+
+    #[test]
+    fn zoom_transition_does_not_corrupt_auto_standard_preview_size() {
+        use crate::session::InterfaceScale;
+
+        let ctx = egui::Context::default();
+        let mut e = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        e.onboarding.visible = false;
+
+        let run_with_monitor =
+            |e: &mut Editor, native_ppp: f32, monitor_logical: Vec2, discard_first_pass: bool| {
+                let mut input = egui::RawInput::default();
+                let vp = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+                vp.native_pixels_per_point = Some(native_ppp);
+                vp.monitor_size = Some(monitor_logical);
+                let mut out = ctx.run_ui(input, |ui| {
+                    e.draw(ui);
+                    if discard_first_pass && ui.ctx().current_pass_index() == 0 {
+                        ui.ctx().request_discard("layout pass");
+                    }
+                });
+                out.textures_delta.clear();
+                out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+            };
+
+        // 3840×2160 monitor at native 2.0× and zoom 1.0× => monitor_size = 1920×1080.
+        run_with_monitor(&mut e, 2.0, Vec2::new(1920., 1080.), false);
+        assert_eq!(e.core.preview_builds.resolved_standard_size(), 3840);
+
+        // User switches Scale to 150%. On the transition frame, egui-winit
+        // still reports monitor_size computed at the previous zoom (1920×1080)
+        // while ctx.begin_pass switches zoom_factor to 1.5 (ppp = 3.0). Even
+        // when Pass 0 calls request_discard (triggering Pass 1 in the same
+        // frame with the same stale monitor_size), display_long_edge stays 3840.
+        e.ui_scale.choose(InterfaceScale::Percent(150), &ctx);
+        let delay = run_with_monitor(&mut e, 2.0, Vec2::new(1920., 1080.), true);
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        assert_eq!(
+            e.core.preview_builds.resolved_standard_size(),
+            3840,
+            "multi-pass transition frame must not inflate display_long_edge to 5760/5120"
+        );
+        assert!(
+            delay.is_zero(),
+            "transition frame must request an immediate repaint so egui-winit refreshes monitor_size"
+        );
+
+        // Next frame: egui-winit computes monitor_size at ppp = 3.0 => 1280×720.
+        run_with_monitor(&mut e, 2.0, Vec2::new(1280., 720.), false);
+        assert_eq!(e.core.preview_builds.resolved_standard_size(), 3840);
+    }
+
+    #[test]
+    fn shots_of_interface_scale_preference() {
+        use crate::session::InterfaceScale;
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-auto",
+            Vec2::new(1100., 900.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot_clicking(
+            "preferences-display-scale-menu-open",
+            Vec2::new(1100., 900.),
+            &["Scale"],
+            None,
+            |e, _| {
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-auto-wayland",
+            Vec2::new(1200., 900.),
+            |e, ctx| {
+                e.ui_scale.set_desktop_scale(1.25);
+                e.ui_scale.sync(ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-150",
+            Vec2::new(1440., 960.),
+            |e, ctx| {
+                e.ui_scale.choose(InterfaceScale::Percent(150), ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-150-compact",
+            Vec2::new(1280., 720.),
+            |e, ctx| {
+                e.ui_scale.choose(InterfaceScale::Percent(150), ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-150-min",
+            Vec2::new(900., 650.),
+            |e, ctx| {
+                e.ui_scale.choose(InterfaceScale::Percent(150), ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scale-150-min-scrolled",
+            Vec2::new(900., 650.),
+            |e, ctx| {
+                e.ui_scale.choose(InterfaceScale::Percent(150), ctx);
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+                e.preferences.scroll_for_tests = Some(600.);
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
+
+        crate::app::ui::shots::shot(
+            "preferences-display-scrolled",
+            Vec2::new(1100., 900.),
+            |e, _| {
+                e.onboarding.visible = false;
+                e.preferences.open = true;
+                e.preferences.tab = Tab::Display;
+                e.preferences.scroll_for_tests = Some(200.);
+            },
+            |e, ctx| e.preferences_window(ctx),
+        );
     }
 }
 
