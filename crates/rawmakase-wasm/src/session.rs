@@ -635,6 +635,12 @@ impl Session {
         }
         let u = u.clamp(0., 1.);
         let v = v.clamp(0., 1.);
+        // Prime Auto CA on the Web Worker's preview proxy so picking before the first
+        // render matches a post-render pick, without blocking desktop's UI-thread caller
+        // inside `develop::neutral_pick`.
+        if photo.recipe.resolved(&photo.image.metadata).lens_ca {
+            rawmakase_model::lens::auto_ca::prime(&photo.image);
+        }
         let gains = develop::neutral_pick(&photo.image, &photo.recipe, u, v);
         let mut next = photo.recipe.clone();
         next.pick_white_balance(gains, &photo.image.metadata);
@@ -661,6 +667,11 @@ impl Session {
         preview_recipe.noise_luma = 0.;
         preview_recipe.noise_chroma = 0.;
         preview_recipe.validate()?;
+        // Prime Auto CA from the main preview proxy (never the 160px thumbnail, which
+        // shares `metadata.lateral_ca`) so render order cannot poison previews or exports.
+        if preview_recipe.resolved(&photo.image.metadata).lens_ca {
+            rawmakase_model::lens::auto_ca::prime(&photo.image);
+        }
         let checked = preview_recipe.checked()?;
         let rendered = develop::render(&photo.thumbnail_image, &checked, edge, Cancel::NEVER)?;
         Ok(pack_rgba_only(&rendered, "cpu", 0.))
@@ -2131,5 +2142,195 @@ mod tests {
 
         let webp = session.export_image("webp", 90, 400).unwrap();
         assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
+    }
+
+    #[test]
+    fn auto_ca_primes_from_main_image_for_wb_pick_and_look_thumbnails_respecting_panel_bypass() {
+        // Synthetic 1500x1000 disc grid with measurable radial lateral CA (red magnified
+        // +0.08%, blue shrunk -0.05% about the centre), matching `thumbnails.rs`.
+        let (w, h) = (1500u32, 1000u32);
+        let (cx, cy) = (750f32, 500f32);
+        let value = |x: f32, y: f32| {
+            let (gx, gy) = ((x / 37.).fract() - 0.5, (y / 37.).fract() - 0.5);
+            let d = (gx * gx + gy * gy).sqrt() * 37.;
+            0.1 + 0.6 * (1. / (1. + ((d - 11.) / 1.2).exp()))
+        };
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+                let at = |k: f32| {
+                    let v = value(cx + dx / k + 1000., cy + dy / k + 1000.);
+                    (v.clamp(0., 1.) * 255.).round() as u8
+                };
+                rgb.push(at(1.0008));
+                rgb.push(at(1.));
+                rgb.push(at(0.9995));
+            }
+        }
+        let mut png_bytes = Vec::new();
+        PngEncoder::new(&mut png_bytes)
+            .write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+
+        // 1. Disabled and panel-bypassed lens_ca never prime lateral_ca.
+        let mut session = Session::new();
+        session
+            .open_photo(png_bytes.clone(), "ca-grid.png", 1500)
+            .unwrap();
+        assert!(
+            session
+                .photo
+                .as_ref()
+                .unwrap()
+                .image
+                .metadata
+                .lateral_ca
+                .get()
+                .is_none()
+        );
+        session.render_look_thumbnail("velvia-ish", 96).unwrap();
+        session.pick_white_balance(0.5, 0.5).unwrap();
+        assert!(
+            session
+                .photo
+                .as_ref()
+                .unwrap()
+                .image
+                .metadata
+                .lateral_ca
+                .get()
+                .is_none()
+        );
+        session
+            .set_params(ParamsPatch {
+                lens_ca: Some(true),
+                panels: Some(crate::params::PanelSwitchesPatch {
+                    lens_corrections: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        session.render_look_thumbnail("velvia-ish", 96).unwrap();
+        session.pick_white_balance(0.5, 0.5).unwrap();
+        assert!(
+            session
+                .photo
+                .as_ref()
+                .unwrap()
+                .image
+                .metadata
+                .lateral_ca
+                .get()
+                .is_none(),
+            "Bypassed Lens Corrections panel must not prime Auto CA"
+        );
+
+        // 2. Enabling lens_ca and calling render_look_thumbnail first primes lateral_ca
+        //    from `photo.image` (measurable CA) rather than the 160px `thumbnail_image`.
+        session
+            .set_params(ParamsPatch {
+                panels: Some(crate::params::PanelSwitchesPatch {
+                    lens_corrections: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let (expected_from_main, from_thumb) = {
+            let photo = session.photo.as_ref().unwrap();
+            let main_px = photo.image.pixels.range(0..photo.image.pixels.len());
+            let main_est = rawmakase_model::lens::auto_ca::estimate(
+                &main_px,
+                photo.image.width,
+                photo.image.height,
+                rawmakase_model::lens::auto_ca::centre(&photo.image.metadata),
+            );
+            let thumb_px = photo
+                .thumbnail_image
+                .pixels
+                .range(0..photo.thumbnail_image.pixels.len());
+            let thumb_est = rawmakase_model::lens::auto_ca::estimate(
+                &thumb_px,
+                photo.thumbnail_image.width,
+                photo.thumbnail_image.height,
+                rawmakase_model::lens::auto_ca::centre(&photo.thumbnail_image.metadata),
+            );
+            (main_est, thumb_est)
+        };
+        assert!(
+            expected_from_main.is_some(),
+            "CA test image must produce a measurable Auto CA curve on photo.image"
+        );
+        assert_ne!(
+            from_thumb, expected_from_main,
+            "160px thumbnail estimate must differ from photo.image so priming is observable"
+        );
+
+        session.render_look_thumbnail("velvia-ish", 96).unwrap();
+        let primed = session
+            .photo
+            .as_ref()
+            .unwrap()
+            .image
+            .metadata
+            .lateral_ca
+            .get()
+            .expect("render_look_thumbnail with lens_ca enabled should prime lateral_ca");
+        assert_eq!(primed, &expected_from_main);
+
+        // 3. Enabling lens_ca and calling pick_white_balance before any render primes
+        //    lateral_ca from `photo.image` and matches a post-render off-center pick.
+        let mut pre_render = Session::new();
+        pre_render
+            .open_photo(png_bytes.clone(), "ca-grid.png", 1500)
+            .unwrap();
+        pre_render
+            .set_params(ParamsPatch {
+                lens_ca: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            pre_render
+                .photo
+                .as_ref()
+                .unwrap()
+                .image
+                .metadata
+                .lateral_ca
+                .get()
+                .is_none()
+        );
+        let picked_before = pre_render.pick_white_balance(0.92, 0.5).unwrap();
+        let primed_by_pick = pre_render
+            .photo
+            .as_ref()
+            .unwrap()
+            .image
+            .metadata
+            .lateral_ca
+            .get()
+            .expect("pick_white_balance with lens_ca enabled should prime lateral_ca");
+        assert_eq!(primed_by_pick, &expected_from_main);
+
+        let mut post_render = Session::new();
+        post_render
+            .open_photo(png_bytes, "ca-grid.png", 1500)
+            .unwrap();
+        post_render
+            .set_params(ParamsPatch {
+                lens_ca: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        post_render.render_cpu(400, 0.).unwrap();
+        let picked_after = post_render.pick_white_balance(0.92, 0.5).unwrap();
+        assert_eq!(
+            (picked_before.params.temperature, picked_before.params.tint),
+            (picked_after.params.temperature, picked_after.params.tint),
+            "Pre-render WB pick with lens_ca enabled must match post-render WB pick"
+        );
     }
 }
