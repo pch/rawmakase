@@ -56,14 +56,16 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Show the GPU
         run: system_profiler SPDisplaysDataType
-      # Only the GPU tests: the other ignored tests need private RAW files,
-      # catalogs or camera profiles. The workspace build, not `-p rawmakase-engine`:
-      # the engine alone builds wgpu without a platform backend (its dependency
-      # graph has no `metal`), and the tests panic at instance creation. The
-      # app crate's eframe pulls the feature in, and the filter still selects
-      # only develop::gpu. installed_zoom_profile_cpu_gpu_agree is skipped: it
-      # also needs a local Adobe LCP (RAWMAKASE_LCP), which the runner lacks.
+      # Only the engine's library GPU parity tests: every `develop::gpu` test
+      # lives in `rawmakase-engine`'s `--lib` target, and the other ignored
+      # tests need private RAW files, catalogs or camera profiles. Enable the
+      # `metal` feature explicitly because `rawmakase-engine` enables no wgpu
+      # backend by default, avoiding a full workspace build just to unify
+      # features from the desktop crate. `installed_zoom_profile_cpu_gpu_agree`
+      # is skipped because it also needs a local Adobe LCP (`RAWMAKASE_LCP`),
+      # which the runner lacks.
       - name: GPU tests
         run: >-
-          cargo test --locked --workspace develop::gpu -- --ignored --test-threads=1
+          cargo test --locked -p rawmakase-engine --features metal --lib
+          develop::gpu -- --ignored --test-threads=1
           --skip installed_zoom_profile_cpu_gpu_agree
