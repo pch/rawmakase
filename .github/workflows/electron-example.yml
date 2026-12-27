@@ -50,7 +50,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libvulkan1 libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y build-essential pkg-config libvulkan1
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
@@ -62,7 +62,7 @@ jobs:
             examples/electron
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The desktop's binary, which an export is compared with
-        run: cargo build --locked --bin rawmakase
+        run: cargo build --locked --no-default-features --bin rawmakase
       - name: examples/electron
         working-directory: examples/electron
         run: |

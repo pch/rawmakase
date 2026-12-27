@@ -535,7 +535,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libvulkan1 libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y build-essential pkg-config libvulkan1
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
@@ -545,7 +545,7 @@ jobs:
       # (~1.2 GiB) pushed the repository past GitHub's 10 GiB cache cap and
       # evicted caches needed by `check` and `crates`.
       - name: The desktop's binary, which an export is compared with
-        run: cargo build --locked --bin rawmakase
+        run: cargo build --locked --no-default-features --bin rawmakase
       - name: examples/embed
         working-directory: examples/embed
         run: |

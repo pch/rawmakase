@@ -84,7 +84,7 @@ jobs:
           workspaces: examples/swift
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: The Rust side and the binding
-        run: scripts/build.sh
+        run: scripts/build.sh --debug
       - name: The Swift tests on macOS
         run: swift test
       - name: The Swift tests in the iOS simulator
