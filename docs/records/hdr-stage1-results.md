@@ -2957,10 +2957,12 @@ What the Wave 3 probes and photo renders show:
   it accumulates `S_d = Σ w_i n_i d_i`, `S_n = Σ w_i n_i`, `S_n2 = Σ w_i n_i²`, sets
   `t = min(S_n² / S_n2, 1)`, and rotates with `(c, s) = (1, 0) + t · (S_d / S_n)` (verified
   to `0.00007–0.00012` on symmetric and asymmetric `0.25/0.75`, `0.25/0.25`, `0.75/0.25`
-  overlapping probes). `masks::local::HdrHueDelta` and `hue_hdr_accum` implement this in
-  HDR without changing `LocalDelta` or SDR GPU buffers, and `LocalAdjust::delta` caps
-  `slot::HUE` at `amount.min(1.0)` in SDR too (improving SDR validation `a150`/`a200`
-  ΔE_ITP from `+10.90 / +16.44` to `+7.01 / +7.01` with zero regressions).
+  overlapping probes). `masks::local::HdrHueMask`/`HdrHueDelta` and `hue_hdr_accum`
+  implement this in HDR without changing GPU HDR paths, while SDR preserves uncapped
+  `hue * amount` in `slot::HUE` alongside `|hue|` in `slot::HUE_MAX` so both CPU
+  `accumulate` and GPU `develop.wgsl:load_delta` cap `coverage * amount` at `1.0` per
+  mask (improving SDR validation `a150`/`a200` ΔE_ITP from `+10.90 / +16.44` to
+  `+7.01 / +7.01` with zero regressions).
 - **Mask Saturation above +100 and overlapping masks (lifted).** Camera Raw 19.0.1 sums
   `k = Σ mask_weight * amount * saturation` across overlapping masks (`+75 + +75 == +100`
   at Amount 150%, `+100 + +100 == +100` at Amount 200%, `+100 + −50 == +50`, bit-identical

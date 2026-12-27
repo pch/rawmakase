@@ -7245,7 +7245,7 @@ fn mask_weights_packed_caches_and_shares_across_delta_updates() {
         })],
         ..Default::default()
     };
-    let deltas = vec![[0f32; 18]; 2];
+    let deltas = vec![[0f32; crate::develop::masks::local::LEN]; 2];
     let w1 = MaskWeights::new(deltas, Arc::new(vec![64, 192, 128, 0, 255, 32]));
     let p1 = w1.packed();
     let p2 = w1.packed();
@@ -7327,7 +7327,7 @@ fn non_wb_masks_keep_s1_color_cache_while_wb_masks_clear_it() {
     params.color = Some(color_recipe(&exposure_mask));
     let empty = crate::develop::filters::ResolvedFilters::none();
     let weights = MaskWeights::new(
-        vec![[0f32; 18]],
+        vec![[0f32; crate::develop::masks::local::LEN]],
         Arc::new(vec![128u8; (image.width * image.height) as usize]),
     )
     .with_deltas(&exposure_mask.masks, &empty)
@@ -7763,7 +7763,7 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
     let mut gpu = Processor::new(&Default::default())?;
     let source = Source::new(&image);
 
-    let cases: [(&str, Recipe); 8] = [
+    let cases: [(&str, Recipe); 9] = [
         // 1. Single mask with V_COLOR == false (no global color adjustments).
         ("single-no-global-color", {
             let mut r = base.clone();
@@ -7924,6 +7924,20 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
                         midtones: [210. / 360., 0.7, 0.],
                         ..Default::default()
                     },
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            r
+        }),
+        // 9. Feathered SDR Mask Hue at Amount = 2.0 (caps coverage * amount per mask on CPU and GPU).
+        ("hue-amount-200-partial-coverage", {
+            let mut r = base.clone();
+            r.masks.push(MaskGroup {
+                components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+                amount: 2.0,
+                adjust: LocalAdjust {
+                    hue: 30.,
                     ..Default::default()
                 },
                 ..Default::default()

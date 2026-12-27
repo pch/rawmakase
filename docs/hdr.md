@@ -764,10 +764,10 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
 - **Hue** from −180° to +180° at any Amount (0–200%) and with overlapping masks: Camera
   Raw 19.0.1's `sqrt(Rec. 2020)` Rodrigues rotation around `(1, 1, 1)/√3` conserving
   `R + G + B` (`masks::local::hue_hdr_accum`), running right after Mask Saturation and
-  before `ProfileToneCurve`. In HDR each mask caps `mask_weight * amount` at `1.0`
-  (while SDR caps `CorrectionAmount` at `1.0` in `LocalAdjust::delta`, giving
-  `mask_weight * amount.min(1.0)`), partial weights blend linearly in
-  `sqrt(Rec. 2020)` space, and overlapping masks combine symmetrically by chord length
+  before `ProfileToneCurve`. Both HDR and SDR cap each mask's `mask_weight * amount` at
+  `1.0` (`accumulate_hdr_hue` in HDR; `accumulate` and GPU `load_delta` in SDR), partial
+  weights blend linearly in `sqrt(Rec. 2020)` space in HDR, and overlapping masks combine
+  symmetrically by chord length
   `n = 2 |sin(θ/2)|`. Level-independent across stops above white; verified at Amount
   100–200% and overlapping `+30° + +60°` on validation and holdout photos.
 - **Sharpness and Noise**: SDR's operators on the master's encoded values, as global

@@ -280,7 +280,8 @@ model's; removing the sky model removes it.
     ±50 mired or ±50 tint shift at ±100.
   - Texture and Clarity scale the samples by the local-contrast detail the global
     sliders use.
-  - Hue rotates (capped at Amount 100%, matching Camera Raw) and Saturation scales
+  - Hue rotates (capping each mask's `mask_weight * amount` at `1.0`, matching Camera
+    Raw) and Saturation scales
     Oklab chroma before toning in SDR. In HDR masters, Mask Saturation (at any Amount
     and with overlapping masks) and Mask Hue (at any Amount and with overlapping masks)
     use Camera Raw 19.0.1's linear ProPhoto PV2012 HSV/HSL and `sqrt(Rec. 2020)`

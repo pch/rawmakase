@@ -39,7 +39,15 @@ impl MaskWeights {
         let group_indices = (0..n).collect();
         let hdr_hue = deltas
             .iter()
-            .map(|d| super::local::hdr_hue_delta(d[super::local::slot::HUE], 1.))
+            .map(|d| {
+                let cap = d[super::local::slot::HUE_MAX];
+                if cap > 0. {
+                    let h = d[super::local::slot::HUE];
+                    super::local::hdr_hue_delta(cap.copysign(h), h.abs() / cap)
+                } else {
+                    super::local::hdr_hue_delta(d[super::local::slot::HUE], 1.)
+                }
+            })
             .collect();
         Self::with_groups(
             deltas,

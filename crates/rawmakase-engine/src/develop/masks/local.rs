@@ -121,8 +121,12 @@ pub(crate) mod slot {
     pub(crate) const NOISE: usize = 14;
     /// Three log2 channel gains of linear light.
     pub(crate) const COLOR: usize = 15;
+    /// Per-mask `|hue|` magnitude cap so `accumulate` / GPU `load_delta` can cap
+    /// `coverage * amount` at `1.0` (`(hue * amount * w).clamp(-|hue|, |hue|)`)
+    /// rather than capping `amount` before coverage.
+    pub(crate) const HUE_MAX: usize = 18;
 }
-pub(crate) const LEN: usize = 18;
+pub(crate) const LEN: usize = 19;
 /// Slider values at one pixel, summed over its masks.
 pub(crate) type LocalDelta = [f32; LEN];
 
@@ -175,8 +179,11 @@ impl LocalDeltas for LocalAdjust {
             }
         }
         let mut d = d.map(|v| v * amount);
-        // Camera Raw caps CorrectionAmount at 100% for LocalHue in both SDR and HDR.
-        d[slot::HUE] = self.hue * amount.min(1.);
+        // Camera Raw caps per-mask `coverage * amount` at 1.0 for LocalHue in both SDR
+        // and HDR: keep uncapped `self.hue * amount` in `slot::HUE` and store `|hue|`
+        // in `slot::HUE_MAX` so `accumulate` and GPU `load_delta` clamp after multiplying
+        // by spatial coverage (`hue * min(w * amount, 1.0)`).
+        d[slot::HUE_MAX] = self.hue.abs();
         // Camera Raw takes the Amount before its curve: Shadows +100 at Amount 50 is +50.
         d[slot::HIGHLIGHTS] = mask_tone(self.highlights * amount);
         d[slot::SHADOWS] = mask_tone(self.shadows * amount);
@@ -227,10 +234,18 @@ pub(crate) fn accumulate_hdr_hue(sum: &mut HdrHueDelta, mask: &HdrHueMask, weigh
     sum[3] += wn * n;
 }
 
-/// Adds `weight` times `delta` to `sum`.
+/// Adds `weight` times `delta` to `sum`, capping each mask's `slot::HUE` contribution
+/// at `±delta[slot::HUE_MAX]` when `slot::HUE_MAX > 0` so SDR Hue caps `weight * amount`
+/// at `1.0` after combining coverage and Amount.
 pub(crate) fn accumulate(sum: &mut LocalDelta, delta: &LocalDelta, weight: f32) {
-    for (s, d) in sum.iter_mut().zip(delta) {
-        *s += d * weight;
+    for k in 0..LEN {
+        if k == slot::HUE {
+            let h = delta[slot::HUE] * weight;
+            let cap = delta[slot::HUE_MAX];
+            sum[slot::HUE] += if cap > 0. { h.clamp(-cap, cap) } else { h };
+        } else if k != slot::HUE_MAX {
+            sum[k] += delta[k] * weight;
+        }
     }
 }
 pub(crate) fn uses(d: &LocalDelta, slots: &[usize]) -> bool {
@@ -734,7 +749,8 @@ mod tests {
 
     /// HDR Mask Hue caps `mask_weight * amount` at 1.0, blends partial weights linearly
     /// in `sqrt(Rec. 2020)` space, and combines overlapping masks symmetrically by chord
-    /// length (`LocalAdjust::delta` also caps SDR `slot::HUE` at `amount.min(1.0)`).
+    /// length (SDR `accumulate` and GPU `load_delta` likewise cap `coverage * amount` at
+    /// `1.0` per mask via `slot::HUE_MAX`).
     #[test]
     fn hdr_hue_accumulator_caps_amount_and_combines_overlapping_masks() {
         let p = [0.8, 0.35, 0.2];
@@ -813,15 +829,41 @@ mod tests {
                 }
             }
         }
-        // SDR delta caps Amount at 1.0 for LocalHue while keeping <= 1.0 linear.
+        // SDR caps `coverage * amount` at 1.0 per mask during accumulation (not `amount`
+        // before coverage): Hue 30° at Amount 2.0 and coverage 102/255 (0.4) produces
+        // 30 * min(2 * 0.4, 1) = 24°, while 0.5 and 1.0 both cap at 30°.
         let adj = LocalAdjust {
             hue: 30.,
             ..Default::default()
         };
-        assert_eq!(adj.delta(0.5)[slot::HUE], 15.);
-        assert_eq!(adj.delta(1.0)[slot::HUE], 30.);
-        assert_eq!(adj.delta(1.5)[slot::HUE], 30.);
-        assert_eq!(adj.delta(2.0)[slot::HUE], 30.);
+        let d_half = adj.delta(0.5);
+        let d_one = adj.delta(1.0);
+        let d_two = adj.delta(2.0);
+        let accum_hue = |d: &LocalDelta, w: f32| {
+            let mut sum = [0.; LEN];
+            accumulate(&mut sum, d, w);
+            sum[slot::HUE]
+        };
+        assert!((accum_hue(&d_half, 1.0) - 15.).abs() < 1e-5);
+        assert!((accum_hue(&d_one, 1.0) - 30.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 102. / 255.) - 24.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 0.5) - 30.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 1.0) - 30.).abs() < 1e-5);
+        // Same cap applies to negative Hue and through MaskWeights::delta.
+        let neg = LocalAdjust {
+            hue: -30.,
+            ..Default::default()
+        }
+        .delta(2.0);
+        assert!((accum_hue(&neg, 102. / 255.) + 24.).abs() < 1e-5);
+        assert!((accum_hue(&neg, 1.0) + 30.).abs() < 1e-5);
+        let weights = crate::develop::masks::MaskWeights::new(
+            vec![d_two],
+            std::sync::Arc::new(vec![102, 128, 255]),
+        );
+        assert!((weights.delta(0).unwrap()[slot::HUE] - 24.).abs() < 1e-5);
+        assert!((weights.delta(1).unwrap()[slot::HUE] - 30.).abs() < 1e-5);
+        assert!((weights.delta(2).unwrap()[slot::HUE] - 30.).abs() < 1e-5);
     }
 
     /// Positive HDR Mask Saturation above +100 (`k > 1.0`, from Amount > 100% or
@@ -901,7 +943,7 @@ mod tests {
         let d = a.delta(0.5);
         assert_eq!(d[slot::EXPOSURE], 0.5);
         assert_eq!(d[slot::CONTRAST], 0.25);
-        assert!(d[slot::COLOR..].iter().all(|v| *v == 0.));
+        assert!(d[slot::COLOR..slot::COLOR + 3].iter().all(|v| *v == 0.));
         let tinted = LocalAdjust {
             color: [0.6, 0.5],
             ..Default::default()

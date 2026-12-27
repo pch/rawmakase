@@ -1358,7 +1358,7 @@ fn mask_color_grading_amount_extrapolates_and_clamps_before_weight() {
 
     // Verify weight w = 128/255 blends with the already-clamped Amount=2 gain.
     let weights = MaskWeights::with_groups(
-        vec![[0.; 18]],
+        vec![[0.; crate::develop::masks::local::LEN]],
         vec![[0.; 4]],
         vec![Some(c2.clone())],
         vec![None],
@@ -1879,7 +1879,7 @@ fn mask_blacks_slope_sdr_hdr_order_amount_and_overlap() {
     )
     .unwrap()
     .pixels[out_hdr_ord.pixels.len() / 2];
-    let mut d_sat = [0f32; 18];
+    let mut d_sat = [0f32; crate::develop::masks::local::LEN];
     d_sat[crate::develop::masks::local::slot::SATURATION] = -1.0;
     let sat_then_bla = blacks_hdr(-0.5, sat_only_px);
     let bla_then_sat =
