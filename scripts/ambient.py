@@ -39,12 +39,13 @@ from collections import defaultdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from deps import attributed_end, strip_comments_and_literals  # noqa: E402
+from deps import attributed_end, read_raw, read_stripped, strip_comments_and_literals  # noqa: E402
 
 ITEM = re.compile(
     r"(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\s*\([^)]*\))?\s+)?"
     r"(?:async|const|unsafe|extern|static|fn|struct|enum|union|trait|impl|type|mod|use|macro_rules!)\b"
 )
+_ITEM_END_RE = re.compile(r"[()\[\]{};]")
 
 
 def item_end(code, start):
@@ -56,17 +57,18 @@ def item_end(code, start):
     if not ITEM.match(code, start):
         return attributed_end(code, start)
     depth = 0
-    for k in range(start, len(code)):
-        if code[k] in "([{":
+    for m in _ITEM_END_RE.finditer(code, start):
+        ch = m.group(0)
+        if ch in "([{":
             depth += 1
-        elif code[k] in ")]}":
+        elif ch in ")]}":
             depth -= 1
             if depth < 0:
-                return k
-            if depth == 0 and code[k] == "}":
-                return k + 1
-        elif code[k] == ";" and depth == 0:
-            return k + 1
+                return m.start()
+            if depth == 0 and ch == "}":
+                return m.end()
+        elif depth == 0:
+            return m.end()
     return len(code)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -112,6 +114,25 @@ KINDS = {
         r"|(?<![\w])(?:NamedTempFile|TempDir)\s*::\s*(?:new|with_prefix|with_suffix)\s*\("
     ),
 }
+_KIND_HINTS = {
+    "env": ("env", "::"),
+    "directories": ("directories", "::"),
+    "wgpu-env": ("from_env", "with_env"),
+    "command": ("Command", "new"),
+    "folder": ("data_dir", "xdg_data_home", "asset_dirs", "cache_dir", "build_identity", "rawmakase_protocol"),
+    "temp": ("tempfile", "tempdir", "NamedTempFile", "TempDir"),
+}
+
+
+def _has_kind_hint(text, kind):
+    hints = _KIND_HINTS[kind]
+    if kind in ("env", "directories", "command"):
+        return hints[0] in text and hints[1] in text
+    return any(h in text for h in hints)
+
+
+def _has_any_kind_hint(text):
+    return any(_has_kind_hint(text, k) for k in _KIND_HINTS)
 
 CFG = re.compile(r"#\[cfg\((.*?)\)\]", re.S)
 TEST_ARMS = {"test", 'feature = "test-support"', "feature=\"test-support\""}
@@ -146,22 +167,43 @@ def test_only(predicate):
 _stripped = {}
 
 
+_CFG_LITERAL_RE = re.compile(r"#\[cfg\([^\]]*\)\]")
+
+
 def code_of(path):
     """A file's code as `blank_strings_keep_features` leaves it, read once."""
     if path not in _stripped:
-        _stripped[path] = blank_strings_keep_features(path.read_text(encoding="utf-8"))
+        raw = read_raw(path)
+        stripped = read_stripped(path)
+        _stripped[path] = _restore_cfg_attributes(raw, stripped)
     return _stripped[path]
+
+
+def _restore_cfg_attributes(text, stripped):
+    """Restore raw `#[cfg(...)]` text into `stripped` so feature names survive."""
+    if "#[cfg(" not in text:
+        return stripped
+    out = []
+    pos = 0
+    for m in _CFG_LITERAL_RE.finditer(text):
+        start = m.start()
+        if stripped[start : start + 6] != "#[cfg(":
+            continue
+        if start > pos:
+            out.append(stripped[pos:start])
+        out.append(m.group(0))
+        pos = m.end()
+    if not out:
+        return stripped
+    if pos < len(stripped):
+        out.append(stripped[pos:])
+    return "".join(out)
 
 
 def blank_strings_keep_features(text):
     """Comments and literals blanked, except a `cfg` attribute's text, which
     names the feature and so must survive."""
-    attributes = {m.start(): m.group(0) for m in re.finditer(r"#\[cfg\([^\]]*\)\]", text)}
-    code = list(strip_comments_and_literals(text))
-    for start, attribute in attributes.items():
-        if "".join(code[start : start + 6]) == "#[cfg(":
-            code[start : start + len(attribute)] = attribute
-    return "".join(code)
+    return _restore_cfg_attributes(text, strip_comments_and_literals(text))
 
 
 def test_only_spans(code):
@@ -170,14 +212,21 @@ def test_only_spans(code):
     ]
 
 
+_TEST_FILE_DECL_RE = re.compile(
+    r"#\[cfg\(([^\[\]]*)\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
+)
+
+
 def test_files(src):
     """Files declared under a test-only attribute, and the folders below them."""
     paths = set()
-    declaration = r"\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
     for path in src.rglob("*.rs"):
+        raw = read_raw(path)
+        if "#[cfg(" not in raw or "mod" not in raw:
+            continue
         code = code_of(path)
         parent = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.with_suffix("")
-        for m in re.finditer(CFG.pattern + declaration, code):
+        for m in _TEST_FILE_DECL_RE.finditer(code):
             if test_only(m.group(1)):
                 name = m.group(2)
                 paths.update({parent / f"{name}.rs", parent / name})
@@ -195,12 +244,19 @@ def sites():
         for path in sorted(src.rglob("*.rs")):
             if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
                 continue
-            if any(path == t or t in path.parents for t in skipped):
+            if skipped and (path in skipped or any(p in skipped for p in path.parents)):
+                continue
+            raw = read_raw(path)
+            if not _has_any_kind_hint(raw):
                 continue
             code = code_of(path)
-            excluded = test_only_spans(code)
+            excluded = None
             for kind, pattern in KINDS.items():
+                if not _has_kind_hint(code, kind):
+                    continue
                 for m in pattern.finditer(code):
+                    if excluded is None:
+                        excluded = test_only_spans(code)
                     if any(start <= m.start() < end for start, end in excluded):
                         continue
                     line = code.count("\n", 0, m.start()) + 1

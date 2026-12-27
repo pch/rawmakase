@@ -34,6 +34,7 @@ class AppCoreRatchetTests(unittest.TestCase):
                 path.write_text(content, encoding="utf-8")
             list_path = root / "deps-app-core.txt"
             list_path.write_text("\n".join(listed) + "\n", encoding="utf-8")
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors, count = deps.check_app_core(
                 root=root, src=src, list_path=list_path, report_errors=False
@@ -210,6 +211,7 @@ class AppCoreRatchetTests(unittest.TestCase):
                 "fn f() { let _ = fastframe_fonts::system::font_directories(); }\n",
                 encoding="utf-8",
             )
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors = deps.check_window_free_modules(root=root, src=src, report_errors=False)
             self.assertEqual(len(errors), 1, errors)
@@ -231,6 +233,7 @@ class AppCoreRatchetTests(unittest.TestCase):
                 "use rawmakase_catalog::catalog::Opener;\n",
                 encoding="utf-8",
             )
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors = deps.check_app_crate(root=root, report_errors=False)
             self.assertTrue(any("eframe" in e for e in errors), errors)
@@ -261,6 +264,7 @@ class AppCoreRatchetTests(unittest.TestCase):
                 "platform never app\nsession never catalog\n",
                 encoding="utf-8",
             )
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors = deps.check_app_crate(root=root, report_errors=False)
             self.assertTrue(any("platform -> app" in e for e in errors), errors)
@@ -275,6 +279,7 @@ class AppCoreRatchetTests(unittest.TestCase):
             app_src.mkdir(parents=True)
             (app_src / "lib.rs").write_text("pub mod session;\n", encoding="utf-8")
             (app_src / "session.rs").write_text("", encoding="utf-8")
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors = deps.check_app_crate(root=root, report_errors=False)
             self.assertTrue(any("deps-app-allowed.txt" in e for e in errors), errors)
@@ -289,6 +294,7 @@ class AppCoreRatchetTests(unittest.TestCase):
                 "use rawmakase_catalog::catalog::Opener;\n",
                 encoding="utf-8",
             )
+            deps._RAW_CACHE.clear()
             deps._STRIPPED_CACHE.clear()
             errors = deps.check_window_free_modules(root=root, src=src, report_errors=False)
             self.assertEqual(len(errors), 1, errors)
@@ -414,6 +420,29 @@ class AppCoreRatchetTests(unittest.TestCase):
         )
         self.assertEqual(len(errors), 1, errors)
         self.assertIn("src/app/core_a.rs", errors[0])
+
+    def test_items_mods_and_super_paths_after_closed_inline_module_are_checked(self):
+        errors, _ = self.run_check(
+            {
+                "src/app/mod.rs": "mod core_a;\nmod ui;\n",
+                "src/app/core_a/mod.rs": (
+                    "mod helper { pub struct Inner; }\n"
+                    "mod child;\n"
+                    "use super::ui::Editor;\n"
+                    "pub struct State;\n"
+                ),
+                "src/app/core_a/child.rs": "pub struct Child;\n",
+                "src/app/ui.rs": (
+                    "pub struct Editor;\n"
+                    "impl crate::app::core_a::State { fn bad(&self) {} }\n"
+                ),
+            },
+            ["src/app/core_a/mod.rs"],
+        )
+        self.assertEqual(len(errors), 3, errors)
+        self.assertTrue(any("child.rs" in e for e in errors), errors)
+        self.assertTrue(any("src/app/ui.rs" in e for e in errors), errors)
+        self.assertTrue(any("State" in e or "core_a/mod.rs" in e for e in errors), errors)
 
 
 if __name__ == "__main__":
