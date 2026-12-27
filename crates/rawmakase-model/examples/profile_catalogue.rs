@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
-    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/camera-profiles");
+    let data = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../data/camera-profiles");
     let sources = parse_sources(&std::fs::read_to_string(data.join("sources.toml"))?)?;
     let mut found = Vec::new();
     let mut given = Vec::new();

@@ -415,7 +415,9 @@ fn shown_refusal_probes_non_raw_off_ui_thread() -> Result<()> {
 /// An HDR AVIF opens in Develop, as an HDR edit.
 #[test]
 fn an_hdr_avif_is_not_refused_for_develop() -> Result<()> {
-    let formats = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/formats");
+    let formats =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/data/formats");
     let directory = tempfile::tempdir()?;
     let folder = directory.path().join("photos");
     std::fs::create_dir(&folder)?;
@@ -443,7 +445,9 @@ fn a_heic_opens_in_develop_and_so_does_an_hdr_one() -> Result<()> {
         eprintln!("HEIC pixels not tested: {why}");
         return Ok(());
     }
-    let formats = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/formats");
+    let formats =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/data/formats");
     let directory = tempfile::tempdir()?;
     let folder = directory.path().join("photos");
     std::fs::create_dir(&folder)?;

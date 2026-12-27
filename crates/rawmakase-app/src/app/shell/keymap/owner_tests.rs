@@ -139,7 +139,7 @@ fn count(source: &str, read: &str) -> usize {
 
 #[test]
 fn shortcuts_read_keys_only_through_the_key_map() {
-    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let app = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("src/app");
     let mut files = Vec::new();

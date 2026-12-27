@@ -50,7 +50,8 @@ fn without_reading_lens_profiles(args: &[&std::ffi::OsStr]) -> String {
 }
 
 fn chart() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng")
+    std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng")
 }
 
 #[test]

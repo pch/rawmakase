@@ -373,7 +373,7 @@ fn a_files_own_xmp_is_read_by_its_extension() -> Result<()> {
 }
 
 fn formats_fixture(name: &str, dir: &Path) -> Result<PathBuf> {
-    let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let from = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../tests/data/formats")
         .join(name);
     let file = dir.join(name);

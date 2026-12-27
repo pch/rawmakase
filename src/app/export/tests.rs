@@ -15,8 +15,9 @@ fn editor() -> anyhow::Result<(tempfile::TempDir, Editor, Vec<PhotoId>, egui::Co
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     for name in ["a.dng", "b.dng"] {
         std::fs::copy(&chart, photos.join(name))?;
     }
@@ -269,7 +270,7 @@ fn a_photo_opened_without_a_catalog_is_exported_only_while_its_file_is_there() -
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("a.dng");
     std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("tests/corpus/charts/synthetic-d65.dng"),
         &path,
     )?;

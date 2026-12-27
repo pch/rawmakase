@@ -986,8 +986,9 @@ fn read_metadata_from_files_reopens_develop_with_sidecar_edits_and_undoes() -> a
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos.join("DSC_0001.dng");
     std::fs::copy(&chart, &dng)?;
     let catalog_path = dir.path().join("Photos.rawmakase");

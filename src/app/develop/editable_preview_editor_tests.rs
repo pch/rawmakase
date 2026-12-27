@@ -33,7 +33,8 @@ fn fixture() -> anyhow::Result<Fixture> {
     let path = library.photo(id).unwrap().path.clone();
     // A RAW that decodes, for the tests that open the original.
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng"),
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng"),
         &path,
     )?;
     let recorded = Identity::read(&path)?;

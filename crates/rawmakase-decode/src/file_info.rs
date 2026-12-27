@@ -108,8 +108,9 @@ mod tests {
     /// parts read: that RAW is still read whole.
     #[test]
     fn a_raw_whose_header_has_no_exposure_is_read_whole() {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let before = crate::raw::whole_file_reads();
         assert!(read_info(&chart, &crate::photo::LensProfiles::none(), true).is_some());
         assert_eq!(crate::raw::whole_file_reads(), before + 1);

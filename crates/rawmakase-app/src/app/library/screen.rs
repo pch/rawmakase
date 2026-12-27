@@ -940,7 +940,8 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("photo.dng");
         std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-a.dng"),
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-a.dng"),
             &path,
         )?;
         let mut recipe = crate::model::recipe::Recipe::default();
@@ -1267,7 +1268,7 @@ mod tests {
                 Ok(image::RgbImage::from_pixel(8, 8, image::Rgb(RED)))
             });
         let p3 = DisplayProfile::new(Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
         ));

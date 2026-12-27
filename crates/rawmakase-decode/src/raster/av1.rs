@@ -206,9 +206,10 @@ pub(super) fn decode(obu: &[u8]) -> Result<Picture> {
 mod tests {
     /// The AV1 data of the primary item of the fixture `name`.
     fn obu(name: &str) -> Vec<u8> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats")
-            .join(name);
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats")
+                .join(name);
         let mut file = std::fs::File::open(path).unwrap();
         let heif = rawmakase_interop::isobmff::Heif::read(&mut file).unwrap();
         heif.data(&mut file, heif.primary).unwrap()

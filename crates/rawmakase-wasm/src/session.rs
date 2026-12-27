@@ -1333,7 +1333,7 @@ mod tests {
     use crate::params::{ColorGradingPatch, CurvesPatch, GradingWheel, HslEntryPatch};
 
     fn sample_dng_bytes() -> Vec<u8> {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/fujifilm-x100vi-d65.dng");
         std::fs::read(path).expect("sample DNG fixture")
     }

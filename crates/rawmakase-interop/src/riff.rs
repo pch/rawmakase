@@ -63,7 +63,7 @@ mod tests {
     use super::*;
     fn fixture(name: &str) -> std::fs::File {
         std::fs::File::open(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../tests/data/formats")
                 .join(name),
         )

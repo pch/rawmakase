@@ -591,7 +591,8 @@ fn every_camera_raw_key_reads_writes_and_groups_as_before() -> Result<()> {
     }
     if std::env::var_os("RAWMAKASE_BLESS").is_some() {
         std::fs::write(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/xmp/key_table_golden.txt"),
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("src/xmp/key_table_golden.txt"),
             &out,
         )?;
         return Ok(());

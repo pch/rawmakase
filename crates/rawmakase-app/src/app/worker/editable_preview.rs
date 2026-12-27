@@ -196,7 +196,7 @@ mod decoder_tests {
     /// photo it was built from: a reduced image of the original's size.
     #[test]
     fn the_decoder_builds_a_copy_it_opens_as_its_photo() {
-        let original = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let original = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("tests/corpus/charts/fujifilm-x-t5-d65.dng");
         let dir = tempfile::tempdir().unwrap();

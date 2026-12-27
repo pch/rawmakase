@@ -354,8 +354,8 @@ pub(super) fn fingerprints(
         }
     }
     // The synthetic chart DNG, decoded and rendered with its embedded profile.
-    let chart =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng");
+    let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng");
     let raw = crate::photo::open(&chart, &crate::photo::LensProfiles::none())?;
     let image = raw.develop(
         crate::camera_data::Decode::full(Default::default()),

@@ -1196,8 +1196,9 @@ fn a_colour_conversion_syncs_to_raws_keeping_their_white_balance() -> anyhow::Re
     let d = tempfile::tempdir()?;
     let folder = d.path().join("photos");
     std::fs::create_dir(&folder)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     for name in ["a.dng", "b.dng", "c.dng"] {
         std::fs::copy(&chart, folder.join(name))?;
     }

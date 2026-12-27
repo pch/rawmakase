@@ -697,7 +697,7 @@ mod tests {
     use std::io::Cursor;
     fn fixture(name: &str) -> std::fs::File {
         std::fs::File::open(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../tests/data/formats")
                 .join(name),
         )
@@ -852,7 +852,7 @@ mod tests {
         assert!(heif.stored_within(&mut f, heif.primary));
         assert!(!heif.stored_within(&mut f, 999));
         let bytes = std::fs::read(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../tests/data/formats/rotated.avif"),
         )
         .unwrap();

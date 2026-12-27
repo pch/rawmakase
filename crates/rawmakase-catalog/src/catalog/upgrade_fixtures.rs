@@ -36,8 +36,12 @@ impl Earlier {
         let dir = tempfile::tempdir()?;
         let photos_dir = dir.path().join("photos");
         std::fs::create_dir(&photos_dir)?;
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+        let chart = Path::new(&manifest_dir)
+            .ancestors()
+            .map(|dir| dir.join("tests/corpus/charts/synthetic-d65.dng"))
+            .find(|path| path.is_file())
+            .expect("tests/corpus/charts/synthetic-d65.dng relative to workspace root");
         let path = dir.path().join(format!("Format {version}.rawmakase"));
         let db = Connection::open(&path)?;
         db.execute_batch(&format!(

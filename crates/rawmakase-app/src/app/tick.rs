@@ -652,8 +652,9 @@ mod tests {
         std::fs::create_dir(&photos)?;
         // As the catalog keeps it: /private/var on macOS, \\?\ on Windows.
         let photos = std::fs::canonicalize(&photos)?;
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let sidecar = |exposure: &str| {
             format!(
                 r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -1171,8 +1172,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = std::fs::canonicalize(dir.path())?.join("photos");
         std::fs::create_dir(&photos)?;
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let path = photos.join("a.dng");
         std::fs::copy(&chart, &path)?;
         std::fs::write(
@@ -1354,8 +1356,9 @@ mod tests {
     fn two_photos_at_one_path_are_each_read() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let base = std::fs::canonicalize(dir.path())?;
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let sidecar = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
                 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
                     <rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"

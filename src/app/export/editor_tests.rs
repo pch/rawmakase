@@ -19,8 +19,9 @@ fn a_batch_export_matches_develops_export_pixel_for_pixel() -> anyhow::Result<()
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let names = ["a.dng", "b.dng", "c.dng", "d.dng", "e.dng", "f.dng"];
     for name in names {
         std::fs::copy(&chart, photos.join(name))?;

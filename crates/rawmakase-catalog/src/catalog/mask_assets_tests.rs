@@ -10,8 +10,8 @@ fn catalog() -> Result<(tempfile::TempDir, Catalog, PathBuf, PhotoId)> {
     let dir = tempfile::tempdir()?;
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let chart =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng");
+    let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng");
     let file = photos.join("a.dng");
     std::fs::copy(chart, &file)?;
     let mut cat = Catalog::create(&dir.path().join("Masks.rawmakase"))?;

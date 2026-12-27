@@ -1643,7 +1643,7 @@ mod tests {
     use std::path::Path;
 
     fn fixture(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/data/formats")
             .join(name)
     }

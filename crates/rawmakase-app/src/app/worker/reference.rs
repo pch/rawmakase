@@ -267,9 +267,10 @@ mod tests {
     /// The job's demosaic is decoded, and the cache entry is keyed with it.
     #[test]
     fn the_full_decode_is_cached_under_the_jobs_demosaic() -> anyhow::Result<()> {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("tests/corpus/charts/synthetic-d65.dng");
         let dir = tempfile::tempdir()?;
         let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
         let key = |demosaic| cache.key(&chart, demosaic);
@@ -314,9 +315,10 @@ mod tests {
     /// while it is still open.
     #[test]
     fn the_file_is_closed_when_the_reference_is_ready() -> anyhow::Result<()> {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("tests/corpus/charts/synthetic-d65.dng");
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("photo.dng");
         std::fs::copy(chart, &path)?;

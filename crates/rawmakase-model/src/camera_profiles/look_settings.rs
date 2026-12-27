@@ -726,8 +726,10 @@ mod tests {
         }
         if std::env::var_os("RAWMAKASE_BLESS").is_some() {
             std::fs::write(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("src/camera_profiles/look_settings_golden.txt"),
+                std::path::Path::new(
+                    &std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+                )
+                .join("src/camera_profiles/look_settings_golden.txt"),
                 &out,
             )
             .unwrap();

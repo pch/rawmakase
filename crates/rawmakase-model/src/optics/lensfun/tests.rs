@@ -53,11 +53,8 @@ struct Mode {
 /// lateral CA and both, and vignetting gains within 0.01%.
 #[test]
 fn evaluations_match_lensfun() {
-    let cases: Vec<Case> = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/data/lensfun/reference.json"
-    )))
-    .unwrap();
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../../tests/data/lensfun/reference.json")).unwrap();
     let mut worst = [0f64; 4];
     for case in &cases {
         let c = calibration(&case.xml);

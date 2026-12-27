@@ -1185,8 +1185,9 @@ mod tests {
     /// two minutes to list.
     #[test]
     fn the_camera_s_names_are_read_without_the_whole_file() -> anyhow::Result<()> {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         // As large as a photo is: the chart is less than what is read at first.
         let mut bytes = std::fs::read(chart)?;
         bytes.resize(8 << 20, 0);

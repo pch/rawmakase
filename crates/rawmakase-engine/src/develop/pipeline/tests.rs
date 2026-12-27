@@ -644,10 +644,9 @@ fn geometry_orientations_and_crop() {
 fn point_curves_match_lightroom_ramp_references() {
     // Generated sRGB ramps, exported by Lightroom 15.5.1 as 16-bit TIFF.
     // See tests/data/README.md. These isolate curves from RAW/profile errors.
-    let samples: Vec<[[u16; 3]; 5]> = serde_json::from_str(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tests/data/lightroom-point-curves.json"
-    )))
+    let samples: Vec<[[u16; 3]; 5]> = serde_json::from_str(include_str!(
+        "../../../../../tests/data/lightroom-point-curves.json"
+    ))
     .unwrap();
     let curve = |points: &[[f32; 2]]| ToneCurve {
         points: points.iter().map(|p| p.map(|v| v / 255.)).collect(),

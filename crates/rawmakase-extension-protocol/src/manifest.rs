@@ -1902,8 +1902,9 @@ name = "Print Lab"
     /// rawmakase-extension-protocol`.
     #[test]
     fn the_committed_schema_is_the_generated_one() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../docs/extensions/manifest.schema.json");
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../docs/extensions/manifest.schema.json");
         let generated = serde_json::to_string_pretty(&schema()).unwrap() + "\n";
         if std::env::var_os("RAWMAKASE_WRITE_SCHEMA").is_some() {
             std::fs::write(&path, &generated).unwrap();

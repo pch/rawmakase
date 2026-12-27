@@ -6,7 +6,8 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 fn chart(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/corpus/charts/{name}"))
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join(format!("../../tests/corpus/charts/{name}"))
 }
 
 const A: &str = "synthetic-d65.dng";

@@ -6,10 +6,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc;
 
-const CHART: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/corpus/charts/synthetic-d65.dng"
-);
+fn chart() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
+}
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -36,7 +36,7 @@ fn fixture(
     let staging = dir.path().join("staging");
     std::fs::create_dir_all(&input).unwrap();
     std::fs::create_dir_all(&output).unwrap();
-    std::fs::copy(CHART, input.join("chart.dng")).unwrap();
+    std::fs::copy(chart(), input.join("chart.dng")).unwrap();
     let memory = MemoryLimiter::new(memory_mib << 20, max_queue);
     let s3 = Arc::new(S3ProfileRegistry::default());
     let server = JobServer::new(ServerConfig {
@@ -556,7 +556,7 @@ fn a_recipe_needing_uncarried_mask_pixels_is_refused_before_it_is_queued() {
 fn unsafe_local_paths_are_refused_with_403() {
     let f = fixture(None, 4, 1, 2048);
     let outside = f.dir.path().join("secret.dng");
-    std::fs::copy(CHART, &outside).unwrap();
+    std::fs::copy(chart(), &outside).unwrap();
     // A symlink inside the root pointing out of it, where one can be made.
     #[cfg(unix)]
     let symlinked = {

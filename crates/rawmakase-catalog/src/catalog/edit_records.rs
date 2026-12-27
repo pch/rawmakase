@@ -165,7 +165,7 @@ mod tests {
         let d = tempfile::tempdir()?;
         let photos = d.path().join("photos");
         std::fs::create_dir(&photos)?;
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
         for name in ["a.dng", "b.dng", "c.dng"] {
             std::fs::copy(&chart, photos.join(name))?;

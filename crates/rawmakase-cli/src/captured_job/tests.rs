@@ -2,10 +2,10 @@ use super::*;
 use rawmakase_engine::develop::ExportBackend;
 use std::sync::atomic::AtomicBool;
 
-const CHART: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/corpus/charts/synthetic-d65.dng"
-);
+fn chart() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
+}
 
 struct Setup {
     dir: tempfile::TempDir,
@@ -22,7 +22,7 @@ impl Setup {
         for d in ["in", "out", "data", "staging"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        std::fs::copy(CHART, dir.path().join("in/chart.dng")).unwrap();
+        std::fs::copy(chart(), dir.path().join("in/chart.dng")).unwrap();
         let input = AllowedRoots::from_dirs(&[dir.path().join("in")]).unwrap();
         let output = AllowedRoots::from_dirs(&[dir.path().join("out")]).unwrap();
         let assets = Arc::new(AssetSnapshot::capture(
@@ -109,7 +109,7 @@ fn digests_are_deterministic_and_separate_render_from_destination() {
     let brighter = s.capture(request("a.png", Some(1.0))).unwrap();
     assert_ne!(a.render_digest, brighter.render_digest);
     // The same bytes under another name are the same source.
-    std::fs::copy(CHART, s.dir.path().join("in/copy.dng")).unwrap();
+    std::fs::copy(chart(), s.dir.path().join("in/copy.dng")).unwrap();
     let mut renamed = request("a.png", Some(0.5));
     renamed["source"]["path"] = "copy.dng".into();
     assert_eq!(a.render_digest, s.capture(renamed).unwrap().render_digest);

@@ -389,7 +389,7 @@ fn a_test_editors_key_map_never_touches_a_file() {
 #[test]
 fn the_shortcuts_guide_matches_the_key_map() {
     let guide = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("docs/shortcuts.md"),
     )

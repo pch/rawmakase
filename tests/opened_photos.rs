@@ -27,7 +27,8 @@ fn opened(path: &Path) -> String {
 
 #[test]
 fn every_chart_opens_as_it_did() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let charts = root.join("tests/corpus/charts");
     let mut actual = BTreeMap::new();
     for entry in std::fs::read_dir(&charts).unwrap() {

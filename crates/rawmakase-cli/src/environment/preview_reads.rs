@@ -117,8 +117,12 @@ pub mod fixture {
         previews: &[image::RgbImage],
         orientation: Option<u16>,
     ) -> PathBuf {
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+        let chart = Path::new(&manifest_dir)
+            .ancestors()
+            .map(|dir| dir.join("tests/corpus/charts/synthetic-d65.dng"))
+            .find(|path| path.is_file())
+            .expect("tests/corpus/charts/synthetic-d65.dng relative to workspace root");
         let mut out = std::fs::read(chart).unwrap();
         assert_eq!(&out[..4], b"II*\0", "a little-endian TIFF");
         let u32_at =

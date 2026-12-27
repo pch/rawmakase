@@ -1037,7 +1037,7 @@ mod tests {
         assert_eq!(values(&note(10, &[0x0021])), None);
         // The fixture ImageIO wrote (scripts/make-heic-gain-map-fixtures.swift).
         let mut heic = std::fs::File::open(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../tests/data/formats/apple-gain-map.heic"),
         )
         .unwrap();

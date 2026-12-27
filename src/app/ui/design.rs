@@ -449,7 +449,9 @@ mod tests {
     /// The interface's production code, without its tests: each file's text
     /// up to its `#[cfg(test)]` module, files in path order.
     fn interface_sources() -> Vec<(std::path::PathBuf, String)> {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app");
+        let root =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("src/app");
         let mut dirs = vec![root];
         let mut files = Vec::new();
         while let Some(dir) = dirs.pop() {

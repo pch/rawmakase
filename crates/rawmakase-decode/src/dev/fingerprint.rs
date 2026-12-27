@@ -244,9 +244,9 @@ fn cfa(pattern: &[Vec<u8>]) -> String {
 mod tests {
     #[test]
     fn chart_dng_fingerprint_is_pinned() {
-        let chart = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/corpus/charts/synthetic-d65.dng"
+        let chart = format!(
+            "{}/../../tests/corpus/charts/synthetic-d65.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let mut json = serde_json::to_value(super::fingerprint(
             chart.as_ref(),

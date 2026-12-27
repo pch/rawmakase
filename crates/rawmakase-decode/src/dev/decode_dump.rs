@@ -163,9 +163,9 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     #[test]
     fn chart_develops_in_both_modes() {
-        let chart = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/corpus/charts/synthetic-d65.dng"
+        let chart = format!(
+            "{}/../../tests/corpus/charts/synthetic-d65.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let d = super::dump(chart.as_ref(), &crate::photo::LensProfiles::none(), None);
         assert_eq!(d.mosaic, Some(true));

@@ -1028,7 +1028,7 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("IMG_0001.HEIC");
         std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join("tests/data/formats/grid.heic"),
             &path,
@@ -1066,9 +1066,10 @@ mod tests {
     /// opened, and the load says why.
     #[test]
     fn a_raw_replaced_before_its_full_size_stage_is_not_shown_or_cached() -> anyhow::Result<()> {
-        let charts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/corpus/charts");
+        let charts =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("tests/corpus/charts");
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("photo.dng");
         std::fs::copy(charts.join("synthetic-a.dng"), &path)?;
@@ -1115,9 +1116,10 @@ mod tests {
     /// the replacement: the file then matches again, but what was read is not it.
     #[test]
     fn a_raw_put_back_while_its_full_size_stage_reads_is_not_shown() -> anyhow::Result<()> {
-        let charts = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/corpus/charts");
+        let charts =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("tests/corpus/charts");
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("photo.dng");
         let original = charts.join("synthetic-a.dng");
@@ -1260,7 +1262,7 @@ mod tests {
     }
 
     fn chart() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("tests/corpus/charts/synthetic-d65.dng")
     }

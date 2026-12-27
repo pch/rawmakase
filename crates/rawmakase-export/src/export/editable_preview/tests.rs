@@ -19,7 +19,7 @@ use std::sync::Arc;
 /// anyone else's rights, with a gray ramp up to 3.5 EV above white that
 /// clips, so highlight recovery has work to do.
 fn chart(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("../../tests/corpus/charts")
         .join(name)
 }

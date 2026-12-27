@@ -1014,7 +1014,7 @@ mod tests {
     #[test]
     fn an_apple_map_without_its_headroom_refuses_nothing() {
         let fixture = |name: &str| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../tests/data/formats")
                 .join(name)
         };
@@ -1194,8 +1194,9 @@ mod tests {
 
     /// metadata.heic's HEVC configuration and its picture's data.
     fn coded() -> (Vec<u8>, Vec<u8>) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats/metadata.heic");
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats/metadata.heic");
         let mut file = std::fs::File::open(path).unwrap();
         let heif = Heif::read(&mut file).unwrap();
         let hvcc = heif
@@ -1273,8 +1274,8 @@ mod tests {
     #[test]
     #[cfg(all(unix, not(target_vendor = "apple")))]
     fn with_libheif_a_thumbnail_in_other_colors_is_not_its_own() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats/thumbnailed.heic");
+        let path = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("../../tests/data/formats/thumbnailed.heic");
         if !own_thumbnails_decode() {
             return;
         }
@@ -1322,8 +1323,9 @@ mod tests {
     /// libheif writes its alpha as an `auxl` image of MPEG's alpha type.
     #[test]
     fn a_heics_alpha_is_among_the_pictures_decoded() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats/half-alpha.heic");
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats/half-alpha.heic");
         assert_eq!(HeicFile::open(&path).unwrap().pictures.len(), 2);
     }
 

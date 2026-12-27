@@ -14,8 +14,8 @@ const DRAFTED: View = View::Fit(1);
 
 /// The chart, decoded, and where it starts: what every job carries.
 fn photo() -> (Context, Image, Recipe) {
-    let chart =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng");
+    let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng");
     let ctx = Context::builder().build().unwrap();
     let photo = ctx.open(&chart, Cancel::NEVER).unwrap();
     let image = photo.decode(Decode::Half, Cancel::NEVER).unwrap();
