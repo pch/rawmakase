@@ -385,6 +385,57 @@ impl StandardPreviewSize {
         }
     }
 }
+
+/// Preferences > Display > Interface: the fixed UI scaling percentages offered
+/// beside [`InterfaceScale::Auto`].
+pub const INTERFACE_SCALES: [u16; 4] = [100, 115, 125, 150];
+
+/// Preferences > Display > Interface: either following the desktop's text
+/// scale (`Auto`) or a fixed percentage from [`INTERFACE_SCALES`].
+///
+/// Saved in `session.json` as `interface_scale: Option<u16>`, omitted at
+/// `Auto` so older releases ignore it cleanly, and storing the percentage
+/// (for example `125`) when fixed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InterfaceScale {
+    #[default]
+    Auto,
+    Percent(u16),
+}
+
+impl InterfaceScale {
+    /// Resolves this choice to an interface zoom factor, given the desktop's
+    /// text scale when known.
+    pub fn factor(self, desktop_scale: f32) -> f32 {
+        match self {
+            Self::Percent(pct) if INTERFACE_SCALES.contains(&pct) => f32::from(pct) / 100.,
+            Self::Auto | Self::Percent(_) => {
+                if desktop_scale.is_finite() && desktop_scale > 0. {
+                    desktop_scale
+                } else {
+                    1.
+                }
+            }
+        }
+    }
+
+    /// Value persisted in `Session::interface_scale`.
+    pub fn to_session(self) -> Option<u16> {
+        match self {
+            Self::Percent(pct) if INTERFACE_SCALES.contains(&pct) => Some(pct),
+            Self::Auto | Self::Percent(_) => None,
+        }
+    }
+
+    /// Reads `Session::interface_scale`, falling back to `Auto` when absent
+    /// or unrecognized.
+    pub fn from_session(saved: Option<u16>) -> Self {
+        match saved {
+            Some(pct) if INTERFACE_SCALES.contains(&pct) => Self::Percent(pct),
+            _ => Self::Auto,
+        }
+    }
+}
 /// Preferences > Automatically Discard 1:1 Previews: the choices, in days
 /// unused, as Lightroom offers them; `None` is Never.
 pub const DISCARD_CHOICES: [(Option<u32>, &str); 4] = [
@@ -582,6 +633,15 @@ pub struct Session {
     /// an Omarchy desktop, and RAWmakase's greys elsewhere.
     #[serde(default, deserialize_with = "lenient")]
     pub theme_chosen: bool,
+    /// Preferences > Display > Interface: fixed UI scale percentage from
+    /// [`INTERFACE_SCALES`], or `None` for Auto (follow the desktop's text
+    /// scale).
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub interface_scale: Option<u16>,
     /// Photo > Auto Advance: a rating, flag or label moves to the next photo.
     #[serde(default, deserialize_with = "lenient")]
     pub auto_advance: bool,
@@ -955,6 +1015,11 @@ impl Session {
             Some(days) if DISCARD_CHOICES.iter().any(|(d, _)| *d == Some(days)) => Some(days),
             _ => DEFAULT_DISCARD_DAYS,
         }
+    }
+    /// Preferences > Display > Interface: the UI scale choice, defaulting to
+    /// [`InterfaceScale::Auto`].
+    pub fn interface_scale(&self) -> InterfaceScale {
+        InterfaceScale::from_session(self.interface_scale)
     }
     /// Whether restoring this session would reopen Develop, a non-Grid Library
     /// view (Loupe, Compare or Survey) or a selected photo.
@@ -1656,5 +1721,66 @@ mod standard_preview_size_tests {
 
         let unknown: Session = serde_json::from_str(r#"{"standard_preview_size":9999}"#).unwrap();
         assert_eq!(unknown.standard_preview_size(), StandardPreviewSize::Auto);
+    }
+}
+
+#[cfg(test)]
+mod interface_scale_tests {
+    use super::{INTERFACE_SCALES, InterfaceScale, Session};
+
+    #[test]
+    fn factor_follows_desktop_when_auto_and_uses_fixed_percentage_otherwise() {
+        assert_eq!(InterfaceScale::Auto.factor(1.0), 1.0);
+        assert_eq!(InterfaceScale::Auto.factor(1.25), 1.25);
+        assert_eq!(InterfaceScale::Auto.factor(0.0), 1.0);
+        assert_eq!(InterfaceScale::Auto.factor(-1.0), 1.0);
+        assert_eq!(InterfaceScale::Auto.factor(f32::NAN), 1.0);
+        assert_eq!(InterfaceScale::Auto.factor(f32::INFINITY), 1.0);
+
+        for pct in INTERFACE_SCALES {
+            let expected = f32::from(pct) / 100.;
+            assert_eq!(InterfaceScale::Percent(pct).factor(1.25), expected);
+            assert_eq!(InterfaceScale::Percent(pct).factor(1.0), expected);
+        }
+
+        // Unlisted percentages fall back to the desktop scale rather than
+        // allowing an extreme zoom factor.
+        assert_eq!(InterfaceScale::Percent(500).factor(1.25), 1.25);
+        assert_eq!(InterfaceScale::Percent(0).factor(1.0), 1.0);
+    }
+
+    #[test]
+    fn session_omits_auto_round_trips_fixed_scales_and_ignores_unrecognized_values() {
+        let auto = Session {
+            interface_scale: InterfaceScale::Auto.to_session(),
+            ..Default::default()
+        };
+        assert_eq!(auto.interface_scale, None);
+        let auto_value = serde_json::to_value(&auto).unwrap();
+        assert!(auto_value.get("interface_scale").is_none());
+
+        let absent: Session = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.interface_scale(), InterfaceScale::Auto);
+
+        for pct in INTERFACE_SCALES {
+            let session = Session {
+                interface_scale: InterfaceScale::Percent(pct).to_session(),
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&session).unwrap();
+            let read: Session = serde_json::from_str(&json).unwrap();
+            assert_eq!(read.interface_scale(), InterfaceScale::Percent(pct));
+        }
+
+        for raw in [
+            r#"{"interface_scale":0}"#,
+            r#"{"interface_scale":50}"#,
+            r#"{"interface_scale":500}"#,
+            r#"{"interface_scale":"large"}"#,
+            r#"{"interface_scale":-100}"#,
+        ] {
+            let read: Session = serde_json::from_str(raw).unwrap();
+            assert_eq!(read.interface_scale(), InterfaceScale::Auto, "raw={raw}");
+        }
     }
 }

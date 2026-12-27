@@ -516,6 +516,13 @@ impl Editor {
     /// monitor so `StandardPreviewSize::Auto` matches the display's physical
     /// pixels.
     fn update_display_standard_size(&mut self, ctx: &egui::Context) {
+        if self
+            .ui_scale
+            .zoom_changed(ctx.zoom_factor(), ctx.cumulative_frame_nr())
+        {
+            ctx.request_repaint();
+            return;
+        }
         let ppp = ctx.pixels_per_point();
         let long_edge = (ppp.is_finite() && ppp > 0.)
             .then(|| ctx.input(|i| i.viewport().monitor_size))
@@ -657,6 +664,7 @@ impl Editor {
         self.egui_views = Default::default();
         self.tick_visible_before_frame();
         self.themes.apply_if_dirty(&ctx);
+        self.ui_scale.sync(&ctx);
         // Entering a module draws its chrome: the whole-window mode belongs to
         // the module it was turned on in.
         let loupe = self.core.library.as_ref().is_some_and(|l| l.loupe_open());
