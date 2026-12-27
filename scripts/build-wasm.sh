@@ -41,8 +41,8 @@ wasm-bindgen \
 WASM_OUT="$OUT_DIR/rawmakase_wasm_bg.wasm"
 JS_OUT="$OUT_DIR/rawmakase_wasm.js"
 if command -v wasm-opt >/dev/null 2>&1; then
-  echo "==> Optimizing with wasm-opt -O3 --enable-simd..."
-  wasm-opt -O3 --enable-simd "$WASM_OUT" -o "$WASM_OUT"
+  echo "==> Optimizing with wasm-opt -Oz --enable-simd..."
+  wasm-opt -Oz --enable-simd "$WASM_OUT" -o "$WASM_OUT"
 fi
 
 # Emit precompressed .gz and .br sidecars for static file servers (Rails/Rack/CDN)
