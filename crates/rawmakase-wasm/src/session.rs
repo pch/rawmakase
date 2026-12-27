@@ -9,7 +9,10 @@
 //! client-side JPEGs.
 use crate::params::{ParamsPatch, ParamsState, apply_patch};
 use anyhow::{Context, Result, anyhow, ensure};
-use image::codecs::jpeg::JpegEncoder;
+use image::{
+    ImageEncoder,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
+};
 use rawmakase_cancel::Cancel;
 use rawmakase_decode::photo::{LensProfiles, Opened, open_bytes};
 use rawmakase_engine::develop::{self, Measures, PreviewRenderer, quality};
@@ -22,7 +25,7 @@ use rawmakase_model::{
     camera_profiles::{CameraProfile, ProfileLibrary, film_looks, open as builtin_profiles},
     lens::lensfun::installed::Handle as LensfunHandle,
     model::recipe::{Recipe, is_monochrome},
-    rendered::{Judged, Rendered, unit_to_u8},
+    rendered::{ClipOverlay, Judged, Rendered, unit_to_u8},
 };
 use serde::Serialize;
 use std::path::Path;
@@ -30,9 +33,46 @@ use std::sync::Arc;
 
 /// Default preview proxy long edge (px) to bound memory for 40–60 MP RAWs.
 pub const DEFAULT_MAX_PREVIEW_EDGE: u32 = 1600;
+/// Long edge (px) of the tiny cached thumbnail proxy used for cheap look previews.
+const LOOK_THUMB_BASE_EDGE: u32 = 160;
 /// Maximum raw input file size (150 MiB) accepted in 32-bit WASM linear memory.
 pub const MAX_INPUT_BYTES: usize = 150 * 1024 * 1024;
+/// Maximum sensor pixel count decoded at full resolution during on-demand export
+/// in 32-bit WASM linear memory; larger sensors fall back to half-size decode.
+const FULL_EXPORT_MAX_PIXELS: u64 = 36_000_000;
 const MAX_HISTORY_STEPS: usize = 80;
+
+/// Options controlling optional histogram computation and clipping overlays during preview render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderOptions {
+    /// Compute 256-bin Melissa RGB + Rec. 709 luma histograms.
+    /// Set to `false` during live interactive drags to skip extra GPU/CPU work.
+    pub include_histogram: bool,
+    /// Paint highlight clipping warning (red) over pixels clipped in Melissa RGB.
+    pub clip_highlights: bool,
+    /// Paint shadow clipping warning (blue) over pixels clipped in Melissa RGB.
+    pub clip_shadows: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            include_histogram: true,
+            clip_highlights: false,
+            clip_shadows: false,
+        }
+    }
+}
+
+impl RenderOptions {
+    /// Converts the clipping flags into [`ClipOverlay`].
+    pub fn clip_overlay(self) -> ClipOverlay {
+        ClipOverlay {
+            highlights: self.clip_highlights,
+            shadows: self.clip_shadows,
+        }
+    }
+}
 
 /// Entry in the catalog of looks/profiles exposed to the browser UI.
 #[derive(Clone, Debug, Serialize)]
@@ -126,11 +166,14 @@ pub struct PresetApplied {
 /// (matching desktop Develop and the WebGPU backend) and Rec. 709 luma of the
 /// displayed sRGB RGBA8 frame for `luma`.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistogramBins {
     pub r: Vec<u32>,
     pub g: Vec<u32>,
     pub b: Vec<u32>,
     pub luma: Vec<u32>,
+    pub clipped_highlights: bool,
+    pub clipped_shadows: bool,
 }
 
 /// Rendered preview output ready to paint on an HTML5 canvas.
@@ -174,6 +217,7 @@ struct HistorySnapshot {
 
 struct OpenPhoto {
     image: CameraImage,
+    thumbnail_image: CameraImage,
     profiles: Vec<Arc<CameraProfile>>,
     base_recipe: Recipe,
     recipe: Recipe,
@@ -280,7 +324,13 @@ impl Session {
         } else {
             decoded
         };
+        let thumb_source = if bounded.width.max(bounded.height) > LOOK_THUMB_BASE_EDGE {
+            develop::preview(&bounded, LOOK_THUMB_BASE_EDGE)
+        } else {
+            bounded.clone()
+        };
         let image = quality::with_recovered(bounded, Cancel::NEVER)?;
+        let thumbnail_image = quality::with_recovered(thumb_source, Cancel::NEVER)?;
         let profiles = available_profiles(&image.metadata);
         let base_recipe = initial_recipe(&image.metadata, &profiles);
         let (as_shot_temp, as_shot_tint) = if image.metadata.is_rendered() {
@@ -292,6 +342,7 @@ impl Session {
 
         let open = OpenPhoto {
             image,
+            thumbnail_image,
             profiles,
             base_recipe: base_recipe.clone(),
             recipe: base_recipe,
@@ -565,8 +616,61 @@ impl Session {
         Ok(build_edit_state(photo))
     }
 
+    /// Samples the photo at normalized coordinates `(u, v)` in `0..=1` of the
+    /// rendered frame and sets White Balance so that sampled area becomes neutral.
+    pub fn pick_white_balance(&mut self, u: f32, v: f32) -> Result<EditState> {
+        ensure!(
+            u.is_finite() && v.is_finite(),
+            "White balance coordinates must be finite"
+        );
+        let photo = self.photo_mut()?;
+        photo.pending_gesture = None;
+        let u = u.clamp(0., 1.);
+        let v = v.clamp(0., 1.);
+        let gains = develop::neutral_pick(&photo.image, &photo.recipe, u, v);
+        let mut next = photo.recipe.clone();
+        next.pick_white_balance(gains, &photo.image.metadata);
+        next.auto_white_balance = None;
+        next.validate()?;
+        commit_gesture_change(photo, next, true);
+        Ok(build_edit_state(photo))
+    }
+
+    /// Renders a tiny preview thumbnail of `look_id` over the open photo's cached
+    /// low-resolution proxy without mutating session edits or history.
+    pub fn render_look_thumbnail(&self, look_id: &str, max_edge: u32) -> Result<RenderedFrame> {
+        let photo = self
+            .photo
+            .as_ref()
+            .ok_or_else(|| anyhow!("No photo is open"))?;
+        let found = find_profile(&photo.profiles, look_id)
+            .ok_or_else(|| anyhow!("Unknown look or camera profile: {look_id}"))?;
+        let edge = max_edge.clamp(32, LOOK_THUMB_BASE_EDGE);
+        let mut preview_recipe = photo.recipe.clone();
+        preview_recipe.choose_profile(Some(found), Some(&photo.thumbnail_image.metadata));
+        preview_recipe.profile_amount = 1.0;
+        preview_recipe.sharpening = 0.;
+        preview_recipe.noise_luma = 0.;
+        preview_recipe.noise_chroma = 0.;
+        preview_recipe.validate()?;
+        let checked = preview_recipe.checked()?;
+        let rendered = develop::render(&photo.thumbnail_image, &checked, edge, Cancel::NEVER)?;
+        Ok(pack_rgba_only(&rendered, "cpu", 0.))
+    }
+
     /// Renders the current edit on the reference CPU renderer.
     pub fn render_cpu(&mut self, max_edge: u32, render_ms: f64) -> Result<RenderedFrame> {
+        self.render_cpu_with(max_edge, RenderOptions::default(), render_ms)
+    }
+
+    /// Renders the current edit on the reference CPU renderer with caller-selected
+    /// histogram and clipping overlay options.
+    pub fn render_cpu_with(
+        &mut self,
+        max_edge: u32,
+        options: RenderOptions,
+        render_ms: f64,
+    ) -> Result<RenderedFrame> {
         let photo = self
             .photo
             .as_ref()
@@ -582,7 +686,14 @@ impl Session {
         else {
             anyhow::bail!("A render without a display gave a frame");
         };
-        let mut frame = pack_judged_frame(&rendered, &judged, "cpu", render_ms);
+        let mut frame = pack_judged_frame(
+            &rendered,
+            &judged,
+            options.clip_overlay(),
+            options.include_histogram,
+            "cpu",
+            render_ms,
+        );
         frame.warnings = omitted_filter_warnings(&photo.recipe);
         Ok(frame)
     }
@@ -611,7 +722,14 @@ impl Session {
         else {
             anyhow::bail!("A render without a display gave a frame");
         };
-        Ok(pack_judged_frame(&rendered, &judged, "cpu", render_ms))
+        Ok(pack_judged_frame(
+            &rendered,
+            &judged,
+            ClipOverlay::NONE,
+            true,
+            "cpu",
+            render_ms,
+        ))
     }
 
     /// Access to the currently open image and recipe (for the WebGPU render path).
@@ -636,26 +754,96 @@ impl Session {
 
     /// Encodes the current edited photo as an sRGB JPEG in memory.
     pub fn export_jpeg(&mut self, quality: u8, max_edge: u32) -> Result<Vec<u8>> {
+        self.export_image("jpeg", quality, max_edge)
+    }
+
+    /// Encodes the currently open preview proxy in `"jpeg"`, `"png"`, or `"webp"` format.
+    pub fn export_image(&mut self, format: &str, quality: u8, max_edge: u32) -> Result<Vec<u8>> {
         let photo = self
             .photo
             .as_ref()
             .ok_or_else(|| anyhow!("No photo is open"))?;
-        let q = quality.clamp(40, 100);
         let checked = photo.recipe.checked()?;
         let rendered = develop::render(&photo.image, &checked, max_edge, Cancel::NEVER)?;
         let rgb = rendered.rgb8();
-        let mut out = Vec::with_capacity((rendered.width * rendered.height) as usize / 2);
-        let mut encoder = JpegEncoder::new_with_quality(&mut out, q);
-        encoder
-            .encode(
-                &rgb,
-                rendered.width,
-                rendered.height,
-                image::ExtendedColorType::Rgb8,
-            )
-            .context("Could not encode JPEG")?;
-        ensure!(!out.is_empty(), "Encoded JPEG was empty");
-        Ok(out)
+        encode_rgb8(rendered.width, rendered.height, &rgb, format, quality)
+    }
+
+    /// Decodes `bytes` on demand at export resolution and encodes the current edit
+    /// as `"jpeg"`, `"png"`, or `"webp"`, allowing exports up to full sensor
+    /// resolution (`max_edge == 0`) without retaining full-size buffers during editing.
+    ///
+    /// When `bytes` is empty, falls back to exporting the open preview proxy.
+    pub fn export_image_from_bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        filename: &str,
+        format: &str,
+        quality: u8,
+        max_edge: u32,
+    ) -> Result<Vec<u8>> {
+        if bytes.is_empty() {
+            return self.export_image(format, quality, max_edge);
+        }
+        let (image, recipe) = self.prepare_export_image_from_bytes(bytes, filename, max_edge)?;
+        let checked = recipe.checked()?;
+        let rendered = develop::render(&image, &checked, max_edge, Cancel::NEVER)?;
+        let rgb = rendered.rgb8();
+        encode_rgb8(rendered.width, rendered.height, &rgb, format, quality)
+    }
+
+    /// Decodes original file `bytes` for an on-demand high-resolution export and
+    /// prepares the active recipe for the decoded image.
+    pub(crate) fn prepare_export_image_from_bytes(
+        &self,
+        bytes: Vec<u8>,
+        filename: &str,
+        max_edge: u32,
+    ) -> Result<(CameraImage, Recipe)> {
+        ensure!(
+            bytes.len() <= MAX_INPUT_BYTES,
+            "Photo is too large for in-browser export ({:.1} MB; maximum is {} MB).",
+            bytes.len() as f64 / (1024. * 1024.),
+            MAX_INPUT_BYTES / (1024 * 1024),
+        );
+        let photo = self
+            .photo
+            .as_ref()
+            .ok_or_else(|| anyhow!("No photo is open"))?;
+        let recipe = photo.recipe.clone();
+        let edge = if max_edge == 0 {
+            0
+        } else {
+            max_edge.clamp(256, 8192)
+        };
+        let lenses = LensProfiles::none();
+        let opened = open_bytes(bytes, filename, &lenses, Cancel::NEVER)?;
+        let decoded = match opened {
+            Opened::Raw(raw) => {
+                let (ow, oh) = (raw.metadata.width, raw.metadata.height);
+                let total_pixels = u64::from(ow) * u64::from(oh);
+                let use_half = total_pixels > FULL_EXPORT_MAX_PIXELS
+                    || (edge > 0 && ow.max(oh) > edge.saturating_mul(2));
+                let mode = if use_half {
+                    Decode::Half
+                } else {
+                    Decode::Full(Default::default())
+                };
+                raw.develop(mode, Cancel::NEVER)?
+            }
+            Opened::Rendered(image) => image,
+        };
+        let bounded = if edge > 0 && decoded.width.max(decoded.height) > edge {
+            develop::preview(&decoded, edge)
+        } else {
+            decoded
+        };
+        let recovered = quality::with_recovered(bounded, Cancel::NEVER)?;
+        ensure!(
+            recovered.metadata.is_rendered() == photo.image.metadata.is_rendered(),
+            "Export source bytes do not match the currently open photo type"
+        );
+        Ok((recovered, recipe))
     }
 
     /// Exports the current active look, preset, and Develop adjustments as an
@@ -681,40 +869,148 @@ impl Session {
     }
 }
 
-/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes, using `judged` for
-/// the Melissa RGB R/G/B histogram bins (matching the WebGPU backend) and the
-/// displayed sRGB bytes for Rec. 709 luma.
+/// Encodes tightly packed sRGB `rgb` (`width * height * 3`) into JPEG, PNG, or lossless WebP.
+pub(crate) fn encode_rgb8(
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    format: &str,
+    quality: u8,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::with_capacity((width * height) as usize / 2);
+    match format.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => {
+            let q = quality.clamp(40, 100);
+            let mut encoder = JpegEncoder::new_with_quality(&mut out, q);
+            encoder
+                .encode(rgb, width, height, image::ExtendedColorType::Rgb8)
+                .context("Could not encode JPEG")?;
+        }
+        "png" => {
+            PngEncoder::new(&mut out)
+                .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
+                .context("Could not encode PNG")?;
+        }
+        "webp" => {
+            WebPEncoder::new_lossless(&mut out)
+                .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
+                .context("Could not encode WebP")?;
+        }
+        other => anyhow::bail!("Unsupported export format: {other}"),
+    }
+    ensure!(!out.is_empty(), "Encoded image was empty");
+    Ok(out)
+}
+
+/// Encodes sRGB RGBA8 bytes (e.g. from WebGPU) into JPEG, PNG, or lossless WebP.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn encode_rgba8(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    format: &str,
+    quality: u8,
+) -> Result<Vec<u8>> {
+    let mut rgb = Vec::with_capacity((width * height) as usize * 3);
+    for px in rgba.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&px[..3]);
+    }
+    encode_rgb8(width, height, &rgb, format, quality)
+}
+
+/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes without histogram computation.
+fn pack_rgba_only(rendered: &Rendered, engine: &'static str, render_ms: f64) -> RenderedFrame {
+    let mut rgba = Vec::with_capacity(rendered.pixels.len() * 4);
+    for p in &rendered.pixels {
+        rgba.push(unit_to_u8(p[0]));
+        rgba.push(unit_to_u8(p[1]));
+        rgba.push(unit_to_u8(p[2]));
+        rgba.push(255);
+    }
+    RenderedFrame {
+        width: rendered.width,
+        height: rendered.height,
+        rgba,
+        histogram: HistogramBins {
+            r: Vec::new(),
+            g: Vec::new(),
+            b: Vec::new(),
+            luma: Vec::new(),
+            clipped_highlights: false,
+            clipped_shadows: false,
+        },
+        engine,
+        render_ms,
+        warnings: Vec::new(),
+    }
+}
+
+/// Converts a [`Rendered`] sRGB float buffer into RGBA8 bytes, optionally painting
+/// [`ClipOverlay`] warnings and computing Melissa RGB + Rec. 709 luma histograms.
 fn pack_judged_frame(
     rendered: &Rendered,
     judged: &Judged,
+    clip_overlay: ClipOverlay,
+    include_histogram: bool,
     engine: &'static str,
     render_ms: f64,
 ) -> RenderedFrame {
-    let mut rgba = Vec::with_capacity(rendered.pixels.len() * 4);
-    let mut l_bins = vec![0u32; 256];
+    let mut rgb = Vec::with_capacity(rendered.pixels.len() * 3);
+    let mut l_bins = if include_histogram {
+        vec![0u32; 256]
+    } else {
+        Vec::new()
+    };
 
     for p in &rendered.pixels {
         let r = unit_to_u8(p[0]);
         let g = unit_to_u8(p[1]);
         let b = unit_to_u8(p[2]);
-        let luma = ((54u32 * u32::from(r) + 183u32 * u32::from(g) + 19u32 * u32::from(b) + 128)
-            >> 8) as usize;
-        rgba.push(r);
-        rgba.push(g);
-        rgba.push(b);
-        rgba.push(255);
-        l_bins[luma.min(255)] += 1;
+        if include_histogram {
+            let luma = ((54u32 * u32::from(r) + 183u32 * u32::from(g) + 19u32 * u32::from(b) + 128)
+                >> 8) as usize;
+            l_bins[luma.min(255)] += 1;
+        }
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
     }
+
+    if clip_overlay.any() {
+        clip_overlay.paint(&mut rgb, judged);
+    }
+
+    let mut rgba = Vec::with_capacity(rendered.pixels.len() * 4);
+    for px in rgb.as_chunks::<3>().0 {
+        rgba.push(px[0]);
+        rgba.push(px[1]);
+        rgba.push(px[2]);
+        rgba.push(255);
+    }
+
+    let (r, g, b, clipped_highlights, clipped_shadows) = if include_histogram {
+        (
+            judged.histogram.bins[0].to_vec(),
+            judged.histogram.bins[1].to_vec(),
+            judged.histogram.bins[2].to_vec(),
+            judged.histogram.clipped.highlights.iter().any(|&c| c > 0),
+            judged.histogram.clipped.shadows.iter().any(|&c| c > 0),
+        )
+    } else {
+        (Vec::new(), Vec::new(), Vec::new(), false, false)
+    };
 
     RenderedFrame {
         width: rendered.width,
         height: rendered.height,
         rgba,
         histogram: HistogramBins {
-            r: judged.histogram.bins[0].to_vec(),
-            g: judged.histogram.bins[1].to_vec(),
-            b: judged.histogram.bins[2].to_vec(),
+            r,
+            g,
+            b,
             luma: l_bins,
+            clipped_highlights,
+            clipped_shadows,
         },
         engine,
         render_ms,
@@ -774,6 +1070,9 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
         l_bins[luma.min(255)] += 1;
     }
 
+    let clipped_highlights = r_bins[255] > 0 || g_bins[255] > 0 || b_bins[255] > 0;
+    let clipped_shadows = r_bins[0] > 0 && g_bins[0] > 0 && b_bins[0] > 0;
+
     RenderedFrame {
         width: rendered.width,
         height: rendered.height,
@@ -783,6 +1082,8 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
             g: g_bins,
             b: b_bins,
             luma: l_bins,
+            clipped_highlights,
+            clipped_shadows,
         },
         engine,
         render_ms,
@@ -1358,5 +1659,201 @@ mod tests {
                 "Expected monochrome Acros entry, got {line}"
             );
         }
+    }
+
+    #[test]
+    fn detail_lens_vignette_crop_and_panel_bypass_round_trip_and_reset() {
+        let mut session = Session::new();
+        session
+            .open_photo(sample_dng_bytes(), "fujifilm-x100vi-d65.dng", 800)
+            .unwrap();
+
+        let edited = session
+            .set_params(ParamsPatch {
+                sharpening: Some(75.),
+                sharpening_radius: Some(1.4),
+                sharpening_detail: Some(40.),
+                sharpening_masking: Some(20.),
+                noise_luma: Some(30.),
+                noise_chroma: Some(25.),
+                vignette_amount: Some(-35.),
+                vignette_roundness: Some(40.),
+                vignette_highlights: Some(60.),
+                vignette_style: Some("color_priority".to_owned()),
+                lens_builtin: Some(false),
+                lens_ca: Some(true),
+                lens_distortion: Some(120.),
+                lens_vignetting: Some(80.),
+                lens_manual_distortion: Some(-15.),
+                crop: Some([0.1, 0.1, 0.9, 0.9]),
+                straighten: Some(3.5),
+                rotation: Some(1),
+                flip_x: Some(true),
+                flip_y: Some(false),
+                ..Default::default()
+            })
+            .unwrap();
+
+        assert_eq!(edited.params.sharpening, 75.);
+        assert!((edited.params.sharpening_radius - 1.4).abs() < 1e-2);
+        assert_eq!(edited.params.sharpening_detail, 40.);
+        assert_eq!(edited.params.sharpening_masking, 20.);
+        assert_eq!(edited.params.noise_luma, 30.);
+        assert_eq!(edited.params.noise_chroma, 25.);
+        assert_eq!(edited.params.vignette_roundness, 40.);
+        assert_eq!(edited.params.vignette_highlights, 60.);
+        assert_eq!(edited.params.vignette_style, "color_priority");
+        assert!(!edited.params.lens_builtin);
+        assert!(edited.params.lens_ca);
+        assert_eq!(edited.params.lens_distortion, 120.);
+        assert_eq!(edited.params.lens_vignetting, 80.);
+        assert_eq!(edited.params.lens_manual_distortion, -15.);
+        assert_eq!(edited.params.crop, [0.1, 0.1, 0.9, 0.9]);
+        assert!((edited.params.straighten - 3.5).abs() < 1e-2);
+        assert_eq!(edited.params.rotation, 1);
+        assert!(edited.params.flip_x);
+        assert!(!edited.params.flip_y);
+        assert!(edited.params.panels.effects);
+
+        // Panel bypass keeps stored slider values while altering the rendered frame.
+        let with_effects = session.render_cpu(400, 0.).unwrap();
+        let bypassed = session
+            .set_params(ParamsPatch {
+                panels: Some(crate::params::PanelSwitchesPatch {
+                    effects: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!bypassed.params.panels.effects);
+        assert_eq!(bypassed.params.vignette_amount, -35.);
+        let without_effects = session.render_cpu(400, 0.).unwrap();
+        assert_ne!(with_effects.rgba, without_effects.rgba);
+
+        // Editing a slider inside a bypassed panel automatically re-enables it.
+        let reenabled = session
+            .set_params(ParamsPatch {
+                grain_amount: Some(15.),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(reenabled.params.panels.effects);
+
+        // One-shot geometry & panel resets work cleanly.
+        let rotated = session
+            .set_params(ParamsPatch {
+                action: Some("rotate_cw".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(rotated.params.rotation, 2);
+        let reset_crop = session
+            .set_params(ParamsPatch {
+                action: Some("reset_crop".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(reset_crop.params.crop, [0., 0., 1., 1.]);
+        assert_eq!(reset_crop.params.rotation, 0);
+        assert!(!reset_crop.params.flip_x);
+    }
+
+    #[test]
+    fn white_balance_eyedropper_clipping_overlay_look_thumbnail_and_multi_format_export() {
+        let mut session = Session::new();
+        let dng = sample_dng_bytes();
+        session
+            .open_photo(dng.clone(), "fujifilm-x100vi-d65.dng", 600)
+            .unwrap();
+
+        // White balance eyedropper updates temperature/tint and records Undo.
+        let picked = session.pick_white_balance(0.5, 0.5).unwrap();
+        assert!(picked.can_undo);
+        assert_eq!(picked.params.wb_mode, "custom");
+
+        // Cheap look thumbnail renders small RGBA8 without changing edits or history.
+        let before_undo = picked.can_undo;
+        let thumb = session.render_look_thumbnail("velvia-ish", 96).unwrap();
+        assert!(thumb.width <= 96 && thumb.height <= 96);
+        assert_eq!(thumb.rgba.len(), (thumb.width * thumb.height * 4) as usize);
+        assert!(thumb.histogram.r.is_empty());
+        assert_eq!(
+            session.photo.as_ref().unwrap().undo_stack.is_empty(),
+            !before_undo
+        );
+
+        // Clipping overlay paints clipped highlights red when exposure is pushed high.
+        session
+            .set_params(ParamsPatch {
+                exposure: Some(4.5),
+                ..Default::default()
+            })
+            .unwrap();
+        let plain = session
+            .render_cpu_with(
+                400,
+                RenderOptions {
+                    include_histogram: true,
+                    clip_highlights: false,
+                    clip_shadows: false,
+                },
+                0.,
+            )
+            .unwrap();
+        assert!(plain.histogram.clipped_highlights);
+        let clipped = session
+            .render_cpu_with(
+                400,
+                RenderOptions {
+                    include_histogram: true,
+                    clip_highlights: true,
+                    clip_shadows: false,
+                },
+                0.,
+            )
+            .unwrap();
+        assert_ne!(plain.rgba, clipped.rgba);
+        assert!(
+            clipped
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[0] == 255 && px[1] == 40 && px[2] == 40),
+            "Expected red highlight clipping warning pixels"
+        );
+
+        // Fast drag mode omits histogram bins while still rendering RGBA8.
+        let fast = session
+            .render_cpu_with(
+                320,
+                RenderOptions {
+                    include_histogram: false,
+                    clip_highlights: false,
+                    clip_shadows: false,
+                },
+                0.,
+            )
+            .unwrap();
+        assert!(fast.histogram.r.is_empty());
+        assert_eq!(fast.rgba.len(), (fast.width * fast.height * 4) as usize);
+
+        // Multi-format & full-res export from original file bytes exceeds the 600px preview proxy.
+        let jpeg_hi = session
+            .export_image_from_bytes(dng, "fujifilm-x100vi-d65.dng", "jpeg", 90, 1200)
+            .unwrap();
+        assert!(jpeg_hi.starts_with(&[0xff, 0xd8, 0xff]));
+        let decoded_hi = image::load_from_memory(&jpeg_hi).unwrap();
+        assert!(
+            decoded_hi.width().max(decoded_hi.height()) > 600,
+            "Full-bytes export should exceed the 600px preview proxy"
+        );
+
+        let png = session.export_image("png", 90, 400).unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        let webp = session.export_image("webp", 90, 400).unwrap();
+        assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
     }
 }
