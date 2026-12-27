@@ -49,6 +49,19 @@ use wgpu::util::DeviceExt;
 const GROUP: u32 = 256;
 const HISTOGRAM_WORDS: u64 = 774;
 const TARGET_SLOTS: usize = 2;
+/// Matches desktop Develop's `CLIPPED_SHARE`: a channel clips visibly when more
+/// than 0.1% of the photo's pixels clip.
+const CLIPPED_SHARE: f32 = 0.001;
+
+/// RAII guard that guarantees a mapped WebGPU staging buffer is always unmapped
+/// even on early `?` returns, cancellation, or `get_mapped_range` errors.
+struct MappedBuffer<'a>(&'a wgpu::Buffer);
+
+impl Drop for MappedBuffer<'_> {
+    fn drop(&mut self) {
+        self.0.unmap();
+    }
+}
 
 /// Controls optional passes on [`WebGpuProcessor::render_preview_rgba_with`].
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +98,12 @@ pub struct WebGpuFrame {
     pub clipped_shadows: bool,
 }
 
+struct PlainReadback {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    staging: wgpu::Buffer,
+}
+
 struct FinishTarget {
     width: u32,
     height: u32,
@@ -92,6 +111,7 @@ struct FinishTarget {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     staging: wgpu::Buffer,
+    plain: Option<PlainReadback>,
 }
 
 struct WebGpuPresenter {
@@ -296,14 +316,30 @@ impl WebGpuPresenter {
     }
 
     /// Acquires (or creates) a pooled RGBA8 output texture + aligned staging buffer
-    /// for `(width, height)`, keeping both drag and full-preview sizes warm.
-    fn target(&mut self, device: &wgpu::Device, width: u32, height: u32) -> &FinishTarget {
+    /// for `(width, height)`, keeping both drag and full-preview sizes warm. When
+    /// `need_plain` is true, also allocates a pre-overlay plain readback target so
+    /// the luma histogram is counted from clean sRGB bytes rather than clipping marks.
+    fn target(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        need_plain: bool,
+    ) -> &FinishTarget {
         if let Some(i) = self
             .targets
             .iter()
             .position(|t| t.width == width && t.height == height)
         {
-            let hit = self.targets.remove(i);
+            let mut hit = self.targets.remove(i);
+            if need_plain && hit.plain.is_none() {
+                hit.plain = Some(Self::create_plain_readback(
+                    device,
+                    width,
+                    height,
+                    hit.row_bytes,
+                ));
+            }
             self.targets.insert(0, hit);
             return &self.targets[0];
         }
@@ -330,6 +366,8 @@ impl WebGpuPresenter {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let plain =
+            need_plain.then(|| Self::create_plain_readback(device, width, height, row_bytes));
         self.targets.insert(
             0,
             FinishTarget {
@@ -339,9 +377,44 @@ impl WebGpuPresenter {
                 texture,
                 view,
                 staging,
+                plain,
             },
         );
         &self.targets[0]
+    }
+
+    fn create_plain_readback(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        row_bytes: u32,
+    ) -> PlainReadback {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("WebGPU preview plain RGBA8"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&Default::default());
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("WebGPU preview plain RGBA8 readback"),
+            size: u64::from(row_bytes) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        PlainReadback {
+            texture,
+            view,
+            staging,
+        }
     }
 
     fn clear_targets(&mut self) {
@@ -496,11 +569,18 @@ impl WebGpuProcessor {
             return Ok(None);
         }
 
-        // Reuse cached color/luminance NR so ImageKey stays stable across slider moves.
-        let source = resolved.source(image, None, cancel, Some(&mut self.retouch))?;
+        // Reject dimensions outside GPU limits BEFORE running CPU retouch, pyramid,
+        // local_stage, or sample_region so large full-res exports fall back without
+        // populating or leaking hundreds of MB of CPU caches inside `WebGpuProcessor`.
         let full_g = resolved.geometry;
         let full_long = full_g.width.max(full_g.height);
         let size = quality::output_size(full_g.width, full_g.height, max_edge);
+        if !self.fits_dimensions(size.0, size.1) {
+            return Ok(None);
+        }
+
+        // Reuse cached color/luminance NR so ImageKey stays stable across slider moves.
+        let source = resolved.source(image, None, cancel, Some(&mut self.retouch))?;
         let target_long = size.0.max(size.1);
 
         // Select the smallest pyramid level that still provides >= 1 source pixel per output pixel.
@@ -565,7 +645,7 @@ impl WebGpuProcessor {
         if !params.set_masks(im, &base, None) {
             return Ok(None);
         }
-        if !self.fits_develop(samples.width, samples.height, &params) {
+        if !self.fits_dimensions(samples.width, samples.height) || !self.fits_tables(&params) {
             return Ok(None);
         }
 
@@ -575,7 +655,7 @@ impl WebGpuProcessor {
         Ok(Some(frame))
     }
 
-    fn fits_develop(&self, w: u32, h: u32, params: &PixelParams) -> bool {
+    fn fits_dimensions(&self, w: u32, h: u32) -> bool {
         let n = u64::from(w) * u64::from(h);
         if n == 0 {
             return false;
@@ -585,8 +665,12 @@ impl WebGpuProcessor {
             && h <= limits.max_texture_dimension_2d
             && n * 12 <= limits.max_storage_buffer_binding_size
             && n * 12 <= limits.max_buffer_size
-            && (params.tables_len() as u64 * 4) <= limits.max_storage_buffer_binding_size
             && n * 44 <= 512 * 1024 * 1024
+    }
+
+    fn fits_tables(&self, params: &PixelParams) -> bool {
+        let limits = self.device.limits();
+        (params.tables_len() as u64 * 4) <= limits.max_storage_buffer_binding_size
     }
 
     async fn develop_and_present_async(
@@ -716,72 +800,88 @@ impl WebGpuProcessor {
         let has_effects = e.grain != 0. || PostCropVignette::is_paint_overlay_active(e);
         let vignette = PostCropVignette::paint_overlay(e, [width, height]);
         let grain = GrainField::new(e, width.max(height) as f32 / scale.max(1e-4));
-        let make_present_uniform =
-            |output_space: OutputSpace, count: bool, judge: bool, clipping: u32| {
-                let values = PresentParams {
-                    width,
-                    height,
-                    crop_x: 0,
-                    crop_y: 0,
-                    crop_w: width,
-                    crop_h: height,
-                    radius: radius as u32,
-                    sharpen: sharpen as u32,
-                    amount: recipe.sharpening * sharpener.gain,
-                    threshold: sharpener.threshold,
-                    clipping,
-                    lut_size: 0,
-                    origin_x: 0,
-                    origin_y: 0,
-                    full_w: width,
-                    full_h: height,
-                    scale,
-                    grain: grain.amount,
-                    grain_cell: grain.cell,
-                    grain_coarse: grain.coarse,
-                    grain_seed: grain.seed,
-                    vignette: vignette.map_or(0., |v| v.amount),
-                    vignette_style: vignette.map_or(0, |v| v.style.code() as u32),
-                    vignette_highlights: vignette.map_or(0., |v| v.highlights),
-                    vignette_scale_x: vignette.map_or(1., |v| v.scale[0]),
-                    vignette_scale_y: vignette.map_or(1., |v| v.scale[1]),
-                    vignette_power: vignette.map_or(2., |v| v.power),
-                    vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
-                    vignette_feather: vignette.map_or(1., |v| v.feather),
-                    effects: has_effects as u32,
-                    count: count as u32,
-                    halo: sharpener.halo,
-                    dark: sharpener.dark,
-                    grain_fine: grain.fine,
-                    output_space: Variant::output_space_code(output_space),
-                    view: 0,
-                    view_cutoff: 0.,
-                    judge: judge as u32,
-                    high_cutoff: ClipSide::Highlights.romm_cutoff(),
-                    low_cutoff: ClipSide::Shadows.romm_cutoff(),
-                    ..Default::default()
-                };
-                self.device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("WebGPU present parameters"),
-                        contents: bytemuck::bytes_of(&values),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    })
+        let need_plain_luma = options.include_histogram && options.clipping.any();
+        let make_present_uniform = |output_space: OutputSpace,
+                                    count: bool,
+                                    judge: bool,
+                                    clipping: u32,
+                                    write_plain: bool| {
+            let values = PresentParams {
+                width,
+                height,
+                crop_x: 0,
+                crop_y: 0,
+                crop_w: width,
+                crop_h: height,
+                radius: radius as u32,
+                sharpen: sharpen as u32,
+                amount: recipe.sharpening * sharpener.gain,
+                threshold: sharpener.threshold,
+                clipping,
+                lut_size: 0,
+                origin_x: 0,
+                origin_y: 0,
+                full_w: width,
+                full_h: height,
+                scale,
+                grain: grain.amount,
+                grain_cell: grain.cell,
+                grain_coarse: grain.coarse,
+                grain_seed: grain.seed,
+                vignette: vignette.map_or(0., |v| v.amount),
+                vignette_style: vignette.map_or(0, |v| v.style.code() as u32),
+                vignette_highlights: vignette.map_or(0., |v| v.highlights),
+                vignette_scale_x: vignette.map_or(1., |v| v.scale[0]),
+                vignette_scale_y: vignette.map_or(1., |v| v.scale[1]),
+                vignette_power: vignette.map_or(2., |v| v.power),
+                vignette_midpoint: vignette.map_or(0., |v| v.midpoint),
+                vignette_feather: vignette.map_or(1., |v| v.feather),
+                effects: has_effects as u32,
+                count: count as u32,
+                halo: sharpener.halo,
+                dark: sharpener.dark,
+                grain_fine: grain.fine,
+                output_space: Variant::output_space_code(output_space),
+                view: 0,
+                view_cutoff: 0.,
+                write_plain: write_plain as u32,
+                judge: judge as u32,
+                high_cutoff: ClipSide::Highlights.romm_cutoff(),
+                low_cutoff: ClipSide::Shadows.romm_cutoff(),
+                ..Default::default()
             };
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("WebGPU present parameters"),
+                    contents: bytemuck::bytes_of(&values),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                })
+        };
 
-        let (row_bytes, target_texture, target_view, rgba_staging) = {
-            let target = self.presenter.target(&self.device, width, height);
+        let (row_bytes, target_texture, target_view, rgba_staging, plain_target) = {
+            let target = self
+                .presenter
+                .target(&self.device, width, height, need_plain_luma);
+            let plain = need_plain_luma.then(|| {
+                let p = target
+                    .plain
+                    .as_ref()
+                    .expect("allocated for need_plain_luma");
+                (p.texture.clone(), p.view.clone(), p.staging.clone())
+            });
             (
                 target.row_bytes,
                 target.texture.clone(),
                 target.view.clone(),
                 target.staging.clone(),
+                plain,
             )
         };
         let make_present_group = |label: &str,
                                   source: &wgpu::Buffer,
                                   uniform: &wgpu::Buffer,
-                                  judged_buf: &wgpu::Buffer| {
+                                  judged_buf: &wgpu::Buffer,
+                                  plain_view: &wgpu::TextureView| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &self.presenter.layout,
@@ -824,9 +924,7 @@ impl WebGpuProcessor {
                     },
                     wgpu::BindGroupEntry {
                         binding: 9,
-                        resource: wgpu::BindingResource::TextureView(
-                            &self.presenter.stand_in_plain,
-                        ),
+                        resource: wgpu::BindingResource::TextureView(plain_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 10,
@@ -840,23 +938,29 @@ impl WebGpuProcessor {
             options.include_histogram,
             need_judged,
             options.clipping.shader_flags(),
+            need_plain_luma,
         );
         let present_judged_buf = judged_pass.as_ref().map_or(&positions, |(_, buf, _)| buf);
+        let present_plain_view = plain_target
+            .as_ref()
+            .map_or(&self.presenter.stand_in_plain, |(_, view, _)| view);
         let present_group = make_present_group(
             "WebGPU present bindings",
             &output,
             &present_uniform,
             present_judged_buf,
+            present_plain_view,
         );
         let judged_sharpen_group = (sharpen && need_judged).then(|| {
             let (_, judged_buf, _) = judged_pass.as_ref().expect("need_judged is true");
-            let uniform = make_present_uniform(OutputSpace::ProPhoto, false, false, 0);
+            let uniform = make_present_uniform(OutputSpace::ProPhoto, false, false, 0, false);
             // Bind `positions` at binding 8 so `judged` is not aliased across rw/ro bindings.
             make_present_group(
                 "WebGPU judged sharpen bindings",
                 judged_buf,
                 &uniform,
                 &positions,
+                &self.presenter.stand_in_plain,
             )
         });
 
@@ -927,6 +1031,20 @@ impl WebGpuProcessor {
             },
             target_texture.size(),
         );
+        if let Some((plain_tex, _, plain_staging)) = &plain_target {
+            encoder.copy_texture_to_buffer(
+                plain_tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: plain_staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: None,
+                    },
+                },
+                plain_tex.size(),
+            );
+        }
         if options.include_histogram {
             encoder.copy_buffer_to_buffer(
                 &self.presenter.histogram,
@@ -942,8 +1060,20 @@ impl WebGpuProcessor {
         // Initiate buffer maps immediately and await GPU promises concurrently
         // so we pay 1 browser IPC round-trip instead of sequential ones.
         let rgba_map = start_map_read(&self.device, &rgba_staging);
-        let (memory_error, internal_error, validation_error, rgba_res, hist_res) =
-            if options.include_histogram {
+        let (memory_error, internal_error, validation_error, rgba_res, hist_res, plain_res) =
+            if let Some((_, _, plain_staging)) = &plain_target {
+                let hist_map = start_map_read(&self.device, &self.presenter.histogram_staging);
+                let plain_map = start_map_read(&self.device, plain_staging);
+                let (m, i, v, r, (h, p)) = join5(
+                    allocation.pop(),
+                    internal.pop(),
+                    validation.pop(),
+                    rgba_map,
+                    join2(hist_map, plain_map),
+                )
+                .await;
+                (m, i, v, r, Some(h), Some(p))
+            } else if options.include_histogram {
                 let hist_map = start_map_read(&self.device, &self.presenter.histogram_staging);
                 let (m, i, v, r, h) = join5(
                     allocation.pop(),
@@ -953,7 +1083,7 @@ impl WebGpuProcessor {
                     hist_map,
                 )
                 .await;
-                (m, i, v, r, Some(h))
+                (m, i, v, r, Some(h), None)
             } else {
                 let (m, i, v, r, _) = join5(
                     allocation.pop(),
@@ -963,33 +1093,42 @@ impl WebGpuProcessor {
                     std::future::ready(()),
                 )
                 .await;
-                (m, i, v, r, None)
+                (m, i, v, r, None, None)
             };
 
+        // Guard every successfully mapped staging buffer so any error or cancellation
+        // unmaps it before returning (preventing persistent "Buffer is already mapped").
+        let _rgba_guard = rgba_res.is_ok().then_some(MappedBuffer(&rgba_staging));
+        let _hist_guard = hist_res
+            .as_ref()
+            .is_some_and(Result::is_ok)
+            .then_some(MappedBuffer(&self.presenter.histogram_staging));
+        let _plain_guard = plain_target.as_ref().and_then(|(_, _, buf)| {
+            plain_res
+                .as_ref()
+                .is_some_and(Result::is_ok)
+                .then_some(MappedBuffer(buf))
+        });
+
         if let Some(error) = memory_error.or(internal_error).or(validation_error) {
-            if rgba_res.is_ok() {
-                rgba_staging.unmap();
-            }
-            if hist_res.as_ref().is_some_and(Result::is_ok) {
-                self.presenter.histogram_staging.unmap();
-            }
+            drop(_plain_guard);
+            drop(_hist_guard);
+            drop(_rgba_guard);
             self.clear_caches();
             anyhow::bail!("{error}");
         }
         rgba_res.context("WebGPU RGBA8 staging map failed")?;
         if let Some(Err(err)) = hist_res {
-            rgba_staging.unmap();
             return Err(err).context("WebGPU histogram staging map failed");
         }
+        if let Some(Err(err)) = plain_res {
+            return Err(err).context("WebGPU plain RGBA8 staging map failed");
+        }
         if cancel.is_cancelled() {
-            rgba_staging.unmap();
-            if options.include_histogram {
-                self.presenter.histogram_staging.unmap();
-            }
             return Err(rawmakase_cancel::Cancelled::new("Render superseded").into());
         }
 
-        // Unpack aligned RGBA8 rows and optionally tally integer luma bins.
+        // Unpack aligned RGBA8 rows and optionally tally integer luma bins from clean sRGB bytes.
         let row_unpadded = (width * 4) as usize;
         let row_padded = row_bytes as usize;
         let mut rgba = vec![0u8; row_unpadded * height as usize];
@@ -1000,11 +1139,12 @@ impl WebGpuProcessor {
         };
         {
             let mapped = rgba_staging.slice(..).get_mapped_range()?;
+            let tally_from_shown = options.include_histogram && plain_target.is_none();
             for y in 0..height as usize {
                 let src = &mapped[y * row_padded..y * row_padded + row_unpadded];
                 let dst = &mut rgba[y * row_unpadded..(y + 1) * row_unpadded];
                 dst.copy_from_slice(src);
-                if options.include_histogram {
+                if tally_from_shown {
                     for px in src.as_chunks::<4>().0 {
                         let luma = ((54u32 * u32::from(px[0])
                             + 183u32 * u32::from(px[1])
@@ -1016,7 +1156,20 @@ impl WebGpuProcessor {
                 }
             }
         }
-        rgba_staging.unmap();
+        if let Some((_, _, plain_staging)) = &plain_target {
+            let mapped = plain_staging.slice(..).get_mapped_range()?;
+            for y in 0..height as usize {
+                let src = &mapped[y * row_padded..y * row_padded + row_unpadded];
+                for px in src.as_chunks::<4>().0 {
+                    let luma = ((54u32 * u32::from(px[0])
+                        + 183u32 * u32::from(px[1])
+                        + 19u32 * u32::from(px[2])
+                        + 128)
+                        >> 8) as usize;
+                    histogram_luma[luma.min(255)] += 1;
+                }
+            }
+        }
 
         let (histogram_r, histogram_g, histogram_b, clipped_highlights, clipped_shadows) =
             if options.include_histogram {
@@ -1026,16 +1179,19 @@ impl WebGpuProcessor {
                     .slice(..)
                     .get_mapped_range()?;
                 let words = bytemuck::cast_slice::<u8, u32>(&mapped);
-                let out = (
+                let total = words[0..256].iter().copied().sum::<u32>().max(1) as f32;
+                let clips_visibly = |slice: &[u32]| {
+                    slice
+                        .iter()
+                        .any(|&count| count as f32 / total > CLIPPED_SHARE)
+                };
+                (
                     words[0..256].to_vec(),
                     words[256..512].to_vec(),
                     words[512..768].to_vec(),
-                    words[768] > 0 || words[769] > 0 || words[770] > 0,
-                    words[771] > 0 || words[772] > 0 || words[773] > 0,
-                );
-                drop(mapped);
-                self.presenter.histogram_staging.unmap();
-                out
+                    clips_visibly(&words[768..771]),
+                    clips_visibly(&words[771..774]),
+                )
             } else {
                 (Vec::new(), Vec::new(), Vec::new(), false, false)
             };
@@ -1096,6 +1252,54 @@ fn start_map_read<'a>(device: &'a wgpu::Device, buffer: &wgpu::Buffer) -> MapFut
         }
     });
     MapFuture { device, state }
+}
+
+/// Polls 2 futures concurrently without requiring an external `futures` crate.
+async fn join2<F1, F2>(f1: F1, f2: F2) -> (F1::Output, F2::Output)
+where
+    F1: Future,
+    F2: Future,
+{
+    struct Join2<F1: Future, F2: Future> {
+        f1: Pin<Box<F1>>,
+        f2: Pin<Box<F2>>,
+        o1: Option<F1::Output>,
+        o2: Option<F2::Output>,
+    }
+    impl<F1: Future, F2: Future> Unpin for Join2<F1, F2> {}
+    impl<F1, F2> Future for Join2<F1, F2>
+    where
+        F1: Future,
+        F2: Future,
+    {
+        type Output = (F1::Output, F2::Output);
+
+        fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+            let this = self.get_mut();
+            if this.o1.is_none()
+                && let Poll::Ready(v) = this.f1.as_mut().poll(cx)
+            {
+                this.o1 = Some(v);
+            }
+            if this.o2.is_none()
+                && let Poll::Ready(v) = this.f2.as_mut().poll(cx)
+            {
+                this.o2 = Some(v);
+            }
+            if this.o1.is_some() && this.o2.is_some() {
+                Poll::Ready((this.o1.take().unwrap(), this.o2.take().unwrap()))
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+    Join2 {
+        f1: Box::pin(f1),
+        f2: Box::pin(f2),
+        o1: None,
+        o2: None,
+    }
+    .await
 }
 
 /// Polls 5 futures concurrently without requiring an external `futures` crate.
@@ -1311,8 +1515,20 @@ mod tests {
         assert!(f_fast.histogram_r.is_empty());
         assert!(f_fast.histogram_luma.is_empty());
 
-        // Highlight clipping overlay marks overexposed pixels red and sets clipped_highlights.
+        // Highlight clipping overlay marks overexposed pixels red without corrupting histogram_luma.
         recipe.exposure = 4.0;
+        let f_plain_hi = pollster::block_on(gpu.render_preview_rgba_with(
+            &image,
+            &recipe,
+            160,
+            WebGpuRenderOptions {
+                include_histogram: true,
+                clipping: ClipOverlay::NONE,
+            },
+            Cancel::NEVER,
+        ))
+        .unwrap()
+        .expect("WebGPU unclipped high-exposure render");
         let f_clip = pollster::block_on(gpu.render_preview_rgba_with(
             &image,
             &recipe,
@@ -1329,6 +1545,10 @@ mod tests {
         .unwrap()
         .expect("WebGPU clipping overlay render");
         assert!(f_clip.clipped_highlights);
+        assert_eq!(
+            f_clip.histogram_luma, f_plain_hi.histogram_luma,
+            "Clipping overlay colors must not corrupt histogram_luma"
+        );
         assert!(
             f_clip
                 .rgba

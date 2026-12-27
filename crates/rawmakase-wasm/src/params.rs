@@ -23,7 +23,10 @@ use rawmakase_model::{
         },
         effects::{Effects, VignetteStyle},
         panels::{Panel, PanelState},
-        recipe::{EXPOSURE_LIMIT, Recipe, TEMPERATURE_MAX, TEMPERATURE_MIN, TINT_LIMIT},
+        recipe::{
+            EXPOSURE_LIMIT, ProfileCorrections, Recipe, TEMPERATURE_MAX, TEMPERATURE_MIN,
+            TINT_LIMIT,
+        },
     },
 };
 use serde::{Deserialize, Serialize};
@@ -195,10 +198,12 @@ pub struct ParamsState {
     pub noise_luma: f32,
     pub noise_chroma: f32,
     pub lens_builtin: bool,
+    pub lens_profile: bool,
     pub lens_ca: bool,
     pub lens_distortion: f32,
     pub lens_vignetting: f32,
     pub lens_manual_distortion: f32,
+    pub lens_vignette: f32,
     /// Normalized crop box `[left, top, right, bottom]` in `0..=1`.
     pub crop: [f32; 4],
     /// Straighten angle in degrees (`-45..=45`).
@@ -287,10 +292,12 @@ impl ParamsState {
             noise_luma: pct(recipe.noise_luma),
             noise_chroma: pct(recipe.noise_chroma),
             lens_builtin: recipe.lens_builtin,
+            lens_profile: recipe.lens_profile,
             lens_ca: recipe.lens_ca,
             lens_distortion: pct(recipe.lens_distortion),
             lens_vignetting: pct(recipe.lens_vignetting),
             lens_manual_distortion: pct(recipe.lens_manual_distortion),
+            lens_vignette: pct(recipe.effects.lens_vignette),
             crop: recipe.crop,
             straighten: round_1(recipe.straighten),
             rotation: recipe.rotation,
@@ -359,6 +366,7 @@ pub struct ParamsPatch {
     /// Color Noise Reduction (`0..=100`).
     pub noise_chroma: Option<f32>,
     pub lens_builtin: Option<bool>,
+    pub lens_profile: Option<bool>,
     pub lens_ca: Option<bool>,
     /// Lens distortion scale (`0..=200`, default `100`).
     pub lens_distortion: Option<f32>,
@@ -366,6 +374,8 @@ pub struct ParamsPatch {
     pub lens_vignetting: Option<f32>,
     /// Manual lens distortion (`-100..=100`, default `0`).
     pub lens_manual_distortion: Option<f32>,
+    /// Manual lens vignetting (`-100..=100`, default `0`).
+    pub lens_vignette: Option<f32>,
     /// Normalized crop box `[left, top, right, bottom]` in `0..=1`.
     pub crop: Option<[f32; 4]>,
     /// Straighten angle in degrees (`-45..=45`).
@@ -431,26 +441,41 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.panels.set(Panel::ColorGrading, PanelState::On);
             }
             "reset_detail" => {
-                let d = if m.is_rendered() {
+                let mut d = if m.is_rendered() {
                     Recipe::for_new_rendered(m)
                 } else {
-                    Recipe::for_metadata(m)
+                    let mut r = Recipe::for_metadata(m);
+                    r.set_sharpening_defaults();
+                    r.set_color_noise_defaults();
+                    r
                 };
+                let ed = Effects::default();
                 recipe.sharpening = d.sharpening;
                 recipe.sharpening_radius = d.sharpening_radius;
                 recipe.sharpening_detail = d.sharpening_detail;
                 recipe.sharpening_masking = d.sharpening_masking;
                 recipe.noise_luma = d.noise_luma;
                 recipe.noise_chroma = d.noise_chroma;
+                recipe.effects.luma_detail = ed.luma_detail;
+                recipe.effects.luma_contrast = ed.luma_contrast;
+                recipe.effects.chroma_detail = ed.chroma_detail;
+                recipe.effects.chroma_smoothness = ed.chroma_smoothness;
                 recipe.panels.set(Panel::Detail, PanelState::On);
+                let _ = &mut d;
             }
             "reset_lens" => {
                 let d = Recipe::default();
-                recipe.lens_builtin = d.lens_builtin;
+                let ed = Effects::default();
+                recipe.lens_builtin = m.lens.as_ref().is_none_or(|l| l.default_on);
+                recipe.lens_file_correction = d.lens_file_correction;
+                recipe.lens_profile = d.lens_profile;
                 recipe.lens_ca = d.lens_ca;
                 recipe.lens_distortion = d.lens_distortion;
                 recipe.lens_vignetting = d.lens_vignetting;
                 recipe.lens_manual_distortion = d.lens_manual_distortion;
+                recipe.effects.lens_vignette = ed.lens_vignette;
+                recipe.effects.lens_vignette_midpoint = ed.lens_vignette_midpoint;
+                recipe.effects.defringe = ed.defringe;
                 recipe.panels.set(Panel::LensCorrections, PanelState::On);
             }
             "reset_effects" => {
@@ -719,6 +744,17 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
     }
 
     let mut touched_lens = false;
+    if let Some(v) = patch.lens_profile {
+        recipe.set_profile_corrections(
+            m,
+            if v {
+                ProfileCorrections::On
+            } else {
+                ProfileCorrections::Off
+            },
+        );
+        touched_lens = true;
+    }
     if let Some(v) = patch.lens_builtin {
         recipe.lens_builtin = v;
         touched_lens = true;
@@ -739,6 +775,10 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
         recipe.lens_manual_distortion = signed_pct(v);
         touched_lens = true;
     }
+    if let Some(v) = patch.lens_vignette.filter(|v| v.is_finite()) {
+        recipe.effects.lens_vignette = signed_pct(v);
+        touched_lens = true;
+    }
     if touched_lens {
         recipe.panels.set(Panel::LensCorrections, PanelState::On);
     }
@@ -746,10 +786,8 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
     if let Some(crop) = patch.crop
         && crop.iter().all(|v| v.is_finite())
     {
-        let left = crop[0].clamp(0., 1. - Recipe::MIN_CROP_SIZE);
-        let top = crop[1].clamp(0., 1. - Recipe::MIN_CROP_SIZE);
-        let right = crop[2].clamp(left + Recipe::MIN_CROP_SIZE, 1.);
-        let bottom = crop[3].clamp(top + Recipe::MIN_CROP_SIZE, 1.);
+        let (left, right) = clamp_crop_span(crop[0], crop[2]);
+        let (top, bottom) = clamp_crop_span(crop[1], crop[3]);
         recipe.crop = [left, top, right, bottom];
     }
     if let Some(angle) = patch.straighten.filter(|v| v.is_finite()) {
@@ -792,6 +830,21 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
 
     recipe.validate()?;
     Ok(())
+}
+
+fn clamp_crop_span(start: f32, end: f32) -> (f32, f32) {
+    let mut a = start.clamp(0., 1. - Recipe::MIN_CROP_SIZE);
+    let mut b = end.clamp(a + Recipe::MIN_CROP_SIZE, 1.);
+    // Guard against IEEE-754 f32 rounding where `(a + MIN_CROP_SIZE) - a < MIN_CROP_SIZE`
+    // or `1.0 - (1.0 - MIN_CROP_SIZE) < MIN_CROP_SIZE`.
+    while b - a < Recipe::MIN_CROP_SIZE {
+        if b < 1. {
+            b = b.next_up().min(1.);
+        } else {
+            a = a.next_down().max(0.);
+        }
+    }
+    (a, b)
 }
 
 fn vignette_style_name(style: VignetteStyle) -> &'static str {

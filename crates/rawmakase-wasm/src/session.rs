@@ -40,6 +40,9 @@ pub const MAX_INPUT_BYTES: usize = 150 * 1024 * 1024;
 /// Maximum sensor pixel count decoded at full resolution during on-demand export
 /// in 32-bit WASM linear memory; larger sensors fall back to half-size decode.
 const FULL_EXPORT_MAX_PIXELS: u64 = 36_000_000;
+/// Matches desktop Develop's `CLIPPED_SHARE`: a channel clips visibly when more
+/// than 0.1% of the photo's pixels clip.
+const CLIPPED_SHARE: f32 = 0.001;
 const MAX_HISTORY_STEPS: usize = 80;
 
 /// Options controlling optional histogram computation and clipping overlays during preview render.
@@ -624,7 +627,12 @@ impl Session {
             "White balance coordinates must be finite"
         );
         let photo = self.photo_mut()?;
-        photo.pending_gesture = None;
+        // Flush any in-progress drag gesture onto the undo stack so pre-drag state is preserved.
+        if let Some(pre) = photo.pending_gesture.take()
+            && pre.recipe != photo.recipe
+        {
+            push_undo_snapshot(photo, pre);
+        }
         let u = u.clamp(0., 1.);
         let v = v.clamp(0., 1.);
         let gains = develop::neutral_pick(&photo.image, &photo.recipe, u, v);
@@ -818,23 +826,39 @@ impl Session {
         };
         let lenses = LensProfiles::none();
         let opened = open_bytes(bytes, filename, &lenses, Cancel::NEVER)?;
-        let decoded = match opened {
+        let rendered_recipe = recipe.as_rendered();
+        let required_source_edge = |meta: &Metadata, native_w: u32, native_h: u32| -> u32 {
+            if edge == 0 {
+                return 0;
+            }
+            let native_long = native_w.max(native_h).max(1);
+            let geom = develop::Geometry::for_metadata(meta, rendered_recipe.as_ref());
+            let cropped_long = geom.width.max(geom.height).max(1);
+            let scaled = (f64::from(edge) * (f64::from(native_long) / f64::from(cropped_long)))
+                .ceil() as u32;
+            scaled.clamp(edge, native_long.max(edge))
+        };
+        let (decoded, source_edge) = match opened {
             Opened::Raw(raw) => {
                 let (ow, oh) = (raw.metadata.width, raw.metadata.height);
+                let src_edge = required_source_edge(&raw.metadata, ow, oh);
                 let total_pixels = u64::from(ow) * u64::from(oh);
                 let use_half = total_pixels > FULL_EXPORT_MAX_PIXELS
-                    || (edge > 0 && ow.max(oh) > edge.saturating_mul(2));
+                    || (src_edge > 0 && ow.max(oh) > src_edge.saturating_mul(2));
                 let mode = if use_half {
                     Decode::Half
                 } else {
                     Decode::Full(Default::default())
                 };
-                raw.develop(mode, Cancel::NEVER)?
+                (raw.develop(mode, Cancel::NEVER)?, src_edge)
             }
-            Opened::Rendered(image) => image,
+            Opened::Rendered(image) => {
+                let src_edge = required_source_edge(&image.metadata, image.width, image.height);
+                (image, src_edge)
+            }
         };
-        let bounded = if edge > 0 && decoded.width.max(decoded.height) > edge {
-            develop::preview(&decoded, edge)
+        let bounded = if source_edge > 0 && decoded.width.max(decoded.height) > source_edge {
+            develop::preview(&decoded, source_edge)
         } else {
             decoded
         };
@@ -989,12 +1013,18 @@ fn pack_judged_frame(
     }
 
     let (r, g, b, clipped_highlights, clipped_shadows) = if include_histogram {
+        let total = judged.histogram.total().max(1) as f32;
+        let clips_visibly = |counts: [u32; 3]| {
+            counts
+                .iter()
+                .any(|&count| count as f32 / total > CLIPPED_SHARE)
+        };
         (
             judged.histogram.bins[0].to_vec(),
             judged.histogram.bins[1].to_vec(),
             judged.histogram.bins[2].to_vec(),
-            judged.histogram.clipped.highlights.iter().any(|&c| c > 0),
-            judged.histogram.clipped.shadows.iter().any(|&c| c > 0),
+            clips_visibly(judged.histogram.clipped.highlights),
+            clips_visibly(judged.histogram.clipped.shadows),
         )
     } else {
         (Vec::new(), Vec::new(), Vec::new(), false, false)
@@ -1070,8 +1100,13 @@ pub fn pack_frame(rendered: &Rendered, engine: &'static str, render_ms: f64) -> 
         l_bins[luma.min(255)] += 1;
     }
 
-    let clipped_highlights = r_bins[255] > 0 || g_bins[255] > 0 || b_bins[255] > 0;
-    let clipped_shadows = r_bins[0] > 0 && g_bins[0] > 0 && b_bins[0] > 0;
+    let total = rendered.pixels.len().max(1) as f32;
+    let clipped_highlights = [r_bins[255], g_bins[255], b_bins[255]]
+        .iter()
+        .any(|&count| count as f32 / total > CLIPPED_SHARE);
+    let clipped_shadows = [r_bins[0], g_bins[0], b_bins[0]]
+        .iter()
+        .any(|&count| count as f32 / total > CLIPPED_SHARE);
 
     RenderedFrame {
         width: rendered.width,
@@ -1757,6 +1792,36 @@ mod tests {
         assert_eq!(reset_crop.params.crop, [0., 0., 1., 1.]);
         assert_eq!(reset_crop.params.rotation, 0);
         assert!(!reset_crop.params.flip_x);
+
+        // Edge-case f32 crop coordinates clamp cleanly without failing Recipe::validate().
+        for edge_crop in [
+            [0.51, 0.0, 0.51, 1.0],
+            [1.0, 0.0, 1.0, 1.0],
+            [0.99, 0.99, 1.0, 1.0],
+        ] {
+            let clamped = session
+                .set_params(ParamsPatch {
+                    crop: Some(edge_crop),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert!(clamped.params.crop[2] - clamped.params.crop[0] >= Recipe::MIN_CROP_SIZE);
+            assert!(clamped.params.crop[3] - clamped.params.crop[1] >= Recipe::MIN_CROP_SIZE);
+        }
+
+        // reset_detail on a RAW restores Lightroom RAW defaults (Sharpening 40, Radius 1.0, Color NR 25).
+        let reset_detail = session
+            .set_params(ParamsPatch {
+                action: Some("reset_detail".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(reset_detail.params.sharpening, 40.);
+        assert!((reset_detail.params.sharpening_radius - 1.0).abs() < 1e-2);
+        assert_eq!(reset_detail.params.sharpening_detail, 25.);
+        assert_eq!(reset_detail.params.sharpening_masking, 0.);
+        assert_eq!(reset_detail.params.noise_luma, 0.);
+        assert_eq!(reset_detail.params.noise_chroma, 25.);
     }
 
     #[test]
@@ -1767,7 +1832,23 @@ mod tests {
             .open_photo(dng.clone(), "fujifilm-x100vi-d65.dng", 600)
             .unwrap();
 
-        // White balance eyedropper updates temperature/tint and records Undo.
+        // A slider drag followed by pick_white_balance preserves the pre-drag Undo state.
+        session
+            .set_params(ParamsPatch {
+                record_history: Some(false),
+                exposure: Some(0.5),
+                ..Default::default()
+            })
+            .unwrap();
+        let picked = session.pick_white_balance(0.5, 0.5).unwrap();
+        assert!(picked.can_undo);
+        assert_eq!(picked.params.wb_mode, "custom");
+        let after_first_undo = session.undo().unwrap();
+        assert!((after_first_undo.params.exposure - 0.5).abs() < 1e-2);
+        let after_second_undo = session.undo().unwrap();
+        assert!(after_second_undo.params.exposure.abs() < 1e-2);
+
+        // Re-pick WB for the remaining assertions.
         let picked = session.pick_white_balance(0.5, 0.5).unwrap();
         assert!(picked.can_undo);
         assert_eq!(picked.params.wb_mode, "custom");
@@ -1814,6 +1895,7 @@ mod tests {
             )
             .unwrap();
         assert_ne!(plain.rgba, clipped.rgba);
+        assert_eq!(plain.histogram.luma, clipped.histogram.luma);
         assert!(
             clipped
                 .rgba
@@ -1841,13 +1923,32 @@ mod tests {
 
         // Multi-format & full-res export from original file bytes exceeds the 600px preview proxy.
         let jpeg_hi = session
-            .export_image_from_bytes(dng, "fujifilm-x100vi-d65.dng", "jpeg", 90, 1200)
+            .export_image_from_bytes(dng.clone(), "fujifilm-x100vi-d65.dng", "jpeg", 90, 1200)
             .unwrap();
         assert!(jpeg_hi.starts_with(&[0xff, 0xd8, 0xff]));
         let decoded_hi = image::load_from_memory(&jpeg_hi).unwrap();
         assert!(
             decoded_hi.width().max(decoded_hi.height()) > 600,
             "Full-bytes export should exceed the 600px preview proxy"
+        );
+
+        // Cropped export from original bytes preserves the requested target long edge
+        // (without the crop-aware source_edge calculation, shrinking the ~970px fixture
+        // to max_edge=400 before applying a 50% crop would only yield ~200px).
+        session
+            .set_params(ParamsPatch {
+                crop: Some([0.25, 0.25, 0.75, 0.75]),
+                ..Default::default()
+            })
+            .unwrap();
+        let cropped_hi = session
+            .export_image_from_bytes(dng, "fujifilm-x100vi-d65.dng", "jpeg", 90, 400)
+            .unwrap();
+        let decoded_cropped = image::load_from_memory(&cropped_hi).unwrap();
+        assert_eq!(
+            decoded_cropped.width().max(decoded_cropped.height()),
+            400,
+            "50% cropped export at max_edge=400 should reach 400px long edge"
         );
 
         let png = session.export_image("png", 90, 400).unwrap();

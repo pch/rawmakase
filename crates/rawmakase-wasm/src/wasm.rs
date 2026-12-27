@@ -388,7 +388,10 @@ impl WasmEditor {
                     .map_err(js_err)?;
                     return Ok(Uint8Array::from(out.as_slice()));
                 }
-                Ok(None) => {}
+                Ok(None) => {
+                    // Release any caches touched before GPU declined so CPU fallback gets full memory.
+                    gpu.clear_caches();
+                }
                 Err(_) => {
                     self.webgpu = None;
                 }
