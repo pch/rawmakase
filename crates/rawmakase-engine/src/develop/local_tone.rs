@@ -1,18 +1,16 @@
 //! Shadows and Highlights in the scene tone stage: an edge-aware local tone operator
 //! on scene values, before the white point and the profile's tone curve
 //! (docs/scene-tone-stage.md). The base level is a local Laplacian filter of log2
-//! scene luminance ([`LAPLACIAN_SIGMA`]). Negative Clarity's detail lazily computes a
-//! guided filter of it, with a radius of 3.2% of the long edge and ε = 0.5 (log2 units
-//! squared). The levels come from the photo's measurement copy, so the result does not
-//! depend on the rendered region or preview size.
+//! scene luminance ([`LAPLACIAN_SIGMA`]). Negative Clarity lazily computes a linear-light
+//! Gaussian blur of fast ProPhoto luminance (`clarity.rs`). The levels come from the
+//! photo's measurement copy, so the result does not depend on the rendered region or
+//! preview size.
 use super::hdr_highlights::HdrHighlights;
 use super::local_tone_rule::RuleCurve;
 use rayon::prelude::*;
 
 /// Long edge of the reduced image the base level is computed on.
 pub(crate) const MAP_EDGE: u32 = 512;
-const RADIUS: f32 = 0.032;
-const EPSILON: f32 = 0.5;
 /// The darkest scene luminance the map tells apart (−14 stops).
 pub(crate) const FLOOR: f32 = 6.103_515_6e-5;
 /// The base level Shadows and Highlights read is a local Laplacian filter of the map's
@@ -53,14 +51,14 @@ pub(crate) struct LocalToneMap {
     /// Combined global pixel-level contrast curve (`G_pix(l)`) evaluated at the pixel's
     /// own log2 luminance, additive to the base curves (`shadows` + `highlights`).
     pub(crate) pix: Option<Curve>,
-    /// Negative Clarity's measured gains and luminance guidance on this grid (`clarity.rs`).
-    pub(crate) clarity: Option<super::clarity::ClarityField>,
+    /// Negative Clarity's `sqrt(G_σ(L255))` blur map (`clarity.rs`), built in
+    /// [`Self::prepare_neg_clarity`] on post-`GlobalTone` toned luminance when
+    /// [`Self::needs_neg_clarity`] is set.
+    pub(crate) clarity: Option<super::clarity::NegClarityMap>,
     /// Positive Clarity's scaled base and pixel curves (`clarity_rule.rs`).
     pub(crate) clarity_pos: Option<[Curve; 2]>,
-    /// Positive Clarity's unit (+100) curves, when masks change Clarity.
+    /// Positive Clarity's unit (+100) curves, when masks can evaluate positive Clarity.
     clarity_pos_unit: Option<[Curve; 2]>,
-    /// Negative Clarity's detail, when masks change Clarity and read it at their own amount.
-    pub(crate) clarity_detail: Option<super::clarity::ClarityDetail>,
     /// The photo's global rule at full strength (`local_tone_rule`), in
     /// [`RuleCurve::ALL`]'s order: Shadows +100, Highlights −100, Shadows −100 and
     /// Highlights +100, for masks that evaluate them at their own slider values. Built
@@ -76,11 +74,17 @@ pub(crate) struct LocalToneMap {
     /// An HDR master's positive Highlights near and above white (`hdr_highlights`), when
     /// the rule's Highlights +100 curve is built.
     pub(crate) hdr_highlights: Option<HdrHighlights>,
-    /// The recipe's Highlights, which [`Self::gain`] renders.
+    /// The recipe's Highlights, which [`Self::gain_vignetted`] renders.
     highlights_slider: f32,
-    /// The recipe's measured Clarity (`-1..=1`), for Highlight Priority's interaction with
-    /// negative Clarity and flat-image positive Clarity.
-    clarity_slider: f32,
+    /// The recipe's measured Clarity (`-1..=1`), for negative Clarity, Highlight
+    /// Priority's interaction with Clarity, and flat-image positive Clarity.
+    pub(crate) clarity_slider: f32,
+    /// Whether this map needs [`Self::prepare_neg_clarity`] (global Clarity < 0 or an
+    /// active mask has negative Clarity).
+    needs_neg_clarity: bool,
+    /// When `true` (SDR), post-`GlobalTone` negative Clarity applies highlight protection
+    /// and Camera Raw's `+1.0 EV` lift cap (`eval_neg_ev_sdr`); HDR uses `eval_neg_ev`.
+    sdr_neg_clarity: bool,
 }
 #[derive(Clone)]
 pub(crate) struct Curve {
@@ -103,7 +107,8 @@ pub(crate) struct Sliders {
     pub(crate) shadows: f32,
     pub(crate) highlights: f32,
     pub(crate) clarity: f32,
-    pub(crate) mask_clarity: bool,
+    pub(crate) mask_neg_clarity: bool,
+    pub(crate) mask_pos_clarity: bool,
     /// Whether the map is for an HDR master.
     pub(crate) hdr: bool,
     /// The photo's sensor white, log2 scene luminance at the recipe's Exposure: where
@@ -114,14 +119,21 @@ impl Sliders {
     /// The recipe's, for a photo whose sensor white at the recipe's Exposure is
     /// `sensor_white` (log2 scene luminance).
     pub(crate) fn of(r: &crate::model::recipe::Recipe, sensor_white: f32) -> Self {
+        let mut mask_neg_clarity = false;
+        let mut mask_pos_clarity = false;
+        for m in r.masks.iter().filter(|m| m.is_active()) {
+            if m.adjust.clarity < 0. {
+                mask_neg_clarity = true;
+            } else if m.adjust.clarity > 0. {
+                mask_pos_clarity = true;
+            }
+        }
         Self {
             shadows: r.shadows,
             highlights: r.highlights,
             clarity: super::clarity::measured(r),
-            mask_clarity: r
-                .masks
-                .iter()
-                .any(|m| m.is_active() && m.adjust.clarity != 0.),
+            mask_neg_clarity,
+            mask_pos_clarity,
             hdr: r.hdr.is_active(),
             sensor_white,
         }
@@ -146,7 +158,6 @@ struct GuidedUpsample {
 pub(crate) struct MapBase {
     width: usize,
     height: usize,
-    lum: Vec<f32>,
     logs: Vec<f32>,
     /// The local Laplacian base level of each map pixel (`laplacian_filter` with
     /// `sym = false`), stopped at `levels = ilog2(min(w, h).max(4)) - 1` (e.g. `4×3`
@@ -177,7 +188,8 @@ pub(crate) struct MapBase {
     /// Recipe `exposure` (EV) already baked into `lum`/`logs`, used to anchor SDR
     /// rendered-file tapers to pre-Exposure file levels.
     exposure: f32,
-    detail: std::sync::OnceLock<super::clarity::ClarityDetail>,
+    /// Fast ProPhoto luminance `0.25 R + 0.50 G + 0.25 B` per cell, for negative Clarity.
+    l255: Vec<f32>,
     clarity_rule: std::sync::OnceLock<[Curve; 2]>,
     rule: std::sync::OnceLock<super::local_tone_rule::RuleStats>,
     /// Cached unit base and pixel curves derived from [`Self::rule`].
@@ -266,15 +278,25 @@ pub(crate) type LaplacianFn<'a> =
     dyn FnMut(&[f32], usize, usize, usize, bool) -> Option<Vec<f32>> + 'a;
 
 impl MapBase {
-    /// Of `small`, the measurement copy, with `scene` its samples' scene luminance,
+    /// Of `small`, the measurement copy, with `scene` its samples' linear ProPhoto RGB,
     /// optionally accelerating the local Laplacian filter via `filter`.
     pub(crate) fn of_with(
         small: &crate::camera_data::CameraImage,
-        scene: impl Fn([f32; 3]) -> f32 + Sync,
+        scene: impl Fn([f32; 3]) -> [f32; 3] + Sync,
         filter: Option<&mut LaplacianFn<'_>>,
     ) -> Self {
-        let lum: Vec<f32> = small.pixels.par_iter().map(|p| scene(*p)).collect();
-        Self::new_with(lum, [small.width, small.height], filter)
+        let (lum, l255): (Vec<f32>, Vec<f32>) = small
+            .pixels
+            .par_iter()
+            .map(|p| {
+                let pro = scene(*p);
+                (
+                    crate::develop::scene_tone::luminance(pro),
+                    super::clarity::l255(pro),
+                )
+            })
+            .unzip();
+        Self::new_with_l255(lum, l255, [small.width, small.height], filter)
             .with_crop(active_crop_rect(small))
             .with_rendered(small.metadata.is_rendered() && small.metadata.hdr_source.is_none())
     }
@@ -298,10 +320,20 @@ impl MapBase {
     pub(crate) fn new(lum: Vec<f32>, size: [u32; 2]) -> Self {
         Self::new_with(lum, size, None)
     }
-    /// From scene luminance at `size` pixels, optionally accelerating the local
-    /// Laplacian filter via `filter`.
+    /// From scene luminance at `size` pixels (using `lum` as `l255` for neutral inputs).
     pub(crate) fn new_with(
         lum: Vec<f32>,
+        size: [u32; 2],
+        filter: Option<&mut LaplacianFn<'_>>,
+    ) -> Self {
+        let l255 = lum.clone();
+        Self::new_with_l255(lum, l255, size, filter)
+    }
+    /// From scene luminance `lum` and fast ProPhoto luminance `l255` at `size` pixels,
+    /// optionally accelerating the local Laplacian filter via `filter`.
+    pub(crate) fn new_with_l255(
+        lum: Vec<f32>,
+        l255: Vec<f32>,
         size: [u32; 2],
         filter: Option<&mut LaplacianFn<'_>>,
     ) -> Self {
@@ -311,7 +343,6 @@ impl MapBase {
         Self {
             width: w,
             height: h,
-            lum,
             logs,
             laplacian,
             guided: Default::default(),
@@ -322,7 +353,7 @@ impl MapBase {
             crop: None,
             rendered: false,
             exposure: 0.,
-            detail: Default::default(),
+            l255,
             clarity_rule: Default::default(),
             rule: Default::default(),
             rule_curves: Default::default(),
@@ -528,43 +559,6 @@ impl MapBase {
     /// The map's active crop rectangle `[x0, y0, x1, y1]`, when smaller than the map.
     pub(crate) fn crop(&self) -> Option<[usize; 4]> {
         self.crop
-    }
-    /// Negative Clarity's detail, computed lazily on first use with a guided filter of
-    /// log2 luminance.
-    fn detail(&self) -> &super::clarity::ClarityDetail {
-        init_outside_lock(&self.detail, || {
-            let (w, h) = (self.width, self.height);
-            let r = ((RADIUS * w.max(h) as f32).round() as usize).max(1);
-            // He et al. guided filter with the image as its own guide.
-            let mean = |x: &[f32]| blur(x, w, h, r);
-            let sq: Vec<f32> = self.logs.iter().map(|v| v * v).collect();
-            let (m, m2) = rayon::join(|| mean(&self.logs), || mean(&sq));
-            let a: Vec<f32> = m
-                .iter()
-                .zip(&m2)
-                .map(|(m, m2)| {
-                    let var = (m2 - m * m).max(0.);
-                    var / (var + EPSILON)
-                })
-                .collect();
-            let b: Vec<f32> = m.iter().zip(&a).map(|(m, a)| m - a * m).collect();
-            let (a, b) = rayon::join(|| mean(&a), || mean(&b));
-            let base: Vec<f32> = self
-                .logs
-                .iter()
-                .zip(a.iter().zip(&b))
-                .map(|(l, (a, b))| a * l + b)
-                .collect();
-            let percentile = |q: f32| {
-                let mut v = self.logs.clone();
-                let k = ((v.len() - 1) as f32 * q) as usize;
-                v.select_nth_unstable_by(k, f32::total_cmp);
-                v[k]
-            };
-            // Clarity's weights were fitted relative to the photo's brightest levels.
-            let clarity_key = 0.25 * percentile(0.999) + 0.75 * percentile(0.99);
-            super::clarity::ClarityDetail::of(&self.logs, &base, w, h, clarity_key)
-        })
     }
 }
 /// A map's grids as the GPU reads them (`develop.wgsl`'s `grid`): the map's log2
@@ -952,7 +946,8 @@ impl LocalToneMap {
         sliders.shadows != 0.
             || sliders.highlights != 0.
             || sliders.clarity != 0.
-            || sliders.mask_clarity
+            || sliders.mask_neg_clarity
+            || sliders.mask_pos_clarity
             || local
     }
     /// The map from scene luminance at `size` pixels of a `source`-sized photo; `local`
@@ -992,31 +987,15 @@ impl LocalToneMap {
         filter: Option<&mut LaplacianFn<'_>>,
     ) -> Self {
         let (w, h) = (base.width, base.height);
-        let has_neg_clarity = sliders.clarity < 0. || sliders.mask_clarity;
-        // An HDR master's negative Clarity is stronger beside light above white, a mask's
-        // too; positive Clarity renders without that near-white boost. On SDR rendered
-        // files, negative Clarity tapers smoothly from -5 EV down to zero at -7.5 EV.
-        let neg_clarity_weights = if has_neg_clarity && sliders.hdr {
-            Some(hdr_clarity_weights(base))
-        } else if has_neg_clarity && base.rendered {
-            Some(rendered_neg_clarity_weights(base))
-        } else {
-            None
-        };
-        let detail = has_neg_clarity.then(|| base.detail());
-        let clarity = detail
-            .filter(|_| sliders.clarity < 0.)
-            .map(|d| d.field(sliders.clarity))
-            .map(|f| match &neg_clarity_weights {
-                Some(weights) => f.scaled(weights),
-                None => f,
-            });
+        let needs_neg_clarity = sliders.clarity < 0. || sliders.mask_neg_clarity;
+        let needs_pos_unit =
+            sliders.mask_pos_clarity || (sliders.clarity > 0. && sliders.mask_neg_clarity);
         let pos_unit =
-            (sliders.clarity > 0. || sliders.mask_clarity).then(|| base.clarity_rule_with(filter));
+            (sliders.clarity > 0. || needs_pos_unit).then(|| base.clarity_rule_with(filter));
         let clarity_pos = pos_unit
             .filter(|_| sliders.clarity > 0.)
             .map(|u| super::clarity_rule::scale(u, sliders.clarity));
-        let clarity_pos_unit = pos_unit.filter(|_| sliders.mask_clarity).cloned();
+        let clarity_pos_unit = pos_unit.filter(|_| needs_pos_unit).cloned();
         // Shadows and Highlights follow the photo's global rule (`local_tone_rule`);
         // the two-scale lift and the regional level are not read.
         let (rule, rule_pix) = if sliders.shadows != 0. || sliders.highlights != 0. || local {
@@ -1106,22 +1085,101 @@ impl LocalToneMap {
             shadows,
             highlights,
             pix,
-            clarity,
+            clarity: None,
             clarity_pos,
             clarity_pos_unit,
-            clarity_detail: detail.filter(|_| sliders.mask_clarity).map(|d| {
-                match &neg_clarity_weights {
-                    Some(weights) => d.scaled(weights),
-                    None => d.clone(),
-                }
-            }),
             rule,
             rule_pix,
             pair,
             hdr_highlights,
             highlights_slider: sliders.highlights,
             clarity_slider: sliders.clarity,
+            needs_neg_clarity,
+            sdr_neg_clarity: false,
         }
+    }
+    /// Whether this map needs [`Self::prepare_neg_clarity`] (global Clarity < 0 or an
+    /// active mask has negative Clarity).
+    pub(crate) fn needs_neg_clarity(&self) -> bool {
+        self.needs_neg_clarity
+    }
+    /// Prepares negative Clarity on post-`GlobalTone` toned luminance from `MapBase`'s
+    /// cached `l255`. In SDR (`sdr` true), bright speculars stay protected and dark pixels
+    /// next to clipped sky cap at +1 EV; in HDR (`sdr` false), the highlight taper and lift
+    /// cap are omitted.
+    pub(crate) fn prepare_neg_clarity(
+        &mut self,
+        global: &crate::develop::scene_tone::GlobalTone,
+        sdr: bool,
+    ) {
+        if self.needs_neg_clarity {
+            let l255_toned: Vec<f32> = self
+                .base
+                .l255
+                .par_iter()
+                .map(|&l| global.apply([l; 3])[0])
+                .collect();
+            self.clarity = Some(super::clarity::NegClarityMap::of(
+                &l255_toned,
+                self.width,
+                self.height,
+            ));
+            self.sdr_neg_clarity = sdr;
+        }
+    }
+    /// Prepares negative Clarity from explicit pre-`GlobalTone` `l255` samples (used when
+    /// lens vignetting or a `GainMap` differs between the measurement copy and the render,
+    /// requiring camera-space re-weighting before `scene_color` and `exposure_stage`).
+    pub(crate) fn prepare_neg_clarity_from_l255(
+        &mut self,
+        global: &crate::develop::scene_tone::GlobalTone,
+        l255: &[f32],
+        sdr: bool,
+    ) {
+        if self.needs_neg_clarity {
+            let l255_toned: Vec<f32> = l255.par_iter().map(|&l| global.apply([l; 3])[0]).collect();
+            self.clarity = Some(super::clarity::NegClarityMap::of(
+                &l255_toned,
+                self.width,
+                self.height,
+            ));
+            self.sdr_neg_clarity = sdr;
+        }
+    }
+    /// Post-`GlobalTone` negative Clarity multiplicative gain at sample position `x`, `y`
+    /// for pre-SH/Dehaze, pre-mask, unvignetted fast luminance `clarity_l255` and mask
+    /// Clarity delta `mask_clarity`.
+    ///
+    /// Always evaluates `global.apply([clarity_l255; 3])[0]` (matching the exact scalar
+    /// pre-SH/Dehaze basis blurred in [`Self::prepare_neg_clarity`]), so flat fields keep
+    /// unit gain under Shadows/Highlights/Dehaze, saturated colors, Highlight Priority
+    /// vignette, and feathered mask edges.
+    pub(crate) fn post_neg_clarity_gain(
+        &self,
+        x: f32,
+        y: f32,
+        clarity_l255: f32,
+        mask_clarity: f32,
+        global: &crate::develop::scene_tone::GlobalTone,
+    ) -> f32 {
+        let Some(c) = &self.clarity else {
+            return 1.;
+        };
+        if clarity_l255 <= 1e-9 {
+            return 1.;
+        }
+        let alpha = super::clarity::combined_neg_alpha(self.clarity_slider, mask_clarity);
+        if alpha <= 0. {
+            return 1.;
+        }
+        let l255_toned = global.apply([clarity_l255; 3])[0];
+        let sq_b = self.bilinear(x, y, c.sqrt_blur());
+        let ev = if self.sdr_neg_clarity {
+            super::clarity::eval_neg_ev_sdr(sq_b, l255_toned, alpha)
+        } else {
+            super::clarity::eval_neg_ev(sq_b, l255_toned, alpha)
+        };
+        ev.exp2()
     }
     /// Extra Clarity log2 gain produced when Highlight Priority shifts a pixel's log2
     /// luminance by `dvig` relative to its unvignetted local surround:
@@ -1144,13 +1202,14 @@ impl LocalToneMap {
     /// Luminance gain for a pixel at camera-image sample position `x`, `y`. `lum` is the
     /// pixel's scene luminance before mask color and Exposure, matching the measurement
     /// copy that supplied the map's base and Clarity's blur.
+    #[cfg(test)]
     pub(crate) fn gain(&self, x: f32, y: f32, lum: f32) -> f32 {
         self.gain_vignetted(x, y, lum, lum)
     }
-    /// As [`Self::gain`], when Highlight Priority post-crop vignette has shifted the
-    /// pixel's scene luminance from `lum_unvig` to `lum_hp`: spatial bases (`base`,
-    /// `clarity_base`, negative Clarity's JBU guide) stay on `lum_unvig` while pixel-level
-    /// contrast curves (`pix`, `clarity_pos[1]`) evaluate `lum_hp`.
+    /// Luminance gain for a pixel at camera-image sample position `x`, `y`, when Highlight
+    /// Priority post-crop vignette has shifted the pixel's scene luminance from `lum_unvig`
+    /// to `lum_hp`: spatial bases (`base`, `clarity_base`) stay on `lum_unvig` while
+    /// pixel-level contrast curves (`pix`, `clarity_pos[1]`) evaluate `lum_hp`.
     pub(crate) fn gain_vignetted(&self, x: f32, y: f32, lum_unvig: f32, lum_hp: f32) -> f32 {
         let own_unvig = level(lum_unvig);
         let own_hp = if lum_hp == lum_unvig {
@@ -1175,7 +1234,7 @@ impl LocalToneMap {
         } else {
             own_unvig
         };
-        let clarity = self.clarity_at(x, y, cbase, own_unvig, own_hp)
+        let clarity = self.clarity_at(cbase, own_hp)
             + Self::clarity_vignette_delta(
                 self.clarity_slider,
                 self.clarity_pos.as_ref().map(|[_, cp]| cp),
@@ -1202,11 +1261,12 @@ impl LocalToneMap {
     }
     /// As [`Self::gain`], with Shadows, Highlights and Clarity at the given slider
     /// values (a mask's added to the recipe's).
+    #[cfg(test)]
     pub(crate) fn gain_with(&self, x: f32, y: f32, lum: f32, sliders: [f32; 3]) -> f32 {
         self.gain_with_vignetted(x, y, lum, lum, sliders)
     }
-    /// As [`Self::gain_with`], separating unvignetted `lum_unvig` from Highlight Priority's
-    /// vignetted `lum_hp`.
+    /// As [`Self::gain_vignetted`], with Shadows, Highlights and Clarity at the given
+    /// slider values (a mask's added to the recipe's).
     pub(crate) fn gain_with_vignetted(
         &self,
         x: f32,
@@ -1222,7 +1282,8 @@ impl LocalToneMap {
             level(lum_hp)
         };
         let dvig = own_hp - own_unvig;
-        let clarity = if self.clarity_detail.is_some() || self.clarity_pos_unit.is_some() {
+        let mask_clarity = sliders[2] - self.clarity_slider;
+        let clarity = if self.needs_neg_clarity || self.clarity_pos_unit.is_some() {
             if sliders[2] > 0. {
                 self.clarity_pos_unit.as_ref().map_or(0., |[cb, cp]| {
                     let cbase = self.clarity_base(x, y, own_unvig);
@@ -1230,9 +1291,15 @@ impl LocalToneMap {
                         + Self::clarity_vignette_delta(sliders[2], Some(cp), dvig)
                 })
             } else if sliders[2] < 0. {
-                self.clarity_detail.as_ref().map_or(0., |d| {
-                    d.at(self.clarity_sample(x, y), sliders[2], own_unvig)
-                }) + Self::clarity_vignette_delta(sliders[2], None, dvig)
+                let eff_neg = if self.clarity_slider <= 0. && mask_clarity < 0. {
+                    (self.clarity_slider + super::clarity::MASK_NEG_SCALE * mask_clarity)
+                        .clamp(-1., 0.)
+                } else if self.clarity_slider > 0. {
+                    (super::clarity::MASK_NEG_SCALE * sliders[2]).clamp(-1., 0.)
+                } else {
+                    sliders[2].clamp(-1., 0.)
+                };
+                Self::clarity_vignette_delta(eff_neg, None, dvig)
             } else {
                 0.
             }
@@ -1242,7 +1309,7 @@ impl LocalToneMap {
             } else {
                 own_unvig
             };
-            self.clarity_at(x, y, cbase, own_unvig, own_hp)
+            self.clarity_at(cbase, own_hp)
                 + Self::clarity_vignette_delta(
                     self.clarity_slider,
                     self.clarity_pos.as_ref().map(|[_, cp]| cp),
@@ -1413,40 +1480,12 @@ impl LocalToneMap {
         let d = (own - self.bilinear(x, y, &self.base.logs)) / LAPLACIAN_SIGMA;
         own + (-0.5 * d * d).exp() * (self.bilinear(x, y, self.base.clarity_laplacian()) - own)
     }
-    /// Global Clarity's log2 gain at sample position `x`, `y` (negative via `ClarityField`,
-    /// positive via `clarity_rule`'s base and pixel curves).
-    fn clarity_at(&self, x: f32, y: f32, base: f32, own_unvig: f32, own_hp: f32) -> f32 {
-        let neg = self
-            .clarity
+    /// Global positive Clarity's log2 gain (`clarity_rule`'s base and pixel curves);
+    /// negative Clarity runs post-`GlobalTone` via [`Self::post_neg_clarity_gain`].
+    fn clarity_at(&self, base: f32, own_hp: f32) -> f32 {
+        self.clarity_pos
             .as_ref()
-            .map_or(0., |c| c.at(self.clarity_sample(x, y), own_unvig));
-        let pos = self
-            .clarity_pos
-            .as_ref()
-            .map_or(0., |[cb, cp]| cb.eval(base) + cp.eval(own_hp));
-        neg + pos
-    }
-    /// The same four neighbours used by bilinear reconstruction.
-    fn clarity_sample(&self, x: f32, y: f32) -> super::clarity::ClaritySample {
-        let fx = ((x + 0.5) * self.scale[0] - 0.5).clamp(0., (self.width - 1) as f32);
-        let fy = ((y + 0.5) * self.scale[1] - 0.5).clamp(0., (self.height - 1) as f32);
-        let (ix, iy) = (fx as usize, fy as usize);
-        let (jx, jy) = ((ix + 1).min(self.width - 1), (iy + 1).min(self.height - 1));
-        let (tx, ty) = (fx - ix as f32, fy - iy as f32);
-        super::clarity::ClaritySample {
-            indices: [
-                iy * self.width + ix,
-                iy * self.width + jx,
-                jy * self.width + ix,
-                jy * self.width + jx,
-            ],
-            weights: [
-                (1. - tx) * (1. - ty),
-                tx * (1. - ty),
-                (1. - tx) * ty,
-                tx * ty,
-            ],
-        }
+            .map_or(0., |[cb, cp]| cb.eval(base) + cp.eval(own_hp))
     }
     /// `v` on this grid at camera-image sample position `x`, `y`.
     fn bilinear(&self, x: f32, y: f32, v: &[f32]) -> f32 {
@@ -1465,73 +1504,6 @@ pub(crate) fn grid_sample(v: &[f32], size: [usize; 2], scale: [f32; 2], pos: [f3
     let top = v[iy * width + ix] * (1. - tx) + v[iy * width + jx] * tx;
     let bottom = v[jy * width + ix] * (1. - tx) + v[jy * width + jx] * tx;
     top * (1. - ty) + bottom * ty
-}
-/// How much stronger an HDR master's Clarity is near light above white, the base level
-/// (log2 scene luminance) that counts as that light, and how near (a fraction of the
-/// long edge). Camera Raw 18.7's HDR Clarity departs from its SDR one only beside light
-/// above white, where its local contrast is no longer compressed by white: there it
-/// lifts the dark side and pulls the light side further (Clarity −50 on the Nikon Z 8
-/// photo: −0.53 stop just under white against −0.26 in SDR). Fitted on the twelve
-/// validation and holdout photos (docs/records/hdr-stage1-results.md#presence).
-const HDR_CLARITY_NEAR_GAIN: f32 = 1.5;
-const HDR_CLARITY_LIGHT: f32 = -1.;
-const HDR_CLARITY_NEAR: f32 = 0.016;
-/// Clarity's per-cell weight in an HDR master: [`HDR_CLARITY_NEAR_GAIN`] within
-/// [`HDR_CLARITY_NEAR`] of light above [`HDR_CLARITY_LIGHT`], softened over half that
-/// distance, and 1 elsewhere.
-fn hdr_clarity_weights(base: &MapBase) -> Vec<f32> {
-    let (w, h) = (base.width, base.height);
-    let r = ((HDR_CLARITY_NEAR * w.max(h) as f32).round() as usize).max(1);
-    let light: Vec<f32> = base
-        .lum
-        .iter()
-        .map(|y| {
-            if level(*y) > HDR_CLARITY_LIGHT {
-                1.
-            } else {
-                0.
-            }
-        })
-        .collect();
-    let near = blur(&dilate(&light, w, h, r), w, h, (r / 2).max(1));
-    near.into_iter()
-        .map(|n| 1. + (HDR_CLARITY_NEAR_GAIN - 1.) * n)
-        .collect()
-}
-/// The largest value over a (2r+1)² window, clamped at the borders.
-fn dilate(x: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let pass = |src: &[f32], horizontal: bool| -> Vec<f32> {
-        (0..w * h)
-            .map(|i| {
-                let (px, py) = (i % w, i / w);
-                (0..=2 * r)
-                    .map(|d| {
-                        let d = d as isize - r as isize;
-                        let (qx, qy) = if horizontal {
-                            ((px as isize + d).clamp(0, w as isize - 1) as usize, py)
-                        } else {
-                            (px, (py as isize + d).clamp(0, h as isize - 1) as usize)
-                        };
-                        src[qy * w + qx]
-                    })
-                    .fold(f32::MIN, f32::max)
-            })
-            .collect()
-    };
-    pass(&pass(x, true), false)
-}
-/// Deep-shadow smoothstep taper for negative Clarity on SDR rendered files: fades
-/// negative Clarity smoothly from -5.0 EV down to zero at -7.5 EV, where rendered
-/// pseudo-scenes lack a RAW `default_black` toe and the RAW bilateral fit otherwise
-/// over-lifts deep shadows.
-fn rendered_neg_clarity_weights(base: &MapBase) -> Vec<f32> {
-    base.logs
-        .iter()
-        .map(|&l| {
-            let u = ((l - (-7.5)) / (-5.0 - (-7.5))).clamp(0., 1.);
-            u * u * (3. - 2. * u)
-        })
-        .collect()
 }
 /// Mean over a (2r+1)² window, clamped at the borders, via running sums.
 pub(crate) fn blur(x: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
@@ -1644,29 +1616,6 @@ mod tests {
     }
 
     #[test]
-    fn dilate_takes_the_largest_value_in_the_window() {
-        let mut x = vec![0.; 7 * 5];
-        x[2 * 7 + 3] = 1.;
-        let d = dilate(&x, 7, 5, 1);
-        let lit: Vec<usize> = (0..35).filter(|i| d[*i] == 1.).collect();
-        assert_eq!(
-            lit,
-            [
-                7 + 2,
-                7 + 3,
-                7 + 4,
-                14 + 2,
-                14 + 3,
-                14 + 4,
-                21 + 2,
-                21 + 3,
-                21 + 4
-            ]
-        );
-        assert!(dilate(&[2.; 12], 4, 3, 2).iter().all(|v| *v == 2.));
-    }
-
-    #[test]
     fn blur_preserves_constants_and_means() {
         let x = vec![2.; 30];
         assert!(blur(&x, 6, 5, 2).iter().all(|v| (v - 2.).abs() < 1e-6));
@@ -1718,10 +1667,9 @@ mod tests {
     }
 
     #[test]
-    fn an_hdr_masters_clarity_is_stronger_beside_light_above_white() {
-        // A frame 3 stops under white with a block 2 stops over it on the left: Clarity's
-        // gain is the SDR map's far from the block, and up to HDR_CLARITY_NEAR_GAIN times
-        // it beside the block (softened at the edge of the near zone).
+    fn negative_clarity_matches_in_hdr_and_sdr_and_bridges_hdr_edges() {
+        // Camera Raw runs the exact same linear-blur sqrt-blend negative Clarity in S3
+        // for HDR and SDR, naturally bridging 5-stop edges beside light above white.
         let (w, h) = (256usize, 128usize);
         let lum: Vec<f32> = (0..w * h)
             .map(|i| {
@@ -1734,8 +1682,9 @@ mod tests {
                 }
             })
             .collect();
+        let identity = crate::develop::scene_tone::GlobalTone::hdr(0., 0., 0., -6., -6., false);
         let map = |clarity: f32, hdr: bool| {
-            LocalToneMap::from_luminance(
+            let mut m = LocalToneMap::from_luminance(
                 lum.clone(),
                 [w as u32, h as u32],
                 [w as u32, h as u32],
@@ -1745,31 +1694,29 @@ mod tests {
                     ..Default::default()
                 },
                 false,
-            )
+            );
+            m.prepare_neg_clarity(&identity, !hdr);
+            m
         };
         let (sdr, hdr) = (map(-0.5, false), map(-0.5, true));
-        let at = |m: &LocalToneMap, x: usize, y: usize| {
+        let at_neg = |m: &LocalToneMap, x: usize, y: usize| {
+            let l = lum[y * w + x];
+            m.post_neg_clarity_gain(x as f32, y as f32, l, 0., &identity)
+                .log2()
+        };
+        let at_pos = |m: &LocalToneMap, x: usize, y: usize| {
             let l = lum[y * w + x];
             m.gain(x as f32, y as f32, l).log2()
         };
-        // Far from the block (more than the near distance plus its softening).
-        assert_eq!(at(&hdr, 230, 64), at(&sdr, 230, 64));
-        // Just beside it, where its local contrast moves the gain.
-        let (s, d) = (at(&sdr, 62, 64), at(&hdr, 62, 64));
-        assert!(s.abs() > 1e-3, "{s}");
-        let ratio = d / s;
-        assert!(
-            ratio > 1.2 && ratio <= HDR_CLARITY_NEAR_GAIN + 1e-3,
-            "{s} {d}"
-        );
-        // Positive Clarity renders unboosted in HDR even right beside light above white.
+        // Below the SDR highlight protection taper (L = 0.125 < 0.40), HDR and SDR match
+        // identically away from clipped lift; beside the 5-stop HDR edge (L = 4.0), HDR
+        // lifts > 1 EV while SDR caps at +1.0 EV.
+        assert_eq!(at_neg(&hdr, 230, 64), at_neg(&sdr, 230, 64));
+        assert!(at_neg(&hdr, 62, 64) > 0.5, "got {}", at_neg(&hdr, 62, 64));
+        assert!(at_neg(&sdr, 62, 64) <= 1.0 + 1e-6);
+        // Positive Clarity renders identically in HDR and SDR too.
         let (pos_sdr, pos_hdr) = (map(0.5, false), map(0.5, true));
-        let (ps, pd) = (at(&pos_sdr, 62, 64), at(&pos_hdr, 62, 64));
-        assert!(ps.abs() > 1e-3, "{ps}");
-        assert_eq!(
-            pd, ps,
-            "positive HDR Clarity must not apply near-white boost"
-        );
+        assert_eq!(at_pos(&pos_hdr, 62, 64), at_pos(&pos_sdr, 62, 64));
     }
 
     #[test]
@@ -2181,10 +2128,14 @@ mod tests {
             &arc,
             [w as u32, h as u32],
             Sliders {
-                mask_clarity: true,
+                mask_pos_clarity: true,
                 ..Default::default()
             },
             false,
+        );
+        assert!(
+            !masked.needs_neg_clarity(),
+            "positive-only mask Clarity must not build negative Clarity"
         );
         for (x, y) in [(5, 5), (30, 25), (60, 40)] {
             let l = lum[y * w + x];
@@ -2900,18 +2851,20 @@ mod tests {
                 base * tex
             })
             .collect();
+        let identity = crate::develop::scene_tone::GlobalTone::hdr(0., 0., 0., -6., -6., false);
         let sliders = Sliders {
             clarity: -1.,
-            mask_clarity: true,
+            mask_neg_clarity: true,
             ..Default::default()
         };
-        let raw = LocalToneMap::from_base(
+        let mut raw = LocalToneMap::from_base(
             &std::sync::Arc::new(MapBase::new(lum.clone(), [w as u32, h as u32])),
             [w as u32, h as u32],
             sliders,
             false,
         );
-        let ren = LocalToneMap::from_base(
+        raw.prepare_neg_clarity(&identity, true);
+        let mut ren = LocalToneMap::from_base(
             &std::sync::Arc::new(
                 MapBase::new(lum.clone(), [w as u32, h as u32]).with_rendered(true),
             ),
@@ -2919,22 +2872,33 @@ mod tests {
             sliders,
             false,
         );
+        ren.prepare_neg_clarity(&identity, true);
         let dark_idx = 32 * w + 16;
         let mid_idx = 32 * w + 96;
-        let dark_raw = raw.gain(16., 32., lum[dark_idx]).log2();
-        let dark_ren = ren.gain(16., 32., lum[dark_idx]).log2();
+        let dark_raw = raw
+            .post_neg_clarity_gain(16., 32., lum[dark_idx], 0., &identity)
+            .log2();
+        let dark_ren = ren
+            .post_neg_clarity_gain(16., 32., lum[dark_idx], 0., &identity)
+            .log2();
         assert!(
             dark_ren.abs() < 1e-4,
             "expected deep shadow taper to zero on rendered: raw={dark_raw}, ren={dark_ren}"
         );
-        let dark_mask = ren.gain_with(16., 32., lum[dark_idx], [0., 0., -1.]).log2();
+        let dark_mask = ren
+            .post_neg_clarity_gain(16., 32., lum[dark_idx], -1., &identity)
+            .log2();
         assert!(
             dark_mask.abs() < 1e-4,
             "expected masked deep shadow taper on rendered: {dark_mask}"
         );
         // Midtones (-3 EV, well above -5 EV) stay untouched.
-        let mid_raw = raw.gain(96., 32., lum[mid_idx]).log2();
-        let mid_ren = ren.gain(96., 32., lum[mid_idx]).log2();
+        let mid_raw = raw
+            .post_neg_clarity_gain(96., 32., lum[mid_idx], 0., &identity)
+            .log2();
+        let mid_ren = ren
+            .post_neg_clarity_gain(96., 32., lum[mid_idx], 0., &identity)
+            .log2();
         assert!(
             (mid_ren - mid_raw).abs() < 1e-4,
             "midtone changed: raw={mid_raw}, ren={mid_ren}"
@@ -3007,11 +2971,6 @@ mod tests {
         let _ = base.clarity_laplacian();
         assert_reentered("clarity_rule", &|| {
             let _ = base.clarity_rule();
-        });
-
-        let base = make_base();
-        assert_reentered("detail", &|| {
-            let _ = base.detail();
         });
 
         let base = make_base();

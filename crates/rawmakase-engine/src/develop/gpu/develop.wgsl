@@ -1386,8 +1386,9 @@ fn print_render(q: vec3<f32>) -> vec3<f32> {
 // GlobalTone::apply: the white curve (RGBTone, with SDR negative Whites as an L255
 // scalar gain after the default curve), then the default black (per channel) and Blacks
 // (L255 scalar gain when GlobalTone::blacks_is_luma sets P_SCENE_KEYS + 4, else per
-// channel).
-fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
+// channel). When `use_shadow_black` is false, matches CPU `GlobalTone::apply` (ignoring
+// mask Shadows' dark-key shift).
+fn scene_global_inner(q_in: vec3<f32>, use_shadow_black: bool) -> vec3<f32> {
     let whites = p(P_SCENE_KEYS + 3u);
     let neg_whites = offset(P_SCENE_NEG_WHITES);
     let q_raw = print_render(max(q_in, vec3(0.0)));
@@ -1425,7 +1426,7 @@ fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
     }
     let black = offset(P_SCENE_DEFAULT_BLACK);
     let shadow_black = offset(P_SCENE_SHADOW_BLACK);
-    if shadow_black >= 0 && (V_MASKS && masked) && delta[L_SHADOWS] != 0.0 {
+    if use_shadow_black && shadow_black >= 0 && (V_MASKS && masked) && delta[L_SHADOWS] != 0.0 {
         // One row for each tenth of the total Shadows from -1 to 1 (`SHADOW_BLACK_ROWS`).
         let f = (clamp(p(P_SCENE_SHADOW_BLACK + 1u) + delta[L_SHADOWS], -1.0, 1.0) + 1.0) * 10.0;
         let i = min(i32(f), 19);
@@ -1452,6 +1453,9 @@ fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
         }
     }
     return out;
+}
+fn scene_global(q_in: vec3<f32>) -> vec3<f32> {
+    return scene_global_inner(q_in, true);
 }
 // GlobalTone::apply_at: a mask's Whites (RGBTone) after the global curves.
 // A mask's Blacks runs later in the color stage (`local_blacks_sdr`).
@@ -1684,27 +1688,10 @@ fn local_gain(pos: vec2<f32>, clarity_lum: f32, clarity_lum_hp: f32) -> f32 {
         }
         base = sum;
     }
-    // Joint bilateral upsampling of the calibrated Clarity gains. Fine luminance
-    // selects neighbouring gains without extrapolating new contrast.
+    // Positive Clarity (`clarity_rule.rs`); negative Clarity runs after `scene_global`
+    // via `post_neg_clarity` on toned L255.
     var clarity = 0.0;
     if V_CLARITY {
-        let c = offset(P_LOCAL_A + 2u);
-        if c >= 0 {
-            let indices = vec4(iy * w + ix, iy * w + jx, jy * w + ix, jy * w + jx);
-            let spatial = vec4((1.0 - tx) * (1.0 - ty), tx * (1.0 - ty), (1.0 - tx) * ty, tx * ty);
-            let log_lum = own_unvig;
-            var gains = vec4(0.0);
-            var weights = vec4(0.0);
-            for (var k = 0u; k < 4u; k++) {
-                gains[k] = table(c + i32(indices[k]));
-                if spatial[k] > 0.0 {
-                    let guide = table(c + i32(w * h + indices[k]));
-                    let d = (guide - log_lum) / 0.25;
-                    weights[k] = spatial[k] / (1.0 + d * d);
-                }
-            }
-            clarity = dot(gains, weights) / dot(weights, vec4(1.0));
-        }
         var cbase = base;
         let cm = offset(P_CLARITY_MAP);
         if cm >= 0 {
@@ -2631,8 +2618,63 @@ fn exposure_stage(color: vec3<f32>, apply_local: bool) -> vec3<f32> {
     }
     return RGB_TO_PRO * (FROM_2020 * wide);
 }
+// Post-GlobalTone negative Clarity (`clarity::eval_neg_ev` / `eval_neg_ev_sdr`).
+// Evaluates unconditionally on `scene_global_inner(vec3(clarity_l255), false).x`
+// (matching `LocalToneMap::prepare_neg_clarity` and `post_neg_clarity_gain`).
+fn post_neg_clarity(
+    toned: vec3<f32>,
+    pos: vec2<f32>,
+    clarity_l255: f32,
+) -> vec3<f32> {
+    if !V_CLARITY || !V_LOCAL || p(P_LOCAL) == 0.0 {
+        return toned;
+    }
+    let c = offset(P_LOCAL_A + 2u);
+    if c < 0 {
+        return toned;
+    }
+    let s = clamp(-p(P_CLARITY_SLIDER), 0.0, 1.0);
+    if s <= 0.0 || clarity_l255 <= 1e-9 {
+        return toned;
+    }
+    let l255 = max(scene_global_inner(vec3(clarity_l255), false).x, 0.0);
+    if l255 <= 1e-9 {
+        return toned;
+    }
+    let w = u32(p(P_LOCAL_SIZE));
+    let h = u32(p(P_LOCAL_SIZE + 1u));
+    let fx = clamp((pos.x + 0.5) * p(P_LOCAL_SCALE) - 0.5, 0.0, f32(w - 1u));
+    let fy = clamp((pos.y + 0.5) * p(P_LOCAL_SCALE + 1u) - 0.5, 0.0, f32(h - 1u));
+    let ix = u32(fx);
+    let iy = u32(fy);
+    let jx = min(ix + 1u, w - 1u);
+    let jy = min(iy + 1u, h - 1u);
+    let tx = fx - f32(ix);
+    let ty = fy - f32(iy);
+    let top = table(c + i32(iy * w + ix)) * (1.0 - tx) + table(c + i32(iy * w + jx)) * tx;
+    let bot = table(c + i32(jy * w + ix)) * (1.0 - tx) + table(c + i32(jy * w + jx)) * tx;
+    let sq_b = top * (1.0 - ty) + bot * ty;
+    let alpha = s * (1.0003388 + s * (-0.3132731 + s * 0.0315573));
+    let sq_l = sqrt(l255);
+    let q = sqrt(sq_l);
+    let u = clamp((q - 0.26730) / (0.68648 - 0.26730), 0.0, 1.0);
+    var a_eff = alpha * (u * u * u * (u * (6.0 * u - 15.0) + 10.0));
+    if !V_HDR {
+        let uh = clamp((0.953 - l255) / (0.953 - 0.400), 0.0, 1.0);
+        a_eff *= uh * uh * (3.0 - 2.0 * uh);
+    }
+    let sq_out = sq_l + a_eff * (sq_b - sq_l);
+    if sq_out <= 1e-9 {
+        return toned;
+    }
+    var ev = 2.0 * log2(sq_out / sq_l);
+    if !V_HDR {
+        ev = min(ev, 1.0);
+    }
+    return toned * exp2(ev);
+}
 // S3: scene_stage.
-fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> vec3<f32> {
+fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, clarity_l255: f32, i: u32) -> vec3<f32> {
     var dehaze = p(P_DEHAZE);
     if (V_MASKS && masked) {
         dehaze += delta[L_DEHAZE];
@@ -2670,9 +2712,9 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
             pro *= g_hp;
             let toned = scene_global(pro);
             if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
-                return scene_mask(toned, delta[L_WHITES]);
+                return post_neg_clarity(scene_mask(toned, delta[L_WHITES]), pos, clarity_l255);
             }
-            return toned;
+            return post_neg_clarity(toned, pos, clarity_l255);
         }
         let opacity = srgb_decode(amount) * srgb_decode(rv.y);
         var tone_gain = 1.0;
@@ -2689,9 +2731,9 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
         let hp = dehazed + (vec3(white * tone_gain) - dehazed) * opacity;
         let toned = scene_global(hp);
         if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
-            return scene_mask(toned, delta[L_WHITES]);
+            return post_neg_clarity(scene_mask(toned, delta[L_WHITES]), pos, clarity_l255);
         }
-        return toned;
+        return post_neg_clarity(toned, pos, clarity_l255);
     }
     var pro = pro_in;
     var tone_gain = 1.0;
@@ -2706,9 +2748,9 @@ fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, i: u32) -> v
     }
     let toned = scene_global(pro);
     if (V_MASKS && masked) && delta[L_WHITES] != 0.0 {
-        return scene_mask(toned, delta[L_WHITES]);
+        return post_neg_clarity(scene_mask(toned, delta[L_WHITES]), pos, clarity_l255);
     }
-    return toned;
+    return post_neg_clarity(toned, pos, clarity_l255);
 }
 fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     point_selection = -1.0;
@@ -2738,7 +2780,8 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
         }
     }
     let clarity_lum = dot(clarity_scene, vec3(0.2880402, 0.7118741, 0.0000857));
-    let scene = scene_stage(scene_in, pos, clarity_lum, i);
+    let clarity_l255 = max(dot(clarity_scene, vec3(0.25, 0.50, 0.25)), 0.0);
+    let scene = scene_stage(scene_in, pos, clarity_lum, clarity_l255, i);
     // An HDR master is written as it is after the profile, unclipped.
     if V_HDR {
         return hdr_finish(scene);

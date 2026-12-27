@@ -237,6 +237,115 @@ pub(crate) fn hdr_neutral_response(im: Source, r: &Recipe) -> Option<impl Fn(f32
         crate::develop::scene_tone::luminance(hdr.finish(scene, r, &lut, None, None))
     })
 }
+/// Aligns `local`'s negative Clarity blur map to the exact vignetting and gain-map space
+/// of the render:
+/// - unchanged vignetting and gain map: reuses `MapBase`'s cached `l255` directly;
+/// - any residual radial vignetting or `GainMap` difference: re-weights the measurement
+///   copy per channel in camera space before `apply_negative_crop`, `scene_color`, and
+///   `exposure_stage`, so camera clipping, value-dependent `HueSatMap` tables, chromatic
+///   gain maps, and nonlinear film inversions all preserve flat-field identity.
+fn prepare_neg_clarity_for_image(
+    im: Source,
+    r: &Recipe,
+    mr: &Recipe,
+    lut: &CurveSet,
+    camera: Camera,
+    local: &mut crate::develop::local_tone::LocalToneMap,
+) {
+    let sdr = !r.hdr.is_active();
+    let (mw, mh) = (local.width, local.height);
+    if mw == 0 || mh == 0 {
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
+        return;
+    }
+    let file_correction = !r.file_lens_correction_left_out(&im.metadata);
+    let copy_lens = im
+        .metadata
+        .lens
+        .as_ref()
+        .filter(|l| file_correction || !l.default_on);
+    let copy_radial = copy_lens
+        .filter(|l| l.vignetting_measured)
+        .and_then(|l| Some((l.vignetting.as_ref()?, l.centre)));
+    let copy_grid = copy_lens.and_then(|l| l.gain_map.as_ref());
+    let render_vf = VignetteField::new(im.image, r);
+    let render_gf = GainField::new(im.image, r);
+    let (iw, ih) = (im.width as f32, im.height as f32);
+    let grid_differs = match (copy_grid, &render_gf) {
+        (None, None) => false,
+        (Some(cg), Some(gf)) => (gf.amount - 1.).abs() > 1e-6 || gf.grid.as_ref() != cg,
+        _ => true,
+    };
+    let radial_differs = match (copy_radial, &render_vf) {
+        (None, None) => false,
+        (Some((ct, [cx, cy])), Some(vf)) => {
+            (vf.amount - 1.).abs() > 1e-6
+                || (vf.center[0] - cx * iw).abs() > 1e-5
+                || (vf.center[1] - cy * ih).abs() > 1e-5
+                || vf.table() != ct
+        }
+        _ => true,
+    };
+    if !radial_differs && !grid_differs {
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
+        return;
+    }
+    let mut raw_copy = measured_copy(im, mr).into_owned();
+    if raw_copy.width as usize != mw || raw_copy.height as usize != mh {
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
+        return;
+    }
+    let half = iw.hypot(ih) * 0.5;
+    let (fw, fh) = (mw as f32, mh as f32);
+    raw_copy
+        .pixels
+        .par_iter_mut()
+        .enumerate()
+        .for_each(|(idx, p)| {
+            let (ix, iy) = (idx % mw, idx / mw);
+            let u = (ix as f32 + 0.5) / fw;
+            let v = (iy as f32 + 0.5) / fh;
+            let sx = u * iw - 0.5;
+            let sy = v * ih - 0.5;
+            let r_rad = if radial_differs {
+                render_vf.as_ref().map_or(1., |vf| vf.gain(sx, sy))
+            } else {
+                1.
+            };
+            let c_rad = if radial_differs {
+                copy_radial.map_or(1., |(t, [cx, cy])| {
+                    t.eval(((u - cx) * iw).hypot((v - cy) * ih) / half)
+                })
+            } else {
+                1.
+            };
+            let r_grid = if grid_differs {
+                render_gf.as_ref().map_or([1.; 3], |gf| gf.gain(sx, sy))
+            } else {
+                [1.; 3]
+            };
+            let c_grid = if grid_differs {
+                copy_grid.map_or([1.; 3], |cg| cg.gain(v, u))
+            } else {
+                [1.; 3]
+            };
+            for c in 0..3 {
+                p[c] *= (r_rad * r_grid[c]) / (c_rad * c_grid[c]).max(1e-6);
+            }
+        });
+    let cropped = apply_negative_crop(std::borrow::Cow::Owned(raw_copy), mr);
+    let l255: Vec<f32> = cropped
+        .image
+        .pixels
+        .par_iter()
+        .map(|&p| {
+            let pro = exposure_stage(scene_color(p, r, lut, camera, None), lut, None);
+            crate::develop::clarity::l255(pro)
+        })
+        .collect();
+    local.prepare_neg_clarity_from_l255(&lut.scene.global, &l255, sdr);
+}
+
 /// DNG RGBTone with `curve`: it maps the largest and smallest channel, and the middle
 /// one keeps its relative position, as the SDR curves apply.
 fn rgb_tone(p: [f32; 3], curve: impl Fn(f32) -> f32) -> [f32; 3] {
@@ -466,9 +575,7 @@ impl CurveSet {
         // The base reads what the measures read, and Exposure.
         let base =
             crate::develop::local_tone::LocalToneMap::needed(sliders, local_tone).then(|| {
-                let scene = |color| {
-                    crate::develop::scene_tone::luminance(exposure_stage(color, &lut, None))
-                };
+                let scene_pro = |color| exposure_stage(color, &lut, None);
                 match &measured {
                     // The copy's camera color reads only what the measures read: kept
                     // with them, so an Exposure change only exposes it.
@@ -485,9 +592,19 @@ impl CurveSet {
                                 .map(|p| scene_color(*p, r, &lut, camera, None))
                                 .collect()
                         });
-                        let lum = colors.par_iter().map(|c| scene(*c)).collect();
-                        crate::develop::local_tone::MapBase::new_with(
+                        let (lum, l255): (Vec<f32>, Vec<f32>) = colors
+                            .par_iter()
+                            .map(|c| {
+                                let pro = scene_pro(*c);
+                                (
+                                    crate::develop::scene_tone::luminance(pro),
+                                    crate::develop::clarity::l255(pro),
+                                )
+                            })
+                            .unzip();
+                        crate::develop::local_tone::MapBase::new_with_l255(
                             lum,
+                            l255,
                             size,
                             filter.as_deref_mut(),
                         )
@@ -503,7 +620,7 @@ impl CurveSet {
                         Arc::new(
                             crate::develop::local_tone::MapBase::of_with(
                                 small,
-                                |p| scene(scene_color(p, r, &lut, camera, None)),
+                                |p| scene_pro(scene_color(p, r, &lut, camera, None)),
                                 filter.as_deref_mut(),
                             )
                             .with_crop(map_crop)
@@ -720,6 +837,12 @@ impl CurveSet {
         if let Some(keys) = mask_keys {
             lut.scene.global.set_shadow_black(r.shadows, &keys);
         }
+        if let Some(mut local) = lut.local.take() {
+            if local.needs_neg_clarity() {
+                prepare_neg_clarity_for_image(im, r, &mr, &lut, camera, &mut local);
+            }
+            lut.local = Some(local);
+        }
         if let Some(path) = crate::develop::rule_dump::path() {
             // Diagnostics, beside the rule's own (`local_tone_rule`): the white curve
             // the rule's gains go through, as raw f32 pairs of scene value and output
@@ -927,7 +1050,8 @@ impl CurveSet {
                 shadows: r.shadows,
                 highlights: r.highlights,
                 clarity: 0.,
-                mask_clarity: false,
+                mask_neg_clarity: false,
+                mask_pos_clarity: false,
                 hdr: false,
                 sensor_white: measures.sensor_white + r.exposure,
             };

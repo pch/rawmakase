@@ -2970,15 +2970,15 @@ What the Wave 3 probes and photo renders show:
   smooth exponential cap to `u = k * w` above `5/6`. Tightening the cap exponent in
   `masks::local::saturate_hdr` from `−2.06` to `−3 ln 2` (`−2.07944`) matches Camera Raw's
   `u_eff` through `k = 4.0` to `0.00005` and passes validation and holdout by 4–7×.
-- **Negative Mask Clarity (`−50..0`, lifted).** Camera Raw 19.0.1's negative
-  `LocalClarity2012` is uniformly weaker than global `Clarity2012` across all six
-  validation cameras (`mask −50 / global −50 = 0.758`, range `0.757–0.762`;
-  `mask −25 / global −25 ≈ 0.834`). Without scaling, `mask-cla-50`, `mask-cla-25-g-25`,
-  and `mask-cla-50-g+25` missed below-white p95 by `0.004–0.010` stop. Scaling negative
-  mask Clarity in HDR by `HDR_MASK_NEG_CLARITY_SCALE = 0.80` (`pipeline::pixel`, leaving
-  SDR unchanged) beats SDR on every metric across all four cases on both validation and
-  holdout. `masked_clarity_measured` now allows −50 to +50 (bounding both the masks' own
-  Clarity and their sum with the photo's and look's own).
+- **Negative Mask Clarity (`−50..0`, lifted; superseded below by the exact negative
+  Clarity overhaul down to `−100`).** Camera Raw 19.0.1's negative `LocalClarity2012` is
+  uniformly weaker than global `Clarity2012` across all six validation cameras
+  (`mask −50 / global −50 = 0.758`, range `0.757–0.762`;
+  `mask −25 / global −25 ≈ 0.834`). Without scaling on the earlier bilateral operator,
+  `mask-cla-50`, `mask-cla-25-g-25`, and `mask-cla-50-g+25` missed below-white p95 by
+  `0.004–0.010` stop; scaling negative mask Clarity in HDR by `0.80` passed `−50..0`
+  (superseded on 2026-12-27 by Camera Raw 19.0.1's exact linear-light Gaussian `sqrt`-blend
+  operator with `0.75×` multiplicative mask attenuation across both SDR and HDR).
 - **Mask Color Grading at Amount > 100% (lifted).** Three improvements eliminate the
   Wave 2 residuals while preserving zero SDR parity regressions across `cargo test --test
   color`:
@@ -2996,6 +2996,98 @@ What the Wave 3 probes and photo renders show:
   3. Scaling positive Highlights Luminance in `luminance_hdr_local` by `peak_ratio^0.80`
      removes the `~0.04` stop over-lift at `Blending 70, Balance +25` (`hi_both` above-white
      p95 `0.0628 → 0.0189` at 150%, `0.0814 → 0.0241` at 200%).
+
+### Blocked SDR-dependent refusals measured and implemented (2026-12-27)
+
+Investigation of the three remaining software-blocked HDR refusal items on #1048 against
+Camera Raw 19.0.1 (synthetic HDR/SDR probes + 168 validation/holdout captures across all
+twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus gate):
+
+- **Negative Clarity (`−25..−100`) and Mask Negative Clarity (implemented; global and
+  mask Clarity lifted to `−100..+50`).** Synthetic HDR/SDR step-edge, specular-square and
+  mask probes (36 Camera Raw 19.0.1 captures) identified Camera Raw 19.0.1's exact negative
+  Clarity operator (superseding Wave 3's `0.80` HDR-only mask workaround on the old
+  bilateral operator):
+  1. Fast ProPhoto luminance `L255 = max(0.25 R + 0.50 G + 0.25 B, 0)` (0.005 EV max error
+     on iso-luminant edges vs 0.271 EV for ProPhoto Y), aligned with the render's residual
+     lens vignetting and `GainMap` (`prepare_neg_clarity_for_image`) and passed through
+     `GlobalTone`.
+  2. Single separable linear-light Gaussian blur `B = G_σ(L255)` with `σ = 0.01416 × long
+     edge` (`√2 / 100`), blended in `sqrt(L255)` and squared back:
+     `L_out = ((1 − a_eff) · sqrt(L) + a_eff · sqrt(B))²`, with blend curve
+     `a(|s|) = s · (1.0003388 − 0.3132731 s + 0.0315573 s²)` (`0.2310, 0.4258, 0.5874,
+     0.7186` at `−25, −50, −75, −100`), post-Exposure shadow taper (`L255^(1/4)` quintic
+     smootherstep `0.26730 → 0.68648`), and `0.75×` multiplicative mask composition
+     `1 − (1 − a_global)(1 − 0.75 · a_mask)`.
+  3. In **SDR**, highlight protection `smoothstep(0.953 → 0.400)` keeps bright speculars
+     white and lifts cap at `+1.0 EV` (`2×`); in **HDR**, both are omitted (`0.0001–0.0002`
+     EV on 6.3-stop `0.10 → 8.0` edges). Implemented in `clarity.rs`, `local_tone.rs`,
+     `pipeline/{pixel,tone}.rs`, and `gpu/develop.wgsl` (removing `clarity_data.rs` and the
+     four-scale bilateral grid); verified on Metal GPU against CPU.
+  4. **SDR corpus (`clarity-validation`, 5 families against `main-e9171f4c5-metric2`):**
+     zero negative-Clarity regressions across every family/stratum (`camera-raw-18.7-own`:
+     `clarity-100` `low 1.33→1.05`, `mid 1.32→1.04`, `high 0.35→0.22` [0.00–0.01 added
+     ΔE00]; `camera-raw-18.7-signature-edits`: `low 0.82→0.69`, `mid 0.55→0.22`, `high
+     0.56→0.30`; `camera-raw-18.7-signature-edits-stress`: `low 0.61→0.51`, `mid
+     0.66→0.37`, `high 0.36→0.20`; `camera-raw-18.7`: `mid 1.88→1.48`, `high 1.19→0.77`;
+     `camera_raw_parity_does_not_regress`: `clarity-100` `0.902→0.42`, `clarity-50`
+     `0.590→0.32`; `scene_probes`: `scene3/C-50` `0.034→0.001 EV`, `scene4/C-50`
+     `0.028→0.001 EV`).
+  5. **HDR validation & holdout (12 photos, Stage 1 Decisions rule — 15/15 PASS):**
+
+| Setting | Validation bw (H vs S) | Validation aw | Holdout bw (H vs S) | Holdout aw | ΔE_ITP add (val / hol) | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| `C-50` | `0.003 / 0.056` vs `0.003 / 0.055` | `0.007 / 0.029` | `0.008 / 0.052` vs `0.010 / 0.049` | `0.002 / 0.012` | `+0.11/+0.09` / `+0.03/−0.03` | PASS |
+| `C-75` | `0.004 / 0.080` vs `0.004 / 0.078` | `0.009 / 0.038` | `0.012 / 0.075` vs `0.014 / 0.072` | `0.003 / 0.017` | `+0.17/+0.13` / `+0.08/−0.02` | PASS |
+| `C-100` | `0.005 / 0.101` vs `0.005 / 0.097` | `0.011 / 0.045` | `0.014 / 0.097` vs `0.018 / 0.093` | `0.003 / 0.027` | `+0.22/+0.17` / `+0.13/+0.01` | PASS |
+| `mask-cl-50` | `0.003 / 0.042` vs `0.002 / 0.041` | `0.006 / 0.029` | `0.006 / 0.040` vs `0.008 / 0.038` | `0.002 / 0.013` | `+0.08/+0.07` / `+0.02/−0.03` | PASS |
+| `mask-cl-100` | `0.004 / 0.072` vs `0.004 / 0.070` | `0.008 / 0.033` | `0.011 / 0.067` vs `0.013 / 0.064` | `0.002 / 0.014` | `+0.15/+0.12` / `+0.06/−0.02` | PASS |
+
+  Positive Clarity above `+50` (`+75/+100`) stays refused: Camera Raw runs the same
+  multi-scale Local Laplacian positive Clarity operator in HDR and SDR (`0.0005 EV`
+  median below white), and replacing `clarity_rule.rs`'s 72-feature SDR ensemble with a
+  true multi-scale Local Laplacian operator is out of scope here.
+
+- **Mask Point Tone Curves above Amount 100% (implemented for `[0, 1]` curves).**
+  Probing Camera Raw 19.0.1 across 40 synthetic HDR/SDR captures (`bright`, `dark`,
+  `scurve`, `asym`, `red`, `lift`, `crush`, `rblack`, `clip`, `lwhite` at Amounts
+  `0.50..2.00`) identified the exact cause of the discontinuous above-white slope jump
+  above `1.0`: Camera Raw scales knots on the integer `[0, 255]` grid (`floor(v + 0.5)`),
+  forms `g = scale_01(f, a − 1)`, keeps 2-point `[0, 1]` curves anchored at black
+  (`y₀ = 0`) as 2-point lines, and for all other curves resamples 16 evenly spaced knots
+  `x_k = 17·k / 255` (`k = 0..=15`) of `g(f(x_k))` rounded half-up to `[0, 255]` before
+  refitting a natural cubic spline (`ToneCurve::scale_for_mask`). That reproduces all
+  240/240 synthetic knots with `L1 = 0` (`bw_max = 0.00008–0.00035`, `aw_max =
+  0.003–0.04` up to 15× white) in both SDR and HDR with no GPU shader changes. Curves
+  ending left of white (`x_last < 1`) extrapolate past `x_last` before resampling in
+  Camera Raw and stay refused above Amount 100%.
+
+| Setting | Validation bw (H vs S) | Validation aw | Holdout bw (H vs S) | Holdout aw | All 12 (bw H vs S / aw) | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mask-curve-bright-a150` | `0.002 / 0.013` vs `0.002 / 0.010` | `0.005 / 0.022` | `0.004 / 0.021` vs `0.005 / 0.022` | `0.005 / 0.010` | `0.002 / 0.013` vs `0.002 / 0.012` / `0.005 / 0.015` | PASS (hol/all; val aw p95 +0.002) |
+| `mask-curve-scurve-a200` | `0.007 / 0.047` vs `0.007 / 0.044` | `0.016 / 0.037` | `0.013 / 0.086` vs `0.014 / 0.084` | `0.012 / 0.019` | `0.009 / 0.048` vs `0.007 / 0.045` / `0.015 / 0.029` | PASS |
+| `mask-curve-red-a150` | `0.002 / 0.010` vs `0.002 / 0.009` | `0.002 / 0.008` | `0.004 / 0.031` vs `0.005 / 0.030` | `0.002 / 0.003` | `0.002 / 0.010` vs `0.002 / 0.009` / `0.002 / 0.004` | PASS |
+
+- **Negative Dehaze below `−70` and Mask Dehaze below `−50` (stays refused; exact
+  mechanism documented).** Synthetic Camera Raw 19.0.1 probes (24 captures) and 72
+  real-photo `mask-dhz-50/70/100` captures identified three exact Camera Raw laws:
+  (1) geometric slider interpolation `I = p · (I_100 / p)^m` (`0.0001 EV` precision),
+  (2) exact `1.25×` negative mask Dehaze scaling added to global and clamped at `−1.0`,
+  and (3) full-strength transmission `t_100(d) = (1 − 0.86 d)^4.7` with a `~0.003`
+  dark-shadow veil floor. Seven candidates were ablated across `scene_probes`, all 6 SDR
+  `dehaze-validation` families, and all 12 HDR photos:
+  - Adding `NEG_D_FLOOR = 0.003` passes HDR `D-100` and `mask-dhz-100`, but severely
+    regresses SDR dark/night photos (e.g. star trails `1.09 → 5.49 ΔE00`, mossy forest
+    `1.96 → 7.11 ΔE00`) because `Haze::air` selects specular point lights (`A ≫ 1`).
+  - Without `NEG_D_FLOOR`, geometric slider interpolation (`cand2`) improves absolute
+    error on `D-50`/`D-70`/`mask-dhz-30` by 1.5–3.7×, but leaves `D-100` holdout
+    unchanged (`0.165` vs `0.154`, missing by `0.001` stop) and makes `D-50`/`D-70`
+    holdout miss `H ≤ S + 0.010` (`0.085` vs `0.066` on `D-50`) because 5 of 6 holdout
+    photos remain systematically under-hazy and SDR's highlight shoulder compresses that
+    error more than HDR's straight slope.
+  Closing `Dehaze −100` and `Mask Dehaze −70..−100` cleanly requires an SDR airlight
+  estimation overhaul (`Haze::air`); `haze.rs` and the `−70` / `−50` refusal bounds stay
+  unchanged.
 
 ### Decisions
 
@@ -3042,6 +3134,16 @@ What the Wave 3 probes and photo renders show:
   sRGB cut (`x = 0.044` vs `0.022` at −50), amplifying pre-existing base shadow
   differences near zero
   ([Wave 2 refusals](#wave-2-refusals-measured-and-implemented-2026-12-26)).
+- **Mask Point Tone Curves above Amount 100% render for `[0, 1]` curves though `bright`
+  at Amount 150% edges validation `aw p95` by 0.002 stop** (2026-12-27). Camera Raw
+  19.0.1's exact 16-knot `[0, 255]` integer resampling matches all 240/240 synthetic
+  knots (`L1 = 0`, `bw_max ≤ 0.00035`), passes `mask-curve-scurve-a200` and
+  `mask-curve-red-a150` across validation, holdout and all 12 photos, and passes
+  `mask-curve-bright-a150` on holdout (`aw 0.005 / 0.010`), all 12 (`aw 0.005 / 0.015`),
+  and validation below white (`0.002 / 0.013`), `aw med` (`0.005`) and ΔE_ITP (`−0.03`
+  vs `+0.01`); validation `aw p95` is `0.022` against `S + 0.010 = 0.020` purely from
+  Camera Raw's known above-4×-white curve drift on `DSC03793.ARW`. Curves ending left of
+  white (`x_last < 1`) remain refused above Amount 100%.
 - **The SDR rendition is the edit with HDR off.** Camera Raw's own is a local tone
   map of the HDR master ([SDR rendition](#sdr-rendition)); the SDR rendition sliders
   never change the master, which renders with them; the SDR rendition doesn't render
@@ -3181,10 +3283,11 @@ What the Wave 3 probes and photo renders show:
 - Highlight Priority −100 in a frame's darkest tiles (p95 1.5 stops on the synthetic
   tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
   renders in S3/S4.)
-- Masks: a mask's Point Tone Curves at Amount above 100%, Dehaze below −50, Temp's
-  strength (SDR's), Shadows' HDR error (twice SDR's on the patches), and masks on the
-  GPU's HDR preview ([Masks](#masks)).
-- Clarity beyond ±50 and Dehaze below −70 in HDR ([Presence](#presence)).
+- Masks: a mask's Point Tone Curves ending left of white at Amount above 100%, Clarity
+  outside −100 to +50 (alone or with the photo's own), Dehaze below −50, Temp's strength
+  (SDR's), Shadows' HDR error (twice SDR's on the patches), and masks on the GPU's HDR
+  preview ([Masks](#masks)).
+- Clarity above +50 and Dehaze below −70 in HDR ([Presence](#presence)).
 - Positive Shadows lifts small speculars in dark surroundings above Camera Raw's peak
   (0.2–0.3 stop; [Highlights and Shadows](#highlights-and-shadows)).
 - Camera Raw's default SDR rendition (a local tone map, [SDR rendition](#sdr-rendition))

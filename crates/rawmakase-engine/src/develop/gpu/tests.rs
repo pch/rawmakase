@@ -254,6 +254,11 @@ fn gpu_clarity_reconstructs_fine_edges_like_the_cpu() -> Result<()> {
                 color: [30. / 360., 0.8],
                 ..Default::default()
             }),
+            Some(LocalAdjust {
+                shadows: 0.8,
+                exposure: 1.5,
+                ..Default::default()
+            }),
         ] {
             recipe.masks = adjust
                 .map(|adjust| {

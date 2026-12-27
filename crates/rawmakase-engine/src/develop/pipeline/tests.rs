@@ -5738,3 +5738,435 @@ fn local_mask_curves_render_order_amount_refine_bw_blend_and_overlap() {
         );
     }
 }
+
+#[test]
+fn neg_clarity_preserves_flat_field_under_sh_dehaze_saturated_and_feathered_mask() {
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    let (w, h) = (96u32, 64u32);
+    let m = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let make_flat = |px: [f32; 3]| CameraImage {
+        recovered: Default::default(),
+        width: w,
+        height: h,
+        pixels: vec![px; (w * h) as usize].into(),
+        metadata: m.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let base = Recipe {
+        profile: Some(Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&m).unwrap(),
+        )),
+        ..Default::default()
+    };
+    let max_diff = |a: &[[f32; 3]], b: &[[f32; 3]]| -> f32 {
+        a.iter()
+            .zip(b)
+            .flat_map(|(x, y)| {
+                (0..3).map(move |c| {
+                    let d = (x[c] - y[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
+            .fold(0f32, f32::max)
+    };
+
+    // 1. Flat mid-gray under Shadows +100, Highlights -100, and Dehaze +80:
+    // negative Clarity must be exact identity (no flat-field cancellation).
+    let flat_gray = make_flat([0.12; 3]);
+    for (name, setup) in [
+        (
+            "shadows+100",
+            (|r: &mut Recipe| r.shadows = 1.0) as fn(&mut Recipe),
+        ),
+        ("highlights-100", |r: &mut Recipe| r.highlights = -1.0),
+        ("dehaze+80", |r: &mut Recipe| r.effects.dehaze = 0.8),
+    ] {
+        let mut r0 = base.clone();
+        setup(&mut r0);
+        let mut r1 = r0.clone();
+        r1.effects.clarity = -1.0;
+        let o0 = render(&flat_gray, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o1 = render(&flat_gray, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let d = max_diff(&o0.pixels, &o1.pixels);
+        assert!(
+            d < 1e-4,
+            "{name} + Clarity -100 shifted flat field: max_diff={d}"
+        );
+    }
+
+    // 2. Flat saturated highlight in SDR: no spurious lift from RGBTone Jensen gap.
+    let flat_red = make_flat([0.9, 0.08, 0.05]);
+    let mut r_sat = base.clone();
+    r_sat.effects.clarity = -1.0;
+    let o0 = render(&flat_red, &base.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let o1 = render(&flat_red, &r_sat.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let d_sat = max_diff(&o0.pixels, &o1.pixels);
+    assert!(
+        d_sat < 1e-4,
+        "saturated flat patch shifted under Clarity -100: max_diff={d_sat}"
+    );
+
+    // 3. Feathered mask with Exposure +2, Shadows +0.6, and Clarity -100 on a flat frame:
+    // negative Clarity must not jump at mask weight 0 -> 1/255 or shift the flat gradient.
+    let mut r_mask_base = base;
+    r_mask_base.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.25, 0.5],
+            to: [0.75, 0.5],
+        })],
+        adjust: LocalAdjust {
+            exposure: 2.0,
+            shadows: 0.6,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut r_mask_cl = r_mask_base.clone();
+    r_mask_cl.masks[0].adjust.clarity = -1.0;
+    let o_base = render(
+        &flat_gray,
+        &r_mask_base.checked().unwrap(),
+        0,
+        Cancel::NEVER,
+    )
+    .unwrap();
+    let o_cl = render(&flat_gray, &r_mask_cl.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let d_mask = max_diff(&o_base.pixels, &o_cl.pixels);
+    assert!(
+        d_mask < 1e-4,
+        "feathered mask Exposure+Shadows+Clarity -100 shifted flat field: max_diff={d_mask}"
+    );
+}
+
+#[test]
+fn neg_clarity_hp_vignette_does_not_double_dampen_and_attenuates_masked_clarity() {
+    use crate::model::effects::VignetteStyle;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    let (w, h) = (96u32, 64u32);
+    let m = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        ..Default::default()
+    };
+    let flat = CameraImage {
+        recovered: Default::default(),
+        width: w,
+        height: h,
+        pixels: vec![[0.18; 3]; (w * h) as usize].into(),
+        metadata: m.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let mut base = Recipe {
+        profile: Some(Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&m).unwrap(),
+        )),
+        ..Default::default()
+    };
+    base.effects.vignette = -0.6;
+    base.effects.vignette_style = VignetteStyle::HighlightPriority;
+
+    // Corner pixel (0, 0) where HP vignette darkens strongly.
+    let corner_luma = |r: &Recipe| -> f32 {
+        let out = render(&flat, &r.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let p = out.pixels[0];
+        0.25 * p[0] + 0.5 * p[1] + 0.25 * p[2]
+    };
+    let no_cl = corner_luma(&base);
+    let mut global_cl = base.clone();
+    global_cl.effects.clarity = -1.0;
+    let glob = corner_luma(&global_cl);
+
+    let mut mask_cl = base;
+    mask_cl.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0., 2.],
+            to: [0., 3.],
+        })],
+        adjust: LocalAdjust {
+            clarity: -1.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let masked = corner_luma(&mask_cl);
+
+    // Global Clarity -100 dampens HP corner darkening, and masked Clarity -100 dampens
+    // strictly less (0.75x attenuation) without double-dampening from post_neg_clarity.
+    assert!(glob > no_cl + 0.02, "no_cl={no_cl} glob={glob}");
+    assert!(
+        masked > no_cl + 0.01 && masked < glob - 0.005,
+        "expected masked HP dampening between no_cl and glob: no_cl={no_cl} masked={masked} glob={glob}"
+    );
+}
+
+#[test]
+fn neg_clarity_negative_conversion_with_lens_vignetting_preserves_flat_film() {
+    use crate::model::negative::{FilmType, NegativeConversion};
+    use crate::optics::{LensCorrection, Radial};
+    let (w, h) = (96u32, 64u32);
+    // Synthetic film scan with radial falloff in raw scan values, paired with a lens
+    // vignetting correction that flattens the scan to a uniform midtone positive.
+    let vig = Radial {
+        knots: vec![0.0, 0.5, 1.0],
+        values: vec![1.0, 1.25, 1.8],
+    };
+    let half = (w as f32).hypot(h as f32) * 0.5;
+    let (cx, cy) = (0.5 * w as f32, 0.5 * h as f32);
+    let pixels: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let x = (i % w) as f32 + 0.5;
+            let y = (i / w) as f32 + 0.5;
+            let r = (x - cx).hypot(y - cy) / half;
+            let g = vig.eval(r);
+            [0.25 / g; 3]
+        })
+        .collect();
+    let m = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        lens: Some(LensCorrection {
+            vignetting: Some(vig),
+            vignetting_measured: false,
+            default_on: true,
+            centre: [0.5, 0.5],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let im = CameraImage {
+        recovered: Default::default(),
+        width: w,
+        height: h,
+        pixels: pixels.into(),
+        metadata: m.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let mut r0 = Recipe {
+        profile: Some(Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&m).unwrap(),
+        )),
+        negative: Some(NegativeConversion {
+            film: FilmType::Colour,
+            base: [0.9; 3],
+            dmin: [0.1; 3],
+            dmax: [1.1; 3],
+            decode: crate::model::negative::ScanDecode::Current,
+        }),
+        ..Default::default()
+    };
+    // Turn off default lens correction vs keep it on: both have non-unit vignetting
+    // relative to the copy (`vignetting_measured = false`).
+    r0.lens_vignetting = 1.0;
+    let mut r1 = r0.clone();
+    r1.effects.clarity = -1.0;
+    let o0 = render(&im, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let o1 = render(&im, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+    let corner_diff = (0..3)
+        .map(|c| {
+            let d = (o0.pixels[0][c] - o1.pixels[0][c]).abs();
+            if d.is_nan() { f32::INFINITY } else { d }
+        })
+        .fold(0f32, f32::max);
+    let max_diff = o0
+        .pixels
+        .iter()
+        .zip(&o1.pixels)
+        .flat_map(|(a, b)| {
+            (0..3).map(move |c| {
+                let d = (a[c] - b[c]).abs();
+                if d.is_nan() { f32::INFINITY } else { d }
+            })
+        })
+        .fold(0f32, f32::max);
+    assert!(
+        max_diff < 5e-3,
+        "flat converted negative with lens vignetting + Clarity -100 produced corner halo: corner={corner_diff} max={max_diff}"
+    );
+}
+
+#[test]
+fn neg_clarity_three_plane_gain_map_removed_preserves_flat_red_field() {
+    use crate::optics::{GainGrid, LensCorrection};
+    let (w, h) = (96u32, 64u32);
+    // Constant chromatic three-plane GainMap [2, 1, 1] baked into `measurement_source`
+    // (default_on: false so the copy applies it, while lens_vignetting = 0 or
+    // lens_builtin = false removes it in the render).
+    let m = Metadata {
+        width: w,
+        height: h,
+        wb: [1.; 3],
+        daylight_wb: [1.; 3],
+        cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        lens: Some(LensCorrection {
+            source: "DNG opcodes".into(),
+            default_on: false,
+            gain_map: Some(GainGrid {
+                points: [1, 1],
+                origin: [0., 0.],
+                spacing: [1., 1.],
+                planes: 3,
+                gains: vec![2., 1., 1.],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let im = CameraImage {
+        recovered: Default::default(),
+        width: w,
+        height: h,
+        pixels: vec![[0.2, 0.02, 0.02]; (w * h) as usize].into(),
+        metadata: m.clone(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let mut r0 = Recipe {
+        profile: Some(Arc::new(
+            crate::camera_profiles::CameraProfile::camera_matrix_default(&m).unwrap(),
+        )),
+        lens_profile: true,
+        lens_builtin: false,
+        ..Default::default()
+    };
+    // Test disabling built-in correction as well as scaling lens_vignetting to 0.0 and 0.5.
+    for (builtin, vig) in [(false, 1.0), (true, 0.0), (true, 0.5)] {
+        r0.lens_builtin = builtin;
+        r0.lens_vignetting = vig;
+        if builtin {
+            assert_eq!(GainField::new(&im, &r0).unwrap().amount, vig);
+        } else {
+            assert!(GainField::new(&im, &r0).is_none());
+        }
+        let mut r1 = r0.clone();
+        r1.effects.clarity = -1.0;
+        let o0 = render(&im, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o1 = render(&im, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let max_diff = o0
+            .pixels
+            .iter()
+            .zip(&o1.pixels)
+            .flat_map(|(a, b)| {
+                (0..3).map(move |c| {
+                    let d = (a[c] - b[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "builtin={builtin} vig={vig}: three-plane GainMap + Clarity -100 shifted flat red field: max_diff={max_diff}"
+        );
+    }
+}
+
+#[test]
+fn neg_clarity_radial_vignetting_at_clip_preserves_flat_field() {
+    use crate::camera_data::Source;
+    use crate::optics::{LensCorrection, Radial};
+    let (w, h) = (96u32, 64u32);
+    // Rendered photo with Temp -25 / Tint +100 so `camera_stage` has a finite pre-matrix
+    // `camera.clip` (`wb.clip`), paired with a uniform 2x radial lens vignetting table and
+    // a flat pixel straddling `clip` (unclipped at 1x, clipped at 2x):
+    // - case 1 (`vignetting_measured = false`, `lens_builtin = true`): copy stays unclipped
+    //   while the render clips inside `scene_color`;
+    // - case 2 (`vignetting_measured = true`, `lens_builtin = false`): copy clips inside
+    //   `scene_color` while the render stays unclipped.
+    // Scaling cached post-`scene_color` luminance by a scalar ratio would disagree with
+    // per-pixel `clarity_l255`; re-weighting in camera space preserves exact flat-field identity.
+    for (vignetting_measured, default_on, lens_builtin) in
+        [(false, true, true), (true, false, false)]
+    {
+        let m = Metadata {
+            source: Source::Rendered,
+            width: w,
+            height: h,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            lens: Some(LensCorrection {
+                vignetting: Some(Radial {
+                    knots: vec![0.0, 1.0],
+                    values: vec![2.0, 2.0],
+                }),
+                vignetting_measured,
+                default_on,
+                centre: [0.5, 0.5],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut r0 = Recipe::for_rendered(&m);
+        r0.incremental_temperature = -25.;
+        r0.incremental_tint = 100.;
+        r0.update_wb(&m);
+        r0.lens_builtin = lens_builtin;
+        let clip = super::color::camera_stage(&m, &r0).clip;
+        let clip_min = clip.into_iter().fold(f32::INFINITY, f32::min);
+        assert!(
+            clip_min.is_finite() && clip_min > 0.05 && clip_min < 10.0,
+            "expected finite pre-matrix clip: {clip:?}"
+        );
+        let px = 0.7 * clip_min;
+        assert!(px < clip_min && 2.0 * px > clip_min);
+        let im = CameraImage {
+            recovered: Default::default(),
+            width: w,
+            height: h,
+            pixels: vec![[px; 3]; (w * h) as usize].into(),
+            metadata: m.clone(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let mut r1 = r0.clone();
+        r1.effects.clarity = -1.0;
+        let o0 = render(&im, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o1 = render(&im, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let max_diff = o0
+            .pixels
+            .iter()
+            .zip(&o1.pixels)
+            .flat_map(|(a, b)| {
+                (0..3).map(move |c| {
+                    let d = (a[c] - b[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "measured={vignetting_measured} builtin={lens_builtin}: radial vignetting at clip + Clarity -100 shifted flat field: max_diff={max_diff}"
+        );
+    }
+}
