@@ -758,6 +758,84 @@ fn neutral_picker_balances_channels() {
     assert_eq!(neutral_pick(&im, &r, 0.5, 0.5), [0.5, 1., 2.]);
 }
 #[test]
+fn neutral_picker_samples_through_optical_lens_warp() {
+    use crate::model::panels::{Panel, PanelState};
+    use crate::optics::{LensCorrection, Radial};
+    let (w, h) = (64u32, 64u32);
+    let mut pixels = vec![[0.1, 0.2, 0.4]; (w * h) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if !(12..52).contains(&x) {
+                pixels[(y * w + x) as usize] = [0.4, 0.2, 0.1];
+            }
+        }
+    }
+    let mut im = fixture();
+    im.width = w;
+    im.height = h;
+    im.metadata.width = w;
+    im.metadata.height = h;
+    im.pixels = pixels.into();
+    // Optical distortion pulling peripheral samples strongly inward toward the cool center.
+    im.metadata.lens = Some(LensCorrection {
+        source: "Built-in test".into(),
+        default_on: true,
+        distortion: Some(Radial {
+            knots: vec![0., 1.],
+            values: vec![1., 0.5],
+        }),
+        ..Default::default()
+    });
+    let mut r = Recipe::for_metadata(&im.metadata);
+    let warped = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        warped[0] > 1.5 && warped[2] < 0.7,
+        "Expected warped pick to sample the cool inner patch, got {warped:?}"
+    );
+    // Always-on built-in correction stays active even when the Lens Corrections panel is bypassed.
+    r.panels.set(Panel::LensCorrections, PanelState::Off);
+    let builtin_while_panel_off = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        builtin_while_panel_off[0] > 1.5 && builtin_while_panel_off[2] < 0.7,
+        "Expected always-on built-in correction to stay active with panel bypassed, got {builtin_while_panel_off:?}"
+    );
+    // Optional built-in correction (`default_on: false`) IS bypassed when Lens Corrections is Off.
+    im.metadata.lens.as_mut().unwrap().default_on = false;
+    let optional_panel_off = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        optional_panel_off[0] < 0.7 && optional_panel_off[2] > 1.5,
+        "Expected optional built-in correction to be bypassed when panel is Off, got {optional_panel_off:?}"
+    );
+    r.panels.set(Panel::LensCorrections, PanelState::On);
+    let optional_panel_on = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        optional_panel_on[0] > 1.5 && optional_panel_on[2] < 0.7,
+        "Expected optional built-in correction to apply when panel is On, got {optional_panel_on:?}"
+    );
+    // Turning off built-in correction reverts to the unwarped warm peripheral patch.
+    r.lens_builtin = false;
+    let unwarped = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        unwarped[0] < 0.7 && unwarped[2] > 1.5,
+        "Expected unwarped pick to sample the warm outer patch, got {unwarped:?}"
+    );
+    // Bypassing the Lens Corrections panel also disables profile-gated lens warp.
+    im.metadata.lens_stand_in = im.metadata.lens.take();
+    r.lens_builtin = true;
+    r.lens_profile = true;
+    let profile_on = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        profile_on[0] > 1.5 && profile_on[2] < 0.7,
+        "Expected profile-corrected pick to sample the cool inner patch, got {profile_on:?}"
+    );
+    r.panels.set(Panel::LensCorrections, PanelState::Off);
+    let bypassed = neutral_pick(&im, &r, 0.08, 0.5);
+    assert!(
+        bypassed[0] < 0.7 && bypassed[2] > 1.5,
+        "Expected bypassed Lens Corrections panel to sample the warm outer patch, got {bypassed:?}"
+    );
+}
+#[test]
 fn clipped_channels_do_not_make_magenta_highlights() -> Result<()> {
     let mut im = fixture();
     im.metadata.wb = [2.5, 1., 1.4];

@@ -1098,16 +1098,18 @@ impl WebGpuProcessor {
 
         // Guard every successfully mapped staging buffer so any error or cancellation
         // unmaps it before returning (preventing persistent "Buffer is already mapped").
-        let _rgba_guard = rgba_res.is_ok().then_some(MappedBuffer(&rgba_staging));
+        // Use lazy `.then(...)` so `MappedBuffer` is never constructed (and dropped)
+        // for buffers that were not mapped.
+        let _rgba_guard = rgba_res.is_ok().then(|| MappedBuffer(&rgba_staging));
         let _hist_guard = hist_res
             .as_ref()
             .is_some_and(Result::is_ok)
-            .then_some(MappedBuffer(&self.presenter.histogram_staging));
+            .then(|| MappedBuffer(&self.presenter.histogram_staging));
         let _plain_guard = plain_target.as_ref().and_then(|(_, _, buf)| {
             plain_res
                 .as_ref()
                 .is_some_and(Result::is_ok)
-                .then_some(MappedBuffer(buf))
+                .then(|| MappedBuffer(buf))
         });
 
         if let Some(error) = memory_error.or(internal_error).or(validation_error) {

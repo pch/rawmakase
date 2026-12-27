@@ -22,6 +22,7 @@ use rawmakase_model::{
             whole_percent,
         },
         effects::{Effects, VignetteStyle},
+        orientation::{self, Mirror, QuarterTurn},
         panels::{Panel, PanelState},
         recipe::{
             EXPOSURE_LIMIT, ProfileCorrections, Recipe, TEMPERATURE_MAX, TEMPERATURE_MIN,
@@ -424,13 +425,20 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.effects.dehaze = 0.;
             }
             "reset_tone_curve" => {
-                recipe.curve = ToneCurve::default();
-                recipe.effects.channels = std::array::from_fn(|_| ToneCurve::default());
-                recipe.effects.parametric = [0.; 4];
+                let d = Recipe::default();
+                recipe.black_point = d.black_point;
+                recipe.white_point = d.white_point;
+                recipe.midtone = d.midtone;
+                recipe.curve = d.curve;
+                recipe.curve_saturation = d.curve_saturation;
+                recipe.effects.channels = d.effects.channels;
+                recipe.effects.parametric = d.effects.parametric;
+                recipe.effects.splits = d.effects.splits;
                 recipe.panels.set(Panel::ToneCurve, PanelState::On);
             }
             "reset_hsl" => {
                 recipe.hsl = [[0.; 3]; 8];
+                recipe.point_colors.clear();
                 recipe.panels.set(Panel::ColorMixer, PanelState::On);
             }
             "reset_grading" => {
@@ -441,7 +449,7 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.panels.set(Panel::ColorGrading, PanelState::On);
             }
             "reset_detail" => {
-                let mut d = if m.is_rendered() {
+                let d = if m.is_rendered() {
                     Recipe::for_new_rendered(m)
                 } else {
                     let mut r = Recipe::for_metadata(m);
@@ -461,7 +469,6 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.effects.chroma_detail = ed.chroma_detail;
                 recipe.effects.chroma_smoothness = ed.chroma_smoothness;
                 recipe.panels.set(Panel::Detail, PanelState::On);
-                let _ = &mut d;
             }
             "reset_lens" => {
                 let d = Recipe::default();
@@ -469,6 +476,7 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.lens_builtin = m.lens.as_ref().is_none_or(|l| l.default_on);
                 recipe.lens_file_correction = d.lens_file_correction;
                 recipe.lens_profile = d.lens_profile;
+                recipe.lens_profile_choice = d.lens_profile_choice;
                 recipe.lens_ca = d.lens_ca;
                 recipe.lens_distortion = d.lens_distortion;
                 recipe.lens_vignetting = d.lens_vignetting;
@@ -476,30 +484,29 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
                 recipe.effects.lens_vignette = ed.lens_vignette;
                 recipe.effects.lens_vignette_midpoint = ed.lens_vignette_midpoint;
                 recipe.effects.defringe = ed.defringe;
+                recipe.effects.defringe_ranges = ed.defringe_ranges;
                 recipe.panels.set(Panel::LensCorrections, PanelState::On);
             }
             "reset_effects" => {
                 recipe.effects.reset_post_crop();
                 recipe.panels.set(Panel::Effects, PanelState::On);
             }
-            "reset_crop" => {
-                recipe.crop = [0., 0., 1., 1.];
-                recipe.straighten = 0.;
-                recipe.rotation = 0;
-                recipe.flip_x = false;
-                recipe.flip_y = false;
-            }
+            "reset_crop" => orientation::reset_crop(recipe),
             "rotate_cw" => {
-                recipe.rotation = (recipe.rotation + 1) % 4;
+                orientation::turn(recipe, QuarterTurn::Right);
+                ensure_min_crop(&mut recipe.crop);
             }
             "rotate_ccw" => {
-                recipe.rotation = (recipe.rotation + 3) % 4;
+                orientation::turn(recipe, QuarterTurn::Left);
+                ensure_min_crop(&mut recipe.crop);
             }
             "flip_h" => {
-                recipe.flip_x = !recipe.flip_x;
+                orientation::mirror(recipe, Mirror::Horizontal);
+                ensure_min_crop(&mut recipe.crop);
             }
             "flip_v" => {
-                recipe.flip_y = !recipe.flip_y;
+                orientation::mirror(recipe, Mirror::Vertical);
+                ensure_min_crop(&mut recipe.crop);
             }
             other => anyhow::bail!("Unknown Develop action: {other}"),
         }
@@ -783,15 +790,15 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
         recipe.panels.set(Panel::LensCorrections, PanelState::On);
     }
 
-    if let Some(crop) = patch.crop
+    if let Some(mut crop) = patch.crop
         && crop.iter().all(|v| v.is_finite())
     {
-        let (left, right) = clamp_crop_span(crop[0], crop[2]);
-        let (top, bottom) = clamp_crop_span(crop[1], crop[3]);
-        recipe.crop = [left, top, right, bottom];
+        clamp_crop(&mut crop);
+        recipe.crop = crop;
     }
     if let Some(angle) = patch.straighten.filter(|v| v.is_finite()) {
         recipe.straighten = angle.clamp(-45., 45.);
+        recipe.straighten_auto = None;
     }
     if let Some(rot) = patch.rotation {
         recipe.rotation = rot % 4;
@@ -830,6 +837,42 @@ pub fn apply_patch(recipe: &mut Recipe, patch: &ParamsPatch, image: &CameraImage
 
     recipe.validate()?;
     Ok(())
+}
+
+fn ensure_min_crop(crop: &mut [f32; 4]) {
+    let (left, right) = ensure_min_crop_span(crop[0], crop[2]);
+    let (top, bottom) = ensure_min_crop_span(crop[1], crop[3]);
+    *crop = [left, top, right, bottom];
+}
+
+fn ensure_min_crop_span(mut a: f32, mut b: f32) -> (f32, f32) {
+    let lo = *Recipe::CROP_RANGE.start();
+    let hi = *Recipe::CROP_RANGE.end();
+    a = a.clamp(lo, hi - Recipe::MIN_CROP_SIZE);
+    b = b.clamp(a, hi);
+    if b - a >= Recipe::MIN_CROP_SIZE {
+        return (a, b);
+    }
+    // Keep crops already inside 0..=1 within 0..=1 when nudging past f32 rounding.
+    let (lower, upper) = if a >= 0. && b <= 1. {
+        (0., 1.)
+    } else {
+        (lo, hi)
+    };
+    while b - a < Recipe::MIN_CROP_SIZE {
+        if b < upper {
+            b = b.next_up().min(upper);
+        } else {
+            a = a.next_down().max(lower);
+        }
+    }
+    (a, b)
+}
+
+fn clamp_crop(crop: &mut [f32; 4]) {
+    let (left, right) = clamp_crop_span(crop[0], crop[2]);
+    let (top, bottom) = clamp_crop_span(crop[1], crop[3]);
+    *crop = [left, top, right, bottom];
 }
 
 fn clamp_crop_span(start: f32, end: f32) -> (f32, f32) {

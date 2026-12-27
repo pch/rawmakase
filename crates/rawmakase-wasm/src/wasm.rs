@@ -348,8 +348,9 @@ impl WasmEditor {
     }
 
     /// Decodes original file `bytes` on demand for a higher-resolution (or full-res
-    /// when `max_edge == 0`) export in `"jpeg"`, `"png"`, or `"webp"` format,
-    /// using WebGPU when available and falling back cleanly to CPU.
+    /// when `max_edge == 0`, with RAW sensors above 36 MP falling back to half-size
+    /// decode to stay within 32-bit WASM linear memory) export in `"jpeg"`, `"png"`,
+    /// or `"webp"` format, using WebGPU when available and falling back cleanly to CPU.
     pub async fn export_image_from_bytes(
         &mut self,
         bytes: Vec<u8>,

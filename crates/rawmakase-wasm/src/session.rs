@@ -781,7 +781,10 @@ impl Session {
     /// as `"jpeg"`, `"png"`, or `"webp"`, allowing exports up to full sensor
     /// resolution (`max_edge == 0`) without retaining full-size buffers during editing.
     ///
-    /// When `bytes` is empty, falls back to exporting the open preview proxy.
+    /// RAW sensors above 36 MP ([`FULL_EXPORT_MAX_PIXELS`]) decode at half resolution
+    /// (`Decode::Half`) even when `max_edge == 0` to stay within 32-bit WebAssembly
+    /// linear memory. When `bytes` is empty, falls back to exporting the open preview
+    /// proxy.
     pub fn export_image_from_bytes(
         &mut self,
         bytes: Vec<u8>,
@@ -801,7 +804,9 @@ impl Session {
     }
 
     /// Decodes original file `bytes` for an on-demand high-resolution export and
-    /// prepares the active recipe for the decoded image.
+    /// prepares the active recipe for the decoded image. RAW sensors above 36 MP
+    /// ([`FULL_EXPORT_MAX_PIXELS`]) use half-size decode (`Decode::Half`) even when
+    /// `max_edge == 0` to stay within 32-bit WebAssembly linear memory.
     pub(crate) fn prepare_export_image_from_bytes(
         &self,
         bytes: Vec<u8>,
@@ -1775,14 +1780,16 @@ mod tests {
             .unwrap();
         assert!(reenabled.params.panels.effects);
 
-        // One-shot geometry & panel resets work cleanly.
+        // One-shot geometry actions preserve crop framing, respect active flips,
+        // and negate straighten on mirror (delegating to `orientation::turn` / `mirror`).
         let rotated = session
             .set_params(ParamsPatch {
                 action: Some("rotate_cw".to_owned()),
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(rotated.params.rotation, 2);
+        // With `flip_x = true, flip_y = false`, a clockwise visual turn decrements `rotation`.
+        assert_eq!(rotated.params.rotation, 0);
         let reset_crop = session
             .set_params(ParamsPatch {
                 action: Some("reset_crop".to_owned()),
@@ -1793,8 +1800,105 @@ mod tests {
         assert_eq!(reset_crop.params.rotation, 0);
         assert!(!reset_crop.params.flip_x);
 
-        // Edge-case f32 crop coordinates clamp cleanly without failing Recipe::validate().
+        // Asymmetric crop turns and mirrors with the photo, and mirroring negates straighten.
+        session
+            .set_params(ParamsPatch {
+                crop: Some([0., 0., 0.5, 1.]),
+                straighten: Some(4.5),
+                ..Default::default()
+            })
+            .unwrap();
+        let turned_cw = session
+            .set_params(ParamsPatch {
+                action: Some("rotate_cw".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(turned_cw.params.rotation, 1);
+        assert_eq!(turned_cw.params.crop, [0., 0., 1., 0.5]);
+        assert!((turned_cw.params.straighten - 4.5).abs() < 1e-2);
+
+        let turned_ccw = session
+            .set_params(ParamsPatch {
+                action: Some("rotate_ccw".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(turned_ccw.params.rotation, 0);
+        assert_eq!(turned_ccw.params.crop, [0., 0., 0.5, 1.]);
+
+        let flipped_h = session
+            .set_params(ParamsPatch {
+                action: Some("flip_h".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(flipped_h.params.flip_x);
+        assert_eq!(flipped_h.params.crop, [0.5, 0., 1., 1.]);
+        assert!((flipped_h.params.straighten + 4.5).abs() < 1e-2);
+
+        let flipped_v = session
+            .set_params(ParamsPatch {
+                action: Some("flip_v".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(flipped_v.params.flip_y);
+        assert_eq!(flipped_v.params.crop, [0.5, 0., 1., 1.]);
+        assert!((flipped_v.params.straighten - 4.5).abs() < 1e-2);
+
+        session
+            .set_params(ParamsPatch {
+                action: Some("reset_crop".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Straightened crops extending past 0..=1 (valid in `Recipe::CROP_RANGE`)
+        // stay intact across rotate and flip actions instead of being clipped to 0..=1.
+        let straightened_crop = [0.2349625, -0.03653884, 1.0481694, 0.15546864];
+        {
+            let photo = session.photo.as_mut().unwrap();
+            photo.recipe.crop = straightened_crop;
+            photo.recipe.straighten = -7.0;
+            photo.recipe.rotation = 0;
+            photo.recipe.flip_x = false;
+            photo.recipe.flip_y = false;
+        }
+        let rotated_ext = session
+            .set_params(ParamsPatch {
+                action: Some("rotate_cw".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            rotated_ext.params.crop[2] > 1.0 && rotated_ext.params.crop[3] > 1.0,
+            "rotate_cw must not clip straightened crop coordinates past 1.0: {:?}",
+            rotated_ext.params.crop
+        );
+        let flipped_ext = session
+            .set_params(ParamsPatch {
+                action: Some("flip_h".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            flipped_ext.params.crop[0] < 0.0,
+            "flip_h must not clip straightened crop coordinates below 0.0: {:?}",
+            flipped_ext.params.crop
+        );
+        session
+            .set_params(ParamsPatch {
+                action: Some("reset_crop".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Edge-case f32 crop coordinates clamp cleanly without failing Recipe::validate(),
+        // including when flipped or rotated across the 0.0 -> 1.0 boundary.
         for edge_crop in [
+            [0.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 0.0],
             [0.51, 0.0, 0.51, 1.0],
             [1.0, 0.0, 1.0, 1.0],
             [0.99, 0.99, 1.0, 1.0],
@@ -1807,6 +1911,77 @@ mod tests {
                 .unwrap();
             assert!(clamped.params.crop[2] - clamped.params.crop[0] >= Recipe::MIN_CROP_SIZE);
             assert!(clamped.params.crop[3] - clamped.params.crop[1] >= Recipe::MIN_CROP_SIZE);
+            for action in ["flip_h", "flip_v", "rotate_cw", "rotate_ccw"] {
+                let next = session
+                    .set_params(ParamsPatch {
+                        action: Some(action.to_owned()),
+                        ..Default::default()
+                    })
+                    .unwrap();
+                assert!(next.params.crop[2] - next.params.crop[0] >= Recipe::MIN_CROP_SIZE);
+                assert!(next.params.crop[3] - next.params.crop[1] >= Recipe::MIN_CROP_SIZE);
+            }
+        }
+
+        // Panel resets also clear hidden/imported model state (point_colors, curve_saturation,
+        // tone-curve levels/splits, lens_profile_choice, defringe_ranges).
+        {
+            let photo = session.photo.as_mut().unwrap();
+            photo.recipe.point_colors.push(
+                rawmakase_model::model::point_color::PointColor::sampled([0.1, 0.5, 0.5]),
+            );
+            photo.recipe.curve_saturation = 0.4;
+            photo.recipe.black_point = 0.1;
+            photo.recipe.white_point = 0.9;
+            photo.recipe.midtone = 1.2;
+            photo.recipe.effects.splits = [0.2, 0.5, 0.8];
+            photo.recipe.lens_profile_choice.setup =
+                rawmakase_model::lens::choice::LensProfileSetup::Custom;
+            photo.recipe.effects.defringe_ranges = [[0.1, 0.2], [0.3, 0.4]];
+        }
+        session
+            .set_params(ParamsPatch {
+                action: Some("reset_hsl".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(
+            session
+                .photo
+                .as_ref()
+                .unwrap()
+                .recipe
+                .point_colors
+                .is_empty()
+        );
+
+        session
+            .set_params(ParamsPatch {
+                action: Some("reset_tone_curve".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let r = &session.photo.as_ref().unwrap().recipe;
+            let d = Recipe::default();
+            assert_eq!(r.curve_saturation, d.curve_saturation);
+            assert_eq!(r.black_point, d.black_point);
+            assert_eq!(r.white_point, d.white_point);
+            assert_eq!(r.midtone, d.midtone);
+            assert_eq!(r.effects.splits, d.effects.splits);
+        }
+
+        session
+            .set_params(ParamsPatch {
+                action: Some("reset_lens".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+        {
+            let r = &session.photo.as_ref().unwrap().recipe;
+            let d = Recipe::default();
+            assert_eq!(r.lens_profile_choice, d.lens_profile_choice);
+            assert_eq!(r.effects.defringe_ranges, d.effects.defringe_ranges);
         }
 
         // reset_detail on a RAW restores Lightroom RAW defaults (Sharpening 40, Radius 1.0, Color NR 25).
