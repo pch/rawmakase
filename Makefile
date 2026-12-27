@@ -106,7 +106,7 @@ EXAMPLES = $(patsubst %/Cargo.toml,%,$(shell git ls-files 'examples/*/Cargo.toml
 check-embed:
 	$(MAKE) check-examples EXAMPLES=examples/embed
 check-examples:
-	cargo build --locked --bin rawmakase
+	cargo build --locked --no-default-features --bin rawmakase
 	set -e; for example in $(EXAMPLES); do \
 		(cd "$$example" && cargo fmt --check \
 			&& cargo clippy --locked --all-targets -- -D warnings \
