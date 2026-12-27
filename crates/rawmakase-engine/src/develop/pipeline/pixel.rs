@@ -7,6 +7,7 @@ use crate::develop::effects::EffectsRendering;
 pub(crate) struct Local<'a> {
     pub(crate) delta: &'a LocalDelta,
     pub(crate) math: &'a LocalMath,
+    pub(crate) hdr_hue: Option<local::HdrHueDelta>,
     pub(crate) finish: Option<(&'a MaskWeights, usize)>,
 }
 pub(super) fn process_pixel(
@@ -172,6 +173,10 @@ pub(super) fn exposure_stage(color: [f32; 3], lut: &CurveSet, local: Option<Loca
     }
     mul(crate::camera_profiles::RGB_TO_PRO, mul(FROM_2020, rgb))
 }
+/// Measured HDR strength ratio of negative `LocalClarity2012` relative to global
+/// `Clarity2012` in Camera Raw 19.0.1 (`0.758` at −50, `0.834` at −25 across six cameras).
+const HDR_MASK_NEG_CLARITY_SCALE: f32 = 0.80;
+
 /// S3: the scene tone stage, on linear ProPhoto RGB, unclamped: Shadows, Highlights and
 /// Clarity as a gain from the photo's map at sample position `pos`, then Dehaze (with the
 /// photo's haze at `pos`) and the global curves. When SDR Highlight Priority post-crop
@@ -194,10 +199,18 @@ pub(super) fn scene_stage(
     let sliders = local
         .filter(|l| local::uses(l.delta, &[slot::SHADOWS, slot::HIGHLIGHTS, slot::CLARITY]))
         .map(|l| {
+            // Camera Raw 19.0.1's negative LocalClarity2012 is ~0.76–0.83× as strong as
+            // global Clarity2012 across -50..0 (midpoint 0.80); scaling negative mask
+            // Clarity in HDR matches Camera Raw without changing SDR renders.
+            let mask_clarity = if r.hdr.is_active() && l.delta[slot::CLARITY] < 0. {
+                l.delta[slot::CLARITY] * HDR_MASK_NEG_CLARITY_SCALE
+            } else {
+                l.delta[slot::CLARITY]
+            };
             [
                 r.shadows + l.delta[slot::SHADOWS],
                 r.highlights + l.delta[slot::HIGHLIGHTS],
-                r.effects.clarity + l.delta[slot::CLARITY],
+                r.effects.clarity + mask_clarity,
             ]
         });
     if let Some((v, [nx, ny])) = hp_vignette {

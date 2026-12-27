@@ -2902,6 +2902,99 @@ HDR / SDR, HDR above white, ΔE_ITP added HDR / SDR, medians over the photos):
   HDR-only strength adjustment would regress shadows and worsen photos of the opposite
   sign, so global Dehaze stays refused below −70 and Mask Dehaze below −50.
 
+### Wave 3 refusals measured and implemented (2026-12-26)
+
+Measured all four Wave 3 HDR mask refusal candidates from #1048 against Camera Raw 19.0.1
+on synthetic 100-patch linear color cubes (`baseline_exposure = 3.0`, HDR limit 8 and SDR),
+the 994-case `synthetic-d65.dng` Color Grading chart, the six CC0 validation photos
+(`z8`, `zf`, `z63`, `s1m2`, `a7r3`, `850d`; Adobe Standard DCP, HDR limit 4 and SDR), and
+all six unseen CC0 holdout photos (`z50_2`, `z5_2`, `s1m2es`, `x100v`, `a7r4`, `k1m2`;
+Adobe Standard DCP, HDR limit 4 and SDR). Every candidate passed the Stage 1
+[acceptance rule](#decisions) across all 15/15 validation cases and all 15/15 holdout
+cases, and all four refusals are lifted:
+
+| Control | Split | Below white (HDR / SDR) | Above white (HDR) | ΔE_ITP added (HDR / SDR) | |
+| --- | --- | --- | --- | --- | --- |
+| Mask Hue +30°, Amount 150% | validation (6) | 0.0039 / 0.0177 vs 0.0355 / 0.0950 | 0.0041 / 0.0130 | +0.12 / +7.01 | passes |
+| | holdout (6) | 0.0060 / 0.0305 vs 0.0411 / 0.0963 | 0.0027 / 0.0080 | −0.06 / +2.88 | passes |
+| Mask Hue +30°, Amount 200% | validation (6) | 0.0039 / 0.0177 vs 0.0355 / 0.0950 | 0.0041 / 0.0130 | +0.12 / +7.01 | passes |
+| | holdout (6) | 0.0060 / 0.0305 vs 0.0411 / 0.0963 | 0.0027 / 0.0080 | −0.06 / +2.88 | passes |
+| Mask Hue +30° + +60° (overlap) | validation (6) | 0.0045 / 0.0216 vs 0.0323 / 0.1099 | 0.0033 / 0.0140 | +0.13 / +21.30 | passes |
+| | holdout (6) | 0.0080 / 0.0388 vs 0.0412 / 0.1112 | 0.0028 / 0.0082 | +0.03 / +7.36 | passes |
+| Mask Saturation +100, Amount 150% | validation (6) | 0.0153 / 0.0571 vs 0.1042 / 0.3250 | 0.0692 / 0.1863 | +2.80 / +15.42 | passes |
+| | holdout (6) | 0.0335 / 0.1982 vs 0.1989 / 1.3765 | 0.0544 / 0.1677 | +4.09 / +25.09 | passes |
+| Mask Saturation +100, Amount 200% | validation (6) | 0.0205 / 0.0815 vs 0.1359 / 0.5115 | 0.0905 / 0.2319 | +3.51 / +18.60 | passes |
+| | holdout (6) | 0.0459 / 0.2245 vs 0.3161 / 1.5871 | 0.0871 / 0.1570 | +4.36 / +32.91 | passes |
+| Mask Saturation +75 + +75 (overlap) | validation (6) | 0.0153 / 0.0571 vs 0.1042 / 0.3250 | 0.0692 / 0.1863 | +2.80 / +15.42 | passes |
+| | holdout (6) | 0.0335 / 0.1982 vs 0.1989 / 1.3765 | 0.0544 / 0.1677 | +4.09 / +25.09 | passes |
+| Mask Saturation +100 + +100 (overlap) | validation (6) | 0.0205 / 0.0815 vs 0.1359 / 0.5115 | 0.0905 / 0.2319 | +3.51 / +18.60 | passes |
+| | holdout (6) | 0.0459 / 0.2245 vs 0.3161 / 1.5871 | 0.0871 / 0.1570 | +4.36 / +32.91 | passes |
+| Mask Clarity −25 | validation (6) | 0.0201 / 0.1049 vs 0.0252 / 0.1155 | 0.0068 / 0.0866 | +0.36 / +0.41 | passes |
+| | holdout (6) | 0.0209 / 0.1185 vs 0.0272 / 0.1205 | 0.0046 / 0.0674 | +0.38 / +0.44 | passes |
+| Mask Clarity −50 | validation (6) | 0.0411 / 0.2003 vs 0.0521 / 0.2241 | 0.0133 / 0.1529 | +0.95 / +1.20 | passes |
+| | holdout (6) | 0.0419 / 0.2165 vs 0.0543 / 0.2402 | 0.0074 / 0.1097 | +1.00 / +1.18 | passes |
+| Mask Clarity −25 + global −25 | validation (6) | 0.0462 / 0.2249 vs 0.0500 / 0.2301 | 0.0150 / 0.1724 | +1.13 / +1.22 | passes |
+| | holdout (6) | 0.0471 / 0.2437 vs 0.0536 / 0.2440 | 0.0084 / 0.1236 | +1.18 / +1.20 | passes |
+| Mask Clarity −50 + global +25 | validation (6) | 0.0254 / 0.1085 vs 0.0304 / 0.1117 | 0.0054 / 0.0773 | +0.39 / +0.44 | passes |
+| | holdout (6) | 0.0262 / 0.1276 vs 0.0334 / 0.1539 | 0.0045 / 0.0666 | +0.02 / +0.34 | passes |
+| Mask Color Grading `hi_both`, Amount 150% | validation (6) | 0.0121 / 0.0186 vs 0.0090 / 0.0259 | 0.0128 / 0.0189 | +1.07 / +0.34 | passes |
+| | holdout (6) | 0.0104 / 0.0229 vs 0.0106 / 0.0269 | 0.0076 / 0.0172 | +0.80 / +0.41 | passes |
+| Mask Color Grading `hi_both`, Amount 200% | validation (6) | 0.0161 / 0.0243 vs 0.0116 / 0.0335 | 0.0157 / 0.0241 | +1.44 / +0.66 | passes |
+| | holdout (6) | 0.0138 / 0.0302 vs 0.0139 / 0.0348 | 0.0071 / 0.0217 | +1.09 / +0.77 | passes |
+| Mask Color Grading `combo` (4-wheel), Amount 150% | validation (6) | 0.0054 / 0.0153 vs 0.0038 / 0.0191 | 0.0069 / 0.0165 | +0.75 / +0.19 | passes |
+| | holdout (6) | 0.0078 / 0.0368 vs 0.0080 / 0.0348 | 0.0038 / 0.0144 | +0.97 / +0.39 | passes |
+| Mask Color Grading `combo` (4-wheel), Amount 200% | validation (6) | 0.0074 / 0.0209 vs 0.0047 / 0.0231 | 0.0097 / 0.0230 | +1.07 / +0.34 | passes |
+| | holdout (6) | 0.0107 / 0.0505 vs 0.0103 / 0.0496 | 0.0066 / 0.0207 | +1.24 / +0.48 | passes |
+
+What the Wave 3 probes and photo renders show:
+
+- **Mask Hue at Amount > 100% and overlapping masks (lifted).** On the 100-patch synthetic
+  cube, Camera Raw 19.0.1 caps single-mask `mask_weight * amount` at `1.0` in both HDR
+  and SDR (`hue+30_a150 == hue+30_a200 == hue+30_a100`, `max = 0.000000`;
+  `hue+30_a200_m050 == hue+30_a100`). For partial weights it blends linearly in
+  `sqrt(Rec. 2020)` space (`err = 0.000036`), and for overlapping masks `(w_i, θ_i)` with
+  chord vector `d_i = (cos θ_i − 1, sin θ_i)` and chord length `n_i = 2 |sin(θ_i / 2)|`
+  it accumulates `S_d = Σ w_i n_i d_i`, `S_n = Σ w_i n_i`, `S_n2 = Σ w_i n_i²`, sets
+  `t = min(S_n² / S_n2, 1)`, and rotates with `(c, s) = (1, 0) + t · (S_d / S_n)` (verified
+  to `0.00007–0.00012` on symmetric and asymmetric `0.25/0.75`, `0.25/0.25`, `0.75/0.25`
+  overlapping probes). `masks::local::HdrHueDelta` and `hue_hdr_accum` implement this in
+  HDR without changing `LocalDelta` or SDR GPU buffers, and `LocalAdjust::delta` caps
+  `slot::HUE` at `amount.min(1.0)` in SDR too (improving SDR validation `a150`/`a200`
+  ΔE_ITP from `+10.90 / +16.44` to `+7.01 / +7.01` with zero regressions).
+- **Mask Saturation above +100 and overlapping masks (lifted).** Camera Raw 19.0.1 sums
+  `k = Σ mask_weight * amount * saturation` across overlapping masks (`+75 + +75 == +100`
+  at Amount 150%, `+100 + +100 == +100` at Amount 200%, `+100 + −50 == +50`, bit-identical
+  `max = 0.000000` on both synthetic probes and all six validation photos) and applies its
+  smooth exponential cap to `u = k * w` above `5/6`. Tightening the cap exponent in
+  `masks::local::saturate_hdr` from `−2.06` to `−3 ln 2` (`−2.07944`) matches Camera Raw's
+  `u_eff` through `k = 4.0` to `0.00005` and passes validation and holdout by 4–7×.
+- **Negative Mask Clarity (`−50..0`, lifted).** Camera Raw 19.0.1's negative
+  `LocalClarity2012` is uniformly weaker than global `Clarity2012` across all six
+  validation cameras (`mask −50 / global −50 = 0.758`, range `0.757–0.762`;
+  `mask −25 / global −25 ≈ 0.834`). Without scaling, `mask-cla-50`, `mask-cla-25-g-25`,
+  and `mask-cla-50-g+25` missed below-white p95 by `0.004–0.010` stop. Scaling negative
+  mask Clarity in HDR by `HDR_MASK_NEG_CLARITY_SCALE = 0.80` (`pipeline::pixel`, leaving
+  SDR unchanged) beats SDR on every metric across all four cases on both validation and
+  holdout. `masked_clarity_measured` now allows −50 to +50 (bounding both the masks' own
+  Clarity and their sum with the photo's and look's own).
+- **Mask Color Grading at Amount > 100% (lifted).** Three improvements eliminate the
+  Wave 2 residuals while preserving zero SDR parity regressions across `cargo test --test
+  color`:
+  1. Refitting `Region::Highlights` in `color_grade_curves.bin` in log-gain space
+     (`exp(A · p)` over grid hues `(30, 120, 210)`, keeping `Shadows`, `Midtones`,
+     `Global`, `lum`, table size and GPU buffer layout unchanged) cuts held-out
+     `check-highlights-h150-s85-blend90-balance+45` on `synthetic-d65` from `0.95` to
+     `0.27` ΔE00, `grading-balance-50` from `0.846 / 1.996` to `0.49 / 1.04`, and
+     `look-split-200` from `1.137 / 3.228` to `0.71 / 2.14` (with `SHAPED_TERMS = 2`,
+     where rank-3 linear SVD gave almost no gain and a 4453 Midtones condition number).
+  2. Composing `Global` after the three-way `Shadows/Midtones/Highlights` pass in
+     `color_grade_curves::gains_with` (`compose(&smh, &global)`) cuts `check-all-regions`
+     error in half (`max |Δx| 0.00697 → 0.00373`) and cuts validation `combo` at Amount
+     200% from `+1.66` to `+1.07` ΔE_ITP (SDR `+0.66 → +0.34`).
+  3. Scaling positive Highlights Luminance in `luminance_hdr_local` by `peak_ratio^0.80`
+     removes the `~0.04` stop over-lift at `Blending 70, Balance +25` (`hi_both` above-white
+     p95 `0.0628 → 0.0189` at 150%, `0.0814 → 0.0241` at 200%).
+
 ### Decisions
 
 - **When a refused control renders** (2026-11-11). A control the master refuses
@@ -3086,9 +3179,9 @@ HDR / SDR, HDR above white, ΔE_ITP added HDR / SDR, medians over the photos):
 - Highlight Priority −100 in a frame's darkest tiles (p95 1.5 stops on the synthetic
   tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
   renders in S3/S4.)
-- Masks: a mask's Hue at Amount above 100%, Saturation above +100, Color Grading and Point Tone
-  Curves at Amount above 100%, Dehaze below −50, Temp's strength (SDR's), Shadows' HDR
-  error (twice SDR's on the patches), and masks on the GPU's HDR preview ([Masks](#masks)).
+- Masks: a mask's Point Tone Curves at Amount above 100%, Dehaze below −50, Temp's
+  strength (SDR's), Shadows' HDR error (twice SDR's on the patches), and masks on the
+  GPU's HDR preview ([Masks](#masks)).
 - Clarity beyond ±50 and Dehaze below −70 in HDR ([Presence](#presence)).
 - Positive Shadows lifts small speculars in dark surroundings above Camera Raw's peak
   (0.2–0.3 stop; [Highlights and Shadows](#highlights-and-shadows)).

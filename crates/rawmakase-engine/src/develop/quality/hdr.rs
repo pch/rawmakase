@@ -2129,10 +2129,9 @@ mod tests {
     /// global slider renders (Shadows and Highlights through Camera Raw's mask curve),
     /// above white too, and half a frame's mask changes only its half; its Contrast and
     /// Color leave light above white alone, its Whites lifts light above white too, and
-    /// Sharpness and Noise leave tone alone; Blacks, Hue (up to Amount 100%) and
-    /// Saturation (−100 to +100) render too. Hue at Amount above 100% and Saturation
-    /// above +100 refuse the master by name, and the GPU leaves a masked master to the
-    /// CPU.
+    /// Sharpness and Noise leave tone alone; Blacks, Hue and Saturation render at any
+    /// Amount and with overlapping masks. Mask Clarity beyond ±50 and Mask Dehaze below
+    /// −50 refuse the master by name, and the GPU leaves a masked master to the CPU.
     #[test]
     fn a_mask_renders_in_the_master_with_the_global_sliders_it_shares() -> Result<()> {
         use crate::develop::pipeline::pixel_params::supported_hdr;
@@ -2389,7 +2388,7 @@ mod tests {
                 "{column}: {p:?} {q:?}"
             );
         }
-        // Hue renders up to Amount 100% (`masks::local::hue_hdr`, sqrt(Rec. 2020)
+        // Hue renders at any Amount (`masks::local::hue_hdr_accum`, sqrt(Rec. 2020)
         // Rodrigues rotation): the colored patch shifts hue while gray patches stay
         // neutral and unchanged, above white too.
         let shifted = render(&everywhere(LocalAdjust {
@@ -2475,9 +2474,9 @@ mod tests {
             (0..3).any(|c| (p0[c] - p1[c]).abs() > 0.005),
             "Refine Saturation 0% must differ from 100% on colored column 5: {p0:?} vs {p1:?}"
         );
-        for (name, adjust, amount) in [
+        // Mask Saturation above +100 and Mask Hue at Amount > 100% render in HDR.
+        for (adjust, amount) in [
             (
-                "Saturation",
                 LocalAdjust {
                     saturation: 0.8,
                     ..Default::default()
@@ -2485,12 +2484,35 @@ mod tests {
                 1.5,
             ),
             (
-                "Hue",
                 LocalAdjust {
                     hue: 20.,
                     ..Default::default()
                 },
                 1.5,
+            ),
+        ] {
+            let mut r = everywhere(adjust);
+            r.masks[0].amount = amount;
+            let out = render(&r)?;
+            assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
+        }
+        // Mask Clarity beyond ±50 and Mask Dehaze below −50 still refuse.
+        for (name, adjust, amount) in [
+            (
+                "Clarity",
+                LocalAdjust {
+                    clarity: -0.6,
+                    ..Default::default()
+                },
+                1.0,
+            ),
+            (
+                "Dehaze",
+                LocalAdjust {
+                    dehaze: -0.6,
+                    ..Default::default()
+                },
+                1.0,
             ),
         ] {
             let mut r = everywhere(adjust);
@@ -4124,36 +4146,203 @@ mod tests {
                 .to_string()
                 .contains("A mask's Dehaze")
         );
-        // Amount > 100% refuses for both Mask Color Grading and Mask Curve.
-        for (adj, cur, want) in [
-            (
+        // Mask Color Grading renders through Amount 200%, scaling linearly in u-space.
+        let mg_150 = render_hdr(
+            &im,
+            &full_mask(
                 LocalAdjust {
                     grading,
                     ..Default::default()
                 },
                 LocalCurves::default(),
-                "Color Grading at Amount above 100%",
-            ),
-            (
+                1.5,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let mg_200 = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    grading,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                2.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let p3_150 = mg_150.pixels[4 * mg_150.width as usize + 3 * 8 + 4];
+        let p3_200 = mg_200.pixels[4 * mg_200.width as usize + 3 * 8 + 4];
+        assert!(
+            p3_150[0] > p3_full[0] && p3_200[0] > p3_150[0],
+            "full={p3_full:?} a150={p3_150:?} a200={p3_200:?}"
+        );
+
+        // Mask Curve at Amount > 100% still refuses.
+        let err = render_hdr(
+            &im,
+            &full_mask(
                 LocalAdjust::default(),
                 LocalCurves {
                     master: s_curve,
                     ..Default::default()
                 },
-                "Curve at Amount above 100%",
-            ),
-        ] {
-            let err = render_hdr(
-                &im,
-                &full_mask(adj, cur, 1.5).checked()?,
-                None,
-                0,
-                Cancel::NEVER,
+                1.5,
             )
-            .unwrap_err()
-            .to_string();
-            assert!(err.contains(want), "{err}");
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Curve at Amount above 100%"), "{err}");
+
+        // 4. Wave 3 HDR mask operators: Mask Hue at Amount > 100% and overlapping masks,
+        // Mask Saturation above +100, and negative Mask Clarity (−50..0).
+        let hue_100 = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    hue: 30.,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let hue_200 = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    hue: 30.,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                2.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        for (a, b) in hue_100.pixels.iter().zip(&hue_200.pixels) {
+            for ch in 0..3 {
+                assert!(
+                    (a[ch] - b[ch]).abs() < 1e-5,
+                    "HDR Mask Hue caps at Amount 100%: {a:?} vs {b:?}"
+                );
+            }
         }
+        // Overlapping Mask Hue masks are order-independent and render cleanly.
+        let mut hue_ab = full_mask(
+            LocalAdjust {
+                hue: 30.,
+                ..Default::default()
+            },
+            LocalCurves::default(),
+            1.0,
+        );
+        let mut second_hue = hue_ab.masks[0].clone();
+        second_hue.adjust.hue = 60.;
+        hue_ab.masks.push(second_hue);
+        let mut hue_ba = hue_ab.clone();
+        hue_ba.masks.reverse();
+        let out_ab = render_hdr(&im, &hue_ab.checked()?, None, 0, Cancel::NEVER)?;
+        let out_ba = render_hdr(&im, &hue_ba.checked()?, None, 0, Cancel::NEVER)?;
+        assert_eq!(out_ab.pixels, out_ba.pixels);
+
+        // Mask Saturation > +100: +100 at Amount 150% matches overlapping +75 + +75.
+        let sat_150 = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    saturation: 1.0,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.5,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let mut sat_75x2 = full_mask(
+            LocalAdjust {
+                saturation: 0.75,
+                ..Default::default()
+            },
+            LocalCurves::default(),
+            1.0,
+        );
+        sat_75x2.masks.push(sat_75x2.masks[0].clone());
+        let out_75x2 = render_hdr(&im, &sat_75x2.checked()?, None, 0, Cancel::NEVER)?;
+        for (a, b) in sat_150.pixels.iter().zip(&out_75x2.pixels) {
+            for ch in 0..3 {
+                assert!(
+                    (a[ch] - b[ch]).abs() < 1e-5,
+                    "overlapping +75 + +75 must match +100 at Amount 150%: {a:?} vs {b:?}"
+                );
+            }
+        }
+
+        // Negative Mask Clarity (−50..0) renders in HDR at 0.80× global Clarity strength
+        // and refuses below −50.
+        let mask_cla50 = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    clarity: -0.5,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )?;
+        let mut global_cla40 = base.clone();
+        global_cla40.effects.clarity = -0.4;
+        let out_g40 = render_hdr(&im, &global_cla40.checked()?, None, 0, Cancel::NEVER)?;
+        for (a, b) in mask_cla50.pixels.iter().zip(&out_g40.pixels) {
+            for ch in 0..3 {
+                assert!(
+                    (a[ch] - b[ch]).abs() <= 1e-4 * b[ch].max(0.05),
+                    "full-frame mask Clarity -50 must match global Clarity -40 in HDR: {a:?} vs {b:?}"
+                );
+            }
+        }
+        let err_cla = render_hdr(
+            &im,
+            &full_mask(
+                LocalAdjust {
+                    clarity: -0.51,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.0,
+            )
+            .checked()?,
+            None,
+            0,
+            Cancel::NEVER,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err_cla.contains("A mask's Clarity"), "{err_cla}");
         Ok(())
     }
 }

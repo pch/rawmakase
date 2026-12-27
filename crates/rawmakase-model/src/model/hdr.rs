@@ -253,10 +253,10 @@ const MASK_DEHAZE_MIN: f32 = -0.5;
 /// (the SDR operators, unclipped),
 /// Point Color (its swatches in color grading's HDR domain),
 /// masks whose sliders are Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites,
-/// Blacks, Texture, Color, Sharpness and Noise, Hue up to Amount 100%, Color Grading and
-/// Point Tone Curves up to Amount 100% (within the global point-curve bounds), Saturation within
-/// [`masked_saturation_measured`], Clarity and Dehaze within [`masked_clarity_measured`]
-/// and [`masked_dehaze_measured`],
+/// Blacks, Texture, Color, Sharpness, Noise, Hue, Saturation, and Color Grading (at any
+/// Amount 0–200%), Point Tone Curves up to Amount 100% (within the global point-curve
+/// bounds), and Clarity and Dehaze within [`masked_clarity_measured`] and
+/// [`masked_dehaze_measured`],
 /// camera profiles
 /// (their curves within [`crate::camera_profiles::hdr_tone`]'s family), looks (their
 /// tables and curve, [`crate::camera_profiles::hdr_look`], at any Profile Amount, and
@@ -289,19 +289,17 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
     if let Some(name) = unmeasured(&r) {
         anyhow::bail!("{name} is not supported in HDR yet");
     }
-    if let Some(name) = r.masks.iter().filter(|g| g.is_active()).find_map(|g| {
-        unrendered_mask_hue(g.adjust.hue, g.amount)
-            .or_else(|| unrendered_mask_grading(&g.adjust.grading, g.amount))
-            .or_else(|| unrendered_mask_curve(&g.curves, g.amount))
-    }) {
+    if let Some(name) = r
+        .masks
+        .iter()
+        .filter(|g| g.is_active())
+        .find_map(|g| unrendered_mask_curve(&g.curves, g.amount))
+    {
         anyhow::bail!("A mask's {name} is not supported in HDR yet");
-    }
-    if !masked_saturation_measured(&r) {
-        anyhow::bail!("A mask's Saturation above +100 is not supported in HDR yet");
     }
     if !masked_clarity_measured(&r) {
         anyhow::bail!(
-            "A mask's Clarity outside 0 to +50, with the photo's own, is not supported in HDR yet"
+            "A mask's Clarity outside −50 to +50, alone or with the photo's own, is not supported in HDR yet"
         );
     }
     if !masked_dehaze_measured(&r) {
@@ -327,7 +325,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
         // their sum.
         if !masked_clarity_measured(folded) {
             anyhow::bail!(
-                "A mask's Clarity outside 0 to +50, with the photo's and the look's own, is not supported in HDR yet"
+                "A mask's Clarity outside −50 to +50, alone or with the photo's and the look's own, is not supported in HDR yet"
             );
         }
         if !masked_dehaze_measured(folded) {
@@ -379,22 +377,6 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
         .find_map(|(name, used)| used.then_some(name))
 }
 
-/// Why a mask's Hue cannot render in HDR: Camera Raw caps `CorrectionAmount` at 100%
-/// for `LocalHue`, while `LocalAdjust::delta` scales linearly above 100% for SDR.
-fn unrendered_mask_hue(hue: f32, amount: f32) -> Option<&'static str> {
-    (amount > 1. + 1e-5 && hue != 0.).then_some("Hue at Amount above 100%")
-}
-
-/// Why a mask's Color Grading cannot render in HDR: `Amount` above 100% extrapolates
-/// color error past the acceptance rule when Blending/Balance and Luminance combine
-/// (docs/records/hdr-stage1-results.md).
-fn unrendered_mask_grading(
-    grading: &crate::model::color_grading::ColorGrading,
-    amount: f32,
-) -> Option<&'static str> {
-    (amount > 1. + 1e-5 && !grading.is_neutral()).then_some("Color Grading at Amount above 100%")
-}
-
 /// Why a mask's point tone curves cannot render in HDR: `Amount` above 100% (Camera Raw's
 /// above-white slope jumps discontinuously above 100%), or a curve (master or channel)
 /// whose last point is left of white and whose continuation at `amount` passes
@@ -422,33 +404,12 @@ fn unrendered_mask_curve(
     None
 }
 
-/// The most Saturation (0 to 1) the masks add to a pixel in the HDR master, which
-/// follows Camera Raw 19.0.1's PV2012 C¹-smooth linear ProPhoto HSV operator (with
-/// red/skin-tone protection and shadow rolloff below 1/16) before `ProfileToneCurve`:
-/// verified up to +100 on synthetic patches, validation and holdout photos
-/// (docs/records/hdr-stage1-results.md#masks). Negative Saturation renders down to
-/// −100, toward PV2012's C¹-smooth HSL lightness.
-const MASK_SATURATION_MEASURED: f32 = 1.0;
-
-/// Whether the masks' Saturation stays in the range measured for the master: their
-/// positive Saturation up to +100, overlapping masks added. As for Clarity, each active
-/// mask's Saturation at its Amount is taken as reaching every pixel; negative masks
-/// render at any amount.
-fn masked_saturation_measured(r: &super::recipe::Recipe) -> bool {
-    r.masks
-        .iter()
-        .filter(|g| g.is_active() && g.adjust.saturation > 0.)
-        .map(|g| g.adjust.saturation * g.amount)
-        .sum::<f32>()
-        <= MASK_SATURATION_MEASURED + 1e-5
-}
-
-/// Whether every pixel's Clarity stays in the range the global slider renders in, 0 to
-/// +50, when masks add theirs to the photo's own. A mask's Clarity works in the global
-/// slider's stage, so a pixel renders the global slider at the sum
-/// (docs/records/hdr-stage1-results.md#masks). The bound is conservative: each active
-/// mask's Clarity at its Amount is taken as reaching every pixel, positive masks and
-/// negative ones apart, whatever its shape covers.
+/// Whether both the masks' own Clarity and every pixel's Clarity combined with the photo's
+/// own stay in the range measured for HDR, −50 to +50. A mask's Clarity works in the global
+/// slider's stage, with negative mask Clarity scaled by `0.80` to match Camera Raw 19.0.1
+/// (docs/records/hdr-stage1-results.md#wave-3-refusals-measured-and-implemented-2026-12-26).
+/// The bound is conservative: each active mask's Clarity at its Amount is taken as reaching
+/// every pixel, positive masks and negative ones apart, whatever its shape covers.
 fn masked_clarity_measured(r: &super::recipe::Recipe) -> bool {
     let masks: Vec<_> = r
         .masks
@@ -458,13 +419,16 @@ fn masked_clarity_measured(r: &super::recipe::Recipe) -> bool {
     if masks.is_empty() {
         return true;
     }
-    let (lo, hi) = masks
-        .iter()
-        .fold((r.effects.clarity, r.effects.clarity), |(lo, hi), g| {
-            let v = g.adjust.clarity * g.amount;
-            (lo + v.min(0.), hi + v.max(0.))
-        });
-    lo >= 0. && hi <= CLARITY_MEASURED
+    let (neg_masks, pos_masks) = masks.iter().fold((0f32, 0f32), |(neg, pos), g| {
+        let v = g.adjust.clarity * g.amount;
+        (neg + v.min(0.), pos + v.max(0.))
+    });
+    let lo = r.effects.clarity + neg_masks;
+    let hi = r.effects.clarity + pos_masks;
+    neg_masks >= -CLARITY_MEASURED - 1e-5
+        && pos_masks <= CLARITY_MEASURED + 1e-5
+        && lo >= -CLARITY_MEASURED - 1e-5
+        && hi <= CLARITY_MEASURED + 1e-5
 }
 
 /// Whether the masks' Dehaze stays in the range measured for them: negative mask
@@ -862,7 +826,7 @@ mod tests {
         assert!(check_recipe(&blacks_hi).is_ok());
         type Slider = fn(&mut crate::model::masks::LocalAdjust);
         let refused: [(&str, Slider); 2] = [
-            ("Clarity", |a| a.clarity = -0.2),
+            ("Clarity", |a| a.clarity = -0.51),
             ("Dehaze", |a| a.dehaze = -0.6),
         ];
         for (name, set) in refused {
@@ -871,36 +835,35 @@ mod tests {
             let error = check_recipe(&edit).unwrap_err().to_string();
             assert!(error.contains(&format!("A mask's {name}")), "{error}");
         }
-        // Mask Hue renders in HDR across ±180° up to Amount 100%; Amount above 100% is
-        // refused.
+        // Mask Hue renders in HDR across ±180° at every Amount (0–200%) and with
+        // overlapping masks.
         let mut mask_hue = masked.clone();
         mask_hue.masks[0].adjust.hue = 30.;
         assert!(check_recipe(&mask_hue).is_ok());
         mask_hue.masks[0].adjust.hue = -180.;
         assert!(check_recipe(&mask_hue).is_ok());
         mask_hue.masks[0].amount = 1.5;
-        let error = check_recipe(&mask_hue).unwrap_err().to_string();
-        assert!(
-            error.contains("A mask's Hue at Amount above 100%"),
-            "{error}"
-        );
-        // Mask Color Grading (tint, luminance, blending, balance) renders in HDR up to
-        // Amount 100%; Amount above 100% is refused.
+        assert!(check_recipe(&mask_hue).is_ok());
+        mask_hue.masks[0].amount = 2.0;
+        assert!(check_recipe(&mask_hue).is_ok());
+        let mut second_hue = mask_hue.masks[0].clone();
+        second_hue.adjust.hue = 60.;
+        mask_hue.masks.push(second_hue);
+        assert!(check_recipe(&mask_hue).is_ok());
+        // Mask Color Grading (tint, luminance, blending, balance) renders in HDR across
+        // the full Amount range (0–200%).
         let mut mask_grade = masked.clone();
         mask_grade.masks[0].adjust.grading.shadows = [0.6, 0.3, -0.1];
         mask_grade.masks[0].adjust.grading.highlights = [0.1, 0.5, 0.2];
         mask_grade.masks[0].adjust.grading.global[2] = -0.2;
-        mask_grade.masks[0].amount = 0.5;
-        assert!(check_recipe(&mask_grade).is_ok());
-        mask_grade.masks[0].amount = 1.0;
-        assert!(check_recipe(&mask_grade).is_ok());
-        mask_grade.masks[0].amount = 1.5;
-        let error = check_recipe(&mask_grade).unwrap_err().to_string();
-        assert!(
-            error.contains("A mask's Color Grading at Amount above 100%"),
-            "{error}"
-        );
-        // Saturation renders from −100 to +100, positive masks added.
+        mask_grade.masks[0].adjust.grading.blending = 0.7;
+        mask_grade.masks[0].adjust.grading.balance = 0.25;
+        for amount in [0.5, 1.0, 1.5, 2.0] {
+            mask_grade.masks[0].amount = amount;
+            assert!(check_recipe(&mask_grade).is_ok(), "amount={amount}");
+        }
+        // Mask Saturation renders in HDR across −100 to +100 at any Amount (0–200%) and
+        // with overlapping positive masks.
         let mut saturation = masked.clone();
         saturation.masks[0].adjust.saturation = 1.0;
         assert!(check_recipe(&saturation).is_ok());
@@ -908,30 +871,43 @@ mod tests {
         less.masks[0].adjust.saturation = -1.;
         assert!(check_recipe(&less).is_ok());
         let mut more = saturation.clone();
-        more.masks[0].amount = 1.2;
-        let error = check_recipe(&more).unwrap_err().to_string();
-        assert!(error.contains("A mask's Saturation above +100"), "{error}");
+        more.masks[0].amount = 2.0;
+        assert!(check_recipe(&more).is_ok());
         let mut second = saturation.masks[0].clone();
-        second.adjust.saturation = 0.2;
-        second.amount = 0.5;
+        second.adjust.saturation = 1.0;
+        second.amount = 1.0;
         saturation.masks.push(second);
-        assert!(check_recipe(&saturation).is_err());
-        // Ten active masks of +10 Saturation sum to 1.00000012 in f32; rounding
-        // tolerance accepts +100 while refusing totals materially above +100.
-        let mut ten = masked.clone();
-        ten.masks[0].adjust.saturation = 0.1;
-        ten.masks = vec![ten.masks[0].clone(); 10];
-        assert!(check_recipe(&ten).is_ok());
-        let mut extra = ten.masks[0].clone();
-        extra.adjust.saturation = 0.01;
-        ten.masks.push(extra);
-        assert!(check_recipe(&ten).is_err());
-        // Clarity renders where, with the photo's own, it stays from 0 to +50, as the
-        // global slider does; overlapping masks add.
+        assert!(check_recipe(&saturation).is_ok());
+        // Clarity renders where both the masks' own Clarity and the sum with the photo's
+        // own stay from −50 to +50; overlapping masks add.
         let mut clarity = masked.clone();
         clarity.masks[0].adjust.clarity = 0.3;
         clarity.effects.clarity = 0.2;
         assert!(check_recipe(&clarity).is_ok());
+        let mut neg_clarity = masked.clone();
+        neg_clarity.masks[0].adjust.clarity = -0.5;
+        assert!(check_recipe(&neg_clarity).is_ok());
+        neg_clarity.masks[0].adjust.clarity = -0.25;
+        neg_clarity.effects.clarity = -0.25;
+        assert!(check_recipe(&neg_clarity).is_ok());
+        // Combined with opposite-sign global Clarity stays valid while the mask itself
+        // stays within ±50, and refuses when the mask alone exceeds ±50.
+        neg_clarity.masks[0].adjust.clarity = -0.5;
+        neg_clarity.effects.clarity = 0.25;
+        assert!(check_recipe(&neg_clarity).is_ok());
+        neg_clarity.masks[0].adjust.clarity = -0.6;
+        neg_clarity.effects.clarity = 0.5;
+        assert!(check_recipe(&neg_clarity).is_err());
+        // Ten active masks of −5 Clarity sum to −0.50000006 in f32; rounding tolerance
+        // accepts −50 while refusing totals materially past −50.
+        let mut ten_cla = masked.clone();
+        ten_cla.masks[0].adjust.clarity = -0.05;
+        ten_cla.masks = vec![ten_cla.masks[0].clone(); 10];
+        assert!(check_recipe(&ten_cla).is_ok());
+        let mut extra_cla = ten_cla.masks[0].clone();
+        extra_cla.adjust.clarity = -0.01;
+        ten_cla.masks.push(extra_cla);
+        assert!(check_recipe(&ten_cla).is_err());
         let mut second = clarity.masks[0].clone();
         second.adjust = crate::model::masks::LocalAdjust {
             clarity: 0.2,
@@ -983,7 +959,8 @@ mod tests {
         clarity.profile = Some(std::sync::Arc::new(look));
         let error = check_recipe(&clarity).unwrap_err().to_string();
         assert!(error.contains("the look's own"), "{error}");
-        masked.masks[0].adjust.clarity = -0.2;
+        masked.masks[0].adjust.clarity = -0.6;
+        assert!(check_recipe(&masked).is_err());
         masked.masks[0].hidden = true;
         assert!(
             check_recipe(&masked).is_ok(),

@@ -1359,6 +1359,7 @@ fn mask_color_grading_amount_extrapolates_and_clamps_before_weight() {
     // Verify weight w = 128/255 blends with the already-clamped Amount=2 gain.
     let weights = MaskWeights::with_groups(
         vec![[0.; 18]],
+        vec![[0.; 4]],
         vec![Some(c2.clone())],
         vec![None],
         vec![0],
