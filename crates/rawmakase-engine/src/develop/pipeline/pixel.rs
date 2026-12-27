@@ -29,14 +29,14 @@ pub(super) fn process_pixel_at(
     local: Option<Local>,
     vignette_pos: Option<[f32; 2]>,
 ) -> [f32; 3] {
-    let (scene, clarity_lum) = scene_input(p, r, lut, camera, local);
+    let (scene, clarity_lums) = scene_input(p, r, lut, camera, local);
     if lut.output == PixelOutput::SceneInput {
         return scene;
     }
     let scene = if lut.output == PixelOutput::AutoBasis {
         auto_basis(scene, r, lut)
     } else {
-        scene_stage(scene, clarity_lum, r, lut, pos, local, vignette_pos)
+        scene_stage(scene, clarity_lums, r, lut, pos, local, vignette_pos)
     };
     if lut.output == PixelOutput::SceneOutput {
         return scene;
@@ -59,7 +59,7 @@ pub(crate) fn process_pixel_pointwise(
     lut: &CurveSet,
     camera: Camera,
 ) -> [f32; 3] {
-    let (scene, lum) = scene_input(p, r, lut, camera, None);
+    let (scene, [lum, _]) = scene_input(p, r, lut, camera, None);
     let gain = lut.local.as_ref().map_or(1., |map| map.point_gain(lum));
     let scene = lut.scene.global.apply(scene.map(|v| v * gain));
     let rgb = profile_stage(scene, r, lut, None);
@@ -75,9 +75,9 @@ pub(super) fn tone_stage(
     pos: [f32; 2],
     local: Option<Local>,
 ) -> [f32; 3] {
-    let (scene, clarity_lum) = scene_input(p, r, lut, camera, local);
+    let (scene, clarity_lums) = scene_input(p, r, lut, camera, local);
     profile_stage(
-        scene_stage(scene, clarity_lum, r, lut, pos, local, None),
+        scene_stage(scene, clarity_lums, r, lut, pos, local, None),
         r,
         lut,
         None,
@@ -93,7 +93,7 @@ fn scene_input(
     lut: &CurveSet,
     camera: Camera,
     local: Option<Local>,
-) -> ([f32; 3], f32) {
+) -> ([f32; 3], [f32; 2]) {
     let color = scene_color(p, r, lut, camera, local);
     let scene = exposure_stage(color, lut, local);
     let clarity_scene = if lut.local.is_some()
@@ -120,7 +120,13 @@ fn scene_input(
     } else {
         scene
     };
-    (scene, crate::develop::scene_tone::luminance(clarity_scene))
+    (
+        scene,
+        [
+            crate::develop::scene_tone::luminance(clarity_scene),
+            crate::develop::clarity::l255(clarity_scene),
+        ],
+    )
 }
 /// S1: a camera sample's scene color: a scanned negative's conversion to a positive
 /// (`develop::negative`), white balance (a mask's too), the profile's matrix and
@@ -173,10 +179,6 @@ pub(super) fn exposure_stage(color: [f32; 3], lut: &CurveSet, local: Option<Loca
     }
     mul(crate::camera_profiles::RGB_TO_PRO, mul(FROM_2020, rgb))
 }
-/// Measured HDR strength ratio of negative `LocalClarity2012` relative to global
-/// `Clarity2012` in Camera Raw 19.0.1 (`0.758` at −50, `0.834` at −25 across six cameras).
-const HDR_MASK_NEG_CLARITY_SCALE: f32 = 0.80;
-
 /// S3: the scene tone stage, on linear ProPhoto RGB, unclamped: Shadows, Highlights and
 /// Clarity as a gain from the photo's map at sample position `pos`, then Dehaze (with the
 /// photo's haze at `pos`) and the global curves. When SDR Highlight Priority post-crop
@@ -184,7 +186,7 @@ const HDR_MASK_NEG_CLARITY_SCALE: f32 = 0.80;
 /// Highlights, Clarity and the global white/black curves (matching Camera Raw 19.0.1).
 pub(super) fn scene_stage(
     pro: [f32; 3],
-    clarity_lum: f32,
+    [clarity_lum, clarity_l255]: [f32; 2],
     r: &Recipe,
     lut: &CurveSet,
     pos: [f32; 2],
@@ -199,20 +201,28 @@ pub(super) fn scene_stage(
     let sliders = local
         .filter(|l| local::uses(l.delta, &[slot::SHADOWS, slot::HIGHLIGHTS, slot::CLARITY]))
         .map(|l| {
-            // Camera Raw 19.0.1's negative LocalClarity2012 is ~0.76–0.83× as strong as
-            // global Clarity2012 across -50..0 (midpoint 0.80); scaling negative mask
-            // Clarity in HDR matches Camera Raw without changing SDR renders.
-            let mask_clarity = if r.hdr.is_active() && l.delta[slot::CLARITY] < 0. {
-                l.delta[slot::CLARITY] * HDR_MASK_NEG_CLARITY_SCALE
-            } else {
-                l.delta[slot::CLARITY]
-            };
             [
                 r.shadows + l.delta[slot::SHADOWS],
                 r.highlights + l.delta[slot::HIGHLIGHTS],
-                r.effects.clarity + mask_clarity,
+                r.effects.clarity + l.delta[slot::CLARITY],
             ]
         });
+    let mask_clarity = local.map_or(0., |l| l.delta[slot::CLARITY]);
+    let apply_post_neg = |toned: [f32; 3]| -> [f32; 3] {
+        match &lut.local {
+            Some(map) => {
+                let g = map.post_neg_clarity_gain(
+                    pos[0],
+                    pos[1],
+                    clarity_l255,
+                    mask_clarity,
+                    &lut.scene.global,
+                );
+                if g == 1. { toned } else { toned.map(|v| v * g) }
+            }
+            None => toned,
+        }
+    };
     if let Some((v, [nx, ny])) = hp_vignette {
         let (q, mask) = v.radial(nx, ny);
         if v.amount < 0. {
@@ -239,7 +249,7 @@ pub(super) fn scene_stage(
                 .scene
                 .apply_dehaze(pro.map(|c| c * gain), pos, gain, local_delta);
             let hp = dehazed.map(|c| c * g_hp);
-            return lut.scene.apply_global(hp, local_delta);
+            return apply_post_neg(lut.scene.apply_global(hp, local_delta));
         }
         let opacity = v.lightening_opacity(mask);
         let lum_hp = clarity_lum + (lut.vignette_white - clarity_lum) * opacity;
@@ -257,17 +267,21 @@ pub(super) fn scene_stage(
             .apply_dehaze(pro.map(|c| c * gain), pos, gain, local_delta);
         let white = lut.vignette_white * gain;
         let hp = dehazed.map(|c| c + (white - c) * opacity);
-        return lut.scene.apply_global(hp, local_delta);
+        return apply_post_neg(lut.scene.apply_global(hp, local_delta));
     }
     let gain = match &lut.local {
         Some(map) => match sliders {
-            Some(sliders) => map.gain_with(pos[0], pos[1], clarity_lum, sliders),
-            None => map.gain(pos[0], pos[1], clarity_lum),
+            Some(sliders) => {
+                map.gain_with_vignetted(pos[0], pos[1], clarity_lum, clarity_lum, sliders)
+            }
+            None => map.gain_vignetted(pos[0], pos[1], clarity_lum, clarity_lum),
         },
         None => 1.,
     };
-    lut.scene
-        .apply(pro.map(|v| v * gain), pos, gain, local_delta)
+    apply_post_neg(
+        lut.scene
+            .apply(pro.map(|v| v * gain), pos, gain, local_delta),
+    )
 }
 /// In place of S3 for Auto tone's measurement (`PixelOutput::AutoBasis`): the DNG SDK's
 /// exposure ramp at its default Shadows, with its black at 0.0015 × 2^exposure (none

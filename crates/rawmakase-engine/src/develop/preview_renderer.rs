@@ -2277,7 +2277,10 @@ mod tests {
         r.effects.clarity = 0.35;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_ok());
         assert!(gpu(&r));
-        r.effects.clarity = -0.6;
+        r.effects.clarity = -1.0;
+        assert!(crate::model::hdr::check_for(&r, &im.metadata).is_ok());
+        assert!(gpu(&r));
+        r.effects.clarity = 0.6;
         assert!(crate::model::hdr::check_for(&r, &im.metadata).is_err());
         assert!(!gpu(&r));
     }
@@ -2320,7 +2323,7 @@ mod tests {
         );
         // Refused HDR masters must also disable the GPU HDR fast path.
         let mut refused = r;
-        refused.effects.clarity = -0.6;
+        refused.effects.clarity = 0.6;
         assert!(
             !recipe_supports_gpu_hdr(&im, &refused, &empty),
             "refused HDR master must disable GPU HDR fast path"

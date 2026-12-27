@@ -246,6 +246,99 @@ impl ToneCurve {
             + (t3 - t2) * h * self.tangent(i + 1))
         .clamp(a[1].min(b[1]), a[1].max(b[1]))
     }
+    /// Scales this point curve by a mask's `CorrectionAmount` (`0..=2`), matching
+    /// Camera Raw 19.0.1's `[0, 255]` integer-knot scaling and resampling:
+    ///
+    /// - `0 <= a <= 1`: scales the first knot toward `(0, 0)`, the last toward
+    ///   `(255, 255)`, and interior knots vertically toward the diagonal (`y = x`),
+    ///   rounding half-up on the `[0, 255]` grid.
+    /// - `1 < a <= 2`: forms `g = scale_for_mask(a - 1)` and composes `g(f(x))`:
+    ///   2-point curves spanning to white (`x₁ == 1`) anchored at black (`y₀ == 0`)
+    ///   remain 2-point lines, while all other curves resample 16 evenly spaced knots
+    ///   `x_k = 17·k / 255` (`k = 0..=15`) rounded half-up to `[0, 255]` and refit a
+    ///   natural cubic spline.
+    ///
+    /// Both SDR (`CurveLut`) and HDR (`HdrPointCurve`, whose above-white extension
+    /// follows the refitted spline's end slope) share this exact scaled curve.
+    pub fn scale_for_mask(&self, amount: f32) -> Self {
+        if !amount.is_finite() || self.points.len() < 2 {
+            return self.clone();
+        }
+        let a = amount.clamp(0., 2.) as f64;
+        if (a - 1.).abs() < 1e-6 {
+            return self.clone();
+        }
+        if a <= 0. {
+            return Self::default();
+        }
+        let rhalf = |v: f64| (v + 0.5).floor().clamp(0., 255.);
+        let scale_01 = |t: f64| -> Self {
+            let last = self.points.len() - 1;
+            let mut points = Vec::with_capacity(self.points.len());
+            let mut prev_nx = 0f64;
+            for (i, &[px, py]) in self.points.iter().enumerate() {
+                let (x, y) = (px as f64 * 255., py as f64 * 255.);
+                let (nx, ny) = if i == 0 {
+                    // Keep strictly below the next knot even for sub-integer float curves.
+                    let cap = (self.points[1][0] as f64 * 255. - 0.125).max(0.);
+                    (rhalf(t * x).min(cap), rhalf(t * y))
+                } else if i == last {
+                    // Floor against the previous knot's computed x so 2-point sub-integer
+                    // curves never collapse onto duplicate x coordinates when both move.
+                    let floor = (prev_nx + 0.125).min(255.);
+                    (
+                        rhalf(255. + t * (x - 255.)).max(floor),
+                        rhalf(255. + t * (y - 255.)),
+                    )
+                } else {
+                    (x, rhalf(x + t * (y - x)))
+                };
+                prev_nx = nx;
+                points.push([(nx / 255.) as f32, (ny / 255.) as f32]);
+            }
+            Self {
+                points,
+                smooth: self.smooth,
+                natural: self.natural,
+            }
+        };
+        if a <= 1. {
+            return scale_01(a);
+        }
+        let g = scale_01(a - 1.);
+        if self.points.len() == 2 && self.points[0][1] == 0. && self.points[1][0] == 1. {
+            let f0x = self.points[0][0] as f64 * 255.;
+            let f1x = self.points[1][0] as f64 * 255.;
+            let f1y = self.points[1][1] as f64 * 255.;
+            let g0x = g.points[0][0] as f64 * 255.;
+            let y1 = rhalf(g.evaluate(self.points[1][1]) as f64 * 255.);
+            let x0 = if f1y <= 1e-6 {
+                0.
+            } else {
+                rhalf(f0x + (f1x - f0x) * (g0x / f1y)).min((f1x - 0.125).max(f0x))
+            };
+            return Self {
+                points: vec![
+                    [(x0 / 255.) as f32, 0.],
+                    [(f1x / 255.) as f32, (y1 / 255.) as f32],
+                ],
+                smooth: true,
+                natural: true,
+            };
+        }
+        let points = (0..16)
+            .map(|k| {
+                let x = (17 * k) as f32 / 255.;
+                let y = rhalf(g.evaluate(self.evaluate(x)) as f64 * 255.) / 255.;
+                [x, y as f32]
+            })
+            .collect();
+        Self {
+            points,
+            smooth: true,
+            natural: true,
+        }
+    }
 }
 /// Natural cubic spline: zero second derivatives at the two control endpoints.
 /// Unlike the legacy monotone interpolator this permits smooth overshoot,
@@ -772,6 +865,127 @@ mod tests {
                 (left - right).abs() < 0.02,
                 "kink on channel {c}: left={left} right={right}"
             );
+        }
+    }
+
+    #[test]
+    fn scale_for_mask_matches_camera_raw_above_amount_100() {
+        let curve = |pts: &[(u8, u8)]| ToneCurve {
+            points: pts
+                .iter()
+                .map(|&(x, y)| [x as f32 / 255., y as f32 / 255.])
+                .collect(),
+            ..Default::default()
+        };
+        // Camera Raw 19.0.1 measured above-white end slopes for bright (0,0)(128,160)(255,255):
+        // note the non-monotonic jump from 1.00 -> 1.01 -> 1.05 -> 1.25 -> 1.50 -> 2.00 caused by
+        // 16-knot [0, 255] integer resampling before natural-spline refitting.
+        let bright = curve(&[(0, 0), (128, 160), (255, 255)]);
+        for (amt, want_slope) in [
+            (0.50, 0.8115),
+            (1.00, 0.6230),
+            (1.01, 0.6715),
+            (1.05, 0.5712),
+            (1.10, 0.5730),
+            (1.25, 0.6127),
+            (1.50, 0.5538),
+            (1.75, 0.4950),
+            (2.00, 0.4357),
+        ] {
+            let s = bright.scale_for_mask(amt);
+            assert!(s.validate().is_ok(), "amt={amt}");
+            assert!(
+                (s.end_slope() - want_slope).abs() < 5e-3,
+                "bright amt={amt}: got {} want {want_slope}",
+                s.end_slope()
+            );
+        }
+        // Dark and S-curve at 1.50 and 2.00.
+        let dark = curve(&[(0, 0), (128, 100), (255, 255)]);
+        assert!((dark.scale_for_mask(1.50).end_slope() - 1.5255).abs() < 5e-3);
+        assert!((dark.scale_for_mask(2.00).end_slope() - 1.7778).abs() < 5e-3);
+        let scurve = curve(&[(0, 0), (64, 48), (128, 128), (192, 208), (255, 255)]);
+        assert!((scurve.scale_for_mask(1.50).end_slope() - 0.5415).abs() < 5e-3);
+        assert!((scurve.scale_for_mask(2.00).end_slope() - 0.4224).abs() < 5e-3);
+        // 2-point curves anchored at black stay 2-point lines; lifted black resamples 16 knots.
+        let crush = curve(&[(0, 0), (255, 225)]);
+        let crush15 = crush.scale_for_mask(1.50);
+        assert_eq!(crush15.points.len(), 2);
+        assert!((crush15.end_slope() - 0.8314).abs() < 5e-3);
+        let rblack = curve(&[(30, 0), (255, 255)]);
+        let rblack15 = rblack.scale_for_mask(1.50);
+        assert_eq!(rblack15.points.len(), 2);
+        assert!((rblack15.end_slope() - 1.2028).abs() < 5e-3);
+        let lift = curve(&[(0, 30), (255, 255)]);
+        let lift15 = lift.scale_for_mask(1.50);
+        assert_eq!(lift15.points.len(), 16);
+        assert!((lift15.end_slope() - 0.8239).abs() < 5e-3);
+        assert!(bright.scale_for_mask(0.).is_identity());
+        assert_eq!(bright.scale_for_mask(f32::NAN), bright);
+        // Sub-integer adjacent knots never collide when endpoints round to [0, 255].
+        let tight = ToneCurve {
+            points: vec![[0.1, 0.], [0.1005, 0.5], [1., 1.]],
+            ..Default::default()
+        };
+        let tight_scaled = tight.scale_for_mask(1.99);
+        assert!(tight_scaled.validate().is_ok());
+        assert!(tight_scaled.end_slope().is_finite());
+        // 2-point curves ending left of white resample g(f(x)) above Amount 100% rather
+        // than freezing at Amount 100%, and narrow 2-point curves never retreat x0.
+        let left_end = ToneCurve {
+            points: vec![[0., 0.], [0.8, 1.]],
+            ..Default::default()
+        };
+        let left_100 = left_end.scale_for_mask(1.0);
+        let left_150 = left_end.scale_for_mask(1.5);
+        let left_200 = left_end.scale_for_mask(2.0);
+        assert_eq!(left_150.points.len(), 16);
+        assert!(left_150.validate().is_ok() && left_200.validate().is_ok());
+        assert!(
+            left_150.evaluate(0.5) > left_100.evaluate(0.5) + 0.04,
+            "left-of-white 2-point curve must steepen at Amount 150%: 100%={} 150%={}",
+            left_100.evaluate(0.5),
+            left_150.evaluate(0.5),
+        );
+        assert!(
+            left_200.evaluate(0.5) > left_150.evaluate(0.5) + 0.04,
+            "left-of-white 2-point curve must steepen further at Amount 200%: 150%={} 200%={}",
+            left_150.evaluate(0.5),
+            left_200.evaluate(0.5),
+        );
+        let narrow = ToneCurve {
+            points: vec![[0.999, 0.], [1., 1.]],
+            ..Default::default()
+        };
+        let narrow_150 = narrow.scale_for_mask(1.5);
+        assert!(narrow_150.validate().is_ok());
+        assert!(
+            narrow_150.points[0][0] >= narrow.points[0][0],
+            "narrow 2-point curve must not retreat x0: {} < {}",
+            narrow_150.points[0][0],
+            narrow.points[0][0],
+        );
+        // 2-point sub-integer curves straddling a half-integer must never collapse onto
+        // duplicate x coordinates or produce NaNs at Amount < 1 or Amount = 2.0.
+        for smooth in [true, false] {
+            let straddle = ToneCurve {
+                points: vec![[127.6 / 255., 0.2], [128.4 / 255., 0.8]],
+                smooth,
+                natural: true,
+            };
+            assert!(straddle.validate().is_ok());
+            for amt in [0.9999, 1.5, 2.0] {
+                let scaled = straddle.scale_for_mask(amt);
+                assert!(
+                    scaled.validate().is_ok(),
+                    "smooth={smooth} amt={amt}: {:?}",
+                    scaled.points
+                );
+                assert!(scaled.end_slope().is_finite());
+                let lut = CurveLut::new(&scaled);
+                assert!(lut.0.iter().all(|v| v.is_finite()));
+                assert!(lut.evaluate(0.5).is_finite());
+            }
         }
     }
 }

@@ -179,12 +179,13 @@ toe):
   RAW at +25: `0.26` vs. `0.27`, higher at +50/+75: `0.50`/`0.72` vs. `0.46`/`0.67`, same
   +100 endpoint `0.88`) and rational negative transmission `t = 1 / (1 + κ(|s|) · d)`
   with `neg_strength_rendered` and `Ycap`.
-- **Clarity (`clarity_rule.rs`, `local_tone.rs`):** positive Clarity applies a
+- **Clarity (`clarity_rule.rs`, `clarity.rs`, `local_tone.rs`):** positive Clarity applies a
   shift-invariant slope (`+0.06 × clamp(x − q90(base), −3.5, 1.0)`) to `G_flat` and
   `1.08×` detail gain to `G_pix` before monotone projection so rendered midtones and
-  shadows do not over-lift; negative Clarity tapers `ClarityField` and `ClarityDetail`
-  in deep shadows (`smoothstep(−7.5, −5.0, log2(Y))`) where there is no `default_black`
-  toe.
+  shadows do not over-lift; negative Clarity uses the shared post-`GlobalTone`
+  linear-light Gaussian `sqrt(L255)` blend (`clarity.rs`), whose `L255^(1/4)` shadow
+  taper already vanishes in deep shadows (`L < 0.005`) and whose SDR highlight protection
+  (`smoothstep(0.953 → 0.400)`) protects highlights.
 - **Shadows and Highlights (`local_tone_rule.rs`):** anchored to pre-Exposure file levels
   (`x_pre = x − exposure`), `Shadows +` tapers in deep shadows
   (`0.65 + 0.35 · smoothstep(−11, −7, x_pre)`) and `Highlights +` tapers near the 1.0
@@ -1010,7 +1011,7 @@ the sky.
 
 ### Clarity
 
-Positive Clarity (`clarity > 0`) runs on a lazily built full-depth (`1×1`) symmetric local Laplacian base (`MapBase::clarity_laplacian`, σ = 1.5 EV, using `Plane::down_sym` / `Plane::up_sym` for exact 90°/180° rotation invariance while Shadows and Highlights stay on `MapBase::laplacian`) via an additive curve pair, `g(x, y) = G_base(cbase(x, y)) + G_pix(l(x, y))`, scaled linearly by the slider (`clarity_rule.rs`, `clarity_rule_data.rs`). A 6-member SiLU ensemble (`H = 64`) evaluates 72 shift-invariant descriptors of the measurement copy's active crop (clamping dead-black optical borders at `q01(logs) − 1.0 EV` via `DARK_TAIL_GAP` and returning exact zero curves on flat frames), projects both `G_flat` and `G_pix` onto monotone curves (`monotone`), and folds them into `G_base = G_flat − G_pix` and `G_pix` over a shared 48-knot `[lo, hi]` domain. Positive Clarity bypasses the four bilateral blurs and shares one model across CPU, GPU (`P_CLARITY_BASE`, `P_CLARITY_PIX`, `P_CLARITY_MAP`), HDR (unboosted, without negative Clarity's `HDR_CLARITY_NEAR_GAIN`) and masks. Negative Clarity (`clarity < 0`) keeps the four-scale bilateral `ClarityField`/`ClarityDetail` path in `clarity.rs`.
+Positive Clarity (`clarity > 0`) runs on a lazily built full-depth (`1×1`) symmetric local Laplacian base (`MapBase::clarity_laplacian`, σ = 1.5 EV, using `Plane::down_sym` / `Plane::up_sym` for exact 90°/180° rotation invariance while Shadows and Highlights stay on `MapBase::laplacian`) via an additive curve pair, `g(x, y) = G_base(cbase(x, y)) + G_pix(l(x, y))`, scaled linearly by the slider (`clarity_rule.rs`, `clarity_rule_data.rs`). A 6-member SiLU ensemble (`H = 64`) evaluates 72 shift-invariant descriptors of the measurement copy's active crop (clamping dead-black optical borders at `q01(logs) − 1.0 EV` via `DARK_TAIL_GAP` and returning exact zero curves on flat frames), projects both `G_flat` and `G_pix` onto monotone curves (`monotone`), and folds them into `G_base = G_flat − G_pix` and `G_pix` over a shared 48-knot `[lo, hi]` domain. Positive Clarity shares one model across CPU, GPU (`P_CLARITY_BASE`, `P_CLARITY_PIX`, `P_CLARITY_MAP`), HDR (up to +50) and masks. Negative Clarity (`clarity < 0`, `clarity.rs`) runs after `GlobalTone` on both CPU and GPU (`post_neg_clarity`): it aligns the measurement copy's fast ProPhoto luminance (`L255 = 0.25 R + 0.50 G + 0.25 B`) with any residual lens vignetting, transforms it through `GlobalTone`, blurs it with a single separable Gaussian (`σ = 0.01416 × long edge`), and applies `L_out = ((1 − a_eff)·sqrt(L) + a_eff·sqrt(B))²` with post-Exposure shadow taper `w_lo(L^(1/4))`, SDR highlight protection (`smoothstep(0.953 → 0.400)`) and `+1.0 EV` lift cap (both omitted in HDR), and `0.75×` multiplicative mask composition (`combined_neg_alpha`).
 
 ### Masks
 

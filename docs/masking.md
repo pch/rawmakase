@@ -302,10 +302,13 @@ model's; removing the sky model removes it.
       secant and Photoshop-luma Refine Saturation (`0.000000` MAE), then
       `RedCurve`/`GreenCurve`/`BlueCurve`, in sRGB-encoded ProPhoto RGB clamped
       to `[0, 1]^3`, decoded back to linear ProPhoto RGB. Mask `Amount` scales
-      each 1D curve LUT before evaluation: linearly toward the identity for
-      `Amount ∈ [0, 1]` (`0.000024` MAE), and by composing
-      `f(x) + (f(f(x)) - f(x)) * (a - 1)` for `Amount ∈ (1, 2]`
-      (`0.00023–0.00064` MAE).
+      each curve before evaluation: linearly toward the identity on the 1D LUT
+      for `Amount ∈ [0, 1]` (`0.000024` MAE), and for `Amount ∈ (1, 2]` via
+      `ToneCurve::scale_for_mask` (forming `g = scale(a − 1)` on the `[0, 255]`
+      integer grid, keeping 2-point `[0, 1]` black-anchored lines as 2-point
+      lines, and resampling `g(f(x))` at 16 evenly spaced integer-rounded knots
+      into a natural cubic spline, reproducing Camera Raw 19.0.1 in both SDR
+      and HDR).
     - Mask Color Grading then applies the mask's per-channel ProPhoto RGB gain
       curves, with `CorrectionAmount` blending or extrapolating gains linearly
       (clamped at zero before the mask weight blend), independent of the global
@@ -317,7 +320,8 @@ model's; removing the sky model removes it.
     - Recipes with mask Color Grading save as schema 20; recipes with
       non-default mask curves or local Refine Saturation save as schema 21.
       Mask Color Grading renders in HDR masters across Amount 0–200%; mask Point
-      Tone Curves render up to Amount 100% ([HDR masks](hdr.md#masks)).
+      Tone Curves render across Amount 0–200% for `[0, 1]` curves (curves ending
+      left of white render up to Amount 100%; [HDR masks](hdr.md#masks)).
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
 - **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) and
@@ -333,16 +337,17 @@ model's; removing the sky model removes it.
 
 ## Not verified against Lightroom
 
-- Mask Blacks, local point curves, local Refine Saturation, and mask Color Grading are
+- Mask Blacks, local point curves (including Amount above 100% for `[0, 1]` curves),
+  local Refine Saturation, mask Color Grading, and negative Mask Clarity (−100 to 0) are
   measured against Camera Raw 19.0.1 in both SDR and HDR (synthetic ramps/patches and
   CC0 validation/holdout photos; [HDR masks](hdr.md#masks)). Mask Hue and Mask
-  Saturation (including Amount above 100% and overlapping masks) and negative Mask
-  Clarity (−50 to 0) are measured against Camera Raw 19.0.1 in HDR on synthetic color
-  cubes, six validation photos, and six holdout photos ([HDR masks](hdr.md#masks)).
+  Saturation (including Amount above 100% and overlapping masks) are measured against
+  Camera Raw 19.0.1 in HDR on synthetic color cubes, six validation photos, and six
+  holdout photos ([HDR masks](hdr.md#masks)).
   None of the other local sliders have been measured
   against Camera Raw in SDR: Contrast, Highlights, Shadows, Whites and Dehaze reuse the
-  global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture, Clarity,
-  Sharpness and Noise are our own approximations of Lightroom's behaviour.
+  global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture, positive
+  Clarity, Sharpness and Noise are our own approximations of Lightroom's behaviour.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

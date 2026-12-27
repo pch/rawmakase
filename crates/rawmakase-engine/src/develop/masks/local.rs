@@ -40,12 +40,40 @@ impl LocalCurveLut {
         if amount <= 0. || curves.is_identity() {
             return None;
         }
-        let master =
-            (!curves.master.is_identity()).then(|| scale_curve_lut(&curves.master, amount));
+        let a = amount.clamp(0., 2.);
+        if a > 1. + 1e-6 {
+            // Above Amount 100%, Camera Raw resamples g(f(x)) onto a 16-knot [0, 255]
+            // natural spline (or 2-point line when anchored at black) and drives both
+            // SDR and HDR above-white extension from that refitted curve.
+            let scale_hdr = |c: &ToneCurve| -> Option<HdrPointCurve> {
+                if crate::color::hdr_curve::renders_identity(c) {
+                    return None;
+                }
+                let scaled = c.scale_for_mask(a);
+                (!crate::color::hdr_curve::renders_identity(&scaled))
+                    .then(|| HdrPointCurve::new(&scaled))
+            };
+            let master = (!curves.master.is_identity()).then(|| scale_curve_lut(&curves.master, a));
+            let channels = curves
+                .channels
+                .each_ref()
+                .map(|c| (!c.is_identity()).then(|| scale_curve_lut(c, a)));
+            let hdr_master = scale_hdr(&curves.master);
+            let hdr_channels = curves.channels.each_ref().map(scale_hdr);
+            return Some(Self {
+                master,
+                channels,
+                hdr_master,
+                hdr_channels,
+                amount: 1.,
+                refine: curves.refine_saturation.clamp(0., 1.),
+            });
+        }
+        let master = (!curves.master.is_identity()).then(|| scale_curve_lut(&curves.master, a));
         let channels = curves
             .channels
             .each_ref()
-            .map(|c| (!c.is_identity()).then(|| scale_curve_lut(c, amount)));
+            .map(|c| (!c.is_identity()).then(|| scale_curve_lut(c, a)));
         let hdr_master = (!crate::color::hdr_curve::renders_identity(&curves.master))
             .then(|| HdrPointCurve::new(&curves.master));
         let hdr_channels = curves.channels.each_ref().map(|c| {
@@ -56,7 +84,7 @@ impl LocalCurveLut {
             channels,
             hdr_master,
             hdr_channels,
-            amount: amount.clamp(0., 2.),
+            amount: a,
             refine: curves.refine_saturation.clamp(0., 1.),
         })
     }
@@ -74,27 +102,23 @@ impl LocalCurveLut {
 /// Scales a 1D curve by mask `CorrectionAmount` (`0..=2`) into a 4097-sample
 /// [`CurveLut`], matching Camera Raw 19.0.1:
 /// - `0 <= a <= 1`: `f_eff(x) = x + (f(x) - x) * a`
-/// - `1 < a <= 2`: `f_eff(x) = f(x) + (f(f(x)) - f(x)) * (a - 1)`
+/// - `1 < a <= 2`: evaluates [`ToneCurve::scale_for_mask`] (Camera Raw's 16-knot
+///   `[0, 255]` refitted natural spline of `g(f(x))`, or 2-point line when anchored
+///   at black).
 pub(crate) fn scale_curve_lut(curve: &ToneCurve, amount: f32) -> CurveLut {
-    let base = CurveLut::new(curve);
     let a = amount.clamp(0., 2.);
+    if a > 1. + 1e-6 {
+        return CurveLut::new(&curve.scale_for_mask(a));
+    }
+    let base = CurveLut::new(curve);
     if (a - 1.).abs() < 1e-6 {
         return base;
     }
     let samples = base.values();
-    if a <= 1. {
-        CurveLut::from_fn(|i| {
-            let x = i as f32 / 4096.;
-            (x + (samples[i] - x) * a).clamp(0., 1.)
-        })
-    } else {
-        let t = a - 1.;
-        CurveLut::from_fn(|i| {
-            let fx = samples[i];
-            let ffx = base.evaluate(fx);
-            (fx + (ffx - fx) * t).clamp(0., 1.)
-        })
-    }
+    CurveLut::from_fn(|i| {
+        let x = i as f32 / 4096.;
+        (x + (samples[i] - x) * a).clamp(0., 1.)
+    })
 }
 
 /// Temp and Tint as log2 channel gains per slider unit (±1 = ±100) where the profile
@@ -1021,8 +1045,9 @@ mod tests {
             let fx = base.evaluate(x);
             let ffx = base.evaluate(fx);
             let want_15 = fx + (ffx - fx) * 0.5;
-            assert!((one_half.evaluate(x) - want_15).abs() < 2e-4, "{x}");
-            assert!((two.evaluate(x) - ffx).abs() < 2e-4, "{x}");
+            // 16-knot [0, 255] natural-spline refit matches smooth composition within ~0.005.
+            assert!((one_half.evaluate(x) - want_15).abs() < 6e-3, "{x}");
+            assert!((two.evaluate(x) - ffx).abs() < 6e-3, "{x}");
         }
 
         let mut lc = LocalCurves::default();

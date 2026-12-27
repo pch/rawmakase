@@ -1499,7 +1499,7 @@ mod tests {
         let im = grays(&[0.5]);
         let master = |r: &Recipe| render_hdr(&im, &r.checked().unwrap(), None, 0, Cancel::NEVER);
         let mut r = hdr_recipe(&im);
-        r.effects.clarity = -0.6;
+        r.effects.clarity = 0.6;
         let error = master(&r).unwrap_err().to_string();
         assert!(error.contains("not supported in HDR"), "{error}");
         crate::develop::render(&im, &r.checked()?, 0, Cancel::NEVER)?;
@@ -2130,8 +2130,9 @@ mod tests {
     /// above white too, and half a frame's mask changes only its half; its Contrast and
     /// Color leave light above white alone, its Whites lifts light above white too, and
     /// Sharpness and Noise leave tone alone; Blacks, Hue and Saturation render at any
-    /// Amount and with overlapping masks. Mask Clarity beyond ±50 and Mask Dehaze below
-    /// −50 refuse the master by name, and the GPU leaves a masked master to the CPU.
+    /// Amount and with overlapping masks. Mask Clarity outside −100 to +50 and Mask
+    /// Dehaze below −50 refuse the master by name, and the GPU leaves a masked master to
+    /// the CPU.
     #[test]
     fn a_mask_renders_in_the_master_with_the_global_sliders_it_shares() -> Result<()> {
         use crate::develop::pipeline::pixel_params::supported_hdr;
@@ -2496,15 +2497,23 @@ mod tests {
             let out = render(&r)?;
             assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
         }
-        // Mask Clarity beyond ±50 and Mask Dehaze below −50 still refuse.
+        // Mask Clarity outside −100..+50 and Mask Dehaze below −50 still refuse.
         for (name, adjust, amount) in [
             (
                 "Clarity",
                 LocalAdjust {
-                    clarity: -0.6,
+                    clarity: 0.6,
                     ..Default::default()
                 },
                 1.0,
+            ),
+            (
+                "Clarity",
+                LocalAdjust {
+                    clarity: -1.0,
+                    ..Default::default()
+                },
+                1.05,
             ),
             (
                 "Dehaze",
@@ -2725,24 +2734,25 @@ mod tests {
     }
 
     /// Texture renders in the master, on the camera image before tone as in SDR, and
-    /// Clarity up to ±50 and Dehaze from −70 to +100 by the SDR operators, unclipped;
-    /// Clarity beyond ±50 and Dehaze below −70 still refuse it.
+    /// Clarity from −100 to +50 and Dehaze from −70 to +100 by the SDR operators,
+    /// unclipped; Clarity above +50 and Dehaze below −70 still refuse it.
     #[test]
     fn texture_clarity_and_dehaze_render_in_the_master() -> anyhow::Result<()> {
         let im = grays(&[0.2, 0.6, 1.5, 3.]);
         let mut r = hdr_recipe(&im);
         r.effects.texture = 0.5;
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
-        r.effects.clarity = 0.5;
-        render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
+        for clarity in [-1., -0.5, 0.5] {
+            r.effects.clarity = clarity;
+            render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
+        }
         for dehaze in [0.3, 1., -0.3, -0.5, -0.7] {
             r.effects.dehaze = dehaze;
             render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         }
         type Change = fn(&mut Recipe);
-        let refused: [(Change, &str); 3] = [
-            (|r| r.effects.clarity = 0.6, "Clarity beyond"),
-            (|r| r.effects.clarity = -0.6, "Clarity beyond"),
+        let refused: [(Change, &str); 2] = [
+            (|r| r.effects.clarity = 0.6, "Clarity above +50"),
             (|r| r.effects.dehaze = -0.71, "Dehaze below"),
         ];
         for (change, reason) in refused {
@@ -4184,13 +4194,21 @@ mod tests {
             "full={p3_full:?} a150={p3_150:?} a200={p3_200:?}"
         );
 
-        // Mask Curve at Amount > 100% still refuses.
+        // Mask Curve ending left of white at Amount > 100% still refuses, while standard
+        // [0, 1] mask point tone curves render in HDR above Amount 100%.
         let err = render_hdr(
             &im,
             &full_mask(
                 LocalAdjust::default(),
                 LocalCurves {
-                    master: s_curve,
+                    master: crate::color::curve::ToneCurve {
+                        points: vec![
+                            [0., 0.],
+                            [128. / 255., 128. / 255.],
+                            [230. / 255., 240. / 255.],
+                        ],
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 1.5,
@@ -4202,10 +4220,31 @@ mod tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(err.contains("Curve at Amount above 100%"), "{err}");
+        assert!(
+            err.contains("Curve that ends left of white at Amount above 100%"),
+            "{err}"
+        );
+        assert!(
+            render_hdr(
+                &im,
+                &full_mask(
+                    LocalAdjust::default(),
+                    LocalCurves {
+                        master: s_curve,
+                        ..Default::default()
+                    },
+                    1.5,
+                )
+                .checked()?,
+                None,
+                0,
+                Cancel::NEVER,
+            )
+            .is_ok()
+        );
 
-        // 4. Wave 3 HDR mask operators: Mask Hue at Amount > 100% and overlapping masks,
-        // Mask Saturation above +100, and negative Mask Clarity (−50..0).
+        // 4. Wave 3 + negative-Clarity HDR mask operators: Mask Hue at Amount > 100% and
+        // overlapping masks, Mask Saturation above +100, and negative Mask Clarity (−100..0).
         let hue_100 = render_hdr(
             &im,
             &full_mask(
@@ -4297,13 +4336,13 @@ mod tests {
             }
         }
 
-        // Negative Mask Clarity (−50..0) renders in HDR at 0.80× global Clarity strength
-        // and refuses below −50.
-        let mask_cla50 = render_hdr(
+        // Negative Mask Clarity (−100..0) renders in HDR with 0.75× multiplicative mask
+        // attenuation (`clarity::combined_neg_alpha`) and refuses below −100.
+        let mask_cla100 = render_hdr(
             &im,
             &full_mask(
                 LocalAdjust {
-                    clarity: -0.5,
+                    clarity: -1.0,
                     ..Default::default()
                 },
                 LocalCurves::default(),
@@ -4314,26 +4353,29 @@ mod tests {
             0,
             Cancel::NEVER,
         )?;
-        let mut global_cla40 = base.clone();
-        global_cla40.effects.clarity = -0.4;
-        let out_g40 = render_hdr(&im, &global_cla40.checked()?, None, 0, Cancel::NEVER)?;
-        for (a, b) in mask_cla50.pixels.iter().zip(&out_g40.pixels) {
-            for ch in 0..3 {
-                assert!(
-                    (a[ch] - b[ch]).abs() <= 1e-4 * b[ch].max(0.05),
-                    "full-frame mask Clarity -50 must match global Clarity -40 in HDR: {a:?} vs {b:?}"
-                );
-            }
-        }
+        let mut global_cla100 = base.clone();
+        global_cla100.effects.clarity = -1.0;
+        let out_g100 = render_hdr(&im, &global_cla100.checked()?, None, 0, Cancel::NEVER)?;
+        let out_base = render_hdr(&im, &base.checked()?, None, 0, Cancel::NEVER)?;
+        // On the dark-patch edge adjacent to the brighter patch (x = 7, next to x = 8),
+        // mask Clarity -100 lifts strictly between base and global Clarity -100 (0.75x).
+        let idx = 4 * out_base.width as usize + 7;
+        let base_y = out_base.pixels[idx][1];
+        let mask_y = mask_cla100.pixels[idx][1];
+        let glob_y = out_g100.pixels[idx][1];
+        assert!(
+            mask_y > base_y && mask_y < glob_y,
+            "expected base_y < mask_y < glob_y: base={base_y} mask={mask_y} glob={glob_y}"
+        );
         let err_cla = render_hdr(
             &im,
             &full_mask(
                 LocalAdjust {
-                    clarity: -0.51,
+                    clarity: -1.0,
                     ..Default::default()
                 },
                 LocalCurves::default(),
-                1.0,
+                1.05,
             )
             .checked()?,
             None,

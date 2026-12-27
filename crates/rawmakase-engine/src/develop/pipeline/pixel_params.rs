@@ -686,8 +686,8 @@ fn set_local(p: &mut PixelParams, local: &LocalToneMap) {
     p.set(slot::LOCAL_SCALE, &local.scale);
     let grid = local.grid();
     let clarity = match &local.clarity {
-        Some(c) => p.push(c.values()),
-        None => -1.,
+        Some(c) if local.clarity_slider < 0. => p.push(c.values()),
+        _ => -1.,
     };
     p.set(
         slot::LOCAL_A,

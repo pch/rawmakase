@@ -1,8 +1,13 @@
-//! Basic > Clarity, following Camera Raw 18.7 in the scene tone stage: a log2 gain of
-//! detail at four scales, each an edge-aware blur of the photo's log scene luminance,
-//! weighted by the local base level (`local_tone.rs`) relative to the photo's brightest
-//! levels. Gains are computed on the Shadows/Highlights map's grid and upsampled
-//! with each pixel's luminance as guidance in previews, tiles and exports.
+//! Basic > Clarity (negative), following Camera Raw 19.0.1 in the scene tone stage:
+//! a single linear-light Gaussian blur of fast ProPhoto luminance
+//! (`L255 = 0.25 R + 0.50 G + 0.25 B`, σ = 0.01416 × long edge), blended with the
+//! pixel's own `sqrt(L255)` via a shadow taper `w(L255)` and squared back to linear
+//! luminance:
+//!
+//! `L_out = ((1 − a_eff) · sqrt(L) + a_eff · sqrt(G_σ(L)))²`, applied as a scalar gain
+//! `L_out / L` to all three channels.
+//!
+//! Positive Clarity runs in `clarity_rule.rs`.
 //! See docs/scene-tone-stage.md and docs/tone-controls.md#clarity.
 use crate::model::recipe::Recipe;
 use rayon::prelude::*;
@@ -12,451 +17,267 @@ pub(crate) fn measured(r: &Recipe) -> f32 {
     r.effects.clarity
 }
 
-/// Blur sizes (Gaussian σ) as a fraction of the map's long edge.
-const SCALES: [f32; 4] = [0.004, 0.015, 0.05, 0.15];
-/// Range σ of the edge-aware blurs, in log2 units.
-const RANGE: f32 = 2.;
-/// The reconstruction guide distinguishes quarter-stop differences. A Cauchy range
-/// kernel retains smooth tails when fine luminance lies outside the coarse guide.
-const UPSAMPLE_RANGE: f32 = 0.25;
-/// Base level relative to the photo's highlights (0.25·p99.9 + 0.75·p99 of its log
-/// luminance) at the first and last weight knots; levels outside take the end knots.
-const KNOT_LO: f32 = -8.;
-const KNOT_HI: f32 = 0.5;
-include!("clarity_data.rs");
+/// Fast ProPhoto luminance used by Camera Raw 19.0.1's negative Clarity
+/// (`0.25 R + 0.50 G + 0.25 B`, measured to within 0.005 EV on iso-luminant color edges).
+#[inline]
+pub(crate) fn l255(p: [f32; 3]) -> f32 {
+    (0.25 * p[0] + 0.50 * p[1] + 0.25 * p[2]).max(0.)
+}
 
-/// The detail weights for Clarity `amount` (−1 to 1): linear from 0 to the fit at ±0.5,
-/// then between the fits at ±0.5 and ±1.
-fn weights(amount: f32) -> [[f32; KNOTS]; 4] {
-    let a = amount.clamp(-1., 1.);
-    let (half, full) = if a < 0. {
-        (&WEIGHTS_M50, &WEIGHTS_M100)
+/// Gaussian spatial σ as a fraction of the image's long edge (`sqrt(2) / 100`, verified
+/// across 512×384, 1024×768 and 512×512 step-edge probes in Camera Raw 19.0.1).
+const NEG_SIGMA: f32 = 0.01416;
+
+/// Shadow taper bounds in `L^(1/4)` (`sqrt(sqrt(L255))`), matching Camera Raw 19.0.1's
+/// post-Exposure shadow rolloff from `L = 0.0051` (0) to `L = 0.2221` (1).
+const TAPER_LO: f32 = 0.26730;
+const TAPER_HI: f32 = 0.68648;
+/// SDR highlight protection rolloff (`smoothstep` from `1` at `0.40` to `0` at `0.953`),
+/// matching Camera Raw 19.0.1's SDR negative Clarity so bright speculars stay white.
+const SDR_HI_LO: f32 = 0.400;
+const SDR_HI_HI: f32 = 0.953;
+/// SDR maximum lift (+1.0 EV = 2.0×), matching Camera Raw 19.0.1's SDR gain clamp.
+const SDR_MAX_EV: f32 = 1.0;
+
+/// Mask negative Clarity attenuation factor relative to the global slider (measured at
+/// `0.75` across `-50`, `-100`, `-50 @ Amount 150%`, and `global -30 + mask -30`).
+pub(crate) const MASK_NEG_SCALE: f32 = 0.75;
+
+/// Blend weight `a(|s|)` for negative Clarity magnitude `s = |clarity| ∈ [0, 1]`,
+/// fitted to Camera Raw 19.0.1 at `-25` (0.2310), `-50` (0.4258), `-75` (0.5874) and
+/// `-100` (0.7186) to within `4e-5`.
+#[inline]
+pub(crate) fn neg_alpha(mag: f32) -> f32 {
+    let s = mag.clamp(0., 1.);
+    s * (1.0003388 + s * (-0.3132731 + s * 0.0315573))
+}
+
+/// Combined negative Clarity blend weight for global `global` and mask delta `mask`
+/// (each in `[-1, 1]`, where the net Clarity `global + mask < 0`).
+///
+/// Global and mask negative Clarity compose multiplicatively as
+/// `1 − (1 − a_global) · (1 − 0.75 · a_mask)`, matching Camera Raw 19.0.1 on both
+/// pure-mask and combined global+mask probes. When global is positive and a stronger
+/// negative mask pulls the net slider negative, the net negative magnitude uses the
+/// mask scale.
+#[inline]
+pub(crate) fn combined_neg_alpha(global: f32, mask: f32) -> f32 {
+    let net = global + mask;
+    if net >= 0. {
+        return 0.;
+    }
+    if global < 0. && mask < 0. {
+        let ag = neg_alpha(-global);
+        let am = MASK_NEG_SCALE * neg_alpha(-mask);
+        1. - (1. - ag) * (1. - am)
+    } else if global >= 0. {
+        MASK_NEG_SCALE * neg_alpha(-net)
     } else {
-        (&WEIGHTS_50, &WEIGHTS_100)
-    };
-    let a = a.abs();
-    std::array::from_fn(|s| {
-        std::array::from_fn(|k| {
-            if a <= 0.5 {
-                half[s][k] * a / 0.5
-            } else {
-                half[s][k] + (full[s][k] - half[s][k]) * (a - 0.5) / 0.5
-            }
-        })
-    })
+        neg_alpha(-net)
+    }
 }
 
-/// The calibrated gains at four slider positions, and the log luminance that
-/// measured them. Fine luminance guides upsampling without creating new gains.
+/// Post-Exposure shadow taper `w(L255) ∈ [0, 1]` (quintic smootherstep in `L255^(1/4)`).
+#[inline]
+pub(crate) fn neg_taper(l255: f32) -> f32 {
+    let q = l255.max(0.).sqrt().sqrt();
+    let u = ((q - TAPER_LO) / (TAPER_HI - TAPER_LO)).clamp(0., 1.);
+    u * u * u * (u * (6. * u - 15.) + 10.)
+}
+
+/// SDR highlight protection rolloff `w_hi(s) ∈ [0, 1]` on post-`GlobalTone` SDR
+/// luminance `s`: `1` below `0.40`, smoothly dropping to `0` above `0.953`.
+#[inline]
+pub(crate) fn neg_hi_taper(s: f32) -> f32 {
+    let u = ((SDR_HI_HI - s) / (SDR_HI_HI - SDR_HI_LO)).clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+
+/// Evaluates negative Clarity's log2 luminance gain for a pixel with fast luminance
+/// `l255`, bilinearly sampled `sqrt_blur = sqrt(G_σ(L255))`, and blend weight `alpha`.
+#[inline]
+pub(crate) fn eval_neg_ev(sqrt_blur: f32, l255: f32, alpha: f32) -> f32 {
+    if alpha <= 0. || l255 <= 1e-9 {
+        return 0.;
+    }
+    let sq_l = l255.sqrt();
+    let a_eff = alpha * neg_taper(l255);
+    let sq_out = sq_l + a_eff * (sqrt_blur - sq_l);
+    if sq_out <= 1e-9 {
+        0.
+    } else {
+        2. * (sq_out / sq_l).log2()
+    }
+}
+
+/// As [`eval_neg_ev`], for SDR post-`GlobalTone` luminance `s`: applies highlight
+/// protection [`neg_hi_taper`] and Camera Raw 19.0.1's `+1.0 EV` (`2×`) lift cap.
+#[inline]
+pub(crate) fn eval_neg_ev_sdr(sqrt_blur: f32, s: f32, alpha: f32) -> f32 {
+    if alpha <= 0. || s <= 1e-9 {
+        return 0.;
+    }
+    let sq_l = s.sqrt();
+    let a_eff = alpha * neg_taper(s) * neg_hi_taper(s);
+    let sq_out = sq_l + a_eff * (sqrt_blur - sq_l);
+    if sq_out <= 1e-9 {
+        0.
+    } else {
+        (2. * (sq_out / sq_l).log2()).min(SDR_MAX_EV)
+    }
+}
+
+/// Precomputed `sqrt(G_σ(L255))` grid on the measurement map for negative Clarity.
 #[derive(Clone)]
-pub(crate) struct ClarityDetail {
-    fits: [Vec<f32>; 4],
-    guide: std::sync::Arc<[f32]>,
+pub(crate) struct NegClarityMap {
+    sqrt_blur: std::sync::Arc<[f32]>,
 }
 
-#[derive(Clone)]
-pub(crate) struct ClarityField {
-    gain: Vec<f32>,
-    guide: std::sync::Arc<[f32]>,
-}
-
-/// Four neighbours and their bilinear weights at a camera-image position.
-#[derive(Clone, Copy)]
-pub(crate) struct ClaritySample {
-    pub(crate) indices: [usize; 4],
-    pub(crate) weights: [f32; 4],
-}
-impl ClaritySample {
-    fn read(self, values: &[f32]) -> [f32; 4] {
-        self.indices.map(|i| values[i])
-    }
-    /// Joint bilateral upsampling: positive, normalized spatial/range weights
-    /// preserve constant gains and cannot overshoot the measured response. The
-    /// spatial weights vanish continuously as a neighbour leaves the cell.
-    fn reconstruct(self, gain: [f32; 4], guide: [f32; 4], log_lum: f32) -> f32 {
-        let weights: [f32; 4] = std::array::from_fn(|i| {
-            let d = (guide[i] - log_lum) / UPSAMPLE_RANGE;
-            self.weights[i] / (1. + d * d)
-        });
-        gain.into_iter()
-            .zip(weights)
-            .map(|(g, w)| g * w)
-            .sum::<f32>()
-            / weights.into_iter().sum::<f32>()
-    }
-}
-impl ClarityField {
-    pub(crate) fn at(&self, sample: ClaritySample, log_lum: f32) -> f32 {
-        sample.reconstruct(sample.read(&self.gain), sample.read(&self.guide), log_lum)
-    }
-    /// This field with each cell's gain multiplied by `weights` (one per cell).
-    pub(crate) fn scaled(mut self, weights: &[f32]) -> Self {
-        for (g, w) in self.gain.iter_mut().zip(weights) {
-            *g *= w;
+impl NegClarityMap {
+    /// Blurs linear `l255` (`w` × `h`) with a separable Gaussian of σ =
+    /// [`NEG_SIGMA`] × `max(w, h)` and stores `sqrt(B)` per cell.
+    pub(crate) fn of(l255: &[f32], w: usize, h: usize) -> Self {
+        if w == 0 || h == 0 || l255.is_empty() {
+            return Self {
+                sqrt_blur: std::sync::Arc::from([]),
+            };
         }
-        self
+        let sigma = NEG_SIGMA * w.max(h) as f32;
+        let blurred = gaussian_blur(l255, w, h, sigma);
+        let sqrt_blur: Vec<f32> = blurred.into_iter().map(|b| b.max(0.).sqrt()).collect();
+        Self {
+            sqrt_blur: sqrt_blur.into(),
+        }
     }
-    /// GPU layout: measured gains, then their log-luminance guide.
+
+    /// Raw `sqrt(G_σ(L255))` slice for bilinear grid sampling (`local_tone::grid_sample`).
+    #[inline]
+    pub(crate) fn sqrt_blur(&self) -> &[f32] {
+        &self.sqrt_blur
+    }
+
+    /// GPU layout: one float (`sqrt(G_σ(L255))`) per measurement cell.
     pub(crate) fn values(&self) -> impl Iterator<Item = f32> + '_ {
-        self.gain.iter().chain(self.guide.iter()).copied()
+        self.sqrt_blur.iter().copied()
     }
 }
 
-/// Half and full measured positions, and their weights. Zero is the identity,
-/// including for a mask that cancels the global slider.
-fn bracket(amount: f32) -> (usize, [f32; 2]) {
-    let a = amount.clamp(-1., 1.);
-    let half = if a < 0. { 0 } else { 2 };
-    let a = a.abs() * 2.;
-    (half, if a <= 1. { [a, 0.] } else { [2. - a, a - 1.] })
-}
-impl ClarityDetail {
-    /// The detail of a `w` × `h` grid: `logs` is log2 scene luminance there,
-    /// `base` its local base level and `key` the level the weights are relative to.
-    pub(crate) fn of(logs: &[f32], base: &[f32], w: usize, h: usize, key: f32) -> Self {
-        let long = w.max(h) as f32;
-        let blurs = bilateral(logs, w, h, SCALES.map(|s| s * long), RANGE);
-        Self {
-            fits: [-0.5, -1., 0.5, 1.].map(|amount| {
-                let weights = weights(amount);
-                base.par_iter()
-                    .enumerate()
-                    .map(|(i, b)| {
-                        let [a, offset] =
-                            coefficients(&weights, b - key, blurs.each_ref().map(|v| v[i]));
-                        a * logs[i] + offset
-                    })
-                    .collect()
-            }),
-            guide: logs.into(),
-        }
-    }
-    pub(crate) fn field(&self, amount: f32) -> ClarityField {
-        let (i, [a, b]) = bracket(amount);
-        ClarityField {
-            gain: self.fits[i]
-                .iter()
-                .zip(&self.fits[i + 1])
-                .map(|(x, y)| a * x + b * y)
-                .collect(),
-            guide: self.guide.clone(),
-        }
-    }
-    /// This detail with each cell's gains, at every slider position, multiplied by
-    /// `weights` (one per cell), as [`ClarityField::scaled`] scales one field.
-    pub(crate) fn scaled(&self, weights: &[f32]) -> Self {
-        Self {
-            fits: self.fits.clone().map(|mut fit| {
-                for (g, w) in fit.iter_mut().zip(weights) {
-                    *g *= w;
-                }
-                fit
-            }),
-            guide: self.guide.clone(),
-        }
-    }
-    /// Guidance weights do not depend on the slider, so interpolation of the
-    /// fitted gains commutes with reconstruction for global and masked Clarity.
-    pub(crate) fn at(&self, sample: ClaritySample, amount: f32, log_lum: f32) -> f32 {
-        if amount == 0. {
-            return 0.;
-        }
-        let (i, [a, b]) = bracket(amount);
-        let x = sample.read(&self.fits[i]);
-        let y = sample.read(&self.fits[i + 1]);
-        sample.reconstruct(
-            std::array::from_fn(|j| a * x[j] + b * y[j]),
-            sample.read(&self.guide),
-            log_lum,
-        )
-    }
-}
-/// Rewrite sum(weight * (log(Y) - blur)) as slope * log(Y) + offset.
-fn coefficients(weights: &[[f32; KNOTS]; 4], base: f32, blurs: [f32; 4]) -> [f32; 2] {
-    let step = (KNOT_HI - KNOT_LO) / (KNOTS - 1) as f32;
-    let u = ((base - KNOT_LO) / step).clamp(0., (KNOTS - 1) as f32);
-    let k = (u as usize).min(KNOTS - 2);
-    let t = u - k as f32;
-    weights
-        .iter()
-        .zip(blurs)
-        .fold([0.; 2], |[a, b], (w, blur)| {
-            let weight = w[k] * (1. - t) + w[k + 1] * t;
-            [a + weight, b - weight * blur]
-        })
-}
-
-/// Edge-aware blurs of `x` at spatial σ `sigmas` (px) and range σ `range`: the
-/// piecewise linear bilateral filter of Durand and Dorsey, with Gaussian range weights
-/// at levels `range / 2.5` apart. Each level is blurred on a grid reduced to about a
-/// third of its σ and sampled back bilinearly, as a bilateral grid.
-fn bilateral<const N: usize>(
-    x: &[f32],
-    w: usize,
-    h: usize,
-    sigmas: [f32; N],
-    range: f32,
-) -> [Vec<f32>; N] {
-    let (lo, hi) = x
-        .iter()
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
-            (a.min(*v), b.max(*v))
-        });
-    let step = range / 2.5;
-    let count = (((hi - lo + 2. * range) / step).floor() as usize + 1).max(2);
-    let level = |j: usize| lo - range + step * j as f32;
-    let factors = sigmas.map(|s| ((s / 3.).floor() as usize).max(1));
-    // Per level, per scale: the filtered value on that scale's grid.
-    let filtered: Vec<[Grid; N]> = (0..count)
-        .into_par_iter()
-        .map(|j| {
-            let l = level(j);
-            let weight: Vec<f32> = x
-                .iter()
-                .map(|v| {
-                    let d = (v - l) / range;
-                    (-0.5 * d * d).exp()
-                })
-                .collect();
-            let weighted: Vec<f32> = weight.iter().zip(x).map(|(a, v)| a * v).collect();
-            std::array::from_fn(|s| {
-                let f = factors[s];
-                let (den, gw, gh) = reduce(&weight, w, h, f);
-                let (num, ..) = reduce(&weighted, w, h, f);
-                let sigma = sigmas[s] / f as f32;
-                let (den, num) = (gauss(&den, gw, gh, sigma), gauss(&num, gw, gh, sigma));
-                Grid {
-                    values: num
-                        .iter()
-                        .zip(&den)
-                        .map(|(n, d)| n / d.max(1e-12))
-                        .collect(),
-                    width: gw,
-                    height: gh,
-                    factor: f,
-                }
-            })
-        })
-        .collect();
-    std::array::from_fn(|s| {
-        (0..x.len())
-            .into_par_iter()
-            .map(|i| {
-                let v = x[i];
-                let j = (((v - lo + range) / step).floor().max(0.) as usize).min(count - 2);
-                let t = ((v - level(j)) / step).clamp(0., 1.);
-                let (px, py) = (i % w, i / w);
-                filtered[j][s].sample(px, py) * (1. - t) + filtered[j + 1][s].sample(px, py) * t
-            })
-            .collect()
-    })
-}
-
-/// A blurred level on a grid `factor` times coarser than the map.
-struct Grid {
-    values: Vec<f32>,
-    width: usize,
-    height: usize,
-    factor: usize,
-}
-impl Grid {
-    /// Bilinear value at map pixel `x`, `y`.
-    fn sample(&self, x: usize, y: usize) -> f32 {
-        if self.factor == 1 {
-            return self.values[y * self.width + x];
-        }
-        let f = self.factor as f32;
-        let fx = ((x as f32 + 0.5) / f - 0.5).clamp(0., (self.width - 1) as f32);
-        let fy = ((y as f32 + 0.5) / f - 0.5).clamp(0., (self.height - 1) as f32);
-        let (ix, iy) = (fx as usize, fy as usize);
-        let (jx, jy) = ((ix + 1).min(self.width - 1), (iy + 1).min(self.height - 1));
-        let (tx, ty) = (fx - ix as f32, fy - iy as f32);
-        let v = &self.values;
-        let top = v[iy * self.width + ix] * (1. - tx) + v[iy * self.width + jx] * tx;
-        let bottom = v[jy * self.width + ix] * (1. - tx) + v[jy * self.width + jx] * tx;
-        top * (1. - ty) + bottom * ty
-    }
-}
-
-/// Means of `f` × `f` blocks (partial at the right and bottom edges).
-fn reduce(x: &[f32], w: usize, h: usize, f: usize) -> (Vec<f32>, usize, usize) {
-    if f == 1 {
-        return (x.to_vec(), w, h);
-    }
-    let (gw, gh) = (w.div_ceil(f), h.div_ceil(f));
-    let mut sum = vec![0f32; gw * gh];
-    let mut count = vec![0u32; gw * gh];
-    for (i, v) in x.iter().enumerate() {
-        let g = (i / w / f) * gw + (i % w) / f;
-        sum[g] += v;
-        count[g] += 1;
-    }
-    (
-        sum.iter().zip(&count).map(|(s, c)| s / *c as f32).collect(),
-        gw,
-        gh,
-    )
-}
-
-/// A Gaussian blur of σ `sigma` px as three box blurs, clamped at the borders.
-pub(super) fn gauss(x: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    if sigma < 0.5 {
+/// Exact separable 1D Gaussian blur (radius `ceil(3 σ)`, edge-clamped).
+fn gaussian_blur(x: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
+    if sigma < 0.25 || w == 0 || h == 0 {
         return x.to_vec();
     }
-    let r = (((12. * sigma * sigma / 3. + 1.).sqrt() / 2.).round() as usize).max(1);
-    let rows = boxes(x, w, r);
-    let columns = boxes(&transpose(&rows, w, h), h, r);
-    transpose(&columns, h, w)
-}
-/// Three passes of a (2r+1)-wide mean along each row of width `w`, clamped at the ends.
-fn boxes(x: &[f32], w: usize, r: usize) -> Vec<f32> {
-    let mut out = x.to_vec();
-    let mut line = vec![0f32; w];
-    for row in out.chunks_mut(w) {
-        for _ in 0..3 {
-            let get = |i: isize| row[i.clamp(0, w as isize - 1) as usize];
-            let mut sum: f32 = (-(r as isize)..=r as isize).map(get).sum();
-            for (i, v) in line.iter_mut().enumerate() {
-                *v = sum / (2 * r + 1) as f32;
-                sum += get(i as isize + r as isize + 1) - get(i as isize - r as isize);
+    let r = (3. * sigma).ceil() as usize;
+    let inv2s2 = 0.5 / (sigma as f64 * sigma as f64);
+    let mut kernel = Vec::with_capacity(r + 1);
+    let mut sum = 1.0f64;
+    kernel.push(1.0f64);
+    for k in 1..=r {
+        let v = (-(k as f64 * k as f64) * inv2s2).exp();
+        kernel.push(v);
+        sum += 2. * v;
+    }
+    let kernel: Vec<f32> = kernel.into_iter().map(|v| (v / sum) as f32).collect();
+    let r_i = r as isize;
+    let w_i = w as isize;
+    let h_i = h as isize;
+
+    let mut tmp = vec![0f32; x.len()];
+    tmp.par_chunks_exact_mut(w)
+        .zip(x.par_chunks_exact(w))
+        .for_each(|(dst, row)| {
+            for (i, out) in dst.iter_mut().enumerate() {
+                let mut acc = row[i] * kernel[0];
+                let i_i = i as isize;
+                for k in 1..=r_i {
+                    let lo = (i_i - k).clamp(0, w_i - 1) as usize;
+                    let hi = (i_i + k).clamp(0, w_i - 1) as usize;
+                    acc += (row[lo] + row[hi]) * kernel[k as usize];
+                }
+                *out = acc;
             }
-            row.copy_from_slice(&line);
-        }
-    }
+        });
+
+    let mut out = vec![0f32; x.len()];
+    out.par_chunks_exact_mut(w)
+        .enumerate()
+        .for_each(|(y, dst)| {
+            let y_i = y as isize;
+            let center = &tmp[y * w..(y + 1) * w];
+            for (i, d) in dst.iter_mut().enumerate() {
+                *d = center[i] * kernel[0];
+            }
+            for k in 1..=r_i {
+                let wk = kernel[k as usize];
+                let lo = (y_i - k).clamp(0, h_i - 1) as usize;
+                let hi = (y_i + k).clamp(0, h_i - 1) as usize;
+                let r_lo = &tmp[lo * w..(lo + 1) * w];
+                let r_hi = &tmp[hi * w..(hi + 1) * w];
+                for i in 0..w {
+                    dst[i] += (r_lo[i] + r_hi[i]) * wk;
+                }
+            }
+        });
     out
 }
-fn transpose(x: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.; x.len()];
-    for y in 0..h {
-        for c in 0..w {
-            out[c * h + y] = x[y * w + c];
-        }
-    }
-    out
-}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn point(i: usize) -> ClaritySample {
-        ClaritySample {
-            indices: [i; 4],
-            weights: [1., 0., 0., 0.],
-        }
-    }
+
     #[test]
-    fn flat_photos_and_zero_clarity_are_unchanged() {
+    fn flat_image_and_zero_clarity_are_exact_identity() {
         let (w, h) = (40, 30);
-        let logs = vec![-2.; w * h];
-        let field = ClarityDetail::of(&logs, &logs, w, h, -1.).field(1.);
-        assert!((0..logs.len()).all(|i| field.at(point(i), logs[i]).abs() < 1e-5));
-        let logs: Vec<f32> = (0..w * h)
-            .map(|i| ((i * 7919) % 13) as f32 * 0.3 - 4.)
-            .collect();
-        let zero = ClarityDetail::of(&logs, &logs, w, h, -1.).field(0.);
-        assert!((0..logs.len()).all(|i| zero.at(point(i), logs[i]) == 0.));
-    }
-    #[test]
-    fn fine_luminance_cannot_create_detail_absent_from_the_measurement() {
-        let (w, h) = (16, 16);
-        let logs = vec![-2.; w * h];
-        let detail = ClarityDetail::of(&logs, &logs, w, h, -2.);
-        // Fine bright/dark samples can average to a flat measurement cell. They
-        // may guide an edge transition, but must not extrapolate new gain from
-        // a response whose measured neighbourhood has no contrast at all.
-        for amount in [-1., -0.5, 0.5, 1.] {
-            let field = detail.field(amount);
-            for fine in [-8., -4., -2., 0., 2.] {
-                let gain = field.at(point(8 * w + 8), fine);
-                assert!(gain.abs() < 1e-5, "{amount}, {fine}: {gain}");
-            }
+        let l = vec![0.35f32; w * h];
+        let map = NegClarityMap::of(&l, w, h);
+        for (&sq_b, &lv) in map.sqrt_blur().iter().zip(&l) {
+            assert!(eval_neg_ev(sq_b, lv, neg_alpha(1.)).abs() < 1e-5);
+            assert_eq!(eval_neg_ev(sq_b, lv, 0.), 0.);
         }
-    }
-    #[test]
-    fn reconstruction_is_continuous_across_measurement_cells() {
-        let (w, h) = (512, 16);
-        let logs: Vec<f32> = (0..w * h)
-            .map(|i| {
-                let x = (i % w) as f32;
-                -4. + 0.9 * (0.7 * x).sin() + 0.7 * (0.13 * x).sin()
-            })
-            .collect();
-        let field = ClarityDetail::of(&logs, &logs, w, h, -2.).field(1.);
-        for x in 1..w - 1 {
-            let at = |fx: f32| {
-                let i = fx as usize;
-                let t = fx - i as f32;
-                field.at(
-                    ClaritySample {
-                        indices: [i, i + 1, i, i + 1],
-                        weights: [1. - t, t, 0., 0.],
-                    },
-                    -4.,
-                )
-            };
-            let a = at(x as f32 - 1e-4);
-            let b = at(x as f32 + 1e-4);
-            assert!((a - b).abs() < 0.005, "{x}: {a} -> {b}");
-        }
-    }
-    #[test]
-    fn detail_gains_contrast_and_edges_stay_sharp() {
-        let (w, h) = (64, 48);
-        // A bright square on a dark ground, with fine texture on both.
-        let logs: Vec<f32> = (0..w * h)
-            .map(|i| {
-                let (x, y) = (i % w, i / w);
-                let level = if (16..48).contains(&x) && (12..36).contains(&y) {
-                    -1.
-                } else {
-                    -5.
-                };
-                level + if (x + y) % 2 == 0 { 0.2 } else { -0.2 }
-            })
-            .collect();
-        let g = ClarityDetail::of(&logs, &logs, w, h, -1.).field(1.);
-        let out: Vec<f32> = logs
-            .iter()
-            .enumerate()
-            .map(|(i, l)| l + g.at(point(i), *l))
-            .collect();
-        // Texture inside the square grows.
-        let i = 24 * w + 32;
-        assert!((out[i] - out[i + 1]).abs() > (logs[i] - logs[i + 1]).abs());
-        // The blur does not cross the 4 EV edge: within 2 EV of each side.
-        let [b, ..] = bilateral(&logs, w, h, [4.; 4], RANGE);
-        assert!((b[24 * w + 17] + 1.).abs() < 1. && (b[24 * w + 14] + 5.).abs() < 1.);
-    }
-    #[test]
-    fn weights_interpolate_through_the_fits() {
-        let close = |a: [[f32; KNOTS]; 4], b: [[f32; KNOTS]; 4]| {
-            a.as_flattened()
-                .iter()
-                .zip(b.as_flattened())
-                .all(|(a, b)| (a - b).abs() < 1e-6)
-        };
-        assert!(close(weights(0.5), WEIGHTS_50));
-        assert!(close(weights(1.), WEIGHTS_100));
-        assert!((weights(0.25)[1][4] - WEIGHTS_50[1][4] / 2.).abs() < 1e-6);
     }
 
     #[test]
-    fn masks_and_global_clarity_agree_between_map_samples() {
-        let (w, h) = (32, 16);
-        let logs: Vec<f32> = (0..w * h).map(|i| -7. + (i % 23) as f32 / 3.).collect();
-        let detail = ClarityDetail::of(&logs, &logs, w, h, -1.);
-        // Both signs, interpolated amounts, identity, and clipping the sum of a
-        // mask and global control to the supported range.
-        for amount in [-2., -1., -0.75, -0.5, -0.2, 0., 0.3, 0.5, 0.8, 1., 2.] {
-            let global = detail.field(amount);
-            for log_lum in [-14., -5., -1., 2.] {
-                let sample = ClaritySample {
-                    indices: [33, 34, 65, 66],
-                    weights: [0.2, 0.3, 0.4, 0.1],
-                };
-                let a = global.at(sample, log_lum);
-                let b = detail.at(sample, amount, log_lum);
-                assert!((a - b).abs() < 2e-6, "{amount}, {log_lum}: {a} / {b}");
+    fn step_edge_matches_camera_raw_across_hdr_range() {
+        let (w, h) = (512, 32);
+        let mut l = vec![0.25f32; w * h];
+        for y in 0..h {
+            for x in 256..w {
+                l[y * w + x] = 4.0;
             }
         }
+        let map = NegClarityMap::of(&l, w, h);
+        // Dark side next to a 4-stop HDR edge lifts strongly; bright side pulls down.
+        let dark_ev = eval_neg_ev(map.sqrt_blur()[16 * w + 254], 0.25, neg_alpha(1.));
+        let bright_ev = eval_neg_ev(map.sqrt_blur()[16 * w + 258], 4.0, neg_alpha(1.));
+        assert!(dark_ev > 1.5, "expected strong HDR lift, got {dark_ev}");
+        assert!(
+            bright_ev < -0.2,
+            "expected bright pull-down, got {bright_ev}"
+        );
+        // Far from the edge returns to identity.
+        assert!(eval_neg_ev(map.sqrt_blur()[16 * w + 10], 0.25, neg_alpha(1.)).abs() < 1e-4);
+        assert!(eval_neg_ev(map.sqrt_blur()[16 * w + 500], 4.0, neg_alpha(1.)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn shadow_taper_vanishes_in_deep_shadows_and_saturates_at_quarter_white() {
+        assert_eq!(neg_taper(0.), 0.);
+        assert_eq!(neg_taper(0.002), 0.);
+        assert!(neg_taper(0.05) > 0.45 && neg_taper(0.05) < 0.55);
+        assert_eq!(neg_taper(0.25), 1.);
+        assert_eq!(neg_taper(4.0), 1.);
+    }
+
+    #[test]
+    fn alpha_and_mask_composition_match_camera_raw() {
+        assert_eq!(neg_alpha(0.), 0.);
+        assert!((neg_alpha(0.25) - 0.2310).abs() < 1e-3);
+        assert!((neg_alpha(0.50) - 0.4258).abs() < 1e-3);
+        assert!((neg_alpha(0.75) - 0.5874).abs() < 1e-3);
+        assert!((neg_alpha(1.00) - 0.7186).abs() < 1e-3);
+        assert!((combined_neg_alpha(0., -0.5) - 0.3193).abs() < 2e-3);
+        assert!((combined_neg_alpha(0., -1.0) - 0.5390).abs() < 2e-3);
+        assert!((combined_neg_alpha(-0.3, -0.3) - 0.4215).abs() < 2e-3);
+        assert_eq!(combined_neg_alpha(0.5, -0.3), 0.);
     }
 }
