@@ -555,7 +555,7 @@ HDR reference family):
 | Dehaze | −70 to +100: the SDR operator, with the photo's haze, unclipped, as in SDR. Below −70 it is refused (−100 still misses below white on holdout). |
 | Post-crop vignette | Darkening in Highlight Priority runs in S3 (`CurveSet::set_vignette`, keyed on `max(R, G, B) / 2^(exposure + camera_exposure)`) and in Color Priority runs in S4 (`CameraProfile::finish_hdr_with`, before the profile tone curve, `white = 1.0`), both with full `Highlights` protection; Paint Overlay (both signs) and Highlight/Color Priority lightening run after sharpening in `hdr_spatial_finish` on linear values, unclipped ([Vignette and grain](#vignette-and-grain)). |
 | Grain | After the vignette: SDR's grain added to sRGB-curve-encoded values extended above 1, its strength going on above white and fading out by 16 times white. |
-| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity, Dehaze (−50 to +100) and Texture through the same stages as their global sliders, weighted by the mask; Contrast below white only, Color fading out by white, Whites, Saturation (−100 to +50), Sharpness and Noise on the encoded master; Point Tone Curves and Color Grading up to Amount 100% sequentially per mask in linear ProPhoto RGB ([Masks](#masks)). |
+| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity (−50 to +50), Dehaze (−50 to +100) and Texture through the same stages as their global sliders, weighted by the mask (negative Clarity scaled by 0.80 in HDR); Contrast below white only, Color fading out by white, Whites, Blacks, Saturation and Hue (at any Amount and overlapping), Sharpness and Noise on the encoded master; Color Grading (at any Amount) and Point Tone Curves (up to Amount 100%) sequentially per mask in linear ProPhoto RGB ([Masks](#masks)). |
 | HDR limit | Each channel rolled off to 2^limit from 97% of it (`model::hdr::roll_off`), last. |
 | Sharpening, resizing | On sRGB-curve-encoded values of the master's primaries, unclipped, with ProPhoto luminance; the limit applies after them. |
 
@@ -751,19 +751,25 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
 - **Color**: SDR's tint of the scene, in full up to a quarter of white and fading out
   by white on the pixel's brightest channel (`masks::local::color_hdr_strength`), as
   Camera Raw's stops tinting there.
-- **Saturation** from −100 to +100, overlapping masks added: Camera Raw 19.0.1's
-  PV2012 C1-smooth HSV/HSL operator on linear ProPhoto RGB, running after
-  `ProfileLookTable` and before `ProfileToneCurve` (`masks::local::saturate_hdr`,
-  `masks::local::desaturate_hdr`). Negative Saturation blends each channel toward the
-  smooth HSL lightness; positive Saturation boosts chroma around the smooth HSV value
-  with red/skin-tone protection on `[−60°, 45°]`, a quadratic shadow rolloff below
-  `1/16`, and a smooth cap near the gamut edge, at every brightness. The SDR rendition
-  keeps SDR's Oklab operator.
-- **Hue** from −180° to +180° (up to Amount 100%): Camera Raw 19.0.1's
-  `sqrt(Rec. 2020)` Rodrigues rotation around `(1, 1, 1)/√3` conserving `R + G + B`
-  (`masks::local::hue_hdr`), running right after Mask Saturation and before
-  `ProfileToneCurve`. Level-independent across stops above white; verified at `+30`,
-  `−60`, and `+100` on validation and holdout photos. Amount above 100% stays refused.
+- **Saturation** from −100 to +100 at any Amount (0–200%) and with overlapping masks:
+  Camera Raw 19.0.1's PV2012 C1-smooth HSV/HSL operator on linear ProPhoto RGB,
+  running after `ProfileLookTable` and before `ProfileToneCurve`
+  (`masks::local::saturate_hdr`, `masks::local::desaturate_hdr`). Negative Saturation
+  blends each channel toward the smooth HSL lightness; positive Saturation sums
+  `mask_weight * amount * saturation` across overlapping masks and boosts chroma around
+  the smooth HSV value with red/skin-tone protection on `[−60°, 45°]`, a quadratic
+  shadow rolloff below `1/16`, and a smooth exponential cap
+  `1 − (1/6) exp(−3 ln 2 · (u − 5/6))` above `u = 5/6` at every brightness. The SDR
+  rendition keeps SDR's Oklab operator.
+- **Hue** from −180° to +180° at any Amount (0–200%) and with overlapping masks: Camera
+  Raw 19.0.1's `sqrt(Rec. 2020)` Rodrigues rotation around `(1, 1, 1)/√3` conserving
+  `R + G + B` (`masks::local::hue_hdr_accum`), running right after Mask Saturation and
+  before `ProfileToneCurve`. Both HDR and SDR cap each mask's `mask_weight * amount` at
+  `1.0` (`accumulate_hdr_hue` in HDR; `accumulate` and GPU `load_delta` in SDR), partial
+  weights blend linearly in `sqrt(Rec. 2020)` space in HDR, and overlapping masks combine
+  symmetrically by chord length
+  `n = 2 |sin(θ/2)|`. Level-independent across stops above white; verified at Amount
+  100–200% and overlapping `+30° + +60°` on validation and holdout photos.
 - **Sharpness and Noise**: SDR's operators on the master's encoded values, as global
   sharpening is; they change detail, not tone.
 - **Whites**: Camera Raw's HDR mask Whites, a gain over brightness of one measured
@@ -795,21 +801,24 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   matching Camera Raw 19.0.1 in HDR (`0.001–0.005` stop median above white on six
   photos). Amount above 100% and curves ending steeply left of white
   (`> LEFT_END_MEASURED`) stay refused.
-- **Color Grading** (up to Amount 100%): runs after the mask's point curves in linear
+- **Color Grading** at any Amount (0–200%): runs after the mask's point curves in linear
   ProPhoto RGB (and after Black & White conversion, as in SDR), grading each channel in
   the normalized HDR tone-curve encoding `u = hdr_look::encode(x) / hdr_look::encode(16)`
-  (`ChannelCurves::channel_hdr_local`, with `luminance_hdr_local` scaling positive
-  Highlights Luminance by the profile's peak amplitude ratio when Blending/Balance widen
-  Highlights), then blending linearly once per mask
-  by the spatial mask weight (`0.004–0.008` stop median above white across six photos).
-  Amount above 100% stays refused.
+  (`ChannelCurves::channel_hdr_local`, with `Highlights` fitted in log-gain space,
+  `Global` composed after the three-way `Shadows/Midtones/Highlights` pass, and
+  `luminance_hdr_local` scaling positive Highlights Luminance by `peak_ratio^0.80` when
+  Blending/Balance widen Highlights), extrapolating gains linearly in `u` with
+  `CorrectionAmount` and blending linearly once per mask by the spatial mask weight
+  (`0.004–0.016` stop median above white across twelve validation and holdout photos at
+  Amount 150–200%).
 
-Hue at Amount above 100%, Saturation above +100, Color Grading at Amount above 100%,
-and Curve at Amount above 100% or ending steeply left of white refuse the master by
-name. A mask's Clarity renders where, with the photo's own and a look's, every
-pixel stays from 0 to +50, the global slider's range: it adds to the photo's in the
-global slider's stage. The check is conservative, taking each mask's Clarity at its
-Amount as reaching every pixel. A mask's Dehaze renders from −50 up to +100, and within
+Curve at Amount above 100% or ending steeply left of white refuses the master by
+name. A mask's Clarity renders where both the masks' own Clarity and, with the photo's
+and a look's own, every pixel stays from −50 to +50, the global slider's range: it adds
+to the photo's in the global slider's stage, with negative mask Clarity scaled by `0.80`
+in HDR to match Camera Raw 19.0.1's weaker negative `LocalClarity2012` (leaving SDR
+unchanged). The check is conservative, taking each mask's Clarity at its Amount as
+reaching every pixel. A mask's Dehaze renders from −50 up to +100, and within
 −70 to +100 with the photo's and look's own, overlapping masks added: it adds to the
 photo's in the global slider's stage too, and above +60 the master's is a little
 stronger, growing to 1.1 times at +100 (`scene_tone::hdr_mask_dehaze`), as Camera Raw's
@@ -827,8 +836,8 @@ print, [negative conversion](negative-conversion.md#limits)), Whites above
 mask, master or channel) whose last point is left of white and which, continued from
 it, passes 1.06 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`),
 Clarity beyond ±50, Dehaze below −70,
-a mask's Hue at Amount above 100%, a mask's Saturation above +100, a mask's Color Grading or Curve
-at Amount above 100%, a mask's Clarity outside 0 to +50 with the photo's own, a mask's
+a mask's Curve at Amount above 100%, a mask's Clarity outside −50 to +50 (alone or with
+the photo's own), a mask's
 Dehaze below −50 or outside −70 to +100 with the photo's own, a look that sets any of
 these ("Clarity beyond ±50, which the look sets, …"; Adobe
 Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:

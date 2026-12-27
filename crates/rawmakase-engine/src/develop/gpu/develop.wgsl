@@ -58,7 +58,7 @@ fn p(i: u32) -> f32 {
 }
 
 // masks::local: the pixel's summed mask adjustments, and whether any mask reaches it.
-const LOCAL_LEN: u32 = 18u;
+const LOCAL_LEN: u32 = 19u;
 const L_TEMPERATURE: u32 = 0u;
 const L_TINT: u32 = 1u;
 const L_EXPOSURE: u32 = 2u;
@@ -71,7 +71,8 @@ const L_DEHAZE: u32 = 10u;
 const L_HUE: u32 = 11u;
 const L_SATURATION: u32 = 12u;
 const L_COLOR: u32 = 15u;
-var<private> delta: array<f32, 18>;
+const L_HUE_MAX: u32 = 18u;
+var<private> delta: array<f32, 19>;
 var<private> masked: bool;
 fn load_delta(i: u32) {
     masked = false;
@@ -93,7 +94,13 @@ fn load_delta(i: u32) {
             masked = true;
             let w = f32(byte) / 255.0;
             for (var k = 0u; k < LOCAL_LEN; k++) {
-                delta[k] += table(base + i32(g * LOCAL_LEN + k)) * w;
+                if k == L_HUE {
+                    let h = table(base + i32(g * LOCAL_LEN + L_HUE)) * w;
+                    let cap = table(base + i32(g * LOCAL_LEN + L_HUE_MAX));
+                    delta[L_HUE] += select(h, clamp(h, -cap, cap), cap > 0.0);
+                } else if k != L_HUE_MAX {
+                    delta[k] += table(base + i32(g * LOCAL_LEN + k)) * w;
+                }
             }
         }
     }

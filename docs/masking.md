@@ -280,9 +280,11 @@ model's; removing the sky model removes it.
     ±50 mired or ±50 tint shift at ±100.
   - Texture and Clarity scale the samples by the local-contrast detail the global
     sliders use.
-  - Hue rotates and Saturation scales Oklab chroma before toning in SDR. In HDR
-    masters, Mask Saturation (−100 to +100) and Mask Hue (up to Amount 100%) use
-    Camera Raw 19.0.1's linear ProPhoto PV2012 HSV/HSL and `sqrt(Rec. 2020)`
+  - Hue rotates (capping each mask's `mask_weight * amount` at `1.0`, matching Camera
+    Raw) and Saturation scales
+    Oklab chroma before toning in SDR. In HDR masters, Mask Saturation (at any Amount
+    and with overlapping masks) and Mask Hue (at any Amount and with overlapping masks)
+    use Camera Raw 19.0.1's linear ProPhoto PV2012 HSV/HSL and `sqrt(Rec. 2020)`
     Rodrigues operators right after `ProfileLookTable` and before `ProfileToneCurve`
     ([HDR masks](hdr.md#masks)).
   - **Point curves and Color Grading** run together in one sequential per-mask
@@ -314,7 +316,8 @@ model's; removing the sky model removes it.
       untouched without matrix round-trip drift.
     - Recipes with mask Color Grading save as schema 20; recipes with
       non-default mask curves or local Refine Saturation save as schema 21.
-      Both render in HDR masters up to Amount 100% ([HDR masks](hdr.md#masks)).
+      Mask Color Grading renders in HDR masters across Amount 0–200%; mask Point
+      Tone Curves render up to Amount 100% ([HDR masks](hdr.md#masks)).
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
 - **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) and
@@ -332,10 +335,11 @@ model's; removing the sky model removes it.
 
 - Mask Blacks, local point curves, local Refine Saturation, and mask Color Grading are
   measured against Camera Raw 19.0.1 in both SDR and HDR (synthetic ramps/patches and
-  CC0 validation/holdout photos; [HDR masks](hdr.md#masks)). Mask Hue (up to Amount
-  100%) and Mask Saturation (−100 to +100) are measured against Camera Raw 19.0.1 in
-  HDR on synthetic color cubes, six validation photos, and six holdout photos
-  ([HDR masks](hdr.md#masks)). None of the other local sliders have been measured
+  CC0 validation/holdout photos; [HDR masks](hdr.md#masks)). Mask Hue and Mask
+  Saturation (including Amount above 100% and overlapping masks) and negative Mask
+  Clarity (−50 to 0) are measured against Camera Raw 19.0.1 in HDR on synthetic color
+  cubes, six validation photos, and six holdout photos ([HDR masks](hdr.md#masks)).
+  None of the other local sliders have been measured
   against Camera Raw in SDR: Contrast, Highlights, Shadows, Whites and Dehaze reuse the
   global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture, Clarity,
   Sharpness and Noise are our own approximations of Lightroom's behaviour.

@@ -3,9 +3,9 @@
 crates/rawmakase-engine/src/develop/color_grade_curves.bin.
 
 `render` has Photoshop 2026 (Camera Raw) render synthetic-d65.dng with each fitting
-case (about 750: every region at twelve hues and four saturations, Shadows, Midtones
-and Highlights over a grid of Blending and Balance, the Luminance sliders, and
-held-out checks) as 16-bit ProPhoto RGB, and keeps the mean of every chart patch in a
+case (about 825: every region at twelve hues and four saturations, Shadows and Midtones
+at hues 30 and 210 and Highlights at hues 30, 120 and 210 over a grid of Blending and
+Balance, the Luminance sliders, and held-out checks) as 16-bit ProPhoto RGB, and keeps the mean of every chart patch in a
 JSON file outside the repository (--refs); the TIFFs are deleted as they are read. It
 refuses to start while Photoshop has documents open.
 
@@ -19,9 +19,12 @@ What the renders show (see docs/color-mixer.md#color-grading):
   per-channel curves leaves 0.1-0.2 ΔE00; the same curves in sRGB, Display P3,
   Rec. 2020 or ACES AP1 primaries leave 0.6-4.4).
 - Each region's curves are, as gains, close to 1 + A1(x) p1 + A2(x) p2 (three terms
-  for Global), with profiles A over the channel value and coefficients p per channel
+  for Global; Highlights is fitted in log-gain space exp(A1(x) p1 + A2(x) p2) over
+  hues 30, 120, and 210 to tighten non-default Blending/Balance without growing the
+  table), with profiles A over the channel value and coefficients p per channel
   that depend on hue and saturation only. Blending and Balance change the profiles,
-  not the coefficients. Regions multiply.
+  not the coefficients. Shadows, Midtones and Highlights multiply, and Global composes
+  on top of the three-way pass.
 - Blending and Balance leave Global alone. Legacy split toning (SplitToning keys
   without ColorGrade keys) renders exactly as Blending 100.
 - Luminance is a curve common to the channels, applied before the tint. Under other
@@ -118,7 +121,8 @@ def cases():
         for lum in LUMINANCES:
             out[f'{r}-lum{lum:+d}'] = settings({r: (0, 0, lum)})
     for r in 'SMH':
-        for h in (30, 210):
+        grid_hues = (30, 120, 210) if r == 'H' else (30, 210)
+        for h in grid_hues:
             for b in BLENDS:
                 for a in BALANCES:
                     out[grid_name(r, h, b, a)] = settings({r: (h, 50, 0)}, b, a)
@@ -189,7 +193,8 @@ def fit_tables(data):
     for ri, r in enumerate('SMHG'):
         k = TERMS[r]
         keys = [(h, s) for h in HUES for s in SATURATIONS]
-        y = np.array([gain[hs_name(r, h, s)] - 1 for h, s in keys])          # cases x E x 3
+        transform = (lambda g: np.log(np.clip(g, 1e-4, None))) if r == 'H' else (lambda g: g - 1)
+        y = np.array([transform(gain[hs_name(r, h, s)]) for h, s in keys])   # cases x E x 3
         u, sv, vt = np.linalg.svd(y.transpose(1, 0, 2).reshape(N, -1), full_matrices=False)
         profiles = u[:, :k] * sv[:k]
         scale = np.abs(profiles).max(0)
@@ -200,10 +205,11 @@ def fit_tables(data):
         if r == 'G':
             globals_[:, :k] = profiles
         else:
+            grid_hues = (30, 120, 210) if r == 'H' else (30, 210)
+            ps = np.concatenate([coef[ri, HUES.index(h), 1, :, :k] for h in grid_hues], 0)
             for bi, b in enumerate(BLENDS):
                 for ai, a in enumerate(BALANCES):
-                    ys = np.concatenate([gain[grid_name(r, h, b, a)] - 1 for h in (30, 210)], 1)
-                    ps = np.concatenate([coef[ri, HUES.index(h), 1, :, :k] for h in (30, 210)], 0)
+                    ys = np.concatenate([transform(gain[grid_name(r, h, b, a)]) for h in grid_hues], 1)
                     grid[ri, bi, ai] = np.linalg.lstsq(ps, ys.T, rcond=None)[0].T
         for li, l in enumerate(LUMINANCES):
             lum[ri, li] = np.clip(gain[f'{r}-lum{l:+d}'].mean(1), 1e-3, None)
@@ -270,8 +276,7 @@ def lum_gain(t, ri, amount, blend, balance):
     return np.where(E > 0, ((E + offset) / np.maximum(E, 1e-9)) ** 2.2, 2 ** log[0])
 
 
-def operator_gains(t, regions, blend, balance):
-    """Per-channel gains at E for {region: (hue, saturation, luminance)} (0-360, 0-100, ±100)."""
+def _pass_gains(t, regions, blend, balance):
     lum = np.ones(N)
     tint = np.ones((N, 3))
     for r, (h, s, l) in regions.items():
@@ -279,10 +284,28 @@ def operator_gains(t, regions, blend, balance):
         if l:
             lum *= lum_gain(t, ri, l, blend, balance)
         if s:
-            tint *= 1 + profiles_at(t, ri, blend, balance) @ coef_at(t, ri, h, s).T
+            val = profiles_at(t, ri, blend, balance) @ coef_at(t, ri, h, s).T
+            tint *= np.exp(val) if r == 'H' else (1 + val)
     # Luminance first, then the tint on its result.
     after = np.clip(E ** 2.2 * lum, 0, 1) ** (1 / 2.2)
-    return lum[:, None] * np.stack([np.interp(after, E, tint[:, c]) for c in range(3)], 1)
+    return lum[:, None] * np.stack([np.interp(after, E, np.maximum(tint[:, c], 0)) for c in range(3)], 1)
+
+
+def _compose(first, then):
+    out = np.empty_like(first)
+    for c in range(3):
+        after = np.clip(E ** 2.2 * first[:, c], 0, 1) ** (1 / 2.2)
+        out[:, c] = first[:, c] * np.interp(after, E, then[:, c])
+    return out
+
+
+def operator_gains(t, regions, blend, balance):
+    """Per-channel gains at E for {region: (hue, saturation, luminance)} (0-360, 0-100, ±100)."""
+    smh = {r: v for r, v in regions.items() if r != 'G'}
+    glob = {'G': regions['G']} if 'G' in regions else {}
+    if smh and glob:
+        return _compose(_pass_gains(t, smh, blend, balance), _pass_gains(t, glob, blend, balance))
+    return _pass_gains(t, smh or glob, blend, balance)
 
 
 def de00(lab1, lab2):

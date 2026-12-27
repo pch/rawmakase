@@ -3,9 +3,11 @@
 //!
 //! Camera Raw grades each channel of linear ProPhoto RGB with its own curve: a
 //! channel's output depends on that channel's input only. A region's tint gains are
-//! 1 + Σ A_k(x) p_k, with profiles A over the channel value that Blending and Balance
-//! shape, and per-channel coefficients p that hue and saturation set; regions
-//! multiply. Luminance is one curve for all channels, applied before the tint.
+//! 1 + Σ A_k(x) p_k (and exp(Σ A_k(x) p_k) for Highlights, which tightens non-default
+//! Blending/Balance without enlarging the table), with profiles A over the channel value
+//! that Blending and Balance shape, and per-channel coefficients p that hue and saturation
+//! set. Shadows, Midtones and Highlights multiply, and Global composes on top of the
+//! three-way pass. Luminance is one curve for all channels, applied before the tint.
 use super::parametric::bracket;
 use crate::model::color_grading::Region;
 use crate::model::recipe::Recipe;
@@ -204,12 +206,12 @@ fn luminance(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; 
 
 /// HDR local-grading Luminance gains at `amount`, Blending and Balance.
 ///
-/// Positive Highlights Luminance in Camera Raw 19.0.1 grows with the Highlights profile's
-/// peak amplitude when positive Balance or wider Blending strengthens Highlights above its
-/// default `(0.5, 0.0)` peak (up to 3.17× in `color_grade_curves.bin`). Using the
-/// peak-aligned normalized lookup [`remap_weight_indices`] scaled by the peak amplitude
-/// ratio keeps the curve smooth and monotonic across every `(blending, balance)` pair
-/// (with no discontinuity when `peak_ratio < 1.0`). Shadows, Midtones, Global, and
+/// Positive Highlights Luminance in Camera Raw 19.0.1 grows sub-linearly with the
+/// Highlights profile's peak amplitude when positive Balance or wider Blending strengthens
+/// Highlights above its default `(0.5, 0.0)` peak (up to 2.90× in `color_grade_curves.bin`).
+/// Using the peak-aligned normalized lookup [`remap_weight_indices`] scaled by
+/// `peak_ratio^0.80` keeps the curve smooth and monotonic across every `(blending, balance)`
+/// pair (with no discontinuity when `peak_ratio < 1.0`). Shadows, Midtones, Global, and
 /// negative Highlights Luminance keep SDR's [`luminance`] curve (preserving encoded-offset
 /// shadow monotonicity).
 fn luminance_hdr_local(region: Region, amount: f32, blending: f32, balance: f32) -> [f32; SAMPLES] {
@@ -232,7 +234,10 @@ fn luminance_hdr_local(region: Region, amount: f32, blending: f32, balance: f32)
     let w: [f32; SAMPLES] = std::array::from_fn(|k| p[k][0] / pk);
     let w0: [f32; SAMPLES] = std::array::from_fn(|k| p0[k][0] / pk0);
     let at = remap_weight_indices(&w, &w0);
-    let ratio = (pk / pk0).abs();
+    // Camera Raw 19.0.1's positive Highlights Luminance grows sub-linearly with the
+    // Highlights tint profile's peak amplitude ratio (ratio^0.80 matches Blending=70,
+    // Balance=+25 across validation photos at Amount 100–200% to ~0.005 stop).
+    let ratio = (pk / pk0).abs().powf(0.80);
     std::array::from_fn(|k| (sample(&log, at[k]) * ratio).exp2())
 }
 
@@ -250,32 +255,55 @@ fn gains_with(
     balance: f32,
     lum_fn: fn(Region, f32, f32, f32) -> [f32; SAMPLES],
 ) -> Option<Gains> {
-    if settings.iter().all(|g| g[1] == 0. && g[2] == 0.) {
-        return None;
-    }
-    let mut lum = [1f32; SAMPLES];
-    let mut tint = [[1f32; 3]; SAMPLES];
-    for (region, [hue, saturation, amount]) in Region::ALL.into_iter().zip(settings) {
-        if amount != 0. {
-            let l = lum_fn(region, amount, blending, balance);
-            lum.iter_mut().zip(l).for_each(|(a, b)| *a *= b);
+    let pass = |regions: &[(Region, [f32; 3])]| -> Option<Gains> {
+        if regions.iter().all(|(_, g)| g[1] == 0. && g[2] == 0.) {
+            return None;
         }
-        if saturation != 0. {
-            let p = profiles(region, blending, balance);
-            let c = coefficients(region, hue, saturation);
-            for (g, a) in tint.iter_mut().zip(p) {
-                for (ch, coef) in g.iter_mut().zip(c) {
-                    *ch *= 1. + a.iter().zip(coef).map(|(a, c)| a * c).sum::<f32>();
+        let mut lum = [1f32; SAMPLES];
+        let mut tint = [[1f32; 3]; SAMPLES];
+        for &(region, [hue, saturation, amount]) in regions {
+            if amount != 0. {
+                let l = lum_fn(region, amount, blending, balance);
+                lum.iter_mut().zip(l).for_each(|(a, b)| *a *= b);
+            }
+            if saturation != 0. {
+                let p = profiles(region, blending, balance);
+                let c = coefficients(region, hue, saturation);
+                for (g, a) in tint.iter_mut().zip(p) {
+                    for (ch, coef) in g.iter_mut().zip(c) {
+                        let sum = a.iter().zip(coef).map(|(a, c)| a * c).sum::<f32>();
+                        // Highlights is fitted in log-gain space (`exp(A · p)`), cutting
+                        // non-default Blending/Balance error 3–7× with no extra table size.
+                        *ch *= if region == Region::Highlights {
+                            sum.exp()
+                        } else {
+                            1. + sum
+                        };
+                    }
                 }
             }
         }
+        // Luminance first, then the tint on its result.
+        let tint: [[f32; SAMPLES]; 3] =
+            std::array::from_fn(|c| std::array::from_fn(|i| tint[i][c]));
+        Some(std::array::from_fn(|k| {
+            let after = (encoded(k).powf(2.2) * lum[k]).clamp(0., 1.).powf(1. / 2.2);
+            std::array::from_fn(|c| lum[k] * sample(&tint[c], after * (SAMPLES - 1) as f32).max(0.))
+        }))
+    };
+    let smh = pass(&[
+        (Region::Shadows, settings[0]),
+        (Region::Midtones, settings[1]),
+        (Region::Highlights, settings[2]),
+    ]);
+    let global = pass(&[(Region::Global, settings[3])]);
+    // Global is composed after the three-way Shadows/Midtones/Highlights pass (matching
+    // Camera Raw on combined four-wheel grading and cutting `check-all-regions` error ~2×).
+    match (smh, global) {
+        (None, None) => None,
+        (Some(g), None) | (None, Some(g)) => Some(g),
+        (Some(first), Some(then)) => Some(compose(&first, &then)),
     }
-    // Luminance first, then the tint on its result.
-    let tint: [[f32; SAMPLES]; 3] = std::array::from_fn(|c| std::array::from_fn(|i| tint[i][c]));
-    Some(std::array::from_fn(|k| {
-        let after = (encoded(k).powf(2.2) * lum[k]).clamp(0., 1.).powf(1. / 2.2);
-        std::array::from_fn(|c| lum[k] * sample(&tint[c], after * (SAMPLES - 1) as f32).max(0.))
-    }))
 }
 
 /// `first`, then `then` on its result.
@@ -553,16 +581,37 @@ mod tests {
         let half = ChannelCurves::for_local(&grading, 0.5).unwrap();
         let full = ChannelCurves::for_local(&grading, 1.0).unwrap();
         let strong = ChannelCurves::for_local(&grading, 1.5).unwrap();
-        // Warm highlights lift red over blue above white, growing with Amount.
+        let double = ChannelCurves::for_local(&grading, 2.0).unwrap();
+        // Warm highlights lift red over blue above white, growing with Amount through 200%.
         let r_half = half.channel_hdr_local(0, 4.0);
         let r_full = full.channel_hdr_local(0, 4.0);
         let r_strong = strong.channel_hdr_local(0, 4.0);
+        let r_double = double.channel_hdr_local(0, 4.0);
         let b_full = full.channel_hdr_local(2, 4.0);
         assert!(
-            r_half > 4.0 && r_full > r_half && r_strong > r_full,
-            "{r_half} {r_full} {r_strong}"
+            r_half > 4.0 && r_full > r_half && r_strong > r_full && r_double > r_strong,
+            "{r_half} {r_full} {r_strong} {r_double}"
         );
         assert!(r_full > b_full, "{r_full} {b_full}");
+        // Global composes after the Shadows/Midtones/Highlights pass (matching
+        // `ChannelCurves::new` and `gains_with`).
+        let smh_only = Recipe {
+            grading: [
+                [210. / 360., 0.4, -0.15],
+                [35. / 360., 0.25, 0.1],
+                [50. / 360., 0.45, 0.15],
+            ],
+            ..Default::default()
+        };
+        let mut g_only = Recipe::default();
+        g_only.effects.global_grade = [300. / 360., 0.15, -0.05];
+        let mut both = smh_only.clone();
+        both.effects.global_grade = g_only.effects.global_grade;
+        let c_smh = ChannelCurves::new(&smh_only).unwrap();
+        let c_g = ChannelCurves::new(&g_only).unwrap();
+        let c_both = ChannelCurves::new(&both).unwrap();
+        let expected = compose(&c_smh.gain, &c_g.gain);
+        assert_eq!(c_both.gain, expected);
         // Cool shadows tint blue over red in shadows.
         let sr = full.channel_hdr_local(0, 0.04);
         let sb = full.channel_hdr_local(2, 0.04);

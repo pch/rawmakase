@@ -25,6 +25,7 @@ use std::sync::{Arc, Weak};
 /// masks' deltas.
 pub(crate) struct MaskWeights {
     pub(crate) deltas: Vec<LocalDelta>,
+    pub(crate) hdr_hue: Vec<super::local::HdrHueMask>,
     pub(crate) grades: Vec<Option<ChannelCurves>>,
     pub(crate) curves: Vec<Option<LocalCurveLut>>,
     pub(crate) group_indices: Vec<usize>,
@@ -36,10 +37,30 @@ impl MaskWeights {
     pub(crate) fn new(deltas: Vec<LocalDelta>, data: Arc<Vec<u8>>) -> Self {
         let n = deltas.len();
         let group_indices = (0..n).collect();
-        Self::with_groups(deltas, vec![None; n], vec![None; n], group_indices, data)
+        let hdr_hue = deltas
+            .iter()
+            .map(|d| {
+                let cap = d[super::local::slot::HUE_MAX];
+                if cap > 0. {
+                    let h = d[super::local::slot::HUE];
+                    super::local::hdr_hue_delta(cap.copysign(h), h.abs() / cap)
+                } else {
+                    super::local::hdr_hue_delta(d[super::local::slot::HUE], 1.)
+                }
+            })
+            .collect();
+        Self::with_groups(
+            deltas,
+            hdr_hue,
+            vec![None; n],
+            vec![None; n],
+            group_indices,
+            data,
+        )
     }
     pub(crate) fn with_groups(
         deltas: Vec<LocalDelta>,
+        hdr_hue: Vec<super::local::HdrHueMask>,
         grades: Vec<Option<ChannelCurves>>,
         curves: Vec<Option<LocalCurveLut>>,
         group_indices: Vec<usize>,
@@ -47,12 +68,29 @@ impl MaskWeights {
     ) -> Self {
         Self {
             deltas,
+            hdr_hue,
             grades,
             curves,
             group_indices,
             data,
             packed: Default::default(),
         }
+    }
+    /// Whether any active mask carries an HDR Hue rotation.
+    pub(crate) fn has_hdr_hue(&self) -> bool {
+        self.hdr_hue.iter().any(|h| h[2] > 0. && h[3] > 0.)
+    }
+    /// The accumulated HDR Hue rotation at pixel `i`.
+    pub(crate) fn hdr_hue_at(&self, i: usize) -> super::local::HdrHueDelta {
+        let n = self.hdr_hue.len();
+        let w = &self.data[i * n..(i + 1) * n];
+        let mut sum = [0.; 4];
+        for (h, &v) in self.hdr_hue.iter().zip(w) {
+            if v > 0 && h[2] > 0. && h[3] > 0. {
+                super::local::accumulate_hdr_hue(&mut sum, h, v as f32 / 255.);
+            }
+        }
+        sum
     }
     /// Whether any active mask carries Color Grading curves.
     pub(crate) fn has_grades(&self) -> bool {
@@ -259,6 +297,7 @@ impl MaskWeights {
         self.data.len()
             + packed
             + n * super::local::LEN * 4
+            + n * 4 * 4
             + self.grades.len() * std::mem::size_of::<Option<ChannelCurves>>()
             + curve_bytes
     }
@@ -273,12 +312,14 @@ impl MaskWeights {
         filters: &crate::develop::filters::ResolvedFilters,
     ) -> Option<Self> {
         let mut deltas = Vec::with_capacity(self.groups());
+        let mut hdr_hue = Vec::with_capacity(self.groups());
         let mut grades = Vec::with_capacity(self.groups());
         let mut curves = Vec::with_capacity(self.groups());
         let mut group_indices = Vec::with_capacity(self.groups());
         for (idx, m) in super::active_masks(masks, filters) {
             group_indices.push(idx);
             deltas.push(m.adjust.delta(m.amount));
+            hdr_hue.push(super::local::hdr_hue_delta(m.adjust.hue, m.amount));
             grades.push(ChannelCurves::for_local(&m.adjust.grading, m.amount));
             curves.push(LocalCurveLut::from_curves(&m.curves, m.amount));
         }
@@ -287,6 +328,7 @@ impl MaskWeights {
         }
         Some(Self {
             deltas,
+            hdr_hue,
             grades,
             curves,
             group_indices,
@@ -407,6 +449,7 @@ pub(crate) struct Weigher {
     groups: Vec<Group>,
     group_indices: Vec<usize>,
     deltas: Vec<LocalDelta>,
+    hdr_hue: Vec<super::local::HdrHueMask>,
     grades: Vec<Option<ChannelCurves>>,
     curves: Vec<Option<LocalCurveLut>>,
     ranges: bool,
@@ -443,6 +486,7 @@ impl Weigher {
         let mut groups = Vec::new();
         let mut group_indices = Vec::new();
         let mut deltas = Vec::new();
+        let mut hdr_hue = Vec::new();
         let mut grades = Vec::new();
         let mut curves = Vec::new();
         let selected: Vec<(usize, &MaskGroup)> = match selection {
@@ -516,6 +560,7 @@ impl Weigher {
             });
             group_indices.push(i);
             deltas.push(m.adjust.delta(m.amount));
+            hdr_hue.push(super::local::hdr_hue_delta(m.adjust.hue, m.amount));
             grades.push(match selection {
                 Selection::Active(_) => ChannelCurves::for_local(&m.adjust.grading, m.amount),
                 Selection::One(_) => None,
@@ -533,6 +578,7 @@ impl Weigher {
             groups,
             group_indices,
             deltas,
+            hdr_hue,
             grades,
             curves,
             ranges,
@@ -653,6 +699,7 @@ impl Weigher {
         }
         MaskWeights::with_groups(
             self.deltas.clone(),
+            self.hdr_hue.clone(),
             self.grades.clone(),
             self.curves.clone(),
             self.group_indices.clone(),

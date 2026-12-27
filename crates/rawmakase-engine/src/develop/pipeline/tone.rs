@@ -330,9 +330,13 @@ impl HdrFinish {
             }
             None => p,
         };
-        let local_color = local_delta.filter(|d| local::uses(d, &[slot::HUE, slot::SATURATION]));
+        let local_hue = local.and_then(|l| l.hdr_hue).filter(|h| h[2] > 0.);
+        let local_color = local_delta
+            .filter(|d| local_hue.is_some() || local::uses(d, &[slot::HUE, slot::SATURATION]));
         let between_look_and_tone = |p: [f32; 3]| {
-            let p = local_color.map_or(p, |d| local::hue_saturation_hdr(d, p));
+            let p = local_color.map_or(p, |d| {
+                local::hue_saturation_hdr_with(d, local_hue.as_ref(), p)
+            });
             apply_cp(p)
         };
         let rgb = match &r.profile {

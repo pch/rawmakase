@@ -121,8 +121,12 @@ pub(crate) mod slot {
     pub(crate) const NOISE: usize = 14;
     /// Three log2 channel gains of linear light.
     pub(crate) const COLOR: usize = 15;
+    /// Per-mask `|hue|` magnitude cap so `accumulate` / GPU `load_delta` can cap
+    /// `coverage * amount` at `1.0` (`(hue * amount * w).clamp(-|hue|, |hue|)`)
+    /// rather than capping `amount` before coverage.
+    pub(crate) const HUE_MAX: usize = 18;
 }
-pub(crate) const LEN: usize = 18;
+pub(crate) const LEN: usize = 19;
 /// Slider values at one pixel, summed over its masks.
 pub(crate) type LocalDelta = [f32; LEN];
 
@@ -175,16 +179,73 @@ impl LocalDeltas for LocalAdjust {
             }
         }
         let mut d = d.map(|v| v * amount);
+        // Camera Raw caps per-mask `coverage * amount` at 1.0 for LocalHue in both SDR
+        // and HDR: keep uncapped `self.hue * amount` in `slot::HUE` and store `|hue|`
+        // in `slot::HUE_MAX` so `accumulate` and GPU `load_delta` clamp after multiplying
+        // by spatial coverage (`hue * min(w * amount, 1.0)`).
+        d[slot::HUE_MAX] = self.hue.abs();
         // Camera Raw takes the Amount before its curve: Shadows +100 at Amount 50 is +50.
         d[slot::HIGHLIGHTS] = mask_tone(self.highlights * amount);
         d[slot::SHADOWS] = mask_tone(self.shadows * amount);
         d
     }
 }
-/// Adds `weight` times `delta` to `sum`.
+/// Per-mask HDR Hue descriptor stored in [`MaskWeights`](super::eval::MaskWeights):
+/// `[cos θ - 1, sin θ, 2 |sin(θ / 2)|, amount]`.
+///
+/// At each pixel, [`accumulate_hdr_hue`] caps each mask's effective weight
+/// `w_eff = (weight * amount).min(1.0)` and accumulates chord-weighted sums into an
+/// [`HdrHueDelta`] (`[sum(w_eff*n*(cos θ - 1)), sum(w_eff*n*sin θ), sum(w_eff*n), sum(w_eff*n²)]`).
+pub(crate) type HdrHueMask = [f32; 4];
+
+/// Accumulated per-pixel HDR Mask Hue rotation across active masks:
+/// `[sum(w_eff*n*(cos θ - 1)), sum(w_eff*n*sin θ), sum(w_eff*n), sum(w_eff*n²)]`.
+pub(crate) type HdrHueDelta = [f32; 4];
+
+/// Builds a per-mask [`HdrHueMask`] descriptor for `hue_deg` (degrees) and `amount`
+/// (`CorrectionAmount`).
+pub(crate) fn hdr_hue_delta(hue_deg: f32, amount: f32) -> HdrHueMask {
+    if hue_deg == 0. || amount <= 0. {
+        return [0.; 4];
+    }
+    let rad = hue_deg.to_radians();
+    let (s, c) = rad.sin_cos();
+    let dx = c - 1.;
+    let dy = s;
+    let n = dx.hypot(dy);
+    if n <= 1e-9 {
+        return [0.; 4];
+    }
+    [dx, dy, n, amount]
+}
+
+/// Adds one mask's contribution at spatial `weight` (`0..=1`) to `sum`, capping
+/// `weight * amount` at `1.0` per mask so `Amount > 100%` never over-weights a mask
+/// in an overlap.
+pub(crate) fn accumulate_hdr_hue(sum: &mut HdrHueDelta, mask: &HdrHueMask, weight: f32) {
+    let [dx, dy, n, amount] = *mask;
+    if n <= 1e-9 || amount <= 0. || weight <= 0. {
+        return;
+    }
+    let wn = (weight * amount).min(1.) * n;
+    sum[0] += wn * dx;
+    sum[1] += wn * dy;
+    sum[2] += wn;
+    sum[3] += wn * n;
+}
+
+/// Adds `weight` times `delta` to `sum`, capping each mask's `slot::HUE` contribution
+/// at `±delta[slot::HUE_MAX]` when `slot::HUE_MAX > 0` so SDR Hue caps `weight * amount`
+/// at `1.0` after combining coverage and Amount.
 pub(crate) fn accumulate(sum: &mut LocalDelta, delta: &LocalDelta, weight: f32) {
-    for (s, d) in sum.iter_mut().zip(delta) {
-        *s += d * weight;
+    for k in 0..LEN {
+        if k == slot::HUE {
+            let h = delta[slot::HUE] * weight;
+            let cap = delta[slot::HUE_MAX];
+            sum[slot::HUE] += if cap > 0. { h.clamp(-cap, cap) } else { h };
+        } else if k != slot::HUE_MAX {
+            sum[k] += delta[k] * weight;
+        }
     }
 }
 pub(crate) fn uses(d: &LocalDelta, slots: &[usize]) -> bool {
@@ -421,7 +482,9 @@ pub(crate) fn saturate_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
     let u_eff = if u <= 5. / 6. {
         u
     } else {
-        1. - (1. / 6.) * (-2.06 * (u - 5. / 6.)).exp()
+        // Fitted on Camera Raw 19.0.1 through k = 4.0 (skin-tone and non-skin patches):
+        // 1 - (1/6) * 8^(-(u - 5/6)) = 1 - (1/6) * exp(-3 ln(2) * (u - 5/6)).
+        1. - (1. / 6.) * (-(3. * std::f32::consts::LN_2) * (u - 5. / 6.)).exp()
     };
     let a = 1. / (1. - u_eff * (1. - s_sm)).max(1e-4);
     [r, g, b].map(|v| (v_sm + a * (v - v_sm)).max(0.))
@@ -451,15 +514,10 @@ pub(crate) fn desaturate_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
     let keep = (1. + k).max(0.);
     [r, g, b].map(|v| l_sm + (v - l_sm) * keep)
 }
-/// A mask's Hue in the HDR master, on linear ProPhoto RGB `p` (after `ProfileLookTable`
-/// and Mask Saturation, before `ProfileToneCurve`): Camera Raw 19.0.1 rotates
-/// `sqrt(max(rgb_rec2020, 0))` around the neutral axis `(1, 1, 1)/√3` by `d[slot::HUE]`
-/// degrees and squares back, preserving `R + G + B` in linear Rec. 2020.
-pub(crate) fn hue_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
-    let deg = d[slot::HUE];
-    if deg == 0. {
-        return p;
-    }
+/// Applies a `(c, s)` chroma transform in `sqrt(max(rgb_rec2020, 0))` around the neutral
+/// axis `(1, 1, 1)/√3`, squaring back and preserving `R + G + B` in linear Rec. 2020
+/// when any component clamps at zero.
+fn hue_hdr_cs(c: f32, s: f32, p: [f32; 3]) -> [f32; 3] {
     let x = crate::color::rec2020::prophoto_to_rec2020(p);
     let x_pos = x.map(|v| v.max(0.));
     let sum_in = x_pos[0] + x_pos[1] + x_pos[2];
@@ -467,10 +525,9 @@ pub(crate) fn hue_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
         return p;
     }
     let z = x_pos.map(f32::sqrt);
-    let (s, c) = deg.to_radians().sin_cos();
     let mean = (z[0] + z[1] + z[2]) / 3.;
     let k = s * (1. / 3f32.sqrt());
-    // R(theta) * z = mean + c * (z - mean) + k * [z2 - z1, z0 - z2, z1 - z0]
+    // R(c, s) * z = mean + c * (z - mean) + k * [z2 - z1, z0 - z2, z1 - z0]
     let zr = [
         mean + c * (z[0] - mean) + k * (z[2] - z[1]),
         mean + c * (z[1] - mean) + k * (z[0] - z[2]),
@@ -484,15 +541,49 @@ pub(crate) fn hue_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
     if clamped {
         let sum_out = y[0] + y[1] + y[2];
         if sum_out > 1e-12 {
-            let scale = sum_in / sum_out;
+            // Preserve ||zr||² rather than `sum_in`: identical to `sum_in` for unit
+            // rotations (c² + s² == 1) and C¹-continuous across min(zr) = 0 for
+            // feathered edges and overlapping masks where c² + s² < 1.
+            let sum_zr2 = zr[0] * zr[0] + zr[1] * zr[1] + zr[2] * zr[2];
+            let scale = sum_zr2 / sum_out;
             y = y.map(|v| v * scale);
         }
     }
     crate::color::rec2020::rec2020_to_prophoto(y).map(|v| v.max(0.))
 }
+/// A mask's Hue in the HDR master, on linear ProPhoto RGB `p` (after `ProfileLookTable`
+/// and Mask Saturation, before `ProfileToneCurve`), evaluated from the accumulated
+/// [`HdrHueDelta`] across all active masks covering the pixel.
+pub(crate) fn hue_hdr_accum(h: &HdrHueDelta, p: [f32; 3]) -> [f32; 3] {
+    let [dx, dy, n, n2] = *h;
+    if n <= 1e-9 || n2 <= 1e-9 {
+        return p;
+    }
+    let t = (n * n / n2).min(1.);
+    let c = 1. + t * (dx / n);
+    let s = t * (dy / n);
+    hue_hdr_cs(c, s, p)
+}
+/// A mask's Hue in the HDR master, on linear ProPhoto RGB `p` (after `ProfileLookTable`
+/// and Mask Saturation, before `ProfileToneCurve`): Camera Raw 19.0.1 rotates
+/// `sqrt(max(rgb_rec2020, 0))` around the neutral axis `(1, 1, 1)/√3` by `d[slot::HUE]`
+/// degrees and squares back, preserving `R + G + B` in linear Rec. 2020.
+pub(crate) fn hue_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
+    let deg = d[slot::HUE];
+    if deg == 0. {
+        return p;
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    hue_hdr_cs(c, s, p)
+}
 /// A mask's Saturation then Hue in the HDR master, on linear ProPhoto RGB `p` (after
-/// `ProfileLookTable` and before `ProfileToneCurve`).
-pub(crate) fn hue_saturation_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
+/// `ProfileLookTable` and before `ProfileToneCurve`). When `hue` is `Some`, uses the
+/// multi-mask / capped [`HdrHueDelta`] accumulator; otherwise falls back to `d[slot::HUE]`.
+pub(crate) fn hue_saturation_hdr_with(
+    d: &LocalDelta,
+    hue: Option<&HdrHueDelta>,
+    p: [f32; 3],
+) -> [f32; 3] {
     let p = if d[slot::SATURATION] > 0. {
         saturate_hdr(d, p)
     } else if d[slot::SATURATION] < 0. {
@@ -500,7 +591,16 @@ pub(crate) fn hue_saturation_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
     } else {
         p
     };
-    hue_hdr(d, p)
+    match hue {
+        Some(h) => hue_hdr_accum(h, p),
+        None => hue_hdr(d, p),
+    }
+}
+/// A mask's Saturation then Hue in the HDR master, on linear ProPhoto RGB `p` (after
+/// `ProfileLookTable` and before `ProfileToneCurve`).
+#[cfg(test)]
+pub(crate) fn hue_saturation_hdr(d: &LocalDelta, p: [f32; 3]) -> [f32; 3] {
+    hue_saturation_hdr_with(d, None, p)
 }
 /// Local Hue (degrees) and Saturation on Oklab.
 pub(crate) fn hue_saturation(d: &LocalDelta, mut lab: [f32; 3]) -> [f32; 3] {
@@ -646,6 +746,152 @@ mod tests {
         let sat_then_hue = hue_hdr(&d, saturate_hdr(&d, p));
         assert_eq!(combined, sat_then_hue);
     }
+
+    /// HDR Mask Hue caps `mask_weight * amount` at 1.0, blends partial weights linearly
+    /// in `sqrt(Rec. 2020)` space, and combines overlapping masks symmetrically by chord
+    /// length (SDR `accumulate` and GPU `load_delta` likewise cap `coverage * amount` at
+    /// `1.0` per mask via `slot::HUE_MAX`).
+    #[test]
+    fn hdr_hue_accumulator_caps_amount_and_combines_overlapping_masks() {
+        let p = [0.8, 0.35, 0.2];
+        // Single mask at Amount 1.0, 1.5, and 2.0 renders identically.
+        let mut s1 = [0.; 4];
+        let mut s15 = [0.; 4];
+        let mut s2 = [0.; 4];
+        accumulate_hdr_hue(&mut s1, &hdr_hue_delta(30., 1.0), 1.0);
+        accumulate_hdr_hue(&mut s15, &hdr_hue_delta(30., 1.5), 1.0);
+        accumulate_hdr_hue(&mut s2, &hdr_hue_delta(30., 2.0), 1.0);
+        let q1 = hue_hdr_accum(&s1, p);
+        let q15 = hue_hdr_accum(&s15, p);
+        let q2 = hue_hdr_accum(&s2, p);
+        for c in 0..3 {
+            assert!((q15[c] - q1[c]).abs() < 1e-6, "{q15:?} vs {q1:?}");
+            assert!((q2[c] - q1[c]).abs() < 1e-6, "{q2:?} vs {q1:?}");
+        }
+        // Half spatial weight at Amount 2.0 equals full weight at Amount 1.0.
+        let mut half_a2 = [0.; 4];
+        accumulate_hdr_hue(&mut half_a2, &hdr_hue_delta(30., 2.0), 0.5);
+        let q_half_a2 = hue_hdr_accum(&half_a2, p);
+        for c in 0..3 {
+            assert!(
+                (q_half_a2[c] - q1[c]).abs() < 1e-6,
+                "{q_half_a2:?} vs {q1:?}"
+            );
+        }
+        // Partial weight blends linearly in sqrt(Rec. 2020) space.
+        let mut half_a1 = [0.; 4];
+        accumulate_hdr_hue(&mut half_a1, &hdr_hue_delta(60., 1.0), 0.5);
+        let mut full_60 = [0.; 4];
+        accumulate_hdr_hue(&mut full_60, &hdr_hue_delta(60., 1.0), 1.0);
+        let q_half = hue_hdr_accum(&half_a1, p);
+        let q_60 = hue_hdr_accum(&full_60, p);
+        let to_s = |rgb: [f32; 3]| {
+            crate::color::rec2020::prophoto_to_rec2020(rgb).map(|v| v.max(0.).sqrt())
+        };
+        let (sp, sq, sh) = (to_s(p), to_s(q_60), to_s(q_half));
+        for c in 0..3 {
+            let mid = 0.5 * (sp[c] + sq[c]);
+            assert!((sh[c] - mid).abs() < 1e-5, "{sh:?} vs {mid}");
+        }
+        // Overlapping +30° and +60° masks are order-independent and sit between +30° and +60°;
+        // raising one full-weight mask's Amount above 100% keeps its effective weight capped at 1.0.
+        let mut ab = [0.; 4];
+        accumulate_hdr_hue(&mut ab, &hdr_hue_delta(30., 1.0), 1.0);
+        accumulate_hdr_hue(&mut ab, &hdr_hue_delta(60., 1.0), 1.0);
+        let mut ba = [0.; 4];
+        accumulate_hdr_hue(&mut ba, &hdr_hue_delta(60., 1.0), 1.0);
+        accumulate_hdr_hue(&mut ba, &hdr_hue_delta(30., 1.0), 1.0);
+        assert_eq!(hue_hdr_accum(&ab, p), hue_hdr_accum(&ba, p));
+        let mut a200_b100 = [0.; 4];
+        accumulate_hdr_hue(&mut a200_b100, &hdr_hue_delta(30., 2.0), 1.0);
+        accumulate_hdr_hue(&mut a200_b100, &hdr_hue_delta(60., 1.0), 1.0);
+        assert_eq!(hue_hdr_accum(&a200_b100, p), hue_hdr_accum(&ab, p));
+        // Feathered mask edges across all 256 byte steps stay continuous when zr crosses 0
+        // (no step discontinuity at the clamped boundary when c² + s² < 1).
+        for deg in [30., 60., 90., 180.] {
+            let mask = hdr_hue_delta(deg, 1.0);
+            for r20 in [[1.0, 0.0, 0.0], [1.0, 0.01, 0.01], [1.0, 0.02, 0.02]] {
+                let pro = crate::color::rec2020::rec2020_to_prophoto(r20);
+                let mut prev_sum: Option<f32> = None;
+                for byte in 0..=255u8 {
+                    let mut acc = [0.; 4];
+                    accumulate_hdr_hue(&mut acc, &mask, byte as f32 / 255.);
+                    let out = hue_hdr_accum(&acc, pro);
+                    let out_r20 = crate::color::rec2020::prophoto_to_rec2020(out);
+                    let sum = out_r20[0] + out_r20[1] + out_r20[2];
+                    if let Some(ps) = prev_sum {
+                        assert!(
+                            (sum - ps).abs() < 0.02,
+                            "luminance jump on deg={deg} r20={r20:?} byte={byte}: {ps} -> {sum}"
+                        );
+                    }
+                    prev_sum = Some(sum);
+                }
+            }
+        }
+        // SDR caps `coverage * amount` at 1.0 per mask during accumulation (not `amount`
+        // before coverage): Hue 30° at Amount 2.0 and coverage 102/255 (0.4) produces
+        // 30 * min(2 * 0.4, 1) = 24°, while 0.5 and 1.0 both cap at 30°.
+        let adj = LocalAdjust {
+            hue: 30.,
+            ..Default::default()
+        };
+        let d_half = adj.delta(0.5);
+        let d_one = adj.delta(1.0);
+        let d_two = adj.delta(2.0);
+        let accum_hue = |d: &LocalDelta, w: f32| {
+            let mut sum = [0.; LEN];
+            accumulate(&mut sum, d, w);
+            sum[slot::HUE]
+        };
+        assert!((accum_hue(&d_half, 1.0) - 15.).abs() < 1e-5);
+        assert!((accum_hue(&d_one, 1.0) - 30.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 102. / 255.) - 24.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 0.5) - 30.).abs() < 1e-5);
+        assert!((accum_hue(&d_two, 1.0) - 30.).abs() < 1e-5);
+        // Same cap applies to negative Hue and through MaskWeights::delta.
+        let neg = LocalAdjust {
+            hue: -30.,
+            ..Default::default()
+        }
+        .delta(2.0);
+        assert!((accum_hue(&neg, 102. / 255.) + 24.).abs() < 1e-5);
+        assert!((accum_hue(&neg, 1.0) + 30.).abs() < 1e-5);
+        let weights = crate::develop::masks::MaskWeights::new(
+            vec![d_two],
+            std::sync::Arc::new(vec![102, 128, 255]),
+        );
+        assert!((weights.delta(0).unwrap()[slot::HUE] - 24.).abs() < 1e-5);
+        assert!((weights.delta(1).unwrap()[slot::HUE] - 30.).abs() < 1e-5);
+        assert!((weights.delta(2).unwrap()[slot::HUE] - 30.).abs() < 1e-5);
+    }
+
+    /// Positive HDR Mask Saturation above +100 (`k > 1.0`, from Amount > 100% or
+    /// overlapping masks) stays finite, monotonic, and smoothly capped below the gamut
+    /// boundary with the `-3 ln 2` exponent above `u = 5/6`.
+    #[test]
+    fn hdr_saturation_smooth_cap_above_100() {
+        // On a low-chroma red/orange color (inside the red/skin-tone window where
+        // w < 1, so u = k * w traverses the 5/6 smooth-cap knee across k = 1.5..4.0),
+        // chroma grows strictly monotonically while staying finite and non-negative.
+        let p = [1.8, 1.55, 1.5];
+        let mut prev_spread = 0f32;
+        for k in [0.5f32, 1.0, 1.5, 2.0, 4.0] {
+            let mut d = [0.; LEN];
+            d[slot::SATURATION] = k;
+            let q = saturate_hdr(&d, p);
+            assert!(q.iter().all(|v| v.is_finite() && *v >= 0.), "k={k}: {q:?}");
+            let spread = q[0] - q[2];
+            assert!(spread > prev_spread, "k={k}: {spread} <= {prev_spread}");
+            assert!(q[2] > 0., "k={k} must stay strictly positive: {q:?}");
+            prev_spread = spread;
+        }
+        // On a heavily saturated color, extreme k stays finite and non-negative.
+        let mut d = [0.; LEN];
+        d[slot::SATURATION] = 4.0;
+        let q = saturate_hdr(&d, [1.8, 0.9, 0.6]);
+        assert!(q.iter().all(|v| v.is_finite() && *v >= 0.), "{q:?}");
+    }
     #[test]
     // 0.318 is a measured ratio, not 1/π.
     #[allow(clippy::approx_constant)]
@@ -697,7 +943,7 @@ mod tests {
         let d = a.delta(0.5);
         assert_eq!(d[slot::EXPOSURE], 0.5);
         assert_eq!(d[slot::CONTRAST], 0.25);
-        assert!(d[slot::COLOR..].iter().all(|v| *v == 0.));
+        assert!(d[slot::COLOR..slot::COLOR + 3].iter().all(|v| *v == 0.));
         let tinted = LocalAdjust {
             color: [0.6, 0.5],
             ..Default::default()
