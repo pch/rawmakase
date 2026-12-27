@@ -354,15 +354,17 @@ panic = "abort"
 # Workspace crates compile unoptimized by default so the large UI, app, catalog
 # and CLI crates build quickly on every edit and CI PR run (where rust-cache
 # strips workspace artifacts). Third-party dependencies compile once at
-# opt-level = 2 and stay cached, while hot pixel/RAW/imaging workspace crates
-# keep opt-level = 1 so interactive preview, RAW decoding, rendering and test
+# opt-level = 1 and stay cached (preserving rustc cross-crate generic sharing
+# and keeping cold CI builds and cache size within budget), while hot
+# pixel/RAW/imaging and core library workspace crates keep opt-level = 1 so
+# interactive preview, RAW decoding, rendering, export, stack limits and test
 # suites stay fast.
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"
 
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 
 [profile.dev.package.rawmakase-core]
 opt-level = 1
@@ -379,10 +381,19 @@ opt-level = 1
 [profile.dev.package.rawmakase-engine]
 opt-level = 1
 
+[profile.dev.package.rawmakase-export]
+opt-level = 1
+
 [profile.dev.package.rawmakase-faces]
 opt-level = 1
 
+[profile.dev.package.rawmakase-filter-kernel]
+opt-level = 1
+
 [profile.dev.package.rawmakase-hdr-merge]
+opt-level = 1
+
+[profile.dev.package.rawmakase-inference]
 opt-level = 1
 
 [profile.dev.package.rawmakase-model]
