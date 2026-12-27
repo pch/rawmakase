@@ -364,10 +364,10 @@ fn rgb_tone(p: [f32; 3], curve: impl Fn(f32) -> f32) -> [f32; 3] {
 /// beyond ([`crate::color::hdr_curve::HdrPointCurve::extension`]), and each channel
 /// curve's that is not the identity, when any is not.
 /// The GPU parameters for [`HdrCurves`]: whether Levels apply and, when the master point
-/// curve is not the identity, its extension and hold flag.
+/// curve is not the identity, its extension (`[start, value, slope]`).
 pub(crate) struct HdrCurvesGpu {
     pub(crate) levels: bool,
-    pub(crate) master: Option<([f32; 3], bool)>,
+    pub(crate) master: Option<[f32; 3]>,
 }
 
 pub(crate) struct HdrFinishGpu<'a> {
@@ -386,7 +386,7 @@ impl HdrFinish {
             contrast: self.contrast.as_ref().map(|c| c.gpu()),
             curves: self.curves.as_ref().map(|c| HdrCurvesGpu {
                 levels: c.levels.is_some(),
-                master: c.master.as_ref().map(|m| (m.extension(), m.holds())),
+                master: c.master.as_ref().map(|m| m.extension()),
             }),
             channels: self
                 .curves
@@ -1188,9 +1188,10 @@ fn cached_photo_measures(
 ) {
     let needs_haze = crate::develop::scene_tone::needs_haze(r);
     let (Some(copy), Some(cache)) = (im.measured, im.measures) else {
+        let pm = photo_measures(im, r, camera);
         return (
-            photo_measures(im, r, camera),
-            needs_haze.then(|| Arc::new(photo_haze(im, r, camera))),
+            pm,
+            needs_haze.then(|| Arc::new(photo_haze(im, r, camera, pm.sensor_white.exp2()))),
             None,
         );
     };
@@ -1248,7 +1249,12 @@ fn cached_photo_measures(
         // Not initialised in place either: a render that waited on it could be the
         // task this measure's parallel work runs. Renders measuring it at the same time
         // compute the same haze; the first one stored is kept.
-        let haze = Arc::new(photo_haze(im, r, camera));
+        let haze = Arc::new(photo_haze(
+            im,
+            r,
+            camera,
+            measured.measures.sensor_white.exp2(),
+        ));
         measured.haze.get_or_init(|| haze).clone()
     });
     (measured.measures, haze, Some(measured))
@@ -1491,7 +1497,7 @@ fn photo_measures_with(
     // For SDR positive Whites (`whites_p99` and `whites_p01`), remove single-pixel
     // point sources via a 3×3 median on the reduced copy, box-reduce to `MAX_EDGE`
     // (128 px), and exclude flat cells (tested at as-shot white balance).
-    let (whites_p99, hdr_whites_p99, whites_p01) =
+    let (whites_p99, hdr_whites_p99, hdr_whites_p01, whites_p01) =
         if !grid_lum.is_empty() && !rendered && white > 1e-6 {
             let (bw, bh) = (as_shot_measures.bw, as_shot_measures.bh);
             let med_s = (cw.max(ch) > edge as usize && cw >= 3 && ch >= 3)
@@ -1530,16 +1536,19 @@ fn photo_measures_with(
             } else {
                 kth(&mut all_cells, 99)
             };
-            let hwp99 = if kept.len() >= 25 && kept.len() * 500 >= total_cells {
-                kth(&mut kept, 99)
-            } else {
-                kth(&mut all_cells, 99)
-            };
             let k01 = (all_cells.len() - 1) / 100;
             let wp01 = *all_cells.select_nth_unstable_by(k01, f32::total_cmp).1;
-            (Some(wp99), Some(hwp99), Some(wp01))
+            let (hwp99, hwp01) = hdr_whites_quantiles(
+                small,
+                r,
+                &grid_lum,
+                src_s,
+                [cx0, cy0, cw, ch],
+                edge as usize,
+            );
+            (Some(wp99), Some(hwp99), Some(hwp01), Some(wp01))
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
     let lum: &[f32] = active_lum.as_deref().unwrap_or(&grid_lum);
     let min = lum.par_iter().copied().reduce(|| f32::INFINITY, f32::min);
@@ -1552,6 +1561,7 @@ fn photo_measures_with(
     let whites_p99 = whites_p99.unwrap_or(p99);
     let hdr_whites_p99 = hdr_whites_p99.unwrap_or(p99);
     let whites_p01 = whites_p01.unwrap_or(min);
+    let hdr_whites_p01 = hdr_whites_p01.unwrap_or(whites_p01);
     let dark_slice = unretouched_lum.as_deref().unwrap_or(lum);
     let dark = if dark_slice.is_empty() {
         min
@@ -1605,6 +1615,7 @@ fn photo_measures_with(
         p99: crate::develop::local_tone::level(p99),
         whites_p99: crate::develop::local_tone::level(whites_p99),
         hdr_whites_p99: crate::develop::local_tone::level(hdr_whites_p99),
+        hdr_whites_p01: crate::develop::local_tone::level(hdr_whites_p01),
         whites_p01: crate::develop::local_tone::level(whites_p01),
         rendered,
         contrast_pivot,
@@ -1612,6 +1623,161 @@ fn photo_measures_with(
     // Ordinary rendered files never reuse `as_shot_measures` (no as-shot WB profile
     // reuse or RAW flat-cell pass), so release the `camera_as_shot` buffer here.
     (pm, (!rendered).then_some(as_shot_measures))
+}
+
+/// Computes `(hdr_whites_p99, hdr_whites_p01)` for Camera Raw's HDR positive Whites
+/// anchor: applies built-in lens vignetting and distortion crop when active (so cameras
+/// whose built-in vignetting is not baked into `measurement_source` still anchor their
+/// corner highlights as Camera Raw does), removes single-pixel specks via a 3×3 median,
+/// takes `hdr_whites_p99` on the box-reduced `edge` (128 px) grid excluding flat /
+/// dark-noise cells (`range <= (1e-4 * mean).max(1e-4)`), and takes `hdr_whites_p01` on
+/// the pre-median measurement grid before the 128 px reduction so fine dark shadows in
+/// narrow-DR photos are not averaged upward.
+fn hdr_whites_quantiles(
+    small: &CameraImage,
+    r: &Recipe,
+    grid_lum: &[f32],
+    med_lum: &[f32],
+    [cx0, cy0, cw, ch]: [usize; 4],
+    edge: usize,
+) -> (f32, f32) {
+    let file_correction = !r.file_lens_correction_left_out(&small.metadata);
+    let lens = small
+        .metadata
+        .lens
+        .as_ref()
+        .filter(|l| file_correction && l.default_on);
+    let vig = lens
+        .filter(|l| !l.vignetting_measured)
+        .and_then(|l| Some((l.vignetting.as_ref()?, l.centre)));
+    let lens_map = lens
+        .filter(|l| l.distortion.is_some() && small.width > 1 && small.height > 1)
+        .and_then(|_| crate::develop::image_space::LensMap::builtin_default(small));
+
+    let adjusted: Option<Vec<f32>> = if vig.is_some() || lens_map.is_some() {
+        let (sw, sh) = (small.width as f32, small.height as f32);
+        let half = sw.hypot(sh) * 0.5;
+        let vig_gain = |sx: f32, sy: f32| match vig {
+            Some((table, [vx, vy])) => {
+                let dx = sx + 0.5 - vx * sw;
+                let dy = sy + 0.5 - vy * sh;
+                table.eval(dx.hypot(dy) / half)
+            }
+            None => 1.,
+        };
+        let sample_grid = |sx: f32, sy: f32| {
+            let fx = (sx - cx0 as f32).clamp(0., (cw - 1) as f32);
+            let fy = (sy - cy0 as f32).clamp(0., (ch - 1) as f32);
+            let (x0, y0) = (fx as usize, fy as usize);
+            let (x1, y1) = ((x0 + 1).min(cw - 1), (y0 + 1).min(ch - 1));
+            let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+            let a = grid_lum[y0 * cw + x0] * (1. - tx) + grid_lum[y0 * cw + x1] * tx;
+            let b = grid_lum[y1 * cw + x0] * (1. - tx) + grid_lum[y1 * cw + x1] * tx;
+            a * (1. - ty) + b * ty
+        };
+        let mut out = vec![0f32; cw * ch];
+        if let Some(ref map) = lens_map {
+            // Sample over the rectified `ImageFrame::inset` (mapped across `cw × ch`).
+            let inset = crate::model::image_frame::ImageFrame::new(small).inset;
+            let [ix0, iy0, iw, ih] =
+                if inset.iter().all(|v| v.is_finite()) && inset[2] > 0. && inset[3] > 0. {
+                    [inset[0] * sw, inset[1] * sh, inset[2] * sw, inset[3] * sh]
+                } else {
+                    [cx0 as f32, cy0 as f32, cw as f32, ch as f32]
+                };
+            out.par_iter_mut().enumerate().for_each(|(i, dst)| {
+                let (x, y) = (i % cw, i / cw);
+                let ox = ix0 + (x as f32 + 0.5) * iw / cw as f32 - 0.5;
+                let oy = iy0 + (y as f32 + 0.5) * ih / ch as f32 - 0.5;
+                let [sx, sy] = map.forward(ox, oy);
+                *dst = sample_grid(sx, sy) * vig_gain(sx, sy);
+            });
+        } else {
+            out.par_iter_mut().enumerate().for_each(|(i, dst)| {
+                let (x, y) = (i % cw, i / cw);
+                *dst = grid_lum[i] * vig_gain((cx0 + x) as f32, (cy0 + y) as f32);
+            });
+        }
+        Some(out)
+    } else {
+        None
+    };
+
+    let med_adj = adjusted.as_deref().and_then(|plane| {
+        (cw.max(ch) > edge && cw >= 3 && ch >= 3).then(|| median_3x3(plane, cw, ch))
+    });
+    let src = med_adj
+        .as_deref()
+        .or(adjusted.as_deref())
+        .unwrap_or(med_lum);
+
+    let scale = (edge as f32 / cw.max(ch) as f32).min(1.);
+    let (bw, bh) = (
+        ((cw as f32 * scale).round() as usize).max(1),
+        ((ch as f32 * scale).round() as usize).max(1),
+    );
+    let total_cells = bw * bh;
+    let mut all_cells = Vec::with_capacity(total_cells);
+    let mut kept = Vec::with_capacity(total_cells);
+    for by in 0..bh {
+        let y0 = by * ch / bh;
+        let y1 = ((by + 1) * ch / bh).max(y0 + 1);
+        for bx in 0..bw {
+            let x0 = bx * cw / bw;
+            let x1 = ((bx + 1) * cw / bw).max(x0 + 1);
+            let count = (x1 - x0) * (y1 - y0);
+            let (mean, is_flat) = if count > 1 {
+                let mut sum = 0f32;
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for yy in y0..y1 {
+                    let row = yy * cw;
+                    for xx in x0..x1 {
+                        let v = src[row + xx];
+                        sum += v;
+                        lo = lo.min(v);
+                        hi = hi.max(v);
+                    }
+                }
+                let mean = sum / count as f32;
+                (mean, hi - lo <= (1e-4 * mean).max(1e-4))
+            } else {
+                let idx = y0 * cw + x0;
+                let v = src[idx];
+                let mut diff = 0f32;
+                if y0 > 0 {
+                    diff = diff.max((v - src[idx - cw]).abs());
+                }
+                if y0 + 1 < ch {
+                    diff = diff.max((v - src[idx + cw]).abs());
+                }
+                if x0 > 0 {
+                    diff = diff.max((v - src[idx - 1]).abs());
+                }
+                if x0 + 1 < cw {
+                    diff = diff.max((v - src[idx + 1]).abs());
+                }
+                (v, diff <= (1e-4 * v).max(1e-4))
+            };
+            all_cells.push(mean);
+            if !is_flat {
+                kept.push(mean);
+            }
+        }
+    }
+    let kth = |vals: &mut Vec<f32>, pct: usize| {
+        let k = (vals.len() - 1) * pct / 100;
+        *vals.select_nth_unstable_by(k, f32::total_cmp).1
+    };
+    let p99 = if kept.len() >= 25 && kept.len() * 500 >= total_cells {
+        kth(&mut kept, 99)
+    } else {
+        kth(&mut all_cells, 99)
+    };
+    let p01_src = adjusted.as_deref().unwrap_or(grid_lum);
+    let k01 = (p01_src.len() - 1) / 100;
+    let p01 = kth_smallest_par(p01_src.len(), k01, |i| p01_src[i]);
+    (p99, p01)
 }
 #[derive(Clone, Copy)]
 struct OrdF32(f32);
@@ -1727,6 +1893,7 @@ pub(super) fn photo_haze(
     im: Source,
     r: &Recipe,
     camera: Camera,
+    sensor_white: f32,
 ) -> crate::develop::scene_tone::Haze {
     let mr = measure_recipe(im, r);
     let copy = MeasuredCopy::for_recipe(im, &mr);
@@ -1766,6 +1933,7 @@ pub(super) fn photo_haze(
             small.width as usize,
             small.height as usize,
             copy.mask.as_deref(),
+            sensor_white,
         )
     }
 }

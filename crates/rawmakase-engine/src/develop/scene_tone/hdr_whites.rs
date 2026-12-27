@@ -11,7 +11,7 @@
 //! `1 + A(w, L) * S / (S + 1)` keyed on `S = L255(rgb) = 0.25 R + 0.50 G + 0.25 B`
 //! before the default black toe, with `A_100(L) = (4 / min(L, 2))^2 - 1` (plateaus at
 //! `A_100 = 3` from `L = 2` up, i.e. `level >= 1`) and
-//! `1 + A(w, L) = (1 + A_100(L))^(w^1.409)`. It does not follow the sensor's white or
+//! `1 + A(w, L) = (1 + A_100(L))^(w^1.385)`. It does not follow the sensor's white or
 //! the HDR limit, and is sampled onto the shared 85-knot log2 grid so CPU and GPU
 //! (`develop.wgsl`) share one lookup.
 #[rustfmt::skip]
@@ -60,14 +60,14 @@ pub(crate) fn gains(whites: f32, level: f32) -> [f32; SAMPLES] {
 /// Camera Raw 19.0.1 applies `rgb * (1 + A * S / (S + 1))` keyed on `S = L255(rgb)`
 /// before the default black toe, with:
 /// - `A_100(L) = (4 / min(L, 2))^2 - 1` (plateaus at `A_100 = 3` for `L >= 2`, i.e. `level >= 1`),
-/// - `1 + A(w, L) = (1 + A_100(L))^(w^1.409)` (`0.75^1.409 ≈ 2/3`).
+/// - `1 + A(w, L) = (1 + A_100(L))^(w^1.385)`.
 ///
 /// Sampled onto the shared log2 grid so CPU and GPU (`develop.wgsl`) share one lookup.
 fn positive(whites: f32, level: f32) -> [f32; SAMPLES] {
     let l = level.clamp(-5., 1.).exp2();
     let ratio = 4. / l;
     let base = ratio * ratio; // 1 + A_100(L)
-    let a = base.powf(whites.powf(1.409)) - 1.;
+    let a = base.powf(whites.powf(1.385)) - 1.;
     std::array::from_fn(|k| {
         let x = (FIRST + k as f32 * STEP).exp2();
         (1. + a * x / (x + 1.)).log2()
@@ -108,14 +108,14 @@ mod tests {
         // at scene 8 gives 1 + 24/9 = 3.667 (1.874 EV).
         assert!((gain(&gains(1., 4.), 1.) - 1.322).abs() < 0.005);
         assert!((gain(&gains(1., 4.), 8.) - 1.874).abs() < 0.005);
-        assert!((gain(&gains(0.5, 4.), 1.) - 0.425).abs() < 0.005);
+        assert!((gain(&gains(0.5, 4.), 1.) - 0.433).abs() < 0.005);
         assert_eq!(gains(1., 1.), gains(1., 6.));
         // A darker photo (L = 0.5, level = −1): A_100 = 63, +100 at scene 0.3 gives
         // 1 + 63 * 0.3 / 1.3 = 15.538 (3.958 EV).
-        assert!((gain(&gains(0.5, -1.), 0.3) - 0.903).abs() < 0.01);
+        assert!((gain(&gains(0.5, -1.), 0.3) - 0.930).abs() < 0.01);
         assert!((gain(&gains(1., -1.), 0.3) - 3.958).abs() < 0.01);
-        // L = 1 (level = 0), at +25: A = 16^(0.25^1.409) - 1 = 0.481, at x=1 -> 1.241 (0.311 EV).
-        assert!((gain(&gains(0.25, 0.), 1.) - 0.311).abs() < 0.01);
+        // L = 1 (level = 0), at +25: A = 16^(0.25^1.385) - 1 = 0.501, at x=1 -> 1.250 (0.322 EV).
+        assert!((gain(&gains(0.25, 0.), 1.) - 0.322).abs() < 0.01);
         // Monotonic in Whites, and from no gain at 0.
         for level in [-3., -1.3, 0., 1.7, 4.] {
             let mut last = 0.;

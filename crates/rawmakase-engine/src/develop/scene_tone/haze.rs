@@ -13,8 +13,9 @@
 //! Positive Dehaze removes haze via `J = (p − A) / t + A` with
 //! `t = max(1 − ω(s) · d, t_min)` and physical cap `d ≤ min_c(p_c / A_c)` so sub-cell
 //! edges never drive dark pixels below zero (#600). Negative Dehaze adds haze using the
-//! same airlight and density map via `I = t · p + (1 − t) · A` with
-//! `t = exp(−κ(|s|) · d)`.
+//! same airlight and density map: RAW/HDR uses Camera Raw 19.0.1's geometric slider law
+//! `p · (I_100 / p)^|s|` with `t_100 = (1 − 0.86 · d)^4.7` and Exposure-invariant
+//! tapered `veil_floor`; SDR rendered files keep `t = 1 / (1 + κ(|s|) · d)`.
 use rayon::prelude::*;
 use std::sync::Arc;
 
@@ -52,15 +53,14 @@ const OMEGA_RENDERED: [(f32, f32); 5] = [
     (0.75, 0.72),
     (1., 0.88),
 ];
-/// Negative Dehaze magnitudes `|s|` and optical-depth multiplier `κ(|s|)` in
-/// `t = exp(−κ(|s|) · d)`; linear between knots.
-const NEG_STRENGTH: [(f32, f32); 5] = [
-    (0., 0.),
-    (0.25, 0.50),
-    (0.50, 1.25),
-    (0.75, 2.30),
-    (1.00, 4.30),
-];
+/// Negative Dehaze optical-depth veil floor factor (`veil_floor = VEIL_FLOOR_FACTOR * mean_raw`,
+/// where `mean_raw` is the Exposure-0 mean luminance divided by `sensor_white`), measured across
+/// Camera Raw 19.0.1 synthetic probes at `BlackRender = None` across sky shares 0.5%–75% and
+/// baseline exposures 0–3 EV (`0.86 * 0.0295 = 0.02537`, matching observed `0.02534–0.02554`).
+const VEIL_FLOOR_FACTOR: f32 = 0.0295;
+/// Negative Dehaze full-strength (−100) transmission curve `t_100 = (1 − NEG_TRANSMISSION_SCALE · d)^NEG_TRANSMISSION_POWER`.
+const NEG_TRANSMISSION_SCALE: f32 = 0.86;
+const NEG_TRANSMISSION_POWER: f32 = 4.7;
 /// Negative Dehaze magnitudes `|s|` and optical-depth multiplier `κ(|s|)` in
 /// `t = 1 / (1 + κ(|s|) · d)` for SDR rendered files.
 const NEG_STRENGTH_RENDERED: [(f32, f32); 5] = [
@@ -90,6 +90,10 @@ pub(crate) struct Haze {
     /// Whether this haze was measured for an SDR rendered file (guided-filtered density,
     /// rendered `omega` knots, and `1 / (1 + κ·d)` negative transmission).
     pub(crate) rendered: bool,
+    /// Global optical-depth veil floor for RAW/HDR negative Dehaze
+    /// (`VEIL_FLOOR_FACTOR * mean(luminance(scene) / sensor_white)`), Exposure-invariant
+    /// because it depends only on the Exposure-0 scene relative to sensor white.
+    pub(crate) veil_floor: f32,
 }
 
 impl Haze {
@@ -99,20 +103,22 @@ impl Haze {
     /// ProPhoto).
     #[cfg(test)]
     pub(crate) fn of(ranked: &[[f32; 3]], scene: &[[f32; 3]], width: usize, height: usize) -> Self {
-        Self::build(ranked, scene, width, height, false, None)
+        Self::build(ranked, scene, width, height, false, None, 1.0)
     }
 
     /// As [`Self::build`], restricting the airlight sample pool to cells where `active` is
     /// true (used for cropped negative scans so clamped border copies do not bias the
-    /// haziest percentile).
+    /// haziest percentile). `sensor_white` is the linear scene luminance of sensor clip at
+    /// Exposure 0.
     pub(crate) fn of_in_mask(
         ranked: &[[f32; 3]],
         scene: &[[f32; 3]],
         width: usize,
         height: usize,
         active: Option<&[bool]>,
+        sensor_white: f32,
     ) -> Self {
-        Self::build(ranked, scene, width, height, false, active)
+        Self::build(ranked, scene, width, height, false, active, sensor_white)
     }
 
     /// As [`Self::of`], for an SDR rendered file (`F⁻¹`-inverted JPEG/PNG/TIFF): refines
@@ -126,7 +132,7 @@ impl Haze {
         width: usize,
         height: usize,
     ) -> Self {
-        Self::build(ranked, scene, width, height, true, None)
+        Self::build(ranked, scene, width, height, true, None, 1.0)
     }
 
     /// As [`Self::of_in_mask`], for an SDR rendered file (`F⁻¹`-inverted JPEG/PNG/TIFF),
@@ -138,7 +144,7 @@ impl Haze {
         height: usize,
         active: Option<&[bool]>,
     ) -> Self {
-        Self::build(ranked, scene, width, height, true, active)
+        Self::build(ranked, scene, width, height, true, active, 1.0)
     }
 
     fn build(
@@ -148,6 +154,7 @@ impl Haze {
         height: usize,
         rendered: bool,
         active: Option<&[bool]>,
+        sensor_white: f32,
     ) -> Self {
         assert_eq!(scene.len(), width * height);
         assert_eq!(ranked.len(), scene.len());
@@ -161,6 +168,7 @@ impl Haze {
                 air: [1e-6; 3],
                 density: Vec::new(),
                 rendered,
+                veil_floor: 0.,
             };
         }
         let long = width.max(height) as f32;
@@ -254,12 +262,30 @@ impl Haze {
                 .map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. })
                 .collect()
         };
+        let veil_floor = if rendered || !sensor_white.is_finite() || sensor_white <= 1e-6 {
+            0.
+        } else {
+            let (mut sum, mut count) = (0f64, 0usize);
+            for (i, p) in scene.iter().enumerate() {
+                if active.is_none_or(|mask| mask[i]) && p.iter().all(|v| v.is_finite()) {
+                    let y_norm = (super::luminance(*p) / sensor_white).clamp(0., 1.);
+                    sum += f64::from(y_norm);
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                VEIL_FLOOR_FACTOR * (sum / count as f64) as f32
+            } else {
+                0.
+            }
+        };
         Self {
             width,
             height,
             air,
             density,
             rendered,
+            veil_floor,
         }
     }
 }
@@ -314,12 +340,8 @@ pub(crate) fn omega_hdr(s: f32) -> f32 {
     w1 + (w1 - w0) / (s1 - s0) * (s - s1)
 }
 
-/// Optical-depth multiplier `κ(|s|)` for negative Dehaze `s < 0` (`mag = -s`, 0 to 1).
-pub(crate) fn neg_strength(mag: f32) -> f32 {
-    piecewise(&NEG_STRENGTH, mag)
-}
-
-/// As [`neg_strength`], for SDR rendered files (`t = 1 / (1 + κ(|s|) · d)`).
+/// Negative Dehaze optical-depth multiplier `κ(|s|)` for SDR rendered files
+/// (`t = 1 / (1 + κ(|s|) · d)`), piecewise linear over [`NEG_STRENGTH_RENDERED`].
 pub(crate) fn neg_strength_rendered(mag: f32) -> f32 {
     piecewise(&NEG_STRENGTH_RENDERED, mag)
 }
@@ -424,9 +446,13 @@ impl Dehazing {
         std::array::from_fn(|c| j[c].max(CHANNEL_FLOOR * p[c] * ratio))
     }
 
-    /// Negative Dehaze: adds atmospheric haze `I = t · p + (1 − t) · A` using the same
-    /// airlight and optical-depth map. RAW files use `t = exp(−κ(|s|) · d)` and SDR
-    /// rendered files use `t = 1 / (1 + κ(|s|) · d)`, both with `d ≤ Y / Y_A`.
+    /// Negative Dehaze: adds atmospheric haze toward `air`.
+    ///
+    /// RAW and HDR files compute full-strength (−100) haze with transmission
+    /// `t_100 = (1 − 0.86 · d)^4.7` and interpolate geometrically in the slider
+    /// magnitude `m`: `I_c(m) = p_c · (I_100_c / p_c)^m`, matching Camera Raw's exact
+    /// per-channel power law across global and mask amounts. SDR rendered files keep
+    /// `t = 1 / (1 + κ(|s|) · d)` where `strength` is `κ(|s|)`.
     pub(crate) fn apply_negative(
         &self,
         p: [f32; 3],
@@ -442,13 +468,41 @@ impl Dehazing {
         let ya = super::luminance(air).max(1e-9);
         let y_rel = y / ya;
         let density = self.sample_density(pos, y_rel);
-        let d = density.min(y_rel) * dark_weight(y);
-        let t = if self.haze.rendered {
-            1. / (1. + strength * d)
-        } else {
-            (-strength * d).exp()
+        let d_local = density.min(y_rel) * dark_weight(y);
+        if self.haze.rendered {
+            let t = 1. / (1. + strength * d_local);
+            return std::array::from_fn(|c| t * p[c] + (1. - t) * air[c]);
+        }
+        // Camera Raw's shadow veil floor is constant below `d = 0.10` and tapers smoothly
+        // to zero by `d = 0.25` (measured across BE=0 vs BE=3 synthetic ramps in CR 19.0.1).
+        let vf_w = {
+            let u = ((0.25 - d_local) / (0.25 - 0.10)).clamp(0., 1.);
+            u * u * (3. - 2. * u)
         };
-        std::array::from_fn(|c| t * p[c] + (1. - t) * air[c])
+        let d = (d_local + self.haze.veil_floor * vf_w).min(1.);
+        let t100 = (1. - NEG_TRANSMISSION_SCALE * d)
+            .max(0.)
+            .powf(NEG_TRANSMISSION_POWER);
+        let t_lin = t100.powf(strength);
+        std::array::from_fn(|c| {
+            let ac = air[c].max(0.);
+            let i100 = t100 * p[c] + (1. - t100) * ac;
+            if (strength - 1.).abs() < 1e-6 {
+                return i100;
+            }
+            // Scale-invariant shifted geometric interpolation on the non-negative part
+            // so the channel stays continuous across 0 (avoiding a branch cliff at
+            // `p[c] == 0` between CPU and GPU) while matching `p * (i100 / p)^m` for
+            // all positive pixels and staying exact at `m = 0` and `m = 1`.
+            let base = p[c].max(0.);
+            let neg = p[c].min(0.);
+            let i100_pos = t100 * base + (1. - t100) * ac;
+            let eps = (1e-5 * ac).max(1e-9);
+            let pos =
+                ((base + eps).powf(1. - strength) * (i100_pos + eps).powf(strength) - eps).max(0.);
+            let v = if base < ac { pos.min(ac) } else { pos.max(ac) };
+            v + neg * t_lin
+        })
     }
 }
 
@@ -745,8 +799,8 @@ mod tests {
         let p = scene[y * w + x];
         let lum = super::super::luminance;
         let l0 = lum(p);
-        let l50 = lum(dehazing.apply_negative(p, neg_strength(0.5), [x as f32, y as f32], 1.));
-        let l100 = lum(dehazing.apply_negative(p, neg_strength(1.0), [x as f32, y as f32], 1.));
+        let l50 = lum(dehazing.apply_negative(p, 0.5, [x as f32, y as f32], 1.));
+        let l100 = lum(dehazing.apply_negative(p, 1.0, [x as f32, y as f32], 1.));
         let la = lum(dehazing.air);
         assert!(
             l0 < l50 && l50 < l100 && l100 <= la,
@@ -765,14 +819,14 @@ mod tests {
         let exposed = Dehazing::new(haze, [w as u32, h as u32], 1.);
         let p = scene[20 * w + 10];
         assert_eq!(plain.apply(p, omega(0.), [10., 20.], 1.), p);
-        assert_eq!(plain.apply_negative(p, neg_strength(0.), [10., 20.], 1.), p);
+        assert_eq!(plain.apply_negative(p, 0., [10., 20.], 1.), p);
         let a = plain.apply(p, omega(0.6), [10., 20.], 1.);
         let b = exposed.apply(p.map(|v| 2. * v), omega(0.6), [10., 20.], 1.);
         for c in 0..3 {
             assert!((b[c] - 2. * a[c]).abs() < 1e-5, "{a:?} {b:?}");
         }
-        let na = plain.apply_negative(p, neg_strength(0.6), [10., 20.], 1.);
-        let nb = exposed.apply_negative(p.map(|v| 2. * v), neg_strength(0.6), [10., 20.], 1.);
+        let na = plain.apply_negative(p, 0.6, [10., 20.], 1.);
+        let nb = exposed.apply_negative(p.map(|v| 2. * v), 0.6, [10., 20.], 1.);
         for c in 0..3 {
             assert!((nb[c] - 2. * na[c]).abs() < 1e-5, "{na:?} {nb:?}");
         }
@@ -848,5 +902,53 @@ mod tests {
             assert!((nb[c] - 2. * na[c]).abs() < 1e-5, "{na:?} {nb:?}");
         }
         assert!(super::super::luminance(na) > super::super::luminance(p));
+    }
+
+    #[test]
+    fn negative_dehaze_follows_geometric_slider_law_and_exposure_invariant_veil_floor() {
+        let (w, h) = (80, 60);
+        // 20% bright sky at 1.0, 80% dark foreground at 0.001, sensor_white = 1.0 vs 8.0.
+        let scene: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| {
+                if i / w < h / 5 {
+                    [1.0, 1.0, 1.0]
+                } else {
+                    [0.001, 0.001, 0.001]
+                }
+            })
+            .collect();
+        let h_sw1 = Arc::new(Haze::of_in_mask(&scene, &scene, w, h, None, 1.0));
+        let h_sw8 = Arc::new(Haze::of_in_mask(&scene, &scene, w, h, None, 8.0));
+        // `veil_floor` scales linearly with `mean(Y / sensor_white)`: 8x smaller at SW = 8.
+        assert!(
+            (h_sw1.veil_floor / h_sw8.veil_floor - 8.0).abs() < 0.05,
+            "sw1={} sw8={}",
+            h_sw1.veil_floor,
+            h_sw8.veil_floor
+        );
+        // Exposure invariance above the dark ramp (`y >= DARK_FLOOR_HI`): +1 EV scales output by 2x.
+        let d0 = Dehazing::new(h_sw1.clone(), [w as u32, h as u32], 0.);
+        let d1 = Dehazing::new(h_sw1, [w as u32, h as u32], 1.);
+        let dark_pos = [40., 45.];
+        let p_dark = [0.005, 0.005, 0.005];
+        let out0 = d0.apply_negative(p_dark, 1.0, dark_pos, 1.);
+        let out1 = d1.apply_negative(p_dark.map(|v| 2. * v), 1.0, dark_pos, 1.);
+        for c in 0..3 {
+            assert!((out1[c] - 2. * out0[c]).abs() < 1e-5, "{out0:?} {out1:?}");
+        }
+        // Per-channel geometric slider law: `I_c(m) = p_c * (I_100_c / p_c)^m`.
+        let p_col = [0.08, 0.03, 0.015];
+        let i100 = d0.apply_negative(p_col, 1.0, dark_pos, 1.);
+        for m in [0.25f32, 0.5, 0.7] {
+            let im = d0.apply_negative(p_col, m, dark_pos, 1.);
+            for c in 0..3 {
+                let want = p_col[c] * (i100[c] / p_col[c]).powf(m);
+                assert!(
+                    (im[c] - want).abs() < 1e-5,
+                    "m={m} c={c}: got={} want={want}",
+                    im[c]
+                );
+            }
+        }
     }
 }

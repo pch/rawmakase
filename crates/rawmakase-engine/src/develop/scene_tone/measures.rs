@@ -22,10 +22,13 @@ pub(crate) struct PhotoMeasures {
     /// balance, reduced to `MAX_EDGE`): a stop below the level SDR positive Whites
     /// stretches toward.
     pub(crate) whites_p99: f32,
-    /// Non-flat 99th percentile for HDR positive Whites, keeping non-flat samples down
-    /// to 0.2% of cells (for dark night scenes with small bright subjects) while leaving
-    /// SDR's [`Self::whites_p99`] bit-identical.
+    /// Non-flat 99th percentile for HDR positive Whites (including built-in lens
+    /// vignetting and distortion crop, with Camera Raw's flatness floor so sparse bright
+    /// subjects on noisy dark backgrounds stay anchored), leaving SDR's
+    /// [`Self::whites_p99`] bit-identical.
     pub(crate) hdr_whites_p99: f32,
+    /// 1st percentile across all cells on the HDR Whites grid (for narrow-DR lift).
+    pub(crate) hdr_whites_p01: f32,
     /// Its luminance's 1st percentile across all reduced cells, including flat regions
     /// (so flat dark backgrounds do not trigger a false narrow-range lift): when the
     /// scene's dynamic range `whites_p99 - whites_p01` is below 5 stops, Camera Raw
@@ -189,6 +192,7 @@ impl Default for PhotoMeasures {
             p99: -1.,
             whites_p99: -1.,
             hdr_whites_p99: -1.,
+            hdr_whites_p01: -12.,
             whites_p01: -12.,
             rendered: false,
             contrast_pivot: crate::develop::basic_tone::TYPICAL_PIVOT,
@@ -200,7 +204,7 @@ impl PhotoMeasures {
     /// twice the non-flat 99th percentile of luminance with the same narrow-DR lift as
     /// SDR ([`Self::whites_top`]), without the sensor's white cap ([`super::hdr_whites`]).
     pub(crate) fn hdr_whites_level(&self, exposure: f32) -> f32 {
-        let dr = (self.hdr_whites_p99 - self.whites_p01).max(0.);
+        let dr = (self.hdr_whites_p99 - self.hdr_whites_p01).max(0.);
         self.hdr_whites_p99 + exposure + 1. + 0.2 * (5. - dr).max(0.)
     }
     /// The white point (log2 W*) at `exposure` stops: the sensor's white, limited to
@@ -254,6 +258,7 @@ mod tests {
             p99: -1.,
             whites_p99: -1.,
             hdr_whites_p99: -1.,
+            hdr_whites_p01: -12.,
             whites_p01: -12.,
             rendered: false,
             ..Default::default()
@@ -275,6 +280,7 @@ mod tests {
             p99,
             whites_p99: p99,
             hdr_whites_p99: p99,
+            hdr_whites_p01: -12.,
             whites_p01: -12.,
             rendered: false,
             ..Default::default()
@@ -293,6 +299,7 @@ mod tests {
             p99: -1.,
             whites_p99: -1.,
             hdr_whites_p99: -1.,
+            hdr_whites_p01: -3.,
             whites_p01: -3.,
             rendered: false,
             ..Default::default()

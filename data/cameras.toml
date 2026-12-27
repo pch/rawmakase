@@ -736,6 +736,15 @@ sample = "raw.pixls.us, 1 photo at ISO 100; BaselineExposure -0.01"
 
 [[camera]]
 make = "Fujifilm"
+model = "HS30EXR"
+aliases = ["HS33EXR"]
+baseline_exposure = 0.12
+source = "fitted"
+checked = "2026-12-27"
+sample = "raw.pixls.us, HS30EXR (ISO 400) and HS33EXR (ISO 100) CC0 samples; Adobe DNG Converter WhiteLevel 3900 vs LibRaw 4095 (+0.075 EV) plus EXR baseline"
+
+[[camera]]
+make = "Fujifilm"
 model = "X-A10"
 baseline_exposure = -0.1
 unit_calibration = { preset = "d65", reference = [453, 256, 502] }

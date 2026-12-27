@@ -220,9 +220,10 @@ near `W* ≈ 8` while its pseudo-scene rises above 1 near white; see
   night streetlamps) before box-reduction to 128 px (`MAX_EDGE`); flat cells (where
   as-shot luminance range `hi - lo <= 1e-4 * max(mean, 1e-6)`, e.g. blown-out skies or
   uniform backgrounds, tested at as-shot white balance so Temp/Tint drags never flip a
-  cell) are excluded from `whites_p99` (while `hdr_whites_p99` keeps non-flat samples
-  down to 0.2% of cells for HDR positive Whites), and `whites_p01` is taken over all
-  128 px cells. When the scene's dynamic
+  cell) are excluded from `whites_p99` (while `hdr_whites_quantiles` computes
+  `hdr_whites_p99` and pre-median `hdr_whites_p01` after built-in lens vignetting
+  and distortion crop, excluding flat/dark-noise cells `range <= (1e-4 * mean).max(1e-4)`),
+  and `whites_p01` is taken over all 128 px cells. When the scene's dynamic
   range `dr = whites_p99 - whites_p01` is below 5 stops, Camera Raw lifts the stretch
   target by `0.2 * (5 - dr)` stops, capped at `sensor.max(sensor.clamp(-1, 0) + 1)` so
   high-stratum negative-Exposure scenes (`sensor <= 0`) do not over-stretch. In
@@ -238,8 +239,8 @@ near `W* ≈ 8` while its pseudo-scene rises above 1 near white; see
   applied as a scalar gain on `L255 = 0.25 R + 0.50 G + 0.25 B` (preserving channel
   ratios and resolving the steep highlight shoulder near `y = 1`, uploaded to GPU as
   `P_SCENE_NEG_WHITES`); rendered files keep RGBTone negative Whites. An HDR render's
-  positive Whites follows `hdr_whites_p99` (with the same 5-stop narrow-range lift)
-  without the limit at the sensor's white ([HDR](hdr.md#what-the-master-renders)).
+  positive Whites follows `hdr_whites_p99` and `hdr_whites_p01` (with the same 5-stop
+  narrow-range lift) without the limit at the sensor's white ([HDR](hdr.md#what-the-master-renders)).
 - **Blacks** composes after the white point and Whites exactly (encoded error 0.0000:
   Blacks maps their output). Negative Blacks maps the photo's darkest level to black
   when it lies above a fixed black point (about 0.016 scene); even a 4-pixel dark spot
@@ -955,11 +956,19 @@ active mask (`needs_haze`), and kept in the stage cache alongside the photo's me
    `(0.5, 0.46)` and `(1.0, 0.88)` (continuing the last segment for HDR masks past
    +100 via `omega_hdr`). No channel falls below `0.5` of `p` scaled by the
    luminance ratio (`CHANNEL_FLOOR = 0.5`).
-5. **Negative Dehaze (`s < 0`)**: `I = t·p + (1 − t)·(g·A)` with
-   `d = min(density, Y / Y_{g·A}) · dark_weight(Y)` and `t = exp(−κ(|s|)·d)`, where
-   `κ(|s|)` is piecewise linear through `(0, 0)`, `(0.25, 0.50)`, `(0.50, 1.25)`,
-   `(0.75, 2.30)` and `(1.00, 4.30)`. Capping `d` at `Y / Y_{g·A}` keeps dark edges
-   and silhouettes from picking up bright-neighbour fog.
+5. **Negative Dehaze (`s < 0`)**: on RAW and HDR files, follows Camera Raw 19.0.1's
+   exact geometric slider interpolation `I = p · (I_100 / p)^|s|` (with
+   `I_100 = t_100·p + (1 − t_100)·(g·A)` and `t_100 = (1 − 0.86·d)^4.7`), where
+   `d_local = min(density, Y / Y_{g·A}) · dark_weight(Y)` and
+   `d = min(d_local + veil_floor · smoothstep(0.25, 0.10, d_local), 1.0)` with
+   Exposure-invariant `veil_floor = 0.0295 · mean(Y_0 / sensor_white)` measured once on
+   the Exposure-0 measurement copy. Capping `d_local` at `Y / Y_{g·A}` keeps dark edges
+   and silhouettes from picking up bright-neighbour fog, while the tapered `veil_floor`
+   scales with scene exposure rather than specular airlight `A`, lifting dark shadows
+   cleanly without regressing night scenes. A mask's negative Dehaze on RAW/HDR files
+   scales by `1.25×` and adds to global Dehaze clamped at `−1.0`
+   (`SceneTone::apply_dehaze`). SDR rendered files keep `t = 1 / (1 + κ(|s|) · d)`
+   without `1.25×` mask scaling.
 
 The gain `g` combines `2^Exposure`, mask Exposure, and the Shadows/Highlights/Clarity
 gain already applied to `p`, preventing negative Highlights from turning a sky black

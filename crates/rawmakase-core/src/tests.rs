@@ -1763,7 +1763,7 @@ mod export {
 
         // Master-refused HDR edit falls back cleanly and emits Notice::SdrRenditionFallback.
         let mut refused = recipe.clone();
-        photo.set(&mut refused, Parameter::Whites, 0.9).unwrap();
+        photo.set(&mut refused, Parameter::Clarity, 0.6).unwrap();
         let ref_off = dir.path().join("ref-off.png");
         let ref_cr = dir.path().join("ref-cr.png");
         photo
@@ -1785,7 +1785,7 @@ mod export {
         assert!(
             ref_res.notices.iter().any(|n| matches!(
                 n,
-                Notice::SdrRenditionFallback { reason } if reason.contains("Whites")
+                Notice::SdrRenditionFallback { reason } if reason.contains("Clarity")
             )),
             "expected SdrRenditionFallback notice, got {:?}",
             ref_res.notices

@@ -1041,7 +1041,7 @@ fn hsv(p: [f32; 3]) -> Option<[f32; 3]> {
         return None;
     }
     let d = max - min;
-    let h = if d < 1e-9 {
+    let h = if d < (max * 1e-5).max(1e-9) {
         0.
     } else if max == p[0] {
         ((p[1] - p[2]) / d).rem_euclid(6.) / 6.

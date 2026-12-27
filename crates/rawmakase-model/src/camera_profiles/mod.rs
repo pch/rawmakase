@@ -394,7 +394,7 @@ impl Table {
         let max = rgb.into_iter().fold(0f32, f32::max);
         let min = rgb.into_iter().fold(f32::INFINITY, f32::min);
         let d = max - min;
-        let h = if d < 1e-9 {
+        let h = if d < (max * 1e-5).max(1e-9) {
             0.
         } else if max == rgb[0] {
             ((rgb[1] - rgb[2]) / d).rem_euclid(6.) / 6.
@@ -1425,9 +1425,6 @@ pub mod fitted;
 mod hald;
 pub mod hdr_look;
 pub mod hdr_tone;
-#[rustfmt::skip]
-#[allow(clippy::excessive_precision)]
-mod hdr_tone_data;
 mod library;
 mod look_settings;
 pub mod look_source;

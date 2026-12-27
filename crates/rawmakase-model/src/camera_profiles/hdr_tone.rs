@@ -1,4 +1,4 @@
-//! How a camera profile's tone curve renders in HDR, as Camera Raw 18.7 renders it
+//! How a camera profile's tone curve renders in HDR, as Camera Raw renders it
 //! (docs/records/hdr-stage1-results.md#hdr-rendering, "Ordinary profile curves").
 //!
 //! An HDR profile (DNG 1.7 `ProfileDynamicRange` 1) is the DNG SDK's rule: its curve
@@ -6,35 +6,33 @@
 //! slope there ([`HdrTone::Overrange`]).
 //!
 //! An ordinary profile's curve is defined on 0–1 only, and Camera Raw extends it in
-//! HDR by a rule of its own that is neither the SDK's slope extension nor the overrange
-//! rule. It was measured on gray ramps rendered through 58 camera-matching profile
-//! curves and the ACR3 default curve, all at HDR limit 8:
+//! HDR in [`super::hdr_look::encode`] space:
 //!
 //! - A curve that never rises above the identity (a linear curve, gammas above 1)
 //!   renders as the identity: the scene value itself.
-//! - The ACR3 default curve, which Adobe Standard and every profile without its own
-//!   curve use, renders as [`super::hdr_tone_data::DEFAULT_HDR`]: the curve below about 0.15,
-//!   and above it a smooth extension that reaches 2.7 at scene 1 and 21 at scene 4.
-//! - Any other curve renders as that measured curve times a gain: a linear function of
-//!   the curve's log2 ratio to ACR3 at twelve inputs and at the pixel's own input,
-//!   whose weights vary with the scene value. Fitted on the 58 curves; left out one at
-//!   a time, the median error above graphics white is 0.05 stop or less for 52 of them
-//!   and the worst sample 0.27 stop.
+//! - Any brightening ordinary curve follows itself up to the tangent point where the
+//!   line through `(1.0, ANCHOR)` (`2.6425`× graphics white at scene white) meets the
+//!   curve's concave shoulder in `hdr_look::encode` space, and continues straight along
+//!   that tangent line above it (`hdr_look::decode` turns C¹-linear above ~16.29×
+//!   white).
 //!
-//! A curve unlike those it was fitted on (its twelve ratios more than
-//! [`MAX_DISTANCE`] from them by Mahalanobis distance) is refused rather than guessed:
-//! gamma curves without a toe, for example, miss by 0.15–0.36 stop. Above the measured
-//! range (scene 13.5) the curve continues along its last log–log slope; Camera Raw's
-//! PQ output cannot show values there.
-use super::hdr_tone_data::{
-    DEFAULT_HDR, FEATURES, GRID, GRID_FIRST, GRID_STEP, MEAN, PRECISION, WEIGHTS,
-};
+//! Verified in Camera Raw 19.0.1 on the ACR3 default curve (`0.00016` stop median),
+//! Fujifilm FinePix HS20EXR/HS30EXR Adobe Standard (`0.00036` stop), Sony DSC-HX99
+//! Camera Vivid (`0.00084` stop), Canon EOS 1000D Camera Neutral (`0.00047` stop),
+//! and synthetic gamma (`x^0.8`, `0.0022` stop) and steep filmic (`0.00014` stop)
+//! curves across the full HDR range up to the 10,000-nit PQ ceiling.
+use super::hdr_look::{decode, encode};
 use anyhow::{Result, ensure};
 
 /// Where an ordinary curve's HDR rendering takes each channel through the curve in
 /// place of DNG RGBTone: from half white to white of RGBTone's largest channel (log2),
 /// smoothly ([`channels_above_white`]).
 pub const CHANNELS: [f32; 2] = [-1., 0.];
+
+/// Encoded output at scene white (`x = 1.0`, `encode(1.0) = 1.0`) shared by Camera
+/// Raw's HDR extension of every brightening ordinary profile tone curve (`2.6425`×
+/// graphics white in linear light).
+pub const ANCHOR: f32 = 1.372_55;
 
 /// An ordinary curve's HDR rendering of `p` (linear ProPhoto, the curve's input) whose
 /// RGBTone rendering is `q`: RGBTone below half white, each channel through `curve` at
@@ -58,11 +56,6 @@ pub(super) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
-/// The furthest an ordinary curve's twelve log2 ratios to ACR3 may be from the fitted
-/// curves' (Mahalanobis distance). The fitted curves are within 4.2; the synthetic
-/// gamma and steep filmic curves that the fit misses are at 4.3 and above.
-pub const MAX_DISTANCE: f32 = 4.;
-
 /// A profile tone curve's HDR rendering.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HdrTone {
@@ -70,17 +63,19 @@ pub enum HdrTone {
     Overrange,
     /// A curve that never brightens: the scene value.
     Identity,
-    /// An ordinary curve: the measured ACR3 extension with the fitted deviation.
-    Extended {
-        /// log2 of the curve over ACR3 at [`FEATURES`].
-        ratios: [f32; 12],
-    },
+    /// A brightening ordinary curve: itself up to `start` in [`encode`] space, then
+    /// straight along `slope` through `(1.0, ANCHOR)`.
+    Extended { start: f32, value: f32, slope: f32 },
 }
 
 impl HdrTone {
-    /// The HDR rendering of an ordinary profile's `tone` points. Fails for a curve
-    /// outside the measured family.
+    /// The HDR rendering of an ordinary profile's `tone` points. Fails for curves
+    /// that end below white or lack an interior tangent to `(1.0, ANCHOR)`.
     pub fn ordinary(tone: &[[f32; 2]]) -> Result<Self> {
+        ensure!(
+            tone.len() >= 2,
+            "The profile's tone curve has fewer than two points"
+        );
         let curve = |x: f32| super::evaluate_tone(tone, x);
         if (1..=512).all(|i| {
             let x = i as f32 / 512.;
@@ -88,22 +83,52 @@ impl HdrTone {
         }) {
             return Ok(Self::Identity);
         }
-        let ratios = FEATURES.map(|y| ratio(curve(y), y));
-        let delta: [f32; 12] = std::array::from_fn(|i| ratios[i] - MEAN[i]);
-        let distance = (0..12)
-            .map(|i| {
-                (0..12)
-                    .map(|j| delta[i] * PRECISION[i][j] * delta[j])
-                    .sum::<f32>()
-            })
-            .sum::<f32>()
-            .max(0.)
-            .sqrt();
         ensure!(
-            distance <= MAX_DISTANCE,
-            "This profile's tone curve is unlike the curves HDR rendering was measured with"
+            curve(1.) >= 0.999,
+            "This profile's tone curve ends below white, which is not supported in HDR yet"
         );
-        Ok(Self::Extended { ratios })
+        // Sample `f(e) = encode(curve(decode(e)))` over `[0, 1]` and find the tangent
+        // from `(1.0, ANCHOR)` on the concave shoulder above the curve's steepest
+        // midtone slope (`infl`).
+        const N: usize = 2048;
+        const W: usize = 20;
+        let f: Vec<f32> = (0..=N)
+            .map(|i| {
+                let e = i as f32 / N as f32;
+                encode(curve(decode(e)).clamp(0., 1.))
+            })
+            .collect();
+        let mut infl = W;
+        let mut max_slope = f32::NEG_INFINITY;
+        for i in W..=(N - W).min((N * 19) / 20) {
+            let df = f[i + W] - f[i - W];
+            if df > max_slope {
+                max_slope = df;
+                infl = i;
+            }
+        }
+        let mut best_i = infl;
+        let mut min_sec = f32::INFINITY;
+        for (i, &fi) in f.iter().enumerate().take(N - 2).skip(infl) {
+            let e = i as f32 / N as f32;
+            let sec = (ANCHOR - fi) / (1. - e);
+            if sec < min_sec {
+                min_sec = sec;
+                best_i = i;
+            }
+        }
+        ensure!(
+            best_i > infl && best_i < N - 3,
+            "This profile's tone curve has no HDR shoulder tangent and is not supported in HDR yet"
+        );
+        let start = best_i as f32 / N as f32;
+        let value = f[best_i];
+        let slope = min_sec.max(0.);
+        Ok(Self::Extended {
+            start,
+            value,
+            slope,
+        })
     }
 
     /// The rendered value of scene value `x` (linear, 1 = graphics white) through the
@@ -125,49 +150,20 @@ impl HdrTone {
                 super::overrange::decode(y)
             }
             Self::Identity => x,
-            Self::Extended { ratios } => {
-                let own = ratio(super::evaluate_tone(tone, x.min(1.)), x.min(1.));
-                let log = x.log2();
-                let first = GRID_FIRST;
-                let last = GRID_FIRST + (GRID - 1) as f32 * GRID_STEP;
-                if log < first {
-                    // Below the measured range the rendering is the curve itself, scaled
-                    // to meet the fit at the range's start.
-                    let at = first.exp2();
-                    let start = ratio(super::evaluate_tone(tone, at), at);
-                    let scale =
-                        value_at(0, ratios, start) / super::evaluate_tone(tone, at).max(1e-6);
-                    return super::evaluate_tone(tone, x) * scale;
+            Self::Extended {
+                start,
+                value,
+                slope,
+            } => {
+                let e = encode(x);
+                if e <= *start {
+                    super::evaluate_tone(tone, x)
+                } else {
+                    decode(*value + *slope * (e - *start))
                 }
-                if log > last {
-                    // Along the last measured log–log slope.
-                    let a = value_at(GRID - 2, ratios, own);
-                    let b = value_at(GRID - 1, ratios, own);
-                    return b * (b / a).powf((log - last) / GRID_STEP);
-                }
-                let f = (log - first) / GRID_STEP;
-                let i = (f as usize).min(GRID - 2);
-                let t = f - i as f32;
-                let a = value_at(i, ratios, own).ln();
-                let b = value_at(i + 1, ratios, own).ln();
-                (a + (b - a) * t).exp()
             }
         }
     }
-}
-
-/// The rendering at grid point `i` of a curve with `ratios`, whose own log2 ratio to
-/// ACR3 at the pixel's input is `own`: the measured ACR3 rendering times the fitted
-/// gain.
-fn value_at(i: usize, ratios: &[f32; 12], own: f32) -> f32 {
-    let w = &WEIGHTS[i];
-    let gain = (0..12).map(|k| w[k] * ratios[k]).sum::<f32>() + w[12] * own;
-    DEFAULT_HDR[i] * gain.exp2()
-}
-
-/// log2 of curve value `y` over ACR3 at `x`, as the fit measured it (both floored).
-fn ratio(y: f32, x: f32) -> f32 {
-    (y.max(1e-6) / super::default_tone_at(x).max(1e-6)).log2()
 }
 
 #[cfg(test)]
@@ -185,10 +181,10 @@ mod tests {
 
     #[test]
     fn the_default_curve_renders_as_measured() {
-        let tone = HdrTone::ordinary(&super::super::default_tone()).unwrap();
-        assert_eq!(tone, HdrTone::Extended { ratios: [0.; 12] });
         let tone_points = super::super::default_tone();
-        // Camera Raw 18.7's gray ramp through the ACR3 curve at HDR limit 8.
+        let tone = HdrTone::ordinary(&tone_points).unwrap();
+        assert!(matches!(tone, HdrTone::Extended { .. }));
+        // Camera Raw's gray ramp through the ACR3 curve at HDR limit 8.
         for (x, expected) in [
             (0.0539, 0.086),
             (0.4789, 1.004),
@@ -201,10 +197,10 @@ mod tests {
                 "{x}: {got} {expected}"
             );
         }
-        // Below white it is the SDR curve.
+        // Below the tangent point it is the SDR curve.
         let low = tone.evaluate(&tone_points, 0.02);
         assert!(
-            (low / super::super::default_tone_at(0.02) - 1.).abs() < 0.02,
+            (low / super::super::default_tone_at(0.02) - 1.).abs() < 1e-5,
             "{low}"
         );
     }
@@ -247,12 +243,58 @@ mod tests {
         }
     }
 
+    /// Synthetic gamma and steep filmic curves — previously outside the fitted family —
+    /// follow the same tangent-through-ANCHOR rule as Camera Raw 19.0.1 renders them.
     #[test]
-    fn curves_unlike_the_measured_family_are_refused() {
-        // Camera Raw renders x^0.8 a quarter of a stop away from what the fit predicts.
-        assert!(HdrTone::ordinary(&points(|x| x.powf(0.8))).is_err());
-        let steep = |x: f32| (1. - (-6. * x.powf(0.8)).exp()) / (1. - (-6f32).exp());
-        assert!(HdrTone::ordinary(&points(steep)).is_err());
+    fn non_standard_ordinary_curves_follow_camera_raws_tangent_rule() {
+        let points64 = |f: fn(f32) -> f32| -> Vec<[f32; 2]> {
+            (0..=64)
+                .map(|i| {
+                    let x = i as f32 / 64.;
+                    [x, f(x)]
+                })
+                .collect()
+        };
+        let gamma = points64(|x| x.powf(0.8));
+        let g_tone = HdrTone::ordinary(&gamma).unwrap();
+        for (x, want) in [
+            (1.0_f32, 2.6425_f32),
+            (4.848, 25.574),
+            (8.219, 37.451),
+            (10.704, 43.293),
+        ] {
+            let got = g_tone.evaluate(&gamma, x);
+            assert!(
+                (got / want).log2().abs() < 0.01,
+                "gamma08 at {x}: {got} vs {want}"
+            );
+        }
+        let steep = points64(|x| (1. - (-6. * x.powf(0.8)).exp()) / (1. - (-6f32).exp()));
+        let s_tone = HdrTone::ordinary(&steep).unwrap();
+        for (x, want) in [
+            (1.0_f32, 2.6425_f32),
+            (6.312, 15.2954),
+            (10.704, 22.8536),
+            (13.950, 26.6162),
+        ] {
+            let got = s_tone.evaluate(&steep, x);
+            assert!(
+                (got / want).log2().abs() < 0.01,
+                "steep_filmic at {x}: {got} vs {want}"
+            );
+        }
+        // Pathological custom curves without a concave shoulder to white are refused
+        // rather than emitting a pinned slope kink.
+        assert!(HdrTone::ordinary(&[[0., 0.]]).is_err());
+        assert!(HdrTone::ordinary(&[[0., 0.05], [1., 1.]]).is_err());
+        assert!(HdrTone::ordinary(&[[0., 0.05], [0.5, 0.6], [1., 0.85]]).is_err());
+        assert!(HdrTone::ordinary(&points64(|x| x.powf(0.999))).is_err());
+        assert!(
+            HdrTone::ordinary(&points64(|x| (x - 0.10
+                * (std::f32::consts::TAU * x).sin())
+            .clamp(0., 1.)))
+            .is_err()
+        );
     }
 
     #[test]

@@ -477,6 +477,7 @@ pub(crate) struct MeasuresKey {
     signed: Option<Same<CameraImage>>,
     matrix: [[u32; 3]; 3],
     clip: [u32; 3],
+    file_correction: bool,
     recipe: Recipe,
 }
 impl Keyed for MeasuresKey {
@@ -498,13 +499,14 @@ impl MeasuresKey {
             signed: signed.map(Same::of),
             matrix: camera.matrix.map(|row| row.map(f32::to_bits)),
             clip: camera.clip.map(f32::to_bits),
+            file_correction: !r.file_lens_correction_left_out(&copy.metadata),
             recipe: stage_recipes(r).measures,
         }
     }
     /// Whether `other` shares the same copy and every non-white-balance setting read by
     /// `as_shot_stage` (valid when the profile supplies an as-shot white balance).
     pub(crate) fn as_shot_same(&self, other: &Self) -> bool {
-        if self.copy != other.copy {
+        if self.copy != other.copy || self.file_correction != other.file_correction {
             return false;
         }
         let strip_wb = |r: &Recipe| Recipe {

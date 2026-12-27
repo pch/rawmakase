@@ -48,9 +48,10 @@ pub(crate) mod slot {
         // Global Dehaze slider amount (`SceneTone::dehaze`).
         DEHAZE: 1,
         // Dehaze's haze model (`scene_tone::Dehazing`): its density's table, or -1, the
-        // grid's size and scale, the airlight at the render's Exposure, and whether the
-        // haze is for an SDR rendered file (1) or RAW/HDR (0).
-        HAZE: 5,
+        // grid's size, scale, and Exposure-0 negative veil floor, the airlight at the
+        // render's Exposure, and whether the haze is for an SDR rendered file (1) or
+        // RAW/HDR (0).
+        HAZE: 6,
         HAZE_AIR: 3,
         HAZE_RENDERED: 1,
         LOOK: 5,
@@ -142,11 +143,11 @@ pub(crate) mod slot {
         // The masks' Contrast pivot.
         LOCAL_PIVOT: 1,
         GLOBAL_SH: 2,
-        // An HDR master's (`pixel_params_hdr`): the Whites gains over log2 scene value
-        // (`GlobalTone::hdr_gains`) and the profile's HDR tone curve sampled over log2
-        // scene value (`hdr_tone_table`; -1 for an HDR profile, whose curve maps
-        // overrange-encoded values as it is), or -1 each for an SDR render.
-        HDR: 2,
+        // An HDR master's (`pixel_params_hdr`): the Whites gains offset over log2 scene
+        // value (`GlobalTone::hdr_gains`, or -1 for SDR), followed by the profile's HDR
+        // tone rule (`HdrTone`: 0 Overrange, 1 Identity, 2 Extended with start, value,
+        // slope in `hdr_look::encode` space).
+        HDR: 5,
         // 1 for an HDR profile (`ProfileDynamicRange` 1), whose tables look up and whose
         // curve maps overrange-encoded values (`camera_profiles::overrange`), else 0.
         HDR_PROFILE: 1,
@@ -166,9 +167,8 @@ pub(crate) mod slot {
         // An HDR master's tone curves (`tone::HdrCurves`): 1 when they apply, 1 when
         // Levels do (from `LEVELS`), where the master curve's extension starts (white,
         // or its last point left of white), its value there and slope beyond (its
-        // samples are `MASTER`'s; the parametric curve's `PARAMETRIC_LUT`), and 1 when
-        // its output is held above four stops over white (`hdr_curve::hold`).
-        HDR_CURVES: 6,
+        // samples are `MASTER`'s; the parametric curve's `PARAMETRIC_LUT`).
+        HDR_CURVES: 5,
         // An HDR master's channel curves (`tone::HdrCurves`), per channel: 1 when its
         // curve applies (an identity curve leaves the channel alone), and where the
         // curve's extension starts, its value there and slope beyond (its samples are
@@ -233,10 +233,9 @@ pub(crate) fn wgsl_prelude() -> String {
                 "const SCENE_H: vec3<f32> = vec3({first:?}, {step:?}, {SAMPLES}.0);\n\
                  const RENDERED_WHITE: vec3<f32> = vec3({:?}, {:?}, {:?});\nconst RENDERED_TONE: u32 = {}u;\n\
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
-                 const HDR_TONE: vec3<f32> = vec3({:?}, {:?}, {}.0);\n\
                  const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
-                 const LOOK_SLOPE: f32 = {:?};\nconst LOOK_BEND: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
-                 const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\nconst HDR_CURVE_HOLD: f32 = {:?};\n\
+                 const LOOK_OFFSET: f32 = {:?};\nconst LOOK_SCALE: f32 = {:?};\nconst LOOK_KNEE: f32 = {:?};\nconst LOOK_KNEE_ENCODED: f32 = {:?};\nconst LOOK_TOP_SLOPE: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
+                 const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\n\
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
                  const HDR_LUMINANCE_DARKEN: f32 = {:?};\nconst HDR_LUMINANCE_DARKEN_FROM: f32 = {:?};\n\
                  const HDR_LUMINANCE_LIFT: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_FROM: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_CURVE: f32 = {:?};\n",
@@ -244,20 +243,19 @@ pub(crate) fn wgsl_prelude() -> String {
                 crate::develop::rendered::GPU_WHITE[1],
                 crate::develop::rendered::GPU_WHITE[2],
                 crate::develop::rendered::GPU_TONE,
-                HDR_TONE_FIRST,
-                HDR_TONE_STEP,
-                HDR_TONE_SAMPLES,
                 crate::camera_profiles::hdr_tone::CHANNELS[0],
                 crate::camera_profiles::hdr_tone::CHANNELS[1],
                 crate::camera_profiles::HDR_TABLE_FADE,
                 crate::camera_profiles::HDR_TABLE_FLOOR,
-                crate::camera_profiles::hdr_look::SLOPE,
-                crate::camera_profiles::hdr_look::BEND,
+                crate::camera_profiles::hdr_look::OFFSET,
+                crate::camera_profiles::hdr_look::SCALE,
+                crate::camera_profiles::hdr_look::KNEE,
+                crate::camera_profiles::hdr_look::KNEE_ENCODED,
+                crate::camera_profiles::hdr_look::TOP_SLOPE,
                 crate::camera_profiles::hdr_look::PEAK,
                 crate::develop::basic_tone::HDR_CONTRAST_SAMPLES,
                 crate::develop::basic_tone::HDR_CONTRAST_TOP,
                 crate::color::hdr_curve::CEILING,
-                crate::color::hdr_curve::HOLD,
                 crate::develop::color_mixer::HDR_VALUE,
                 crate::develop::color_mixer::HDR_FADE,
                 crate::develop::color_mixer::HDR_LUMINANCE_FADE,
@@ -518,23 +516,6 @@ pub(crate) fn supported_hdr(
         && crate::model::hdr::check_resolved_recipe(r).is_ok()
         && r.profile.as_ref().is_some_and(|p| p.hdr_tone().is_ok())
 }
-/// The HDR tone curve's samples over log2 scene value: from 2^-16, a 32nd of a stop
-/// apart, to 2^12. Below the first the curve is linear; above the last it goes on
-/// with the last samples' slope in log2–log2, where the measured extension is a power.
-const HDR_TONE_FIRST: f32 = -16.;
-const HDR_TONE_STEP: f32 = 1. / 32.;
-const HDR_TONE_SAMPLES: usize = 28 * 32 + 1;
-/// log2 of `profile`'s HDR tone curve (`tone`) at [`HDR_TONE_FIRST`] and every
-/// [`HDR_TONE_STEP`] after it, for `develop.wgsl`'s `hdr_curve`.
-fn hdr_tone_table(
-    tone: &crate::camera_profiles::hdr_tone::HdrTone,
-    points: &[[f32; 2]],
-) -> impl Iterator<Item = f32> {
-    (0..HDR_TONE_SAMPLES).map(move |k| {
-        let x = (HDR_TONE_FIRST + k as f32 * HDR_TONE_STEP).exp2();
-        tone.evaluate(points, x).max(f32::MIN_POSITIVE).log2()
-    })
-}
 /// Parameters for the per-pixel stage of `im`'s HDR master with the recipe `r`
 /// (resolved with HDR on), or `None` when the GPU port does not cover it
 /// ([`supported_hdr`]). The pass writes the master before its limit: linear
@@ -603,17 +584,10 @@ pub(crate) fn pixel_params_hdr_with(
     p.set(slot::HDR_CONTRAST, &contrast);
     let curves = match curves {
         Some(c) => match c.master {
-            Some(([start, value, slope], holds)) => [
-                1.,
-                c.levels as u8 as f32,
-                start,
-                value,
-                slope,
-                holds as u8 as f32,
-            ],
-            None => [1., c.levels as u8 as f32, -1., 0., 0., 0.],
+            Some([start, value, slope]) => [1., c.levels as u8 as f32, start, value, slope],
+            None => [1., c.levels as u8 as f32, -1., 0., 0.],
         },
-        None => [0.; 6],
+        None => [0.; 5],
     };
     p.set(slot::HDR_CURVES, &curves);
     // Per channel: 1 when its curve applies, where its extension starts, its value
@@ -627,15 +601,16 @@ pub(crate) fn pixel_params_hdr_with(
     };
     p.set(slot::HDR_CHANNELS, &channels);
     let gains = p.push(gains);
-    // An HDR profile's curve is applied as it is, on encoded values (`hdr_finish`).
-    let curve = match tone {
-        crate::camera_profiles::hdr_tone::HdrTone::Overrange => -1.,
-        _ => p.push(hdr_tone_table(
-            &tone,
-            profile.gpu_tables(r.temperature).tone,
-        )),
+    let hdr_rule = match tone {
+        crate::camera_profiles::hdr_tone::HdrTone::Overrange => [gains, 0., 0., 0., 0.],
+        crate::camera_profiles::hdr_tone::HdrTone::Identity => [gains, 1., 0., 0., 0.],
+        crate::camera_profiles::hdr_tone::HdrTone::Extended {
+            start,
+            value,
+            slope,
+        } => [gains, 2., start, value, slope],
     };
-    p.set(slot::HDR, &[gains, curve]);
+    p.set(slot::HDR, &hdr_rule);
     use crate::camera_profiles::hdr_look::LookTone;
     let tone = |t: Option<LookTone>| match t {
         None => [0., 0., 0.],
@@ -843,6 +818,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
                     h.haze.height as f32,
                     h.scale[0],
                     h.scale[1],
+                    h.haze.veil_floor,
                 ],
             );
             p.set(slot::HAZE_AIR, &h.air);
@@ -852,7 +828,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
             );
         }
         None => {
-            p.set(slot::HAZE, &[-1., 0., 0., 0., 0.]);
+            p.set(slot::HAZE, &[-1., 0., 0., 0., 0., 0.]);
             p.set(slot::HAZE_RENDERED, &[0.]);
         }
     }
@@ -964,7 +940,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::DEFRINGE, &e.defringe);
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
     p.set(slot::MASK_CURVES, &[-1.]);
-    p.set(slot::HDR, &[-1., -1.]);
+    p.set(slot::HDR, &[-1., 0., 0., 0., 0.]);
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
     p.set(
         slot::OPEN_GAMUT_CLAMP,
@@ -973,7 +949,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::HDR_LOOK, &[0., 0., 0.]);
     p.set(slot::HDR_LOOK_CHANNELS, &[0.; 9]);
     p.set(slot::HDR_CONTRAST, &[-1., 0., 0.]);
-    p.set(slot::HDR_CURVES, &[0.; 6]);
+    p.set(slot::HDR_CURVES, &[0.; 5]);
     p.set(slot::HDR_CHANNELS, &[0.; 12]);
     p.set(slot::HDR_MIXER, &[-1.; 4]);
     p.set(

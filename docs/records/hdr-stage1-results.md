@@ -3089,6 +3089,138 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
   estimation overhaul (`Haze::air`); `haze.rs` and the `−70` / `−50` refusal bounds stay
   unchanged.
 
+### Final software-closable #1048 refusals measured and implemented (2026-12-27)
+
+All six remaining software-closable items on #1048 were measured against Camera Raw
+19.0.1 across synthetic probes, the twelve frozen-family validation/holdout photos, and
+SDR corpus gates. Five items passed Stage 1 without SDR regressions and are lifted;
+positive Clarity above `+50` remains refused (`CLARITY_MAX = 0.5`) with its exact physics
+and oracle ceiling recorded below.
+
+1. **Whites above `+50` (`+51..+100`, lifted to `+100`).**
+   - Root cause of the prior holdout miss on `X100V`, `Z50 II`, and `S1M2ES`:
+     `hdr_whites_quantiles` (`pipeline/tone.rs`, `scene_tone/measures.rs`,
+     `scene_tone/hdr_whites.rs`) now applies built-in lens vignetting (when
+     `default_on && !vignetting_measured`) and distortion crop before the 3×3 median,
+     excludes flat/dark-noise cells (`range <= (1e-4 * mean).max(1e-4)`) on the 128 px
+     grid for `hdr_whites_p99`, computes `hdr_whites_p01` on the pre-median measurement
+     grid before box reduction (preserving narrow-DR shadows), and refines the slider
+     exponent to `1.385` while leaving SDR's `whites_p99` / `whites_p01` bit-identical.
+   - **Stage 1 validation & holdout (all pass):**
+     - Validation `W+100`: `bw 0.018 / 0.030` vs SDR `0.037 / 0.094`, `aw 0.030 / 0.053`,
+       ΔE_ITP `+0.76 / +1.30` — **PASS**.
+     - Holdout `W+75`: `bw 0.016 / 0.056` vs SDR `0.039 / 0.094`, `aw 0.014 / 0.027`,
+       ΔE_ITP `+0.49 / +1.84` — **PASS**.
+     - Holdout `W+100`: `bw 0.025 / 0.091` vs SDR `0.077 / 0.226`, `aw 0.056 / 0.084`,
+       ΔE_ITP `+2.19 / +2.04` — **PASS**.
+
+2. **Positive Clarity above `+50` (`+51..+100`, global & mask — measured, stays refused at `+50`).**
+   - Camera Raw 19.0.1 physics probes (`DefaultBlackRender=None` and `Auto`, `512×512` vs
+     `2048×2048` MTF, `bar_delta` edge-stopping sweep, global vs mask `default_black`
+     shift):
+     - Flat MTF boost `+0.76..+0.77` (`1.76–1.77×`) across `P = 4..64 px` at both sizes,
+       rolling off with relative image scale (`P / W ≈ 0.25`: `1.468×` at 512 px vs
+       `1.731×` at 2048 px).
+     - Edge-stopping width: full detail boost up to `delta = 2.0 EV` (`1.446×`), dropping
+       sharply between `2.0` and `3.0 EV` (`0.209×` at `3.0 EV`, `0.054×` at `4.0 EV`);
+       2-band oracle optimum at `sigma = 2.25–2.50` (`VAL bw 0.094 / 0.431, aw 0.051 /
+       0.285`; `HOL bw 0.086 / 0.414, aw 0.079 / 0.479`; vs `sigma = 1.5`: `VAL 0.117 /
+       0.537`, `HOL 0.096 / 0.450`).
+     - Global `+100` shifts `default_black` via `q0.001(post) − q0.001(pre)` (`0.00180 →
+       0.00106` on `ramp lo=-8.5`), while masked `LocalClarity2012=+100` does not shift
+       `default_black`.
+   - **Retraining & 2D spatial tests (558 disjoint unclipped HDR `DefaultBlackRender=None`
+     Camera Raw 19.0.1 scenes: 418 `train` RAWs + 140 synthetic HDR probes):**
+     - An 86-feature `clarity_rule` retrain (`sigma = 2.4` + global `shift_dark` +
+       unblurred peak & global contrast/bimodality descriptors; 4-fold CV `0.1212 EV` med,
+       `0.4014` p95) cut HDR `C+100` error by 30–37% (`VAL bw 0.177 → 0.116`, ΔE_ITP
+       `+8.07 → +5.03`; `HOL bw 0.216/0.665 → 0.165/0.471`, ΔE_ITP `+8.78 → +5.93`;
+       `ALL bw 0.143/0.495` vs SDR `0.134/0.492`), but still missed `VAL` (`0.116` vs
+       `0.098`, `+0.018`) and `HOL` (`0.165` vs `0.144`, `+0.021`), and regressed SDR
+       `camera-raw-18.7/clarity-validation` `high` stratum (`1.66 → 2.06` ΔE00, 3 photos
+       `> 2.0 ΔE00`).
+     - A 125K-parameter shift-invariant 2D multi-scale U-Net (`TinyPyramidNet`, D4
+       augmentation) scored worse in CV (`0.1366–0.1414 EV` med, `0.460–0.478` p95).
+   - **Bottleneck:** SDR's white-point shoulder compresses ~15–18% of scene-space error
+     (`HDR_err ≈ 1.17 × SDR_err`), so clearing `HDR ≤ SDR + 0.010` at `C+100` requires
+     `SDR_err ≤ 0.059 EV` — below the `0.090 EV` 2-band oracle floor itself (Camera Raw's
+     PV2012 Clarity shows sharp mode-distance jumps, e.g. `+1.84 EV` background jump
+     between `bar_2.0` and `bar_3.0`). `CLARITY_MAX = 0.5` stays in place and SDR Clarity
+     is untouched.
+
+3. **Negative Dehaze below `−70` (`−100`) & Mask Dehaze below `−50` (`−100`, both lifted to `−100`).**
+   - Implemented Camera Raw 19.0.1's exact negative Dehaze law across CPU and GPU
+     (`haze.rs`, `scene_tone/mod.rs`, `pipeline/tone.rs`, `pipeline/pixel_params.rs`,
+     `gpu/develop.wgsl`): geometric slider interpolation `I = p · (I_100 / p)^|s|`,
+     transmission `t_100 = (1 − 0.86 · d)^4.7`, exact `1.25×` negative mask scaling
+     clamped at `−1.0`, and Exposure-invariant optical-depth veil floor
+     `veil_floor = 0.0295 · mean(Y_0 / sensor_white)` (verified directly in Camera Raw
+     19.0.1 across 8× changes in `A` and `sensor_white`: `0.86 · 0.0295 = 0.02537` vs
+     observed `0.02534–0.02554`), which avoids night-scene regressions when `Haze::air`
+     picks bright speculars.
+   - **6-family SDR `dehaze-validation` gate (`n = 53` vs `main-e9171f4c5-metric2`):**
+     - `dehaze-100`: med `1.29 → 1.09` (`−0.20`), mean `2.27 → 1.85`, B/W(`±0.3`) `12/1`,
+       Reg `>2` `2,270/107` (`21×`).
+     - `dehaze-50`: med `1.32 → 0.67` (`−0.66`), mean `1.83 → 1.07`, B/W `38/0`, Reg `>2`
+       `2,413/28` (`86×`).
+     - `dehaze-25`: med `0.89 → 0.44` (`−0.45`), mean `1.21 → 0.75`, B/W `27/0`, Reg `>2`
+       `821/0`.
+     - Positive Dehaze (`+25/+50/+100`) and `default` unchanged (`0.82 / 1.21 / 1.93 /
+       0.31`); star trails `P1000454.RW2` `1.09 → 0.86`, bright sky `DSC00601.ARW`
+       `8.51 → 0.99`; `synthetic-d65` chart `dehaze-100` `1.62 → 0.93`, `dehaze-50`
+       `1.70 → 0.59`; `scene4/D-40` `0.0063 → 0.00115` (`5.5×`).
+   - **HDR Stage 1 validation & holdout (all pass):**
+
+| Setting | Validation bw (H vs S) | Validation aw | Holdout bw (H vs S) | Holdout aw | ΔE_ITP add (val / hol) | Verdict |
+| --- | --- | --- | --- | --- | --- | --- |
+| `D-50-hdr` | `0.081 / 0.246` vs `0.080 / 0.245` | `0.012 / 0.063` | — (ALL `0.078/0.259` vs `0.078/0.259`) | — | `+1.34/+1.29` / — | PASS |
+| `D-70-hdr` | `0.120 / 0.303` vs `0.117 / 0.297` | `0.021 / 0.142` | — (ALL `0.110/0.363` vs `0.104/0.363`) | — | `+2.86/+2.74` / — | PASS |
+| `D-100-hdr` | `0.143 / 0.393` vs `0.136 / 0.394` | `0.007 / 0.165` | `0.135 / 0.581` vs `0.126 / 0.580` | `0.109 / 0.257` | `+3.95/+3.59` / `+2.69/+2.52` | PASS |
+| `mask-dhz-30` | `0.052 / 0.165` vs `0.051 / 0.165` | `0.008 / 0.045` | — | — | `+0.98/+0.95` / — | PASS |
+| `mask-dhz-70` | `0.114 / 0.360` vs `0.110 / 0.361` | `0.029 / 0.257` | — | — | `+3.14/+2.93` / — | PASS |
+| `mask-dhz-100` | `0.128 / 0.399` vs `0.122 / 0.400` | `0.007 / 0.165` | `0.137 / 0.623` vs `0.127 / 0.622` | `0.109 / 0.257` | `+3.74/+3.39` / `+3.03/+2.49` | PASS |
+
+4. **Steep left-of-white point curves (`LEFT_END_MEASURED`, global & mask — lifted).**
+   - Camera Raw 19.0.1 uses an exact C¹ log-to-linear `hdr_look::encode`/`decode`
+     (`OFFSET = -0.29605781`, `SCALE = (1.055 / 2.4) * (1 + OFFSET)`, `KNEE = 16.29245`,
+     C¹-linear above `KNEE`), replacing the earlier log-log approximation and `hold`
+     heuristic on both CPU and GPU (`hdr_look.rs`, `hdr_curve.rs`, `pipeline/pixel_params.rs`,
+     `gpu/develop.wgsl`).
+   - Synthetic ramps match Camera Raw 19.0.1 to `0.0001–0.0005` EV (including `(0,0)(128,140)(220,255)`
+     up to `37.4×` white and `(0,0)(90,110)(180,255)` up to the 10,000-nit PQ ceiling).
+   - Validation `left220` (`aw 0.0083`, ΔE_ITP `+0.21`) & `left230lo` (`aw 0.0038`, ΔE_ITP
+     `+0.06`), holdout `left220` (`aw 0.0074`, ΔE_ITP `+0.24`) & `left180` (`aw 0.0152`,
+     ΔE_ITP `+1.58`) all pass; Metal GPU matches CPU. `LEFT_END_MEASURED` refusal removed
+     (mask left-of-white curves above Amount 100% stay refused as before).
+
+5. **Fujifilm HS20/HS30EXR/HS33EXR ordinary tone curves (`MAX_DISTANCE`, lifted).**
+   - Camera Raw extends every brightening ordinary profile tone curve analytically in
+     `hdr_look::encode` space: itself up to the tangent from `(1.0, ANCHOR = 1.37255)`
+     (`2.6425×` white at scene white) onto the curve's concave shoulder, then straight
+     along that tangent (`hdr_tone.rs`, deleting `hdr_tone_data.rs` and `MAX_DISTANCE`,
+     and updating GPU `develop.wgsl` / `pixel_params.rs`).
+   - Synthetic ramps match Camera Raw 19.0.1 across ACR3 (`0.00016` EV), Fujifilm
+     HS20EXR/HS30EXR Adobe Standard (`0.00036` EV), Sony DSC-HX99 Camera Vivid (`0.00084`
+     EV), Canon EOS 1000D Camera Neutral (`0.00047` EV), synthetic gamma `x^0.8`
+     (`0.0022` EV), and steep filmic (`0.00014` EV); `crv-hs20` scores `aw 0.0062 / 0.0859`.
+   - The `0.13–0.17` stop darkness on the CC0 HS30EXR/HS33EXR samples was Adobe DNG
+     Converter's WhiteLevel (`3900` vs LibRaw `4095`, `+0.075 EV`) plus EXR baseline
+     exposure (`baseline_exposure = 0.12` added to `data/cameras.toml`); with it,
+     `HS30EXR` renders `bw 0.0209, aw 0.0300, ΔE_ITP 2.71` and `HS33EXR` renders
+     `bw 0.0216, aw 0.0238, ΔE_ITP 2.98` (both pass).
+
+6. **HDR HEIC named only by an ICC profile's `cicp` without `nclx` (lifted on macOS & libheif).**
+   - `rawmakase-decode` (`raster/hevc.rs`, `raster/heif.rs`, `raster/heic.rs`, `raster.rs`)
+     now parses HEVC SPS VUI color description (`video_full_range_flag`,
+     `colour_primaries`, `transfer_characteristics`, `matrix_coeffs`) from `hvcC` (falling
+     back to MIAF default BT.601 when VUI omits colour description or sets unspecified
+     matrix `2`), refuses unsupported matrices (`10`, `13`, `14`), unreadable or
+     disagreeing tile VUI, and mismatched HDR VUI primaries/transfer, and keeps Windows
+     refused. Both macOS ImageIO and libheif decode the ICC-`cicp`-only synthetic fixture
+     to within 1 code value; unit tests cover valid ICC-`cicp`-only opening, rejection of
+     unsupported VUI matrices (`10`/`13`/`14`), narrow-range ICC `cicp`, disagreeing
+     SPS/tile/in-band VUI, and inter-predicted RPS `dPoc == 0` fail-closed parsing.
+
 ### Decisions
 
 - **When a refused control renders** (2026-11-11). A control the master refuses
@@ -3149,7 +3281,7 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
   never change the master, which renders with them; the SDR rendition doesn't render
   them until that tone map is matched.
 - **Unmeasured adjustments refuse the HDR master, not the edit.** An imported or
-  edited HDR edit with Dehaze below −50, a look or Whites above +50 keeps HDR on and stays
+  edited HDR edit with Clarity above +50 or a look setting it keeps HDR on and stays
   valid; its SDR rendition renders it, and the master (HDR export) is refused with
   the reason, shown in Develop under the HDR switch. Refusing the edit itself would
   make Develop's ordinary sliders fail to render whenever HDR is on.
@@ -3164,13 +3296,15 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
 - **HDR HEIC (stage 4)** opens as an HDR edit where the system decoder was measured
   to give its signal back as coded: macOS's ImageIO drawn into CoreGraphics' space of
   the file's CICP (every patch of the synthetic fixtures within one 10-bit code value),
-  and libheif, which converts by the `nclx` alone. Windows' decoder isn't checked
+  and libheif, which converts by the `nclx` or HEVC SPS VUI matrix. Windows' decoder isn't checked
   here, so an HDR HEIC stays refused there; so does one with a matrix that isn't a
-  matrix (constant luminance, ICtCp). (#1048) ImageIO is now drawn into the space it
+  matrix (constant luminance, ICtCp). (#1048) ImageIO is drawn into the space it
   decoded into, which gives back the patches of a DCI-P3 file and of files whose HDR
   an ICC profile's `cicp` names, alone or beside an `nclx`, within one code value too.
-  The DCI-P3 file and a profile beside an agreeing `nclx` open as HDR edits; a profile
-  alone stays refused, its matrix unread. HDR files in other CICP or JPEG XL custom
+  The DCI-P3 file, a profile beside an agreeing `nclx`, and a profile alone (verified
+  against the HEVC SPS VUI color description in `hvcC` and in-band SPS NAL units, or
+  MIAF's BT.601 default when VUI omits the matrix, with full-range ICC `cicp`) all open
+  as HDR edits. HDR files in other CICP or JPEG XL custom
   primaries and float files through parametric ICC curves open as HDR edits too
   ([other primaries and curves](../hdr.md#other-primaries-and-curves)).
 - **`hdrgm` gain maps (stage 4)** are read like ISO 21496-1 ones, with these choices:
@@ -3267,9 +3401,11 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
 
 ## Open
 
-- Whites above +50 (closed-form operator calibrated, but per-photo anchor still misses
-  holdout at +75 and +100: [Hard HDR operators calibrated and measured (2026-12-26)](#hard-hdr-operators-calibrated-and-measured-2026-12-26)) and Highlights
-  in HDR (a rule trained on HDR targets:
+- Positive Clarity above +50 (global and mask): SDR's white-point shoulder compresses
+  ~15–18% of scene-space error, so passing `HDR ≤ SDR + 0.010` at `+100` requires an SDR
+  operator below `0.059 EV` — below the `0.090 EV` 2-band local-Laplacian oracle floor
+  ([Final software-closable #1048 refusals (2026-12-27)](#final-software-closable-1048-refusals-measured-and-implemented-2026-12-27));
+  and Highlights in HDR (a rule trained on HDR targets:
   [Highlights and Shadows](#highlights-and-shadows)); Point Color on photos and on the GPU's HDR preview
   ([Point Color](#point-color)).
 - Defringe: RAWmakase's SDR selection (by hue and chroma alone) changes smooth and
@@ -3284,10 +3420,10 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
   tiles) ([Vignette and grain](#vignette-and-grain)). (Darkening vignette Highlights now
   renders in S3/S4.)
 - Masks: a mask's Point Tone Curves ending left of white at Amount above 100%, Clarity
-  outside −100 to +50 (alone or with the photo's own), Dehaze below −50, Temp's strength
-  (SDR's), Shadows' HDR error (twice SDR's on the patches), and masks on the GPU's HDR
-  preview ([Masks](#masks)).
-- Clarity above +50 and Dehaze below −70 in HDR ([Presence](#presence)).
+  outside −100 to +50 (alone or with the photo's own), Dehaze above +100 with the photo's
+  own, Temp's strength (SDR's), Shadows' HDR error (twice SDR's on the patches), and masks
+  on the GPU's HDR preview ([Masks](#masks)).
+- Clarity above +50 in HDR ([Presence](#presence)).
 - Positive Shadows lifts small speculars in dark surroundings above Camera Raw's peak
   (0.2–0.3 stop; [Highlights and Shadows](#highlights-and-shadows)).
 - Camera Raw's default SDR rendition (a local tone map, [SDR rendition](#sdr-rendition))
