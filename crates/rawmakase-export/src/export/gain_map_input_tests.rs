@@ -40,6 +40,7 @@ fn export(photo: &job::Photo, format: Format, gain_map: bool, dir: &Path) -> Res
         ..Default::default()
     };
     s.choose_format(format);
+    s.jxl_lossy = false;
     s.quality = 100;
     s.hdr = gain_map.then_some(HdrOutput {
         gamut: HdrGamut::Rec709,
