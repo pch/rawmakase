@@ -1103,33 +1103,22 @@ impl LocalToneMap {
     pub(crate) fn needs_neg_clarity(&self) -> bool {
         self.needs_neg_clarity
     }
-    /// Prepares negative Clarity on post-`GlobalTone` toned luminance (applying any
-    /// residual lens vignetting between the measurement copy and the render so blurred
-    /// surround and per-pixel luminance share the same vignetting space). In SDR (`sdr`
-    /// true), bright speculars stay protected and dark pixels next to clipped sky cap at
-    /// +1 EV; in HDR (`sdr` false), the highlight taper and lift cap are omitted.
+    /// Prepares negative Clarity on post-`GlobalTone` toned luminance from `MapBase`'s
+    /// cached `l255`. In SDR (`sdr` true), bright speculars stay protected and dark pixels
+    /// next to clipped sky cap at +1 EV; in HDR (`sdr` false), the highlight taper and lift
+    /// cap are omitted.
     pub(crate) fn prepare_neg_clarity(
         &mut self,
         global: &crate::develop::scene_tone::GlobalTone,
-        vig_scale: Option<&[f32]>,
         sdr: bool,
     ) {
         if self.needs_neg_clarity {
-            let l255_toned: Vec<f32> = match vig_scale {
-                Some(vig) => self
-                    .base
-                    .l255
-                    .par_iter()
-                    .zip(vig.par_iter())
-                    .map(|(&l, &v)| global.apply([l * v; 3])[0])
-                    .collect(),
-                None => self
-                    .base
-                    .l255
-                    .par_iter()
-                    .map(|&l| global.apply([l; 3])[0])
-                    .collect(),
-            };
+            let l255_toned: Vec<f32> = self
+                .base
+                .l255
+                .par_iter()
+                .map(|&l| global.apply([l; 3])[0])
+                .collect();
             self.clarity = Some(super::clarity::NegClarityMap::of(
                 &l255_toned,
                 self.width,
@@ -1138,9 +1127,9 @@ impl LocalToneMap {
             self.sdr_neg_clarity = sdr;
         }
     }
-    /// Prepares negative Clarity from explicit pre-`GlobalTone` `l255` samples (used for
-    /// converted film negatives whose lens vignetting applies nonlinearly in scan space
-    /// before inversion).
+    /// Prepares negative Clarity from explicit pre-`GlobalTone` `l255` samples (used when
+    /// lens vignetting or a `GainMap` differs between the measurement copy and the render,
+    /// requiring camera-space re-weighting before `scene_color` and `exposure_stage`).
     pub(crate) fn prepare_neg_clarity_from_l255(
         &mut self,
         global: &crate::develop::scene_tone::GlobalTone,
@@ -1706,7 +1695,7 @@ mod tests {
                 },
                 false,
             );
-            m.prepare_neg_clarity(&identity, None, !hdr);
+            m.prepare_neg_clarity(&identity, !hdr);
             m
         };
         let (sdr, hdr) = (map(-0.5, false), map(-0.5, true));
@@ -2874,7 +2863,7 @@ mod tests {
             sliders,
             false,
         );
-        raw.prepare_neg_clarity(&identity, None, true);
+        raw.prepare_neg_clarity(&identity, true);
         let mut ren = LocalToneMap::from_base(
             &std::sync::Arc::new(
                 MapBase::new(lum.clone(), [w as u32, h as u32]).with_rendered(true),
@@ -2883,7 +2872,7 @@ mod tests {
             sliders,
             false,
         );
-        ren.prepare_neg_clarity(&identity, None, true);
+        ren.prepare_neg_clarity(&identity, true);
         let dark_idx = 32 * w + 16;
         let mid_idx = 32 * w + 96;
         let dark_raw = raw

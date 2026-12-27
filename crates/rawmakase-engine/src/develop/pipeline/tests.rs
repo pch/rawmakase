@@ -5772,7 +5772,12 @@ fn neg_clarity_preserves_flat_field_under_sh_dehaze_saturated_and_feathered_mask
     let max_diff = |a: &[[f32; 3]], b: &[[f32; 3]]| -> f32 {
         a.iter()
             .zip(b)
-            .flat_map(|(x, y)| (0..3).map(move |c| (x[c] - y[c]).abs()))
+            .flat_map(|(x, y)| {
+                (0..3).map(move |c| {
+                    let d = (x[c] - y[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
             .fold(0f32, f32::max)
     };
 
@@ -5982,13 +5987,21 @@ fn neg_clarity_negative_conversion_with_lens_vignetting_preserves_flat_film() {
     let o0 = render(&im, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
     let o1 = render(&im, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
     let corner_diff = (0..3)
-        .map(|c| (o0.pixels[0][c] - o1.pixels[0][c]).abs())
+        .map(|c| {
+            let d = (o0.pixels[0][c] - o1.pixels[0][c]).abs();
+            if d.is_nan() { f32::INFINITY } else { d }
+        })
         .fold(0f32, f32::max);
     let max_diff = o0
         .pixels
         .iter()
         .zip(&o1.pixels)
-        .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+        .flat_map(|(a, b)| {
+            (0..3).map(move |c| {
+                let d = (a[c] - b[c]).abs();
+                if d.is_nan() { f32::INFINITY } else { d }
+            })
+        })
         .fold(0f32, f32::max);
     assert!(
         max_diff < 5e-3,
@@ -6061,11 +6074,99 @@ fn neg_clarity_three_plane_gain_map_removed_preserves_flat_red_field() {
             .pixels
             .iter()
             .zip(&o1.pixels)
-            .flat_map(|(a, b)| (0..3).map(move |c| (a[c] - b[c]).abs()))
+            .flat_map(|(a, b)| {
+                (0..3).map(move |c| {
+                    let d = (a[c] - b[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
             .fold(0f32, f32::max);
         assert!(
             max_diff < 1e-4,
             "builtin={builtin} vig={vig}: three-plane GainMap + Clarity -100 shifted flat red field: max_diff={max_diff}"
+        );
+    }
+}
+
+#[test]
+fn neg_clarity_radial_vignetting_at_clip_preserves_flat_field() {
+    use crate::camera_data::Source;
+    use crate::optics::{LensCorrection, Radial};
+    let (w, h) = (96u32, 64u32);
+    // Rendered photo with Temp -25 / Tint +100 so `camera_stage` has a finite pre-matrix
+    // `camera.clip` (`wb.clip`), paired with a uniform 2x radial lens vignetting table and
+    // a flat pixel straddling `clip` (unclipped at 1x, clipped at 2x):
+    // - case 1 (`vignetting_measured = false`, `lens_builtin = true`): copy stays unclipped
+    //   while the render clips inside `scene_color`;
+    // - case 2 (`vignetting_measured = true`, `lens_builtin = false`): copy clips inside
+    //   `scene_color` while the render stays unclipped.
+    // Scaling cached post-`scene_color` luminance by a scalar ratio would disagree with
+    // per-pixel `clarity_l255`; re-weighting in camera space preserves exact flat-field identity.
+    for (vignetting_measured, default_on, lens_builtin) in
+        [(false, true, true), (true, false, false)]
+    {
+        let m = Metadata {
+            source: Source::Rendered,
+            width: w,
+            height: h,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            lens: Some(LensCorrection {
+                vignetting: Some(Radial {
+                    knots: vec![0.0, 1.0],
+                    values: vec![2.0, 2.0],
+                }),
+                vignetting_measured,
+                default_on,
+                centre: [0.5, 0.5],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut r0 = Recipe::for_rendered(&m);
+        r0.incremental_temperature = -25.;
+        r0.incremental_tint = 100.;
+        r0.update_wb(&m);
+        r0.lens_builtin = lens_builtin;
+        let clip = super::color::camera_stage(&m, &r0).clip;
+        let clip_min = clip.into_iter().fold(f32::INFINITY, f32::min);
+        assert!(
+            clip_min.is_finite() && clip_min > 0.05 && clip_min < 10.0,
+            "expected finite pre-matrix clip: {clip:?}"
+        );
+        let px = 0.7 * clip_min;
+        assert!(px < clip_min && 2.0 * px > clip_min);
+        let im = CameraImage {
+            recovered: Default::default(),
+            width: w,
+            height: h,
+            pixels: vec![[px; 3]; (w * h) as usize].into(),
+            metadata: m.clone(),
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        };
+        let mut r1 = r0.clone();
+        r1.effects.clarity = -1.0;
+        let o0 = render(&im, &r0.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let o1 = render(&im, &r1.checked().unwrap(), 0, Cancel::NEVER).unwrap();
+        let max_diff = o0
+            .pixels
+            .iter()
+            .zip(&o1.pixels)
+            .flat_map(|(a, b)| {
+                (0..3).map(move |c| {
+                    let d = (a[c] - b[c]).abs();
+                    if d.is_nan() { f32::INFINITY } else { d }
+                })
+            })
+            .fold(0f32, f32::max);
+        assert!(
+            max_diff < 1e-4,
+            "measured={vignetting_measured} builtin={lens_builtin}: radial vignetting at clip + Clarity -100 shifted flat field: max_diff={max_diff}"
         );
     }
 }

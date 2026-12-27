@@ -307,8 +307,10 @@ model's; removing the sky model removes it.
       `ToneCurve::scale_for_mask` (forming `g = scale(a − 1)` on the `[0, 255]`
       integer grid, keeping 2-point `[0, 1]` black-anchored lines as 2-point
       lines, and resampling `g(f(x))` at 16 evenly spaced integer-rounded knots
-      into a natural cubic spline, reproducing Camera Raw 19.0.1 in both SDR
-      and HDR).
+      into a natural cubic spline; this reproduces Camera Raw 19.0.1 in both SDR
+      and HDR for curves ending at white, whereas curves ending left of white
+      hold their last value before resampling in SDR rather than extrapolating
+      as Camera Raw does, and remain refused above Amount 100% in HDR).
     - Mask Color Grading then applies the mask's per-channel ProPhoto RGB gain
       curves, with `CorrectionAmount` blending or extrapolating gains linearly
       (clamped at zero before the mask weight blend), independent of the global

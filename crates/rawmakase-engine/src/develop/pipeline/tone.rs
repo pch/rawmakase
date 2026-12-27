@@ -239,13 +239,11 @@ pub(crate) fn hdr_neutral_response(im: Source, r: &Recipe) -> Option<impl Fn(f32
 }
 /// Aligns `local`'s negative Clarity blur map to the exact vignetting and gain-map space
 /// of the render:
-/// - unchanged vignetting / gain map: reuses `MapBase`'s cached `l255` directly;
-/// - radial-only residual vignetting on a positive photo: scales `MapBase`'s `l255` by
-///   the scalar radial ratio `g_render / g_copy`;
-/// - residual `GainMap` difference or converted film negative: re-weights the
-///   measurement copy per channel in camera space before `apply_negative_crop`,
-///   `scene_color`, and `exposure_stage` so chromatic gain maps and nonlinear film
-///   inversions preserve flat-field identity.
+/// - unchanged vignetting and gain map: reuses `MapBase`'s cached `l255` directly;
+/// - any residual radial vignetting or `GainMap` difference: re-weights the measurement
+///   copy per channel in camera space before `apply_negative_crop`, `scene_color`, and
+///   `exposure_stage`, so camera clipping, value-dependent `HueSatMap` tables, chromatic
+///   gain maps, and nonlinear film inversions all preserve flat-field identity.
 fn prepare_neg_clarity_for_image(
     im: Source,
     r: &Recipe,
@@ -257,7 +255,7 @@ fn prepare_neg_clarity_for_image(
     let sdr = !r.hdr.is_active();
     let (mw, mh) = (local.width, local.height);
     if mw == 0 || mh == 0 {
-        local.prepare_neg_clarity(&lut.scene.global, None, sdr);
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
         return;
     }
     let file_correction = !r.file_lens_correction_left_out(&im.metadata);
@@ -272,79 +270,80 @@ fn prepare_neg_clarity_for_image(
     let copy_grid = copy_lens.and_then(|l| l.gain_map.as_ref());
     let render_vf = VignetteField::new(im.image, r);
     let render_gf = GainField::new(im.image, r);
+    let (iw, ih) = (im.width as f32, im.height as f32);
     let grid_differs = match (copy_grid, &render_gf) {
         (None, None) => false,
-        (Some(_), Some(gf)) => (gf.amount - 1.).abs() > 1e-6,
+        (Some(cg), Some(gf)) => (gf.amount - 1.).abs() > 1e-6 || gf.grid.as_ref() != cg,
         _ => true,
     };
-    let radial_differs = copy_radial.is_some() || render_vf.is_some();
+    let radial_differs = match (copy_radial, &render_vf) {
+        (None, None) => false,
+        (Some((ct, [cx, cy])), Some(vf)) => {
+            (vf.amount - 1.).abs() > 1e-6
+                || (vf.center[0] - cx * iw).abs() > 1e-5
+                || (vf.center[1] - cy * ih).abs() > 1e-5
+                || vf.table() != ct
+        }
+        _ => true,
+    };
     if !radial_differs && !grid_differs {
-        local.prepare_neg_clarity(&lut.scene.global, None, sdr);
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
         return;
     }
-    let (iw, ih) = (im.width as f32, im.height as f32);
+    let mut raw_copy = measured_copy(im, mr).into_owned();
+    if raw_copy.width as usize != mw || raw_copy.height as usize != mh {
+        local.prepare_neg_clarity(&lut.scene.global, sdr);
+        return;
+    }
     let half = iw.hypot(ih) * 0.5;
     let (fw, fh) = (mw as f32, mh as f32);
-    if grid_differs || camera.negative.is_some() {
-        let mut raw_copy = measured_copy(im, mr).into_owned();
-        if raw_copy.width as usize == mw && raw_copy.height as usize == mh {
-            raw_copy
-                .pixels
-                .par_iter_mut()
-                .enumerate()
-                .for_each(|(idx, p)| {
-                    let (ix, iy) = (idx % mw, idx / mw);
-                    let u = (ix as f32 + 0.5) / fw;
-                    let v = (iy as f32 + 0.5) / fh;
-                    let sx = u * iw - 0.5;
-                    let sy = v * ih - 0.5;
-                    let r_rad = render_vf.as_ref().map_or(1., |vf| vf.gain(sx, sy));
-                    let c_rad = copy_radial.map_or(1., |(t, [cx, cy])| {
-                        t.eval(((u - cx) * iw).hypot((v - cy) * ih) / half)
-                    });
-                    let r_grid = if grid_differs {
-                        render_gf.as_ref().map_or([1.; 3], |gf| gf.gain(sx, sy))
-                    } else {
-                        [1.; 3]
-                    };
-                    let c_grid = if grid_differs {
-                        copy_grid.map_or([1.; 3], |cg| cg.gain(v, u))
-                    } else {
-                        [1.; 3]
-                    };
-                    for c in 0..3 {
-                        p[c] *= (r_rad * r_grid[c]) / (c_rad * c_grid[c]).max(1e-6);
-                    }
-                });
-            let cropped = apply_negative_crop(std::borrow::Cow::Owned(raw_copy), mr);
-            let l255: Vec<f32> = cropped
-                .image
-                .pixels
-                .par_iter()
-                .map(|&p| {
-                    let pro = exposure_stage(scene_color(p, r, lut, camera, None), lut, None);
-                    crate::develop::clarity::l255(pro)
-                })
-                .collect();
-            local.prepare_neg_clarity_from_l255(&lut.scene.global, &l255, sdr);
-            return;
-        }
-    }
-    let mut ratio = Vec::with_capacity(mw * mh);
-    for iy in 0..mh {
-        let v = (iy as f32 + 0.5) / fh;
-        let sy = v * ih - 0.5;
-        for ix in 0..mw {
+    raw_copy
+        .pixels
+        .par_iter_mut()
+        .enumerate()
+        .for_each(|(idx, p)| {
+            let (ix, iy) = (idx % mw, idx / mw);
             let u = (ix as f32 + 0.5) / fw;
+            let v = (iy as f32 + 0.5) / fh;
             let sx = u * iw - 0.5;
-            let g_render = render_vf.as_ref().map_or(1., |vf| vf.gain(sx, sy));
-            let g_copy = copy_radial.map_or(1., |(t, [cx, cy])| {
-                t.eval(((u - cx) * iw).hypot((v - cy) * ih) / half)
-            });
-            ratio.push(g_render / g_copy.max(1e-6));
-        }
-    }
-    local.prepare_neg_clarity(&lut.scene.global, Some(&ratio), sdr);
+            let sy = v * ih - 0.5;
+            let r_rad = if radial_differs {
+                render_vf.as_ref().map_or(1., |vf| vf.gain(sx, sy))
+            } else {
+                1.
+            };
+            let c_rad = if radial_differs {
+                copy_radial.map_or(1., |(t, [cx, cy])| {
+                    t.eval(((u - cx) * iw).hypot((v - cy) * ih) / half)
+                })
+            } else {
+                1.
+            };
+            let r_grid = if grid_differs {
+                render_gf.as_ref().map_or([1.; 3], |gf| gf.gain(sx, sy))
+            } else {
+                [1.; 3]
+            };
+            let c_grid = if grid_differs {
+                copy_grid.map_or([1.; 3], |cg| cg.gain(v, u))
+            } else {
+                [1.; 3]
+            };
+            for c in 0..3 {
+                p[c] *= (r_rad * r_grid[c]) / (c_rad * c_grid[c]).max(1e-6);
+            }
+        });
+    let cropped = apply_negative_crop(std::borrow::Cow::Owned(raw_copy), mr);
+    let l255: Vec<f32> = cropped
+        .image
+        .pixels
+        .par_iter()
+        .map(|&p| {
+            let pro = exposure_stage(scene_color(p, r, lut, camera, None), lut, None);
+            crate::develop::clarity::l255(pro)
+        })
+        .collect();
+    local.prepare_neg_clarity_from_l255(&lut.scene.global, &l255, sdr);
 }
 
 /// DNG RGBTone with `curve`: it maps the largest and smallest channel, and the middle
