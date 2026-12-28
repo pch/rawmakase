@@ -6345,7 +6345,8 @@ fn hdr_whites_quantiles_applies_builtin_vignetting_excludes_flat_cells_and_prese
         vig_m.whites_p99
     );
 
-    // Turning off built-in file lens correction or marking vignetting already measured skips it.
+    // Turning off built-in file lens correction, disabling `lens_builtin`, or marking
+    // vignetting already measured skips applying it in `hdr_whites_quantiles`.
     let no_lens_recipe = Recipe {
         lens_file_correction: false,
         ..Default::default()
@@ -6355,6 +6356,42 @@ fn hdr_whites_quantiles_applies_builtin_vignetting_excludes_flat_cells_and_prese
         (off_m.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
         "disabling file lens correction should match plain: off={} plain={}",
         off_m.hdr_whites_p99,
+        plain_m.hdr_whites_p99
+    );
+    let no_builtin_recipe = Recipe {
+        lens_builtin: false,
+        ..Default::default()
+    };
+    let no_builtin_m = measure(&vig_im, &no_builtin_recipe);
+    assert!(
+        (no_builtin_m.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
+        "disabling lens_builtin should match plain: no_builtin={} plain={}",
+        no_builtin_m.hdr_whites_p99,
+        plain_m.hdr_whites_p99
+    );
+    // Cached `CurveSet::with_photo_measures` must also distinguish `lens_builtin` in `MeasuresKey`.
+    let vig_arc = std::sync::Arc::new(vig_im);
+    let cache = crate::develop::stage_cache::MeasuresCache::default();
+    let cached_source = Source {
+        measured: Some(&vig_arc),
+        measures: Some(&cache),
+        ..Source::new(&vig_arc)
+    };
+    let cam_on = camera_stage(&vig_arc.metadata, &base_recipe);
+    let cached_on = CurveSet::with_photo_measures(cached_source, &base_recipe, cam_on);
+    let cam_off = camera_stage(&vig_arc.metadata, &no_builtin_recipe);
+    let cached_off = CurveSet::with_photo_measures(cached_source, &no_builtin_recipe, cam_off);
+    assert_eq!(
+        cache.lock().unwrap().len(),
+        2,
+        "MeasuresKey must not alias lens_builtin=true and lens_builtin=false"
+    );
+    assert!(
+        (cached_on.measures.hdr_whites_p99 - vig_m.hdr_whites_p99).abs() < 1e-5
+            && (cached_off.measures.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
+        "cached hdr_whites_p99 must honor lens_builtin: on={} off={} plain={}",
+        cached_on.measures.hdr_whites_p99,
+        cached_off.measures.hdr_whites_p99,
         plain_m.hdr_whites_p99
     );
     // Marking `vignetting_measured = true` means `measured_copy` itself carries vignetting,

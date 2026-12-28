@@ -3093,7 +3093,9 @@ twelve frozen-family photos, plus the 5-family SDR `clarity-validation` corpus g
 
 All six remaining software-closable items on #1048 were measured against Camera Raw
 19.0.1 across synthetic probes, the twelve frozen-family validation/holdout photos, and
-SDR corpus gates. Five items passed Stage 1 without SDR regressions and are lifted;
+SDR corpus gates. Five items passed Stage 1 and the real-photo SDR corpus gates without
+regressions and are lifted (with one synthetic scene-probe tradeoff on `scene1/D-40`
+noted in item 3 and in [parity-gaps.md](parity-gaps.md#negative-dehaze-geometric-slider-law-and-exposure-invariant-veil-floor-2026-12-27));
 positive Clarity above `+50` remains refused (`CLARITY_MAX = 0.5`) with its exact physics
 and oracle ceiling recorded below.
 
@@ -3168,7 +3170,14 @@ and oracle ceiling recorded below.
      - Positive Dehaze (`+25/+50/+100`) and `default` unchanged (`0.82 / 1.21 / 1.93 /
        0.31`); star trails `P1000454.RW2` `1.09 → 0.86`, bright sky `DSC00601.ARW`
        `8.51 → 0.99`; `synthetic-d65` chart `dehaze-100` `1.62 → 0.93`, `dehaze-50`
-       `1.70 → 0.59`; `scene4/D-40` `0.0063 → 0.00115` (`5.5×`).
+       `1.70 → 0.59`; `scene4/D-40` `0.0063 → 0.00115` (`5.5×`), `scene3/D-40`
+       `0.00232 → 0.00277` MAE / `0.10184 → 0.111` effect (within the merge-base
+       allowance, `max 0.00780 → 0.00669`).
+     - Documented synthetic-probe tradeoff (`scene-probes-baseline.json`): `scene1/D-40`
+       moved from `mae 0.00486, effect 0.02019` to `mae 0.00780, effect 0.02826`
+       (exceeding the merge-base gate limits `0.005603 / 0.02620`, while `max` improved
+       `0.02004 → 0.01442`), accepted for the real-photo SDR `dehaze-validation`,
+       `synthetic-d65`, `scene4/D-40`, and HDR `D-100` improvements.
    - **HDR Stage 1 validation & holdout (all pass):**
 
 | Setting | Validation bw (H vs S) | Validation aw | Holdout bw (H vs S) | Holdout aw | ΔE_ITP add (val / hol) | Verdict |

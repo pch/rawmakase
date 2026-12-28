@@ -1641,12 +1641,9 @@ fn hdr_whites_quantiles(
     [cx0, cy0, cw, ch]: [usize; 4],
     edge: usize,
 ) -> (f32, f32) {
-    let file_correction = !r.file_lens_correction_left_out(&small.metadata);
-    let lens = small
-        .metadata
-        .lens
-        .as_ref()
-        .filter(|l| file_correction && l.default_on);
+    let lens = r
+        .file_lens_correction(&small.metadata)
+        .filter(|_| !r.file_lens_correction_left_out(&small.metadata));
     let vig = lens
         .filter(|l| !l.vignetting_measured)
         .and_then(|l| Some((l.vignetting.as_ref()?, l.centre)));

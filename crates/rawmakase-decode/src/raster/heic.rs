@@ -636,6 +636,7 @@ impl HeicFile {
         // identical tiles may have, read and count it once.
         let larger = || anyhow!("The HEIF image data is larger than the file");
         let mut budget = self.file.metadata()?.len();
+        let mut counted = std::collections::HashSet::new();
         let mut read = HashMap::new();
         let mut total = 0;
         for (id, count, config) in placed {
@@ -645,14 +646,17 @@ impl HeicFile {
                 .ok_or_else(|| anyhow!("The HEIF image data is missing or cut off"))?;
             let check_vui =
                 expected_vui.filter(|_| self.layout.tiles.iter().any(|(tid, _)| *tid == id));
+            let extent_key = (stored.clone(), config.length_size);
             let key = (stored, config.length_size, check_vui);
             let in_data = match read.get(&key) {
                 Some(largest) => *largest,
                 None => {
                     let len = key.0.1.iter().try_fold(0u64, |n, (_, l)| n.checked_add(*l));
-                    budget = len
-                        .and_then(|len| budget.checked_sub(len))
-                        .ok_or_else(larger)?;
+                    if counted.insert(extent_key) {
+                        budget = len
+                            .and_then(|len| budget.checked_sub(len))
+                            .ok_or_else(larger)?;
+                    }
                     let data = self
                         .heif
                         .data_up_to(&mut self.file, id, len.unwrap_or(0))
@@ -1390,6 +1394,12 @@ mod tests {
         let mut heic = HeicFile::open(&path).unwrap();
         heic.stored().unwrap();
         heic.coded_within().unwrap();
+        // When an ICC-only HDR primary requires VUI validation (`Some(vui)`) while
+        // the alpha sharing its extents does not (`None`), the shared extents must
+        // still be counted once against the file's byte budget.
+        let vui = heic.vui.expect("metadata.heic SPS VUI");
+        let pictures = heic.pictures.clone();
+        heic.coded_in(&pictures, Some(vui)).unwrap();
     }
 
     /// Extents that repeat one stretch of the file make an item larger than
