@@ -740,8 +740,10 @@ impl GpuPyramid {
 
         // --- CPU exact quantile & per-level thresholds ---
         let mut thresholds = vec![0f32; levels.len()];
+        let mut floors = vec![1f32; levels.len()];
         let mut finer_noise = 0f32;
         let mut finest_noise = 0f32;
+        let mut level1_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
@@ -752,13 +754,18 @@ impl GpuPyramid {
                     blocks.push((energy, raw_stats[off + b * 2 + 1]));
                 }
             }
-            let noise =
-                color_noise::chain_level_noise(l, color_noise::smoothest(blocks), finer_noise);
+            let measured = color_noise::smoothest(blocks);
+            let noise = color_noise::chain_level_noise(l, measured, finer_noise);
             if l == 0 {
                 finest_noise = noise;
+            } else if l == 1 {
+                level1_noise = measured;
             }
             finer_noise = noise;
             thresholds[l] = denoise.threshold_at(photo_level, noise, finest_noise);
+        }
+        for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
+            floors[l] = denoise.unsupported_floor(photo_level, level1_noise, offset);
         }
 
         if cancel.is_cancelled() {
@@ -846,6 +853,7 @@ impl GpuPyramid {
                     dst_h: lh,
                     f0: thresholds[l],
                     f1: share,
+                    f2: floors[l],
                     ..Default::default()
                 },
             );
@@ -905,6 +913,7 @@ impl GpuPyramid {
                         dst_h: lh,
                         f0: thresholds[0],
                         f1: share,
+                        f2: floors[0],
                         ..Default::default()
                     },
                     luma,
@@ -924,6 +933,7 @@ impl GpuPyramid {
                     dst_h: lh,
                     f0: thresholds[0],
                     f1: share,
+                    f2: floors[0],
                     ..Default::default()
                 },
             ),

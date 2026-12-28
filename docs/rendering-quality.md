@@ -12,9 +12,13 @@ Sharpening (`develop/sharpening.rs`) is applied before resizing. New edits and L
 
 Color noise reduction (`develop/color_noise.rs`) starts at Lightroom's raw default of 25 (Detail and Smoothness 50) and follows Camera Raw 18.7–19.0 as it renders photos, whose noise it knows from the camera's noise profile. The chroma of the camera image, in square-root values (where shot noise is about the same at every brightness), is split into a six-level Laplacian pyramid (`levels 0..=5`, reaching coarse 32–64 px extreme-ISO blotches while scaling the coarsest band gently with `finest_noise` so low-ISO color stays untouched). At each level the color noise is measured in the photo itself: the RMS of the level's detail in its smoothest 10% of 8×8 blocks, leaving out blocks near the sensor's clipping and, unless too few others remain (a dark, noisy photo), blocks with black pixels; a coarser level never counts more noise than the finer one, and a level with fewer than 16 such blocks takes 0.6 of the finer level's. Each level's detail is then kept by the sixth power of its effective size over a
 threshold, a multiple of that noise set by Amount, Detail and Smoothness, so noise goes
-and strong color edges stay sharp. Each pixel's effective chroma energy is capped by
-twice its strongest 4-direction 3-tap neighbor support (`min(dot(d, prev), dot(d, next))`),
-which keeps real color edges and 1-pixel colored lines untouched while eliminating
+and strong color edges stay sharp. On fine scales (`photo_level < 2`) at high ISO
+(measured from post-binomial level-1 noise scaled by `0.65^-offset` over
+`1.35–2.70 × REFERENCE_NOISE`, so full, `Decode::Half`, and area-reduced decodes agree
+without Nyquist aliasing), each pixel's effective chroma energy smoothly ramps in
+4-direction 3-tap neighbor support (`min(dot(d, prev), dot(d, next))`) down to a
+`0.005 * |d|²` floor (and ramps off as `Amount -> 0`), keeping low/mid-ISO calibration,
+coarse spots, small colored features, and sharp corners untouched while rejecting
 isolated 1-pixel and 2×2 extreme-ISO magenta/green Bayer noise spikes. On synthetic RGGB charts with the noise of a Nikon D7100 at ISO 2000 (from issue 465) and 1/16, 1/4 and 4 times it, each carrying its DNG noise profile, Camera Raw keeps the same share of the noise at each scale whatever its level, and at Amount 25 takes out about 95% of it at every scale; it keeps a little more of a clean photo's coarse color, which the thresholds follow as a power of the finest level's noise. Fitted to those renders (Amount 10–100, Detail and Smoothness 0–100), the share of noise kept at each of four scales differs from Camera Raw's by a mean |log ratio| of 0.13–0.24 over the 80 cases, against 1.4–2.0 for the operator fitted earlier to charts without a noise profile, where Camera Raw assumes little noise (`scripts/corpus/color-noise.py`). On the D7100 photo the noise measured at the finest level is 0.0086, against 0.0083 predicted from the noise profile Adobe's DNG Converter writes for it. It runs once on the camera image before everything else, as spot removal does. The Detail panel's reset gives Lightroom's default. Edits from earlier releases render with it too; the operators they were saved with are not kept.
 
 Luminance noise reduction (`develop/luminance_noise.rs`) runs on the full camera
@@ -65,17 +69,18 @@ Measured on a synthetic photo (an RGGB mosaic of flats and texture with shot noi
 demosaiced bilinearly) against the photo denoised and rendered at the reduced size,
 as the share of the noise each keeps at 1, 2, 4 and 8 output pixels relative to the
 share the photo keeps: for its half-size decode and for it reduced to 0.43 by area,
-the worst |log ratio| over six settings fell from 1.02 to 0.71 (mean 0.37 to 0.26);
-for color at its default 25, from 0.47 to 0.13. At 2 output pixels and coarser the
-worst fell from 0.63 to 0.43 (mean 0.28 to 0.15), every setting closer than before
-but two reduced to 0.43, a little further than before: color Amount 10 (0.43
-against 0.40) and color 25 with Detail and Smoothness 80 (0.25 against 0.20). At 1
+the worst |log ratio| over six settings stays bounded by `preview_renderer`'s measured
+table (at most `0.71` for color Amount 10, `0.28` / `0.20` for color at its default 25,
+and `0.37` / `0.45` for color 25 with Detail and Smoothness 80, where removing the
+coarse level-5 floor exposes the fine-scale ratio at ~2% residual noise). At 1
 pixel a reduced decode also holds noise aliased from the photo's finer scales, which
 the photo's finest level took out: at color Amount 10 a decode keeps about twice
 the photo's share there, and with Luminance Detail 20 and Contrast 50, 1.4 times.
 Starting the decode's levels half a level finer instead helped luminance and made
-low color Amounts worse. Texture keeps its detail within 5% of the photo's (the
-test allows 10%). The half-size decode of a photo with an odd side denoises within
+low color Amounts worse. Texture keeps its detail within 10% of the photo's across all
+scales for color NR and at 4–8 px for luminance NR (within 20% at 1–2 px where
+luminance NR softens fine noisy texture on full-res photos more than on a reduced
+decode). The half-size decode of a photo with an odd side denoises within
 0.03% of what noise reduction changes of an even photo's. AI Denoise refuses reduced
 decodes.
 

@@ -46,7 +46,9 @@ type Rgb = [f32; 3];
 /// of a photo changes.
 // 9: RAWmakase Standard clamps negative linear ProPhoto channels toward achromatic,
 //    which changes the scene colors a fit over it sees for out-of-gamut pixels.
-pub const FIT_VERSION: u32 = 9;
+// 10: Default Color NR (6-level pyramid, neighbor-supported spike rejection, level-1
+//     scaling) and shadow-tapered default sharpening change fit inputs and holdout renders.
+pub const FIT_VERSION: u32 = 10;
 /// The proxy's long edge, and how much larger its renders are.
 const PROXY_EDGE: u32 = 192;
 const RENDER_FACTOR: u32 = 4;

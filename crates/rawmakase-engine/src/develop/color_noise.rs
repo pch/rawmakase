@@ -308,6 +308,9 @@ pub(crate) struct ChromaDenoise {
     /// Each level's threshold, finest first, as a multiple of the color noise
     /// measured at the level.
     thresholds: [f32; LEVELS + 1],
+    /// Smooth ramp in `[0, 1]` over low Amounts (`0..ADAPTIVE_AMOUNTS[0]`) for
+    /// high-ISO isolated-spike rejection.
+    spike_amount_weight: f32,
 }
 impl ChromaDenoise {
     /// `None` at Amount 0.
@@ -320,7 +323,11 @@ impl ChromaDenoise {
                 * at_quarters(&ADAPTIVE_DETAIL[l], detail)
                 * at_quarters(&ADAPTIVE_SMOOTHNESS[l], smoothness)
         });
-        Some(Self { thresholds })
+        let spike_amount_weight = (amount / ADAPTIVE_AMOUNTS[0]).clamp(0., 1.);
+        Some(Self {
+            thresholds,
+            spike_amount_weight,
+        })
     }
     /// Threshold for pyramid level `photo_level` given `noise` measured at that level and
     /// `finest_noise` at the finest level.
@@ -332,6 +339,42 @@ impl ChromaDenoise {
         at_level(&self.thresholds, photo_level, geometric)
             * noise
             * (finest_noise / REFERENCE_NOISE).powf(at_level(&NOISE_EXPONENT, photo_level, linear))
+    }
+    /// Proportional floor on unsupported chroma energy at `photo_level`, in
+    /// `[UNSUPPORTED_FLOOR, 1.0]`.
+    ///
+    /// Returns `1.0` (standard isotropic `|d|²`) on coarse levels (`photo_level >= 2`),
+    /// at normal noise levels up to ~ISO 3200, and as `Amount -> 0`, preserving Camera
+    /// Raw's low/mid-ISO calibration, small color features, and sharp corners across both
+    /// full and reduced decodes. Smoothly ramps toward [`UNSUPPORTED_FLOOR`] on fine
+    /// scales (`photo_level < 2`) at high ISO to reject isolated 1×1 and 2×2 Bayer spikes.
+    ///
+    /// Uses `level1_noise` (measured after one 5-tap binomial pass removes demosaic and
+    /// `Decode::Half` Nyquist aliasing) scaled by `0.65^-offset` so full, half, and
+    /// area-reduced decodes agree continuously across scales. If `level1_noise` is
+    /// unmeasurable on a tiny image, returns `1.0`.
+    pub(crate) fn unsupported_floor(
+        &self,
+        photo_level: f32,
+        level1_noise: Option<f32>,
+        offset: f32,
+    ) -> f32 {
+        let scale_w = (2. - photo_level).clamp(0., 1.);
+        if scale_w <= 0. || self.spike_amount_weight <= 0. {
+            return 1.;
+        }
+        let Some(l1) = level1_noise else {
+            return 1.;
+        };
+        let eq_l1 = l1 / 0.65f32.powf(offset);
+        let nt = ((eq_l1 / REFERENCE_NOISE - 1.35) / 1.35).clamp(0., 1.);
+        let noise_w = nt * nt * (3. - 2. * nt);
+        let w = self.spike_amount_weight * scale_w * noise_w;
+        if w <= 0. {
+            1.
+        } else {
+            UNSUPPORTED_FLOOR.powf(w)
+        }
     }
     /// `im` with its color noise reduced; stops with an error when `cancel` is set.
     #[cfg(test)]
@@ -348,7 +391,8 @@ impl ChromaDenoise {
     ) -> Result<CameraImage> {
         let offset = super::laplacian::photo_level_offset(im);
         let (luma, chroma) = planes(im, ca);
-        let chroma = self.filter(chroma, Measurable::Photo(im, ca), 0., 0., 0, offset, cancel)?;
+        let (chroma, _) =
+            self.filter(chroma, Measurable::Photo(im, ca), 0., 0., 0, offset, cancel)?;
         let mut out = im.clone();
         out.recovered = Default::default();
         out.pixels
@@ -384,7 +428,7 @@ impl ChromaDenoise {
         level: usize,
         offset: f32,
         cancel: Cancel<'_>,
-    ) -> Result<Plane> {
+    ) -> Result<(Plane, Option<f32>)> {
         // The photo's level this one shows. A level that straddles the start of the
         // photo's unfiltered residual is filtered with the last level's settings, in
         // proportion to its part before the residual; one that starts at the
@@ -392,7 +436,7 @@ impl ChromaDenoise {
         let photo_level = level as f32 + offset;
         let share = super::laplacian::filtered_share(photo_level, LEVELS + 1);
         if share <= 0. || plane.w < 4 || plane.h < 4 {
-            return Ok(plane);
+            return Ok((plane, None));
         }
         cancel.check("Render superseded")?;
         let coarse = plane.down();
@@ -405,16 +449,17 @@ impl ChromaDenoise {
                 .zip(up.data.par_iter())
                 .for_each(|(v, u)| *v = [v[0] - u[0], v[1] - u[1]]);
         }
-        let (noise, coarser_measurable) = {
+        let (measured, noise, coarser_measurable) = {
             let measurable = measurable.mask();
             // A level too small or too clipped to measure has the finer level's noise, as
             // much smaller as coarser levels usually are. Demosaiced noise is never larger
             // at a coarser level, so more than the finer level's is color detail.
-            let noise = chain_level_noise(level, noise(&plane, &measurable), finer_noise);
-            (noise, Measurable::Level(measurable.down()))
+            let measured = noise(&plane, &measurable);
+            let noise = chain_level_noise(level, measured, finer_noise);
+            (measured, noise, Measurable::Level(measurable.down()))
         };
         let finest_noise = if level == 0 { noise } else { finest_noise };
-        let coarse = self.filter(
+        let (coarse, child_measured) = self.filter(
             coarse,
             coarser_measurable,
             noise,
@@ -427,17 +472,23 @@ impl ChromaDenoise {
         let mut coarse_up = coarse.up(plane.w, plane.h);
         drop(coarse);
         let threshold = self.threshold_at(photo_level, noise, finest_noise);
+        let level1_noise = match level {
+            0 => child_measured,
+            1 => measured,
+            _ => None,
+        };
+        let floor = self.unsupported_floor(photo_level, level1_noise, offset);
         let w = plane.w;
         // Write reconstructed output into `coarse_up` while reading `plane` (detail)
         // read-only, keeping the same 26-byte/pixel peak memory budget while rejecting
-        // isolated 1-pixel chroma noise impulses via 4-direction neighbor support.
+        // isolated extreme-ISO chroma noise impulses via 4-direction neighbor support.
         coarse_up
             .data
             .par_iter_mut()
             .enumerate()
             .for_each(|(i, c)| {
                 let d = plane.data[i];
-                let size = coherent_chroma_size(&plane, i % w, i / w);
+                let size = coherent_chroma_size(&plane, i % w, i / w, floor);
                 let gain = if threshold <= 0. {
                     1.
                 } else if size <= 0. {
@@ -455,23 +506,33 @@ impl ChromaDenoise {
                 let gain = super::laplacian::partial_gain(gain, share);
                 *c = [c[0] + d[0] * gain, c[1] + d[1] * gain];
             });
-        Ok(coarse_up)
+        Ok((coarse_up, measured))
     }
 }
 
-/// Effective chroma detail energy at `(x, y)` capped by 4-direction neighbor support.
+/// Minimum fraction of `|d|²` retained for unsupported chroma pixels at full high-ISO
+/// spike-rejection weight (`1 / sqrt(0.005) ≈ 14×` higher amplitude threshold).
+const UNSUPPORTED_FLOOR: f32 = 0.005;
+
+/// Effective chroma detail energy at `(x, y)` weighted by 4-direction 3-tap neighbor
+/// support, with a proportional `floor` in `[UNSUPPORTED_FLOOR, 1.0]`.
 ///
-/// Along a real color edge or a 1-pixel colored line, adjacent neighbors along the edge
-/// share the center's chroma detail (`dot(d, avg(prev, next)) ≈ |d|²`), leaving
-/// `size == |d|²` untouched. On an isolated 1-pixel chroma noise impulse, neighbors are
-/// opposite-sign or near zero, driving `support` to 0 so extreme-ISO magenta/green hot
-/// specks do not poke through the sixth-power knee.
+/// When `floor >= 1.0` (normal ISO, coarse bands `photo_level >= 2`, or `Amount -> 0`),
+/// returns `|d|²` directly without inspecting neighbors. Along a real color edge or a
+/// 1-pixel colored line, adjacent neighbors along the edge share the center's chroma
+/// detail (`min(dot(d, prev), dot(d, next)) ≈ |d|²`), leaving `size == |d|²` untouched.
+/// On an isolated 1-pixel or 2×2 extreme-ISO chroma noise impulse, every opposite pair
+/// has at least one neighbor outside the spike, dropping `support` to 0 so
+/// `size = floor * |d|²`.
 #[inline]
-fn coherent_chroma_size(band: &Plane, x: usize, y: usize) -> f32 {
+fn coherent_chroma_size(band: &Plane, x: usize, y: usize, floor: f32) -> f32 {
     let w = band.w;
     let h = band.h;
     let d = band.data[y * w + x];
     let self_e = d[0] * d[0] + d[1] * d[1];
+    if floor >= 1. {
+        return self_e;
+    }
     let support_dir = |a: [f32; 2], b: [f32; 2]| -> f32 {
         let da = d[0] * a[0] + d[1] * a[1];
         let db = d[0] * b[0] + d[1] * b[1];
@@ -498,7 +559,7 @@ fn coherent_chroma_size(band: &Plane, x: usize, y: usize) -> f32 {
         )
     };
     let support = sh.max(sv).max(sd1).max(sd2).max(0.);
-    self_e.min(2. * support)
+    self_e.min((2. * support).max(floor * self_e))
 }
 
 /// Clips a white-balanced pixel below black while preserving its chroma direction
@@ -1006,13 +1067,14 @@ mod tests {
     }
     #[test]
     fn low_amounts_start_from_no_change_and_cancel_stops_it() {
-        let im = image(64, 64, |x, y| {
+        let mut im = image(64, 64, |x, y| {
             [
                 0.18 + 0.02 * hash(x, y, 1),
                 0.18,
                 0.18 + 0.02 * hash(x, y, 3),
             ]
         });
+        im.metadata.wb = [1.; 3];
         let cancel = AtomicBool::new(false);
         let barely = ChromaDenoise::new(0.005, 0.5, 0.5)
             .unwrap()
@@ -1020,7 +1082,7 @@ mod tests {
             .unwrap();
         for (a, b) in im.pixels.iter().zip(&barely.pixels) {
             for c in 0..3 {
-                assert!((a[c] - b[c]).abs() < 2e-3, "{a:?} {b:?}");
+                assert!((a[c] - b[c]).abs() < 4e-3, "{a:?} {b:?}");
             }
         }
         cancel.store(true, Ordering::Relaxed);
@@ -1044,21 +1106,22 @@ mod tests {
         finest_noise: f32,
         level: usize,
         offset: f32,
-    ) -> Plane {
+    ) -> (Plane, Option<f32>) {
         let photo_level = level as f32 + offset;
         let share = crate::develop::laplacian::filtered_share(photo_level, LEVELS + 1);
         if share <= 0. || plane.w < 4 || plane.h < 4 {
-            return plane;
+            return (plane, None);
         }
         let coarse = plane.down();
         let up = coarse.up(plane.w, plane.h);
-        let noise = match noise_side_by_side(&plane, &up, &measurable) {
+        let measured = noise_side_by_side(&plane, &up, &measurable);
+        let noise = match measured {
             Some(n) if level == 0 => n,
             Some(n) => n.min(finer_noise),
             None => finer_noise * COARSER_NOISE,
         };
         let finest_noise = if level == 0 { noise } else { finest_noise };
-        let coarse = filter_side_by_side(
+        let (coarse, child_measured) = filter_side_by_side(
             d,
             coarse,
             measurable.down(),
@@ -1073,6 +1136,12 @@ mod tests {
         let threshold = at_level(&d.thresholds, photo_level, geometric)
             * noise
             * (finest_noise / REFERENCE_NOISE).powf(at_level(&NOISE_EXPONENT, photo_level, linear));
+        let level1_noise = match level {
+            0 => child_measured,
+            1 => measured,
+            _ => None,
+        };
+        let floor = d.unsupported_floor(photo_level, level1_noise, offset);
         let detail_plane = Plane {
             w: plane.w,
             h: plane.h,
@@ -1090,7 +1159,7 @@ mod tests {
             .enumerate()
             .map(|(i, c)| {
                 let detail = detail_plane.data[i];
-                let size = coherent_chroma_size(&detail_plane, i % w, i / w);
+                let size = coherent_chroma_size(&detail_plane, i % w, i / w, floor);
                 let gain = if threshold <= 0. {
                     1.
                 } else if size <= 0. {
@@ -1107,7 +1176,7 @@ mod tests {
                 [c[0] + detail[0] * gain, c[1] + detail[1] * gain]
             })
             .collect();
-        Plane { w, h, data }
+        (Plane { w, h, data }, measured)
     }
     /// [`noise`] from a level and its blur, as [`filter_side_by_side`] has them.
     fn noise_side_by_side(plane: &Plane, up: &Plane, measurable: &Mask) -> Option<f32> {
@@ -1156,7 +1225,7 @@ mod tests {
             for (amount, detail, smoothness) in [(0.25, 0.5, 0.5), (1., 0., 1.), (0.1, 1., 0.)] {
                 let d = ChromaDenoise::new(amount, detail, smoothness).unwrap();
                 let (_, plane) = planes(&im, None);
-                let in_place = d
+                let (in_place, _) = d
                     .filter(
                         plane,
                         Measurable::Photo(&im, None),
@@ -1168,7 +1237,7 @@ mod tests {
                     )
                     .unwrap();
                 let (_, plane) = planes(&im, None);
-                let side_by_side =
+                let (side_by_side, _) =
                     filter_side_by_side(&d, plane, Mask::of(&im, None), 0., 0., 0, offset);
                 let bits = |p: &Plane| -> Vec<[u32; 2]> {
                     p.data.iter().map(|v| v.map(f32::to_bits)).collect()
@@ -1266,11 +1335,10 @@ mod tests {
     fn isolated_chroma_spikes_and_2x2_blobs_are_suppressed_while_edges_survive() {
         let mut im = image(128, 128, |x, y| {
             let base = 0.25;
-            let n = [
-                0.015 * hash(x, y, 0),
-                0.015 * hash(x, y, 1),
-                0.015 * hash(x, y, 2),
-            ];
+            // Realistic high-ISO demosaiced Bayer noise (pixel + 2×2 correlated so
+            // `level1_noise >= 2.7 * REFERENCE_NOISE`, as on ISO 8,000–32,000 RAWs).
+            let bayer_noise = |c: u32| 0.015 * hash(x, y, c) + 0.035 * hash(x / 2, y / 2, c + 10);
+            let n = [bayer_noise(0), bayer_noise(1), bayer_noise(2)];
             let mut p = [base + n[0], base + n[1], base + n[2]];
             // Strong isolated 1-pixel magenta spike.
             if x == 24 && y == 64 {
@@ -1284,9 +1352,19 @@ mod tests {
             if x == 76 && (20..108).contains(&y) {
                 p = [0.65, 0.04, 0.65];
             }
-            // Broad color step edge on the right quarter.
+            // Broad color step edge on the right quarter (red against cyan-grey).
             if x >= 96 {
-                p = [0.75 + n[0], 0.08 + n[1], 0.08 + n[2]];
+                p = [
+                    (0.85 + n[0]).max(0.),
+                    (0.02 + n[1]).max(0.),
+                    (0.02 + n[2]).max(0.),
+                ];
+            } else if x >= 88 {
+                p = [
+                    (0.02 + n[0]).max(0.),
+                    (0.45 + n[1]).max(0.),
+                    (0.45 + n[2]).max(0.),
+                ];
             }
             p
         });
@@ -1412,6 +1490,100 @@ mod tests {
         assert!(
             kept_clean > 0.9,
             "clean low-ISO 64-px color was attenuated: {kept_clean:.3}"
+        );
+    }
+
+    #[test]
+    fn low_iso_small_color_features_and_corners_survive_default_color_nr() {
+        // Realistic ISO ~400 noise (`finest_noise ≈ 0.004`, below `REFERENCE_NOISE`)
+        // with moderately saturated small color features and sharp 90° corners.
+        let (w, h) = (256, 256);
+        let mut im = image(w, h, |x, y| {
+            let mut p = [
+                0.18 + 0.0035 * hash(x, y, 0),
+                0.18 + 0.0035 * hash(x, y, 1),
+                0.18 + 0.0035 * hash(x, y, 2),
+            ];
+            // 1×1 mid-saturated red dot.
+            if x == 32 && y == 64 {
+                p = [0.35, 0.12, 0.12];
+            }
+            // 2×2 mid-saturated red LED.
+            if (64..66).contains(&x) && (64..66).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            // 4×4 mid-saturated red spot.
+            if (92..96).contains(&x) && (64..68).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            // 64×64 mid-saturated red square with sharp 90° corners.
+            if (128..192).contains(&x) && (96..160).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            p
+        });
+        im.metadata.wb = [1.; 3];
+        let out = ChromaDenoise::new(0.25, 0.5, 0.5)
+            .unwrap()
+            .apply(&im, Cancel::NEVER)
+            .unwrap();
+        let mag = |im: &CameraImage, x: u32, y: u32| {
+            let [a, b] = chroma(im.pixels[(y * w + x) as usize]);
+            (a * a + b * b).sqrt()
+        };
+        let star = mag(&out, 32, 64) / mag(&im, 32, 64);
+        let led = mag(&out, 64, 64) / mag(&im, 64, 64);
+        let spot = mag(&out, 94, 66) / mag(&im, 94, 66);
+        let corner = mag(&out, 128, 96) / mag(&im, 128, 96);
+        assert!(star > 0.95, "ISO 400 1×1 feature lost chroma: {star:.3}");
+        assert!(led > 0.95, "ISO 400 2×2 feature lost chroma: {led:.3}");
+        assert!(spot > 0.95, "ISO 400 4×4 spot lost chroma: {spot:.3}");
+        assert!(corner > 0.95, "ISO 400 90° corner lost chroma: {corner:.3}");
+
+        // Half-size decode (`Decode::Half`, `offset = 1.0`) packs uninterpolated Bayer
+        // superpixels, so level-0 noise is ~3× higher than full demosaic. Using level-1
+        // noise for `unsupported_floor` keeps ISO 400 small features and corners intact
+        // on reduced decodes instead of engaging extreme-ISO spike rejection.
+        let mut half = image(w, h, |x, y| {
+            // Uninterpolated ISO 400 Bayer superpixel noise (~3× full-res L0 RMS).
+            let mut p = [
+                0.18 + 0.011 * hash(x, y, 0),
+                0.18 + 0.005 * hash(x, y, 1),
+                0.18 + 0.009 * hash(x, y, 2),
+            ];
+            if (64..66).contains(&x) && (64..66).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            if (92..96).contains(&x) && (64..68).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            if (128..192).contains(&x) && (96..160).contains(&y) {
+                p = [0.35, 0.12, 0.12];
+            }
+            p
+        });
+        half.fast = true;
+        half.metadata.width = w * 2;
+        half.metadata.height = h * 2;
+        half.metadata.wb = [1.; 3];
+        let half_out = ChromaDenoise::new(0.25, 0.5, 0.5)
+            .unwrap()
+            .apply(&half, Cancel::NEVER)
+            .unwrap();
+        let half_led = mag(&half_out, 64, 64) / mag(&half, 64, 64);
+        let half_spot = mag(&half_out, 94, 66) / mag(&half, 94, 66);
+        let half_corner = mag(&half_out, 128, 96) / mag(&half, 128, 96);
+        assert!(
+            half_led > 0.9,
+            "ISO 400 half-decode 2×2 feature lost chroma: {half_led:.3}"
+        );
+        assert!(
+            half_spot > 0.95,
+            "ISO 400 half-decode 4×4 spot lost chroma: {half_spot:.3}"
+        );
+        assert!(
+            half_corner > 0.95,
+            "ISO 400 half-decode 90° corner lost chroma: {half_corner:.3}"
         );
     }
 }

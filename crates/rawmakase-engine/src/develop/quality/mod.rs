@@ -1016,7 +1016,7 @@ pub(super) mod tests {
         let im_fold = make_im(folding, 1.0);
         assert!(PreDenoiseCa::for_image(&im_fold, &r).is_none());
 
-        // 3. Deeply reduced decode (`photo_scale <= 1/32`, `filtered_share == 0`): falls back to `LensWarp`.
+        // 3. Deeply reduced decode (`photo_scale <= 1/64`, `filtered_share == 0`): falls back to `LensWarp`.
         let mut im_tiny = make_im(barrel, 1.0);
         im_tiny.fast = true;
         im_tiny.metadata.width = w * 64;

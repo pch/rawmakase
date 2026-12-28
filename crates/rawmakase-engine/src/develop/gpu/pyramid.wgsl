@@ -423,24 +423,28 @@ fn read_vec2_b(i: u32) -> vec2<f32> {
 }
 
 // Reconstruct one chroma pixel: `src_a` holds horizontally expanded coarse, `src_b` holds
-// the read-only detail band. `u.f0` = threshold, `u.f1` = filtered share.
+// the read-only detail band. `u.f0` = threshold, `u.f1` = filtered share,
+// `u.f2` = unsupported energy floor in `(0, 1]`.
 fn reconstruct_chroma_pixel(x: u32, y: u32) -> vec2<f32> {
     let c = up_vec2_vertical(x, y);
     let d = read_vec2_b(y * u.dst_w + x);
     let self_e = d.x * d.x + d.y * d.y;
-    let ix = i32(x);
-    let iy = i32(y);
-    let rm1 = mirror(iy - 1, u.dst_h) * u.dst_w;
-    let r0 = y * u.dst_w;
-    let rp1 = mirror(iy + 1, u.dst_h) * u.dst_w;
-    let xm1 = mirror(ix - 1, u.dst_w);
-    let xp1 = mirror(ix + 1, u.dst_w);
-    let sh = min(dot(d, read_vec2_b(r0 + xm1)), dot(d, read_vec2_b(r0 + xp1)));
-    let sv = min(dot(d, read_vec2_b(rm1 + x)), dot(d, read_vec2_b(rp1 + x)));
-    let sd1 = min(dot(d, read_vec2_b(rm1 + xm1)), dot(d, read_vec2_b(rp1 + xp1)));
-    let sd2 = min(dot(d, read_vec2_b(rm1 + xp1)), dot(d, read_vec2_b(rp1 + xm1)));
-    let support = max(max(max(sh, sv), max(sd1, sd2)), 0.0);
-    let size = min(self_e, 2.0 * support);
+    var size = self_e;
+    if (u.f2 < 1.0) {
+        let ix = i32(x);
+        let iy = i32(y);
+        let rm1 = mirror(iy - 1, u.dst_h) * u.dst_w;
+        let r0 = y * u.dst_w;
+        let rp1 = mirror(iy + 1, u.dst_h) * u.dst_w;
+        let xm1 = mirror(ix - 1, u.dst_w);
+        let xp1 = mirror(ix + 1, u.dst_w);
+        let sh = min(dot(d, read_vec2_b(r0 + xm1)), dot(d, read_vec2_b(r0 + xp1)));
+        let sv = min(dot(d, read_vec2_b(rm1 + x)), dot(d, read_vec2_b(rp1 + x)));
+        let sd1 = min(dot(d, read_vec2_b(rm1 + xm1)), dot(d, read_vec2_b(rp1 + xp1)));
+        let sd2 = min(dot(d, read_vec2_b(rm1 + xp1)), dot(d, read_vec2_b(rp1 + xm1)));
+        let support = max(max(max(sh, sv), max(sd1, sd2)), 0.0);
+        size = min(self_e, max(2.0 * support, u.f2 * self_e));
+    }
     var gain = 1.0;
     if (u.f0 > 0.0) {
         if (size <= 0.0) {
