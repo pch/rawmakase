@@ -358,7 +358,8 @@ panic = "abort"
 # and keeping cold CI builds and cache size within budget), while hot
 # pixel/RAW/imaging and core library workspace crates keep opt-level = 1 so
 # interactive preview, RAW decoding, rendering, export, stack limits and test
-# suites stay fast.
+# suites stay fast. `rawmakase-ctl` also keeps opt-level = 1 so its large
+# clap-derived subcommand enum does not overflow Windows' 1 MiB default stack.
 [profile.dev]
 opt-level = 0
 debug = "line-tables-only"
@@ -367,6 +368,9 @@ debug = "line-tables-only"
 opt-level = 1
 
 [profile.dev.package.rawmakase-core]
+opt-level = 1
+
+[profile.dev.package.rawmakase-ctl]
 opt-level = 1
 
 [profile.dev.package.rawmakase-decode]
