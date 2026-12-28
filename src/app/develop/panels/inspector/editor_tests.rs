@@ -2837,8 +2837,8 @@ fn rail_button_and_profile_errors_stay_inside_section_margins() {
 
 /// Captions the panels paint rather than lay out keep to their places at
 /// every panel width: Lens Corrections' long switch caption ends short of
-/// its switch, and Point Color's range captions end on the label column, as
-/// a control row's caption does.
+/// its switch, and Point Color's stacked range captions align with the
+/// section's content left edge above their full-width bars.
 #[test]
 fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
     use crate::app::develop::state::MixerTab;
@@ -2931,26 +2931,52 @@ fn painted_captions_keep_clear_of_their_controls_at_every_panel_width() {
             caption.right(),
             switch.x0
         );
-        let (color_out, caption_end) =
-            run_category(&mut e, crate::model::panels::EditCategory::Color);
+        let (color_out, _) = run_category(&mut e, crate::model::panels::EditCategory::Color);
         let color_tree = color_out
             .platform_output
             .accesskit_update
             .as_ref()
             .expect("accessibility is on");
-        // From the section's contents' left, where Visualize Range starts.
+        // From the section's contents' left, where Visualize Range and the
+        // stacked sliders start, to the right content edge.
         let left = labelled(color_tree, "Visualize Range")
             .and_then(|n| n.bounds())
             .expect("Point Color shows Visualize Range")
             .x0 as f32;
-        let caption_end = left + caption_end;
+        let right = width - crate::app::ui::design::inset::ADJUSTMENT_CONTENT;
         for range in ["Hue Range", "Sat Range", "Lum Range"] {
             let caption = painted(&color_out, range);
             assert!(
-                (caption.right() - caption_end).abs() <= 1.,
-                "{range} ends at {:.1}, not on the label column's {caption_end:.1}, \
+                (caption.left() - left).abs() <= 1.,
+                "{range} starts at {:.1}, not at the content left {left:.1}, \
                  in a {panel} pt panel",
-                caption.right()
+                caption.left()
+            );
+            let bar = color_tree
+                .nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.label().is_some_and(|l| l.starts_with(range)))
+                .and_then(|n| n.bounds())
+                .unwrap_or_else(|| panic!("{range} has an accessible range bar at {panel} pt"));
+            assert!(
+                bar.y0 >= f64::from(caption.bottom()) - 1.,
+                "{range} bar top ({:.1}) overlaps its caption bottom ({:.1}) in a {panel} pt panel",
+                bar.y0,
+                caption.bottom()
+            );
+            // The bar's hit area extends 4 pt past each end for outer edge
+            // handles, so it spans at least the full content width while
+            // staying inside the panel margins.
+            assert!(
+                bar.x0 <= f64::from(left) + 0.5 && bar.x0 >= 0.,
+                "{range} bar left ({:.1}) out of alignment with {left:.1} in a {panel} pt panel",
+                bar.x0
+            );
+            assert!(
+                bar.x1 >= f64::from(right) - 0.5 && bar.x1 <= f64::from(width),
+                "{range} bar right ({:.1}) out of alignment with {right:.1} in a {panel} pt panel",
+                bar.x1
             );
         }
     }

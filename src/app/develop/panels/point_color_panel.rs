@@ -3,16 +3,16 @@
 //! Visualize Range. Each gesture is one History step.
 use crate::app::develop::state::{PointColorView, Tool, ViewState};
 use crate::app::develop::step_name::StepName;
-use crate::app::ui::design::{Tone, radius, text};
+use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{set_edit_context, slider_with};
+use crate::app::ui::widgets::{SLIDER_GAP, SLIDER_LABEL, set_edit_context, slider_with};
 use crate::model::point_color::{Handle, MAX_SWATCHES, PointColor, Range};
 use crate::model::recipe::Recipe;
 use crate::{
     app::Module,
     develop::point_color::{PointColors, add_sample},
 };
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rawmakase_cancel::Cancel;
 
 impl crate::app::Editor {
@@ -184,6 +184,7 @@ pub(in crate::app) fn point_color_panel(
         disclosure(ui, &mut pc.ranges);
         if pc.ranges {
             ranges(ui, step, swatch);
+            ui.add_space(space::XS);
         }
         ui.horizontal(|ui| {
             ui.checkbox(&mut pc.visualize, "Visualize Range")
@@ -316,8 +317,28 @@ fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor) {
     });
 }
 
-/// One range: a gradient rail with the outer and inner points as handles. Dragging
-/// moves the nearest handle between its neighbours; double-clicking resets it.
+/// Handle state held while a range bar is being dragged. When several handles
+/// share a spot and the drag starts before horizontal movement (`t == at`),
+/// resolution waits until the first frame with `t != at` so dragging away from
+/// a stacked pair or edge always grabs the movable handle.
+#[derive(Clone, Copy)]
+enum ActiveHandle {
+    Fixed(Handle),
+    Tied { fallback: Handle, at: f32 },
+}
+
+impl ActiveHandle {
+    fn handle(self) -> Handle {
+        match self {
+            Self::Fixed(h) | Self::Tied { fallback: h, .. } => h,
+        }
+    }
+}
+
+/// One range: a full-width gradient bar with its caption above, an integrated
+/// falloff trapezoid over the bar, and outer/inner triangle handles underneath.
+/// Dragging moves the nearest handle between its neighbours; double-clicking
+/// resets the range to the swatch's defaults.
 fn range_points(
     ui: &mut egui::Ui,
     step: &mut StepName,
@@ -325,95 +346,334 @@ fn range_points(
     range: Range,
     color: &dyn Fn(f32) -> Color32,
 ) {
+    const BAR_HEIGHT: f32 = 14.;
+    const HANDLE_GAP: f32 = 1.5;
+    const HANDLE_HALF: f32 = 4.;
+    const HANDLE_HEIGHT: f32 = 6.5;
+    const ROW_HEIGHT: f32 = SLIDER_LABEL + space::XXS + BAR_HEIGHT + HANDLE_GAP + HANDLE_HEIGHT;
+
     let palette = theme::palette(ui.ctx());
     let before = swatch.range_points(range);
     let label = range.label();
     ui.push_id(label, |ui| {
-        // On the label column: the caption ends short of it and the rail
-        // starts past it, as a control row's control does.
-        let column = crate::app::ui::widgets::label_column(ui);
-        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), Sense::hover());
-        ui.painter().text(
-            Pos2::new(
-                row.left() + column - crate::app::ui::widgets::LABEL_GAP,
-                row.center().y,
-            ),
-            egui::Align2::RIGHT_CENTER,
-            label,
-            egui::FontId::proportional(text::SMALL),
-            palette.tone(Tone::SOFT),
-        );
-        let area = Rect::from_min_max(
-            Pos2::new(
-                row.left() + crate::app::ui::widgets::control_left(ui),
-                row.top(),
-            ),
-            row.max,
-        );
+        ui.add_space(SLIDER_GAP);
+        let (row, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+        let label_rect =
+            Rect::from_min_max(row.min, Pos2::new(row.right(), row.top() + SLIDER_LABEL));
         let rail = Rect::from_min_max(
-            Pos2::new(area.left() + 5., area.center().y - 3.),
-            Pos2::new(area.right() - 9., area.center().y + 3.),
+            Pos2::new(row.left(), label_rect.bottom() + space::XXS),
+            Pos2::new(row.right(), label_rect.bottom() + space::XXS + BAR_HEIGHT),
         );
-        let x = |t: f32| egui::lerp(rail.left()..=rail.right(), t);
+        let rail_inner = rail.shrink(1.);
+        // Extend the hit area by a triangle half-width on each side so outer
+        // handles resting at 0% or 100% can be grabbed by any part of the
+        // triangle while the gradient bar stays flush with the sliders above.
+        let hit_area = Rect::from_min_max(
+            Pos2::new(rail.left() - HANDLE_HALF, rail.top()),
+            Pos2::new(rail.right() + HANDLE_HALF, row.bottom()),
+        );
+        let response = ui.interact(hit_area, ui.id().with("rail"), Sense::click_and_drag());
+        let active = ui.id().with("active");
+        if response.double_clicked() {
+            swatch.reset_points(range);
+            ui.data_mut(|d| d.remove::<ActiveHandle>(active));
+        } else if let Some(p) = response.interact_pointer_pos() {
+            let t = egui::remap_clamp(p.x, rail_inner.left()..=rail_inner.right(), 0. ..=1.);
+            if response.drag_started() || response.clicked() {
+                // Pick the handle where the press began so a fast first drag
+                // frame doesn't jump to a neighbouring handle.
+                let press_x = ui.input(|i| i.pointer.press_origin()).map_or(p.x, |o| o.x);
+                let pick_t =
+                    egui::remap_clamp(press_x, rail_inner.left()..=rail_inner.right(), 0. ..=1.);
+                // A range whose points aren't in order offers no handle.
+                let picked = swatch.nearest_handle(range, pick_t).map(|h| {
+                    if !response.drag_started() {
+                        return ActiveHandle::Fixed(h);
+                    }
+                    let pts = swatch.range_points(range);
+                    let at = pts[h.index()];
+                    let tied = |k: usize| (pts[k] - at).abs() < 1e-4;
+                    let has_tie = (0..4).filter(|&k| tied(k)).count() > 1;
+                    if !has_tie {
+                        ActiveHandle::Fixed(h)
+                    } else if t > at {
+                        ActiveHandle::Fixed(Handle::ALL[(0..4).rfind(|&k| tied(k)).unwrap()])
+                    } else if t < at {
+                        ActiveHandle::Fixed(Handle::ALL[(0..4).find(|&k| tied(k)).unwrap()])
+                    } else {
+                        ActiveHandle::Tied { fallback: h, at }
+                    }
+                });
+                ui.data_mut(|d| match picked {
+                    Some(state) => {
+                        d.insert_temp(active, state);
+                    }
+                    None => d.remove::<ActiveHandle>(active),
+                });
+            }
+            if (response.dragged()
+                || (response.drag_stopped() && ui.input(crate::app::ui::widgets::drag_released))
+                || response.clicked())
+                && let Some(state) = ui.data(|d| d.get_temp::<ActiveHandle>(active))
+            {
+                let handle = match state {
+                    ActiveHandle::Fixed(h) => h,
+                    ActiveHandle::Tied { fallback, at } => {
+                        let pts = swatch.range_points(range);
+                        let tied = |k: usize| (pts[k] - at).abs() < 1e-4;
+                        let resolved = if t > at {
+                            (0..4).rfind(|&k| tied(k)).map(|k| Handle::ALL[k])
+                        } else if t < at {
+                            (0..4).find(|&k| tied(k)).map(|k| Handle::ALL[k])
+                        } else {
+                            None
+                        };
+                        if let Some(h) = resolved {
+                            ui.data_mut(|d| d.insert_temp(active, ActiveHandle::Fixed(h)));
+                            h
+                        } else {
+                            fallback
+                        }
+                    }
+                };
+                swatch.move_handle(range, handle, t);
+            }
+        }
+        if !ui.is_enabled() || (!response.dragged() && !response.is_pointer_button_down_on()) {
+            ui.data_mut(|d| d.remove::<ActiveHandle>(active));
+        }
+
+        let points = swatch.range_points(range);
+        let valid_points = points.iter().all(|p| (0. ..=1.).contains(p)) && points.is_sorted();
+        let active_handle = if !ui.is_enabled() {
+            None
+        } else {
+            let dragged = if response.dragged() || response.is_pointer_button_down_on() {
+                ui.data(|d| d.get_temp::<ActiveHandle>(active))
+                    .map(ActiveHandle::handle)
+            } else {
+                None
+            };
+            dragged.or_else(|| {
+                response.hover_pos().and_then(|p| {
+                    let t =
+                        egui::remap_clamp(p.x, rail_inner.left()..=rail_inner.right(), 0. ..=1.);
+                    swatch.nearest_handle(range, t)
+                })
+            })
+        };
+        if active_handle.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+        }
+
+        // Caption above the bar, aligned with the Develop slider labels above.
+        let defaults = PointColor::sampled(swatch.source).range_points(range);
+        let modified = points
+            .iter()
+            .zip(defaults)
+            .any(|(a, b)| (a - b).abs() > 1e-4);
+        let label_tone = if !ui.is_enabled() {
+            Tone::DISABLED
+        } else if response.dragged() {
+            Tone::STRONG
+        } else if modified || response.hovered() {
+            Tone::TEXT
+        } else {
+            Tone::SECONDARY
+        };
+        let label_color = palette.tone(label_tone);
+        let label_galley = ui.painter().layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(text::SMALL),
+            label_color,
+        );
+        let label_width = label_galley.size().x;
+        let label_pos = egui::Align2::LEFT_CENTER
+            .anchor_size(label_rect.left_center(), label_galley.size())
+            .min;
+        ui.painter().galley(label_pos, label_galley, label_color);
+        if valid_points && ui.is_enabled() && (response.hovered() || response.dragged()) {
+            let readout = points.map(|p| format!("{:.0}", p * 100.)).join(" / ");
+            let readout_color = palette.tone(Tone::MUTED);
+            let readout_galley = ui.painter().layout_no_wrap(
+                readout,
+                egui::FontId::proportional(text::MICRO),
+                readout_color,
+            );
+            if label_width + space::S + readout_galley.size().x <= label_rect.width() {
+                let readout_pos = egui::Align2::RIGHT_CENTER
+                    .anchor_size(label_rect.right_center(), readout_galley.size())
+                    .min;
+                ui.painter()
+                    .galley(readout_pos, readout_galley, readout_color);
+            }
+        }
+
+        // Gradient bar, inset 1 pt inside its subtle frame so corners stay crisp.
+        let x = |t: f32| egui::lerp(rail_inner.left()..=rail_inner.right(), t);
         let mut mesh = egui::Mesh::default();
         const STEPS: usize = 32;
         for k in 0..STEPS {
             let (a, b) = (k as f32 / STEPS as f32, (k + 1) as f32 / STEPS as f32);
             let first = mesh.vertices.len() as u32;
-            mesh.colored_vertex(Pos2::new(x(a), rail.top()), color(a));
-            mesh.colored_vertex(Pos2::new(x(b), rail.top()), color(b));
-            mesh.colored_vertex(Pos2::new(x(b), rail.bottom()), color(b));
-            mesh.colored_vertex(Pos2::new(x(a), rail.bottom()), color(a));
+            mesh.colored_vertex(Pos2::new(x(a), rail_inner.top()), color(a));
+            mesh.colored_vertex(Pos2::new(x(b), rail_inner.top()), color(b));
+            mesh.colored_vertex(Pos2::new(x(b), rail_inner.bottom()), color(b));
+            mesh.colored_vertex(Pos2::new(x(a), rail_inner.bottom()), color(a));
             mesh.add_triangle(first, first + 1, first + 2);
             mesh.add_triangle(first, first + 2, first + 3);
         }
         ui.painter().add(mesh);
-        let response = ui.interact(area, ui.id().with("rail"), Sense::click_and_drag());
-        let active = ui.id().with("active");
-        if response.double_clicked() {
-            swatch.reset_points(range);
-        } else if let Some(p) = response.interact_pointer_pos() {
-            let t = egui::remap_clamp(p.x, rail.left()..=rail.right(), 0. ..=1.);
-            if response.drag_started() || response.clicked() {
-                // A range whose points aren't in order offers no handle.
-                let handle = swatch.nearest_handle(range, t);
-                ui.data_mut(|d| match handle {
-                    Some(handle) => {
-                        d.insert_temp(active, handle);
-                    }
-                    None => d.remove::<Handle>(active),
-                });
+
+        // Integrated falloff trapezoid: dim excluded and roll-off regions with
+        // one seam-free mesh, connect inner handles to the plateau shoulders,
+        // and trace the weight envelope with a soft dark halo so it stays
+        // legible over white in Luminance Range and on light themes.
+        if valid_points {
+            let [x0, x1, x2, x3] = points.map(x);
+            let env_top = rail_inner.top() + 1.;
+            let env_bot = rail_inner.bottom();
+            let veil = Color32::from_black_alpha(120);
+            let mut veil_mesh = egui::Mesh::default();
+            let push_quad = |mesh: &mut egui::Mesh, pts: [Pos2; 4]| {
+                let first = mesh.vertices.len() as u32;
+                for p in pts {
+                    mesh.colored_vertex(p, veil);
+                }
+                mesh.add_triangle(first, first + 1, first + 2);
+                mesh.add_triangle(first, first + 2, first + 3);
+            };
+            if x0 > rail_inner.left() {
+                push_quad(
+                    &mut veil_mesh,
+                    [
+                        rail_inner.min,
+                        Pos2::new(x0, rail_inner.top()),
+                        Pos2::new(x0, env_bot),
+                        Pos2::new(rail_inner.left(), env_bot),
+                    ],
+                );
             }
-            if (response.dragged() || response.clicked())
-                && let Some(handle) = ui.data(|d| d.get_temp::<Handle>(active))
-            {
-                swatch.move_handle(range, handle, t);
+            if x1 > x0 {
+                push_quad(
+                    &mut veil_mesh,
+                    [
+                        Pos2::new(x0, rail_inner.top()),
+                        Pos2::new(x1, rail_inner.top()),
+                        Pos2::new(x1, env_top),
+                        Pos2::new(x0, env_bot),
+                    ],
+                );
             }
+            if x3 > x2 {
+                push_quad(
+                    &mut veil_mesh,
+                    [
+                        Pos2::new(x2, rail_inner.top()),
+                        Pos2::new(x3, rail_inner.top()),
+                        Pos2::new(x3, env_bot),
+                        Pos2::new(x2, env_top),
+                    ],
+                );
+            }
+            if x3 < rail_inner.right() {
+                push_quad(
+                    &mut veil_mesh,
+                    [
+                        Pos2::new(x3, rail_inner.top()),
+                        Pos2::new(rail_inner.right(), rail_inner.top()),
+                        rail_inner.max,
+                        Pos2::new(x3, env_bot),
+                    ],
+                );
+            }
+            if !veil_mesh.indices.is_empty() {
+                ui.painter().add(veil_mesh);
+            }
+            let guide = Stroke::new(1., Color32::from_white_alpha(105));
+            for xi in [x1, x2] {
+                ui.painter()
+                    .line_segment([Pos2::new(xi, env_top), Pos2::new(xi, env_bot)], guide);
+            }
+            let shape = vec![
+                Pos2::new(x0, env_bot),
+                Pos2::new(x1, env_top),
+                Pos2::new(x2, env_top),
+                Pos2::new(x3, env_bot),
+            ];
+            ui.painter().line(
+                shape.clone(),
+                Stroke::new(2.5, Color32::from_black_alpha(115)),
+            );
+            let line_color = if active_handle.is_some() {
+                Color32::WHITE
+            } else {
+                Color32::from_gray(236)
+            };
+            ui.painter().line(shape, Stroke::new(1.35, line_color));
         }
-        let points = swatch.range_points(range);
-        let shape = [
-            Pos2::new(x(points[0]), rail.bottom() + 5.),
-            Pos2::new(x(points[1]), rail.top() - 5.),
-            Pos2::new(x(points[2]), rail.top() - 5.),
-            Pos2::new(x(points[3]), rail.bottom() + 5.),
-        ];
-        ui.painter()
-            .line(shape.to_vec(), Stroke::new(1., palette.tone(Tone::TEXT)));
-        for (k, t) in points.iter().enumerate() {
-            let c = Pos2::new(x(*t), rail.bottom() + 6.);
-            let triangle = vec![c, c + Vec2::new(-4., 6.), c + Vec2::new(4., 6.)];
+
+        ui.painter().rect_stroke(
+            rail,
+            radius::SMALL,
+            Stroke::new(1., palette.tone(Tone::OUTLINE)),
+            StrokeKind::Inside,
+        );
+
+        let tip_y = rail.bottom() + HANDLE_GAP;
+        let paint_handle = |k: usize, t: f32| {
+            if !t.is_finite() {
+                return;
+            }
+            let c = Pos2::new(x(t.clamp(0., 1.)), tip_y);
+            let triangle = vec![
+                c,
+                c + Vec2::new(-HANDLE_HALF, HANDLE_HEIGHT),
+                c + Vec2::new(HANDLE_HALF, HANDLE_HEIGHT),
+            ];
             let inner = k == 1 || k == 2;
-            ui.painter().add(egui::Shape::convex_polygon(
-                triangle,
-                if inner {
-                    palette.tone(Tone::TEXT)
-                } else {
-                    palette.tone(Tone::FIELD)
-                },
-                Stroke::new(1., palette.tone(Tone::TEXT)),
-            ));
+            let hi = active_handle.is_some_and(|h| h.index() == k);
+            let enabled = ui.is_enabled();
+            let stroke_tone = if !enabled {
+                Tone::DISABLED
+            } else if hi {
+                Tone::BRIGHT
+            } else {
+                Tone::TEXT
+            };
+            let fill = if inner {
+                palette.tone(stroke_tone)
+            } else {
+                palette.tone(if hi { Tone::HOVER } else { Tone::WINDOW })
+            };
+            let stroke = Stroke::new(if hi { 1.4 } else { 1.1 }, palette.tone(stroke_tone));
+            ui.painter()
+                .add(egui::Shape::convex_polygon(triangle, fill, stroke));
+        };
+        // Draw the hovered or dragged handle last so it stays on top when two
+        // points sit at the same position.
+        for (k, &t) in points.iter().enumerate() {
+            if active_handle.is_none_or(|h| h.index() != k) {
+                paint_handle(k, t);
+            }
         }
-        response.on_hover_text("Drag the outer or inner points · double-click to reset");
+        if let Some(h) = active_handle {
+            paint_handle(h.index(), points[h.index()]);
+        }
+
+        let summary = if valid_points {
+            let shown = points.map(|p| format!("{:.0}", p * 100.)).join(" / ");
+            format!("{label}: {shown}")
+        } else {
+            label.to_owned()
+        };
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Other, ui.is_enabled(), summary.clone())
+        });
+        if !response.is_pointer_button_down_on() && !response.dragged() {
+            response.on_hover_text("Drag the outer or inner points · double-click to reset");
+        }
     });
     let points = swatch.range_points(range);
     if points != before {
