@@ -73,7 +73,9 @@ pub fn framed_like(mut before: Recipe, edit: &Recipe) -> Recipe {
 /// Before had hidden behind a switched-off Lens Corrections panel so turning
 /// the panel on for the profile does not expose them). When `edit`'s panel is
 /// off, Before resets profile corrections to their defaults and keeps
-/// `default_lens_builtin` (the camera's default-on built-in correction, if any).
+/// `edit.lens_builtin && default_lens_builtin` (matching
+/// [`Recipe::resolved_hdr`]: a camera's default-on built-in correction stays on
+/// only when `edit` had it on, while optional built-in data turns off).
 ///
 /// Separate from [`framed_like`] so [`transfer`] (`Copy Before to After`,
 /// `Swap`) still transfers Before's actual lens settings.
@@ -98,7 +100,7 @@ pub fn match_lens_profile(mut before: Recipe, edit: &Recipe, default_lens_builti
         before.lens_ca = edit.lens_ca;
     } else {
         let defaults = Recipe::default();
-        before.lens_builtin = default_lens_builtin;
+        before.lens_builtin = edit.lens_builtin && default_lens_builtin;
         before.lens_file_correction = defaults.lens_file_correction;
         before.lens_profile = false;
         before.lens_profile_choice = defaults.lens_profile_choice;
@@ -227,6 +229,22 @@ mod tests {
         assert!(!out.lens_ca);
         assert!(out.lens_file_correction);
         assert!(!out.lens_builtin);
+
+        // A legacy edit with `lens_builtin == false` stays off even on a
+        // camera whose built-in correction is `default_on`.
+        let legacy_before = Recipe {
+            lens_builtin: true,
+            ..Recipe::default()
+        };
+        let mut legacy_after = Recipe {
+            lens_builtin: false,
+            ..Recipe::default()
+        };
+        legacy_after
+            .panels
+            .set(Panel::LensCorrections, PanelState::Off);
+        let legacy_out = match_lens_profile(legacy_before, &legacy_after, true);
+        assert!(!legacy_out.lens_builtin);
     }
 
     #[test]
