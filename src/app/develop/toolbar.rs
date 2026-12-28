@@ -952,22 +952,30 @@ mod view_tests {
 #[test]
 fn shots_of_the_arrangement_menu() {
     use crate::app::develop::before_after::Axis;
-    for (name, compare, reference) in [
+    for (name, compare, reference, match_lens) in [
         (
             "develop-arrange-menu-split",
             Compare::Split(Axis::LeftRight),
             false,
+            false,
         ),
-        ("develop-arrange-menu-off", Compare::Off, false),
-        ("develop-arrange-menu-reference", Compare::Off, true),
+        (
+            "develop-arrange-menu-match-lens-profile",
+            Compare::Split(Axis::LeftRight),
+            false,
+            true,
+        ),
+        ("develop-arrange-menu-off", Compare::Off, false, false),
+        ("develop-arrange-menu-reference", Compare::Off, true, false),
     ] {
         crate::app::ui::shots::shot(
             name,
-            egui::vec2(1000., 400.),
+            egui::vec2(1000., 440.),
             move |e, _| {
                 // Option+Y: side by side the other way than fits.
                 e.set_compare(Compare::SideBySide(Axis::TopBottom));
                 e.set_compare(compare);
+                e.view.before_match_lens_profile = match_lens;
                 if reference {
                     e.open_reference_view();
                 }
@@ -975,7 +983,7 @@ fn shots_of_the_arrangement_menu() {
             move |e, ctx| {
                 egui::Popup::open_id(ctx, crate::app::develop::view_controls::arrange_menu_id());
                 crate::app::ui::shots::panel(ctx, 984., |ui| {
-                    ui.set_height(384.);
+                    ui.set_height(424.);
                     e.toolbar(ui);
                 });
             },

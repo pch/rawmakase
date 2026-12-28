@@ -35,6 +35,8 @@ pub enum Action {
     Histogram,
     /// View › Show Vectorscope, in Develop.
     Vectorscope,
+    /// View › Before/After › Match Lens Profile, in Develop.
+    BeforeMatchLensProfile,
     /// View › Lights Out, which cycles dim, off and on.
     LightsOut,
     Fullscreen,
@@ -59,7 +61,7 @@ pub struct KeyEquivalent {
 
 impl Action {
     /// Every item, in the menus' order.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Preferences,
         Self::NewCatalog,
         Self::OpenCatalog,
@@ -85,6 +87,7 @@ impl Action {
         Self::Filmstrip,
         Self::Histogram,
         Self::Vectorscope,
+        Self::BeforeMatchLensProfile,
         Self::LightsOut,
         Self::Fullscreen,
         Self::Shortcuts,
@@ -153,6 +156,7 @@ impl Action {
                 | Self::MergeHdr
                 | Self::MergePano
                 | Self::AutoStack
+                | Self::BeforeMatchLensProfile
                 | Self::Fullscreen
                 | Self::ReportIssue
         )

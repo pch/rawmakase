@@ -833,6 +833,14 @@ pub struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub slider_keys: bool,
+    /// Before/After views apply After's rendered lens profile corrections to
+    /// Before for display; off by default to match Lightroom Classic.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub before_match_lens_profile: bool,
     /// Develop's vectorscope under the histogram; not written while it is hidden
     /// with its other choices at their defaults.
     #[serde(

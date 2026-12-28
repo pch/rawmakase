@@ -2,6 +2,7 @@
 //! After Settings to Before and Swap do to each side, and how Before is framed
 //! beside the edit. Applied with [`EditSession::replace_as_step`](crate::EditSession::replace_as_step).
 use crate::history::Step;
+use rawmakase_model::model::panels::{Panel, PanelState};
 use rawmakase_model::model::recipe::Recipe;
 
 /// What a Before/After command does.
@@ -64,6 +65,50 @@ pub fn framed_like(mut before: Recipe, edit: &Recipe) -> Recipe {
     before
 }
 
+/// `before` with `edit`'s rendered lens profile corrections applied for display.
+///
+/// When `edit`'s Lens Corrections panel is on, Before takes `edit`'s profile
+/// choice, amounts, chromatic aberration and built-in/file switches while
+/// keeping its own manual lens controls (and clearing any manual controls that
+/// Before had hidden behind a switched-off Lens Corrections panel so turning
+/// the panel on for the profile does not expose them). When `edit`'s panel is
+/// off, Before resets profile corrections to their defaults and keeps
+/// `default_lens_builtin` (the camera's default-on built-in correction, if any).
+///
+/// Separate from [`framed_like`] so [`transfer`] (`Copy Before to After`,
+/// `Swap`) still transfers Before's actual lens settings.
+pub fn match_lens_profile(mut before: Recipe, edit: &Recipe, default_lens_builtin: bool) -> Recipe {
+    let edit_on = edit.panels.state(Panel::LensCorrections) == PanelState::On;
+    if edit_on {
+        if before.panels.state(Panel::LensCorrections) == PanelState::Off {
+            let defaults = Recipe::default();
+            before.lens_manual_distortion = defaults.lens_manual_distortion;
+            before.effects.defringe = defaults.effects.defringe;
+            before.effects.defringe_ranges = defaults.effects.defringe_ranges;
+            before.effects.lens_vignette = defaults.effects.lens_vignette;
+            before.effects.lens_vignette_midpoint = defaults.effects.lens_vignette_midpoint;
+            before.panels.set(Panel::LensCorrections, PanelState::On);
+        }
+        before.lens_builtin = edit.lens_builtin;
+        before.lens_file_correction = edit.lens_file_correction;
+        before.lens_profile = edit.lens_profile;
+        before.lens_profile_choice = edit.lens_profile_choice.clone();
+        before.lens_distortion = edit.lens_distortion;
+        before.lens_vignetting = edit.lens_vignetting;
+        before.lens_ca = edit.lens_ca;
+    } else {
+        let defaults = Recipe::default();
+        before.lens_builtin = default_lens_builtin;
+        before.lens_file_correction = defaults.lens_file_correction;
+        before.lens_profile = false;
+        before.lens_profile_choice = defaults.lens_profile_choice;
+        before.lens_distortion = defaults.lens_distortion;
+        before.lens_vignetting = defaults.lens_vignetting;
+        before.lens_ca = false;
+    }
+    before
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +166,89 @@ mod tests {
             transfer(Transfer::BeforeToAfter, unframed, &after).after,
             None
         );
+    }
+
+    #[test]
+    fn match_lens_profile_copies_after_profile_without_manual_or_tone() {
+        let before = Recipe {
+            contrast: 0.3,
+            lens_manual_distortion: 0.15,
+            ..Recipe::default()
+        };
+        let mut after = Recipe {
+            exposure: 1.,
+            lens_profile: true,
+            lens_distortion: 1.4,
+            lens_vignetting: 0.7,
+            lens_ca: true,
+            lens_file_correction: false,
+            lens_manual_distortion: -0.4,
+            ..Recipe::default()
+        };
+        after.lens_profile_choice.setup = rawmakase_model::lens::choice::LensProfileSetup::Custom;
+        let out = match_lens_profile(before, &after, true);
+        assert!(out.lens_profile);
+        assert_eq!(out.lens_profile_choice, after.lens_profile_choice);
+        assert_eq!(out.lens_distortion, 1.4);
+        assert_eq!(out.lens_vignetting, 0.7);
+        assert!(out.lens_ca);
+        assert!(!out.lens_file_correction);
+        // Tone and manual lens distortion remain Before's own.
+        assert_eq!(out.contrast, 0.3);
+        assert_eq!(out.exposure, 0.);
+        assert_eq!(out.lens_manual_distortion, 0.15);
+    }
+
+    #[test]
+    fn match_lens_profile_respects_switched_off_lens_panel_in_after() {
+        let before = Recipe {
+            lens_profile: true,
+            lens_distortion: 1.5,
+            lens_vignetting: 0.5,
+            lens_ca: true,
+            lens_builtin: true,
+            lens_file_correction: false,
+            ..Recipe::default()
+        };
+        let mut after = Recipe {
+            lens_profile: true,
+            lens_distortion: 1.8,
+            lens_ca: true,
+            lens_builtin: true,
+            lens_file_correction: false,
+            ..Recipe::default()
+        };
+        after.panels.set(Panel::LensCorrections, PanelState::Off);
+        // Optional built-in lens (`default_lens_builtin == false`) turns off too.
+        let out = match_lens_profile(before, &after, false);
+        assert!(!out.lens_profile);
+        assert_eq!(out.lens_distortion, 1.);
+        assert_eq!(out.lens_vignetting, 1.);
+        assert!(!out.lens_ca);
+        assert!(out.lens_file_correction);
+        assert!(!out.lens_builtin);
+    }
+
+    #[test]
+    fn match_lens_profile_does_not_expose_before_manual_edits_behind_off_panel() {
+        let mut before = Recipe {
+            lens_manual_distortion: 0.4,
+            ..Recipe::default()
+        };
+        before.effects.defringe = [4., 2.];
+        before.effects.lens_vignette = -0.3;
+        before.panels.set(Panel::LensCorrections, PanelState::Off);
+        let after = Recipe {
+            lens_profile: true,
+            lens_distortion: 1.2,
+            ..Recipe::default()
+        };
+        let out = match_lens_profile(before, &after, true);
+        assert_eq!(out.panels.state(Panel::LensCorrections), PanelState::On);
+        assert!(out.lens_profile);
+        assert_eq!(out.lens_distortion, 1.2);
+        assert_eq!(out.lens_manual_distortion, 0.);
+        assert_eq!(out.effects.defringe, [0.; 2]);
+        assert_eq!(out.effects.lens_vignette, 0.);
     }
 }

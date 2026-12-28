@@ -651,6 +651,29 @@ fn slider_keys_state_persists_between_launches() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Match lens profile in Before/After stays on across launches once enabled;
+/// off by default, it writes nothing to `session.json`.
+#[test]
+fn before_match_lens_profile_persists_between_launches() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.json");
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(&ctx, None, Default::default(), Some(path.clone()));
+    assert!(!e.view.before_match_lens_profile);
+    e.save_session()?;
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    assert!(json.get("before_match_lens_profile").is_none());
+    e.toggle_before_match_lens_profile();
+    assert!(e.view.before_match_lens_profile);
+    let reopened = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
+    assert!(reopened.view.before_match_lens_profile);
+    e.toggle_before_match_lens_profile();
+    assert!(!e.view.before_match_lens_profile);
+    let reopened_off = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
+    assert!(!reopened_off.view.before_match_lens_profile);
+    Ok(())
+}
+
 /// `remember_place` runs inside `draw` and must not perform synchronous file
 /// writes or fsyncs on the UI thread; rapid updates coalesce and flush on exit
 /// (#1649).

@@ -17,6 +17,8 @@ impl Editor {
             // the master renders that rendition again.
             sdr_clipping: self.sdr_clipping(),
             compare: self.view.compare,
+            before_match_lens_profile: self.view.compare.shows_before()
+                && self.view.before_match_lens_profile,
             zoom: self.view.zoom.on,
             visualized: self.visualized_swatch(),
         }

@@ -245,6 +245,7 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
             command("before_after:split", "Left/Right Split"),
             command("before_after:top_bottom", "Top/Bottom"),
             command("compare", "Before Only"),
+            (Action::BeforeMatchLensProfile, "Match Lens Profile"),
         ],
     ),
     (
@@ -322,6 +323,7 @@ pub(crate) fn separated(action: Action) -> bool {
             | Action::Export
             | Action::Close
             | Action::AutoStack
+            | Action::BeforeMatchLensProfile
             | Action::Command(
                 "select_none"
                     | "close_view"

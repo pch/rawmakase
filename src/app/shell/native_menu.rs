@@ -185,8 +185,8 @@ impl Editor {
             | Action::Inspector
             | Action::Filmstrip
             | Action::LightsOut => workspace,
-            // Develop's scopes, there alone.
-            Action::Histogram | Action::Vectorscope => {
+            // Develop's scopes and Before/After options, there alone.
+            Action::Histogram | Action::Vectorscope | Action::BeforeMatchLensProfile => {
                 free && self.core.module == Module::Develop && !self.onboarding.visible
             }
             // Wherever one of its bindings could take its key, and never over
@@ -235,6 +235,7 @@ impl Editor {
             Action::Filmstrip => self.panel_shown(WorkspacePanel::Filmstrip),
             Action::Histogram => self.view.histogram_shown,
             Action::Vectorscope => self.view.vectorscope.shown,
+            Action::BeforeMatchLensProfile => self.view.before_match_lens_profile,
             Action::LightsOut => self.core.lights != crate::app::shell::lights::Lights::On,
             Action::Fullscreen => ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)),
             Action::Command("auto_sync") => self.core.session.auto_sync,
@@ -402,6 +403,7 @@ impl Editor {
             }
             Action::Histogram => self.toggle_histogram(),
             Action::Vectorscope => self.toggle_vectorscope(),
+            Action::BeforeMatchLensProfile => self.toggle_before_match_lens_profile(),
             Action::LightsOut => self.core.lights = self.core.lights.next(),
             Action::Fullscreen => crate::app::shell::workspace::toggle_fullscreen(ctx),
             Action::Shortcuts => self.view.shortcuts = true,
@@ -610,6 +612,42 @@ mod tests {
         assert!(!editor.view.histogram_shown && editor.view.vectorscope.shown);
         assert_eq!(editor.menu_state(Action::Histogram, &ctx), (true, false));
         assert_eq!(editor.menu_state(Action::Vectorscope, &ctx), (true, true));
+        Ok(())
+    }
+
+    /// View › Before/After › Match Lens Profile works in Develop alone, stays
+    /// off behind modals or in the Library/People view, and toggles the flag.
+    #[test]
+    fn the_view_menu_toggles_before_match_lens_profile_in_develop() -> anyhow::Result<()> {
+        let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
+        let ctx = editor.context.clone();
+        editor.onboarding.visible = false;
+        editor.core.module = Module::Library;
+        assert_eq!(
+            editor.menu_state(Action::BeforeMatchLensProfile, &ctx),
+            (false, false)
+        );
+        editor.menu_action(Action::BeforeMatchLensProfile, &ctx);
+        assert!(!editor.view.before_match_lens_profile);
+
+        editor.core.module = Module::Develop;
+        assert_eq!(
+            editor.menu_state(Action::BeforeMatchLensProfile, &ctx),
+            (true, false)
+        );
+        editor.menu_action(Action::BeforeMatchLensProfile, &ctx);
+        assert!(editor.view.before_match_lens_profile);
+        assert_eq!(
+            editor.menu_state(Action::BeforeMatchLensProfile, &ctx),
+            (true, true)
+        );
+        editor.menu_action(Action::BeforeMatchLensProfile, &ctx);
+        assert!(!editor.view.before_match_lens_profile);
+
+        // Disabled behind a modal window.
+        editor.view.shortcuts = true;
+        assert!(!editor.menu_state(Action::BeforeMatchLensProfile, &ctx).0);
+        editor.view.shortcuts = false;
         Ok(())
     }
 
@@ -925,6 +963,7 @@ mod tests {
             Action::MergeHdr,
             Action::MergePano,
             Action::AutoStack,
+            Action::BeforeMatchLensProfile,
             Action::Preferences,
             Action::Library,
             Action::Develop,
