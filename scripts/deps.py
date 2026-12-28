@@ -112,20 +112,58 @@ FORBIDDEN_CATALOG_FREE_CRATES = frozenset({
 
 def blank(text):
     """Replace every character except newlines with a space, keeping line numbers."""
-    return re.sub(r"[^\n]", " ", text)
+    if "\n" not in text:
+        return " " * len(text)
+    return "\n".join(" " * len(line) for line in text.split("\n"))
+
+
+def _blank_spans(code, spans):
+    """Replace each `(start, end)` span in `code` with spaces (keeping newlines)."""
+    if not spans:
+        return code
+    out = []
+    pos = 0
+    for a, b in sorted(spans):
+        if a < pos:
+            a = pos
+        if b <= a:
+            continue
+        if a > pos:
+            out.append(code[pos:a])
+        out.append(blank(code[a:b]))
+        pos = b
+    if pos < len(code):
+        out.append(code[pos:])
+    return "".join(out)
 
 
 _STRIP_TOKEN = re.compile(
     r"//[^\n]*"
     r"|/\*"
-    r'|(?<![\w])[bc]?r(#*)"'
+    r'|\b[bc]?r(#*)"'
     r'|"(?:\\[\s\S]|[^"\\])*"'
     r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^'\\\n])'"
 )
 
 
+_FAST_STRIP_RE = re.compile(
+    r"//[^\n]*"
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^\n])|[^'\\\n])'"
+)
+
+
+def _blank_match(m):
+    s = m.group(0)
+    if "\n" not in s:
+        return " " * len(s)
+    return "\n".join(" " * len(line) for line in s.split("\n"))
+
+
 def strip_comments_and_literals(text):
     """Blank comments, string literals and char literals, so only code is scanned."""
+    if "/*" not in text and 'r"' not in text and "r#" not in text:
+        return _FAST_STRIP_RE.sub(_blank_match, text)
     out = []
     pos, n = 0, len(text)
     while pos < n:
@@ -205,25 +243,48 @@ def strip_comments_keep_strings(text):
     return "".join(out)
 
 
+_RAW_CACHE = {}
 _STRIPPED_CACHE = {}
+
+
+def clear_caches():
+    """Clear both raw and stripped file caches."""
+    _RAW_CACHE.clear()
+    _STRIPPED_CACHE.clear()
+
+
+def read_raw(path):
+    """Cached raw UTF-8 text for `path`."""
+    cached = _RAW_CACHE.get(path)
+    if cached is None:
+        cached = path.read_text(encoding="utf-8")
+        _RAW_CACHE[path] = cached
+    return cached
 
 
 def read_stripped(path):
     """Cached `strip_comments_and_literals` for `path`."""
     cached = _STRIPPED_CACHE.get(path)
     if cached is None:
-        cached = strip_comments_and_literals(path.read_text(encoding="utf-8"))
+        # Refresh raw text too if a caller cleared `_STRIPPED_CACHE` directly.
+        raw = path.read_text(encoding="utf-8")
+        _RAW_CACHE[path] = raw
+        cached = strip_comments_and_literals(raw)
         _STRIPPED_CACHE[path] = cached
     return cached
+
+
+_BRACE_RE = re.compile(r"[{}]")
+_ATTR_END_RE = re.compile(r"[()\[\]{};,]")
 
 
 def after_closing_brace(code, open_brace):
     """Position just after the brace that closes the one at `open_brace`."""
     depth = 0
-    for k in range(open_brace, len(code)):
-        depth += {"{": 1, "}": -1}.get(code[k], 0)
+    for m in _BRACE_RE.finditer(code, open_brace):
+        depth += 1 if m.group(0) == "{" else -1
         if depth == 0:
-            return k + 1
+            return m.end()
     return len(code)
 
 
@@ -232,17 +293,18 @@ def attributed_end(code, start):
     brace, a field's, variant's or match arm's `,`, or the end of the block
     around it."""
     depth = 0
-    for k in range(start, len(code)):
-        if code[k] in "([{":
+    for m in _ATTR_END_RE.finditer(code, start):
+        ch = m.group(0)
+        if ch in "([{":
             depth += 1
-        elif code[k] in ")]}":
+        elif ch in ")]}":
             depth -= 1
             if depth < 0:
-                return k
-            if depth == 0 and code[k] == "}":
-                return k + 1
-        elif code[k] in ";," and depth == 0:
-            return k + 1
+                return m.start()
+            if depth == 0 and ch == "}":
+                return m.end()
+        elif depth == 0:
+            return m.end()
     return len(code)
 
 
@@ -257,11 +319,16 @@ def test_spans(code):
 def test_module_files(src_dir=SRC):
     """Files declared as `#[cfg(test)] mod name;`, and directories under them."""
     paths = set()
+    decl_re = re.compile(
+        TEST_ATTRIBUTE.pattern + r"\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
+    )
     for path in src_dir.rglob("*.rs"):
+        raw = read_raw(path)
+        if "#[cfg(" not in raw or "mod" not in raw:
+            continue
         code = read_stripped(path)
         parent = path.parent if path.name in ("mod.rs", "lib.rs", "main.rs") else path.with_suffix("")
-        declaration = r"(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;"
-        for m in re.finditer(TEST_ATTRIBUTE.pattern + r"\s*" + declaration, code):
+        for m in decl_re.finditer(code):
             name = m.group(1)
             paths.update({parent / f"{name}.rs", parent / name})
     return paths
@@ -270,7 +337,9 @@ def test_module_files(src_dir=SRC):
 def is_test_file(path, test_paths):
     if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
         return True
-    return any(path == t or t in path.parents for t in test_paths)
+    if not test_paths:
+        return False
+    return path in test_paths or any(p in test_paths for p in path.parents)
 
 
 def top_level_modules(src_dir=SRC):
@@ -291,20 +360,57 @@ def crate_modules(src_dir=SRC):
     return sorted(set(names) - {"self"})
 
 
-def inline_module_depth(code):
-    """For each position, how many inline `mod name { ... }` blocks enclose it."""
-    opens = {m.end() - 1 for m in re.finditer(r"\bmod\s+\w+\s*\{", code)}
-    depths, stack, braces = [], [], 0
-    for i, ch in enumerate(code):
-        if ch == "{":
+_INLINE_MOD_OPEN = re.compile(r"\bmod\s+\w+\s*\{")
+
+
+def _inline_module_depth_events(code):
+    """Sorted `(pos, depth)` events for inline `mod name { ... }` blocks, or `None` if none."""
+    opens = {m.end() - 1 for m in _INLINE_MOD_OPEN.finditer(code)}
+    if not opens:
+        return None
+    events = [(0, 0)]
+    stack, braces = [], 0
+    for m in _BRACE_RE.finditer(code):
+        i = m.start()
+        if m.group(0) == "{":
             braces += 1
             if i in opens:
                 stack.append(braces)
-        elif ch == "}":
+                events.append((i, len(stack)))
+        else:
             if stack and stack[-1] == braces:
                 stack.pop()
+                events.append((i, len(stack)))
             braces -= 1
-        depths.append(len(stack))
+    return events
+
+
+def _depth_at(events, pos):
+    if events is None:
+        return 0
+    lo, hi = 0, len(events)
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if events[mid][0] <= pos:
+            lo = mid
+        else:
+            hi = mid
+    return events[lo][1]
+
+
+def inline_module_depth(code):
+    """For each position, how many inline `mod name { ... }` blocks enclose it."""
+    events = _inline_module_depth_events(code)
+    if events is None:
+        return [0] * len(code)
+    depths = []
+    cur = 0
+    prev = 0
+    for pos, d in events[1:]:
+        depths.extend([cur] * (pos - prev))
+        cur = d
+        prev = pos
+    depths.extend([cur] * (len(code) - prev))
     return depths
 
 
@@ -341,6 +447,7 @@ def production_edges(with_crates=False, src_dir=SRC, root=ROOT):
     targets = modules | set(crate_modules(src_dir)) if with_crates else modules
     test_paths = test_module_files(src_dir)
     edges = defaultdict(list)
+    other_targets = {mod: tuple(sorted(targets - {mod})) for mod in modules}
     for path in sorted(src_dir.rglob("*.rs")):
         parts = path.relative_to(src_dir).with_suffix("").parts
         if parts[-1] == "mod":
@@ -348,18 +455,29 @@ def production_edges(with_crates=False, src_dir=SRC, root=ROOT):
         source = parts[0]
         if source not in modules or is_test_file(path, test_paths):
             continue
+        raw = read_raw(path)
+        if "crate" not in raw and "super" not in raw:
+            continue
+        if not any(t in raw for t in other_targets[source]):
+            continue
         code = read_stripped(path)
-        excluded = test_spans(code)
-        depths = inline_module_depth(code)
         hits = []
-        for m in ROOT_PATH.finditer(code):
-            hits += [(m.start(), head) for head in heads_after(code, m)]
-        for m in SUPER_PATH.finditer(code):
-            if m.group("supers").count("super") == len(parts) + depths[m.start()]:
+        if "crate" in code:
+            for m in ROOT_PATH.finditer(code):
                 hits += [(m.start(), head) for head in heads_after(code, m)]
-        for position, target in hits:
-            if target == source or target not in targets:
-                continue
+        super_matches = list(SUPER_PATH.finditer(code)) if "super" in code else []
+        if super_matches:
+            depth_events = _inline_module_depth_events(code)
+            for m in super_matches:
+                if m.group("supers").count("super") == len(parts) + _depth_at(depth_events, m.start()):
+                    hits += [(m.start(), head) for head in heads_after(code, m)]
+        if not hits:
+            continue
+        relevant = [(pos, tgt) for pos, tgt in hits if tgt != source and tgt in targets]
+        if not relevant:
+            continue
+        excluded = test_spans(code)
+        for position, target in relevant:
             if any(start <= position < end for start, end in excluded):
                 continue
             line = code.count("\n", 0, position) + 1
@@ -557,13 +675,14 @@ def _scan_inline_modules(code):
     events = [(0, (), 0)]
     stack = []
     braces = 0
-    for i, ch in enumerate(code):
-        if ch == "{":
+    for m in _BRACE_RE.finditer(code):
+        i = m.start()
+        if m.group(0) == "{":
             braces += 1
             if i in opens:
                 stack.append((braces, opens[i]))
             events.append((i + 1, tuple(name for _, name in stack), braces))
-        elif ch == "}":
+        else:
             if stack and stack[-1][0] == braces:
                 stack.pop()
             braces -= 1
@@ -611,13 +730,23 @@ def _extract_leading_attrs(text, item_start):
     return "".join(text[a:b] for a, b in spans)
 
 
+_MOD_DECL_RE = re.compile(r"(?<![\w:])(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
+
+
 def _mod_declarations(path, raw_text):
     """Yield `(mod_name, inline_stack, path_attr, is_cfg_test, line)` for every `mod name;`."""
+    if "mod" not in raw_text:
+        return
+    stripped = _STRIPPED_CACHE.get(path)
+    if stripped is None:
+        stripped = strip_comments_and_literals(raw_text)
+        _STRIPPED_CACHE[path] = stripped
+    matches = list(_MOD_DECL_RE.finditer(stripped))
+    if not matches:
+        return
     with_strings = strip_comments_keep_strings(raw_text)
-    stripped = strip_comments_and_literals(raw_text)
     events = _scan_inline_modules(stripped)
-    pattern = re.compile(r"(?<![\w:])(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;")
-    for m in pattern.finditer(stripped):
+    for m in matches:
         stack, depth = _state_at(events, m.start())
         if depth != len(stack):
             # Ignore `mod` inside a function/block body.
@@ -668,7 +797,7 @@ def build_app_tree(root=ROOT, src=SRC):
         module_files[mod_path] = file_path
         if owner_if_test is not None:
             test_owner[file_path] = owner_if_test
-        raw = file_path.read_text(encoding="utf-8")
+        raw = read_raw(file_path)
         for mod_name, inline_stack, path_attr, is_cfg_test, line in _mod_declarations(file_path, raw):
             child = _resolve_mod_file(file_path, mod_name, inline_stack, path_attr)
             if child is None:
@@ -1525,6 +1654,12 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
             continue
         listed.add(p)
 
+    if not listed:
+        if report_errors:
+            for err in errors:
+                print(err)
+        return errors, 0
+
     # All files governed as listed: listed files plus every out-of-line test file
     # attributed to a listed file.
     def effective_owner(p):
@@ -1580,10 +1715,7 @@ def check_app_core(root=ROOT, src=SRC, list_path=APP_CORE, report_errors=True):
                             )
 
         # Blank `use` statements before scanning inline paths so nothing is double-reported.
-        non_use = list(code)
-        for a, b in use_spans:
-            non_use[a:b] = blank(code[a:b])
-        inline_code = "".join(non_use)
+        inline_code = _blank_spans(code, use_spans)
 
         # Forbidden GUI crates via inline paths or `extern crate`.
         for m in _FORBIDDEN_INLINE.finditer(inline_code):
@@ -1763,6 +1895,11 @@ def check_window_free_modules(root=ROOT, src=SRC, report_errors=True):
     return errors
 
 
+_APP_CRATE_FAST_TOKENS = tuple(
+    sorted(FORBIDDEN_APP_CORE_CRATES | {"rawmakase_core", "rawmakase_cli", "window_platform"})
+)
+
+
 def check_app_crate(root=ROOT, report_errors=True):
     """Ensure every file in `crates/rawmakase-app/src/` (production AND `#[cfg(test)]`)
     never references GUI/windowing crates (`FORBIDDEN_APP_CORE_CRATES`) or
@@ -1772,6 +1909,9 @@ def check_app_crate(root=ROOT, report_errors=True):
         return []
     errors = []
     for path in sorted(app_src.rglob("*.rs")):
+        raw = read_raw(path)
+        if not any(tok in raw for tok in _APP_CRATE_FAST_TOKENS):
+            continue
         code = read_stripped(path)
         rel = path.relative_to(root).as_posix()
         use_spans = []
@@ -1795,10 +1935,7 @@ def check_app_crate(root=ROOT, report_errors=True):
                     errors.append(
                         f"{rel}:{line}: rawmakase-app must not reference `window_platform`"
                     )
-        non_use = list(code)
-        for a, b in use_spans:
-            non_use[a:b] = blank(code[a:b])
-        inline_code = "".join(non_use)
+        inline_code = _blank_spans(code, use_spans)
         for pat in (_FORBIDDEN_INLINE, _FORBIDDEN_EXTERN):
             for m in pat.finditer(inline_code):
                 line = inline_code.count("\n", 0, m.start()) + 1
@@ -1842,7 +1979,9 @@ def check_app_crate(root=ROOT, report_errors=True):
                 f"rawmakase-app: missing closure rule file {app_closures.relative_to(root)}"
             )
         if app_allowed.is_file() and app_closures.is_file():
-            app_edges = production_edges(with_crates=False, src_dir=app_src, root=root)
+            app_modules = set(top_level_modules(app_src))
+            app_edges_with_crates = production_edges(with_crates=True, src_dir=app_src, root=root)
+            app_edges = {k: v for k, v in app_edges_with_crates.items() if k[1] in app_modules}
             allowed = read_allowed(app_allowed)
             for edge in sorted(set(app_edges) - allowed):
                 sites = ", ".join(app_edges[edge][:3])
@@ -1855,8 +1994,7 @@ def check_app_crate(root=ROOT, report_errors=True):
                 )
             for component in cycles(app_edges):
                 errors.append("rawmakase-app: cycle between " + ", ".join(component))
-            app_edges_with_crates = production_edges(with_crates=True, src_dir=app_src, root=root)
-            known = set(top_level_modules(app_src)) | set(crate_modules(app_src))
+            known = app_modules | set(crate_modules(app_src))
             for module, forbidden in read_closures(app_closures):
                 for name in [module, *forbidden]:
                     if name not in known:
@@ -1875,7 +2013,7 @@ def check_app_crate(root=ROOT, report_errors=True):
     return errors
 
 
-def check(edges):
+def check(edges, edges_with_crates=None):
     allowed = read_allowed()
     new = sorted(set(edges) - allowed)
     stale = sorted(allowed - set(edges))
@@ -1893,13 +2031,17 @@ def check(edges):
     found = cycles(edges)
     for component in found:
         print("Cycle between " + ", ".join(component))
-    broken = check_closures(production_edges(with_crates=True))
+    if edges_with_crates is None:
+        edges_with_crates = production_edges(with_crates=True)
+    broken = check_closures(edges_with_crates)
     broken_crates, crate_rules = check_crates()
     broken += broken_crates
     app_core_errors, app_core_count = check_app_core()
     broken += len(app_core_errors)
     broken += len(check_window_free_modules())
     broken += len(check_app_crate())
+    if "deps" not in sys.modules:
+        sys.modules["deps"] = sys.modules[__name__]
     import ambient  # Imports this module, so it is loaded only here.
 
     broken += ambient.check()
@@ -1940,4 +2082,9 @@ COMMANDS = {"check": check, "report": report, "write": write}
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in COMMANDS:
         sys.exit(f"usage: {sys.argv[0]} {{{'|'.join(COMMANDS)}}}")
+    if sys.argv[1] == "check":
+        modules = set(top_level_modules())
+        edges_with_crates = production_edges(with_crates=True)
+        edges = {k: v for k, v in edges_with_crates.items() if k[1] in modules}
+        sys.exit(check(edges, edges_with_crates))
     sys.exit(COMMANDS[sys.argv[1]](production_edges()))

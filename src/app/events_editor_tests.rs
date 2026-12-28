@@ -982,8 +982,9 @@ fn editor_with_a_neighbour_waiting(
         crate::app::preferences::session::Session::default(),
         true,
     );
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let cache = crate::decode_cache::DecodeCache::new(cache.into(), u64::MAX, "test");
     task::wait_for(
         e.core.loader.stop().into(),

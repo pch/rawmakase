@@ -204,9 +204,9 @@ mod tests {
             ("Leaf", crate::container::mos::tests::mos(1, &words, 1)),
             (
                 "DNG",
-                std::fs::read(concat!(
-                    env!("CARGO_MANIFEST_DIR"),
-                    "/../../tests/corpus/charts/synthetic-d65.dng"
+                std::fs::read(format!(
+                    "{}/../../tests/corpus/charts/synthetic-d65.dng",
+                    std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
                 ))
                 .unwrap(),
             ),

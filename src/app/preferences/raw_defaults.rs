@@ -1524,8 +1524,9 @@ mod tests {
 
     #[test]
     fn the_loader_opens_a_photo_with_the_raw_defaults() {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus/charts/synthetic-d65.dng");
         let (tx, rx) = std::sync::mpsc::channel();
         let loader = crate::app::worker::Loader::new(
             tx,
@@ -1666,8 +1667,9 @@ mod tests {
     fn jpeg_open_for_same_camera_skips_rendered_shortcut_and_uses_catalog_raw() -> anyhow::Result<()>
     {
         let dir = tempfile::tempdir()?;
-        let chart_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/corpus/charts/synthetic-d65.dng");
+        let chart_src =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus/charts/synthetic-d65.dng");
         let dng_path = dir.path().join("chart.dng");
         std::fs::copy(&chart_src, &dng_path)?;
         let raw_meta = crate::photo::open(&dng_path, &Default::default())?.metadata;

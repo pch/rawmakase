@@ -172,7 +172,9 @@ fn while_a_photo_loads_the_panels_stay_shaded() -> anyhow::Result<()> {
     let d = tempfile::tempdir()?;
     let photos = d.path().join("photos");
     std::fs::create_dir(&photos)?;
-    let charts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts");
+    let charts =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts");
     std::fs::copy(charts.join("canon-eos-r100-d65.dng"), photos.join("a.dng"))?;
     let path = d.path().join("test.rawmakase");
     crate::catalog::Catalog::create(&path)?.add_folder(&photos)?;

@@ -9,11 +9,13 @@ fn bin() -> &'static str {
 }
 
 fn chart_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng")
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
 }
 
 fn lensfun_archive() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/lensfun/good.tar.bz2")
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/lensfun/good.tar.bz2")
 }
 
 fn cli(data: &Path, cache: &Path, local: &Path) -> Command {

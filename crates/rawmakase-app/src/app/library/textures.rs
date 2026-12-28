@@ -1967,7 +1967,7 @@ mod demand_slot_tests {
         let (results, rendered) = std::sync::mpsc::channel();
         cache.edit_rx = rendered;
         cache.display = DisplayProfile::new(Some(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
         ));

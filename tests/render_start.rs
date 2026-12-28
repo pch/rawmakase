@@ -6,10 +6,10 @@ use rawmakase::model::recipe::Recipe;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const CHART: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/corpus/charts/synthetic-d65.dng"
-);
+fn chart() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng")
+}
 
 /// A data folder whose raw defaults are a preset that brightens by 0.7.
 fn data_with_brighter_defaults(dir: &Path) -> PathBuf {
@@ -66,7 +66,7 @@ fn a_photo_without_an_edit_starts_from_the_raw_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let data = data_with_brighter_defaults(dir.path());
     let photo = dir.path().join("chart.dng");
-    std::fs::copy(CHART, &photo).unwrap();
+    std::fs::copy(chart(), &photo).unwrap();
     let (run, recipe) = render(&data, &photo, &[]);
     assert!(run.status.success(), "{run:?}");
     assert_eq!(exposure(&recipe), 0.7);
@@ -81,7 +81,7 @@ fn given_a_catalog_a_photo_starts_from_its_catalog_edit() {
     // The TIFF extension doesn't change how the library opens this RAW.
     let (edited, unedited) = (photos.join("edited.dng"), photos.join("unedited.tif"));
     for photo in [&edited, &unedited] {
-        std::fs::copy(CHART, photo).unwrap();
+        std::fs::copy(chart(), photo).unwrap();
     }
     let catalog_path = dir.path().join("photos.rawmakase");
     let mut catalog = Catalog::create(&catalog_path).unwrap();
@@ -156,7 +156,7 @@ fn given_a_catalog_a_photo_starts_from_its_catalog_edit() {
     );
     // A photo the catalog doesn't have is an error, not the defaults.
     let stray = dir.path().join("stray.dng");
-    std::fs::copy(CHART, &stray).unwrap();
+    std::fs::copy(chart(), &stray).unwrap();
     let (run, _) = render(&data, &stray, &with_catalog);
     assert!(!run.status.success());
     let stderr = String::from_utf8_lossy(&run.stderr);
@@ -170,7 +170,7 @@ fn given_a_catalog_a_photo_starts_from_its_catalog_edit() {
     rawmakase::presets::save_preset(
         &explicit,
         &darker,
-        &rawmakase::photo::open(Path::new(CHART), &rawmakase::photo::LensProfiles::none())
+        &rawmakase::photo::open(&chart(), &rawmakase::photo::LensProfiles::none())
             .unwrap()
             .metadata,
     )
@@ -201,7 +201,7 @@ fn a_catalog_edit_renders_with_its_selection_masks() {
     let photos = dir.path().join("photos");
     std::fs::create_dir(&photos).unwrap();
     let photo = photos.join("masked.dng");
-    std::fs::copy(CHART, &photo).unwrap();
+    std::fs::copy(chart(), &photo).unwrap();
     let catalog_path = dir.path().join("masks.rawmakase");
     let mut catalog = Catalog::create(&catalog_path).unwrap();
     catalog.add_folder(&photos).unwrap();
@@ -268,7 +268,7 @@ fn a_path_two_catalog_photos_share_is_an_error() {
     let (here, there) = (dir.path().join("here"), dir.path().join("there"));
     for folder in [&here, &there] {
         std::fs::create_dir(folder).unwrap();
-        std::fs::copy(CHART, folder.join("chart.dng")).unwrap();
+        std::fs::copy(chart(), folder.join("chart.dng")).unwrap();
     }
     let catalog_path = dir.path().join("shared.rawmakase");
     let mut catalog = Catalog::create(&catalog_path).unwrap();

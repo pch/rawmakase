@@ -23,7 +23,7 @@ use std::process::Command;
 use std::sync::{Arc, OnceLock};
 
 fn workspace_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates/")
         .parent()

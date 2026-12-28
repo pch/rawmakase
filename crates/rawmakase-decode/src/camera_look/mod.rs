@@ -715,7 +715,7 @@ mod tests {
     fn chart(name: &str) -> std::path::PathBuf {
         std::path::PathBuf::from(format!(
             "{}/../../tests/corpus/charts/{name}.dng",
-            env!("CARGO_MANIFEST_DIR")
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         ))
     }
 

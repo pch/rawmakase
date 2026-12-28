@@ -7,7 +7,8 @@ use crate::*;
 use std::path::{Path, PathBuf};
 
 fn chart() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng")
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
 }
 
 /// A photo of the chart, decoded, and its starting recipe, in `ctx`.

@@ -471,7 +471,7 @@ mod tests {
         let chart = |name: &str| {
             let path = format!(
                 "{}/../../tests/corpus/charts/{name}.dng",
-                env!("CARGO_MANIFEST_DIR")
+                std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
             );
             super::open(
                 std::path::Path::new(&path),
@@ -491,7 +491,7 @@ mod tests {
         let patched = |name: &str, patch: &dyn Fn(u16, &mut [u8])| {
             let path = format!(
                 "{}/../../tests/corpus/charts/synthetic-d65.dng",
-                env!("CARGO_MANIFEST_DIR")
+                std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
             );
             let mut bytes = std::fs::read(path).unwrap();
             let first = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
@@ -535,9 +535,9 @@ mod tests {
     #[test]
     fn matrix_only_dng_keeps_its_profile_calibration_signature() {
         // Append a new IFD without moving the existing compressed mosaic tiles.
-        let chart = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/corpus/charts/synthetic-d65-matrix-only.dng"
+        let chart = format!(
+            "{}/../../tests/corpus/charts/synthetic-d65-matrix-only.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let original = std::fs::read(chart).unwrap();
         assert_eq!(&original[..4], b"II*\0");
@@ -1250,9 +1250,9 @@ mod tests {
 
     #[test]
     fn dng_without_baseline_exposure_uses_the_dng_default() {
-        let chart = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/corpus/charts/synthetic-d65.dng"
+        let chart = format!(
+            "{}/../../tests/corpus/charts/synthetic-d65.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let mut bytes = std::fs::read(chart).unwrap();
         // BaselineExposure, SRATIONAL, count 1: give it an invalid type so it is unread.
@@ -1278,7 +1278,7 @@ mod tests {
     ) -> (tempfile::TempDir, std::path::PathBuf) {
         let path = format!(
             "{}/../../tests/corpus/charts/{chart}",
-            env!("CARGO_MANIFEST_DIR")
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let original = std::fs::read(path).unwrap();
         let first = u32::from_le_bytes(original[4..8].try_into().unwrap()) as usize;
@@ -1356,9 +1356,11 @@ mod tests {
             {
                 continue;
             }
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/data/formats")
-                .join(name);
+            let path = std::path::Path::new(
+                &std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"),
+            )
+            .join("../../tests/data/formats")
+            .join(name);
             match super::open_source(
                 &path,
                 &crate::photo::LensProfiles::none(),
@@ -1376,9 +1378,10 @@ mod tests {
     /// pixels in memory: the two hold one buffer, where each had its own.
     #[test]
     fn a_rendered_file_and_its_recovered_image_are_one_buffer() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats")
-            .join("corners.png");
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats")
+                .join("corners.png");
         let super::Opened::Rendered(image) =
             super::open_source(&path, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap()
         else {
@@ -1396,9 +1399,10 @@ mod tests {
     /// at those settings is its light.
     #[test]
     fn an_hdr_file_opens_as_an_hdr_edit_whose_master_is_its_light() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats")
-            .join("pq.avif");
+        let path =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats")
+                .join("pq.avif");
         let super::Opened::Rendered(image) =
             super::open_source(&path, &crate::photo::LensProfiles::none(), Cancel::NEVER).unwrap()
         else {
@@ -1469,7 +1473,8 @@ mod tests {
             .save(&png)
             .unwrap();
         let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats");
         let lenses = crate::photo::LensProfiles::none();
         let mut paths = vec![
             png,
@@ -1626,7 +1631,8 @@ mod tests {
     #[test]
     fn source_metadata_defers_hdr_files_to_open_source() {
         let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats");
         let lenses = crate::photo::LensProfiles::none();
         for name in ["pq.avif", "ultrahdr.jpg"] {
             let path = fixtures.join(name);
@@ -1689,8 +1695,9 @@ mod tests {
     #[test]
     fn a_raw_under_a_name_not_listed_opens_as_a_raw() {
         let dir = tempfile::tempdir().unwrap();
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let ori = dir.path().join("P1010001.ORI");
         std::fs::copy(&chart, &ori).unwrap();
         assert!(matches!(
@@ -1866,8 +1873,9 @@ mod tests {
     #[test]
     fn a_raw_and_a_file_of_no_known_kind_named_as_a_raw_open_as_raws() {
         use rawmakase_model::camera_data::Source;
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         assert_eq!(super::source(&chart), Source::Raw);
         assert!(matches!(
             super::open_source(&chart, &super::LensProfiles::none(), Cancel::NEVER),

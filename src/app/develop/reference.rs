@@ -1010,8 +1010,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
-        let chart =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
         for name in ["a.dng", "b.dng"] {
             std::fs::copy(&chart, photos.join(name))?;
         }
@@ -1240,7 +1240,8 @@ mod tests {
         assert!(editor.reference.loading());
         wait_for_reference(editor);
         let replacement =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-a.dng");
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("tests/corpus/charts/synthetic-a.dng");
         std::fs::copy(replacement, &path)?;
         editor.load_reference();
         wait_for_reference(editor);
@@ -1407,8 +1408,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
-        let chart =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
         std::fs::copy(&chart, photos.join("a.dng"))?;
         let mut encoder =
             image::codecs::jpeg::JpegEncoder::new(std::fs::File::create(photos.join("cmyk.jpg"))?);
@@ -1482,8 +1483,8 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos)?;
-        let chart =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
         for name in ["a.dng", "b.dng"] {
             std::fs::copy(&chart, photos.join(name))?;
         }
@@ -1924,8 +1925,8 @@ mod tests {
         let dir = Box::leak(Box::new(tempfile::tempdir().expect("a folder")));
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos).expect("photos");
-        let chart =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
         std::fs::copy(&chart, photos.join(file)).expect("the chart");
         let catalog = dir.path().join("test.rawmakase");
         let mut c = crate::catalog::Catalog::create(&catalog).expect("a catalog");

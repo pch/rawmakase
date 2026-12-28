@@ -273,7 +273,7 @@ mod tests {
         wanted.sort_unstable();
         wanted.dedup();
         let entry = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
                 .join("../../packaging/linux/rawmakase.thumbnailer"),
         )
         .unwrap();

@@ -310,7 +310,10 @@ mod tests {
 
     #[test]
     fn the_system_font_given_is_drawn_at_every_weight() {
-        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts/InterVariable.ttf");
+        let fixture = format!(
+            "{}/tests/fonts/InterVariable.ttf",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
+        );
         let fonts = Fonts::new(
             SystemFont::File {
                 path: fixture.into(),
@@ -338,7 +341,10 @@ mod tests {
         let nested = dir.path().join("a/b");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::copy(
-            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fonts/InterVariable.ttf"),
+            format!(
+                "{}/tests/fonts/InterVariable.ttf",
+                std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
+            ),
             nested.join("Inter.ttf"),
         )
         .unwrap();

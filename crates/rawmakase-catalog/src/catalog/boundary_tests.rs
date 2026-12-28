@@ -39,7 +39,8 @@ fn is_test_file(relative: &str) -> bool {
 
 #[test]
 fn only_catalog_db_reaches_the_database() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root =
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&root, &mut files);
     let mut offenders = Vec::new();

@@ -655,8 +655,9 @@ fn develop_auto_write_clear_protected_edit_and_lightroom_preservation() -> Resul
     let dir = tempfile::tempdir()?;
     let photos_dir = dir.path().join("photos");
     std::fs::create_dir(&photos_dir)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos_dir.join("shot.dng");
     std::fs::copy(&chart, &dng)?;
     let xmp = photos_dir.join("shot.xmp");
@@ -940,8 +941,9 @@ fn cmd_s_flushes_dirty_develop_edit_when_write_develop_is_enabled() -> Result<()
     let dir = tempfile::tempdir()?;
     let photos_dir = dir.path().join("photos");
     std::fs::create_dir(&photos_dir)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos_dir.join("dev.dng");
     std::fs::copy(&chart, &dng)?;
     let xmp = photos_dir.join("dev.dng.xmp");
@@ -1004,8 +1006,9 @@ fn read_metadata_from_files_preserves_full_recipe_on_rawmakase_echo_and_applies_
     let dir = tempfile::tempdir()?;
     let photos_dir = dir.path().join("photos");
     std::fs::create_dir(&photos_dir)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos_dir.join("echo.dng");
     std::fs::copy(&chart, &dng)?;
     let xmp = photos_dir.join("echo.xmp");
@@ -1127,8 +1130,9 @@ fn sync_undo_preserves_untouched_lightroom_sidecar_when_sync_never_flushed() -> 
     let dir = tempfile::tempdir()?;
     let photos_dir = dir.path().join("photos");
     std::fs::create_dir(&photos_dir)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos_dir.join("lr_keep.dng");
     std::fs::copy(&chart, &dng)?;
     let xmp = photos_dir.join("lr_keep.xmp");
@@ -1276,8 +1280,9 @@ fn manual_cmd_s_propagates_clear_and_lightroom_restore_with_auto_write_off() -> 
     let dir = tempfile::tempdir()?;
     let photos_dir = dir.path().join("photos");
     std::fs::create_dir(&photos_dir)?;
-    let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/corpus/charts/synthetic-d65.dng");
+    let chart =
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-d65.dng");
     let dng = photos_dir.join("manual_clear.dng");
     std::fs::copy(&chart, &dng)?;
     let xmp = photos_dir.join("manual_clear.xmp");

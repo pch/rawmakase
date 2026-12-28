@@ -3,15 +3,15 @@ use rawmakase_core::DefaultChoice;
 use rawmakase_interop::presets;
 use rawmakase_model::model::recipe::Recipe;
 
-const CHART: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/corpus/charts/synthetic-d65.dng"
-);
+fn chart_fixture() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
+}
 
 /// A copy of the synthetic chart in `dir`, named `name`.
 fn chart(dir: &Path, name: &str) -> PathBuf {
     let photo = dir.join(name);
-    std::fs::copy(CHART, &photo).unwrap();
+    std::fs::copy(chart_fixture(), &photo).unwrap();
     photo
 }
 

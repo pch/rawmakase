@@ -393,7 +393,7 @@ mod tests {
     use super::*;
 
     fn archive(name: &str) -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join("tests/lensfun")
             .join(name)

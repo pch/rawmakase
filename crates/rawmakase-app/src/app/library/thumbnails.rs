@@ -485,9 +485,10 @@ mod tests {
     /// read whole, and fails as before when it has none at all.
     #[test]
     fn a_raw_without_a_preview_in_reach_is_read_whole() {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join("tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join("tests/corpus/charts/synthetic-d65.dng");
         let before = crate::raw::whole_file_reads();
         assert!(super::thumbnail(&chart).is_err());
         assert_eq!(crate::raw::whole_file_reads(), before + 1);

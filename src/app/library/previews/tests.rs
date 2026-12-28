@@ -598,7 +598,8 @@ fn a_raw_renders_its_preview_from_a_finished_result() -> anyhow::Result<()> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("photo.dng");
     std::fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-a.dng"),
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join("tests/corpus/charts/synthetic-a.dng"),
         &path,
     )?;
     let cancel = AtomicBool::new(false);
@@ -1244,7 +1245,7 @@ fn edited_previews_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow:
     ) -> anyhow::Result<image::RgbImage> {
         Ok(image::RgbImage::from_pixel(32, 24, image::Rgb(RED)))
     }
-    let p3 = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let p3 = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc");
     let mut expected = RED.to_vec();
     crate::color_management::display_transform(&p3, &mut expected)?;
@@ -1326,7 +1327,7 @@ fn thumbnails_are_converted_for_the_monitor_and_cached_as_srgb() -> anyhow::Resu
         Ok(image::RgbImage::from_pixel(32, 24, image::Rgb(RED)))
     }
     let p3 = DisplayProfile::new(Some(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc"),
     ));
     let directory = tempfile::tempdir()?;

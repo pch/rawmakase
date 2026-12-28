@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// A wide-gamut monitor: sRGB's saturated colors land on other device values.
 fn display_p3() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .join("crates/rawmakase-decode/tests/data/monitor/display-p3-v4.icc")
 }
 

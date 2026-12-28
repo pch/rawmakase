@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 fn chart() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng")
+    Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng")
 }
 
 fn context() -> Context {
@@ -122,7 +123,8 @@ fn the_whole_path_runs_on_a_small_stack() {
 /// (RAWMAKASE_REQUIRE_HEIF).
 #[test]
 fn a_rendered_file_runs_on_a_small_stack() {
-    let formats = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+    let formats = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/formats");
     for (name, kb) in [
         ("ultrahdr.jpg", 256),
         ("corners.png", 256),
@@ -218,8 +220,8 @@ fn a_raw_saved_as_a_tiff_or_a_jpeg_opens_as_a_raw() {
 /// crop applied here, is unsupported: an app says so and moves on.
 #[test]
 fn a_file_its_readers_refuse_is_unsupported() {
-    let cropped =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats/cropped.avif");
+    let cropped = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/data/formats/cropped.avif");
     let e = context().open(&cropped, Cancel::NEVER).unwrap_err();
     assert_eq!(e.kind(), ErrorKind::Unsupported, "{e:#}");
     assert!(format!("{e:#}").contains("clap"), "{e:#}");
@@ -1955,7 +1957,8 @@ fn switching_ai_denoise_on_turns_a_switched_off_detail_panel_on() {
 fn a_recipe_with_another_cameras_profile_is_invalid() {
     let ctx = context();
     let chart = |name: &str| {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/corpus/charts/{name}"))
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+            .join(format!("../../tests/corpus/charts/{name}"))
     };
     let canon = ctx
         .open(chart("canon-eos-r100-d65.dng"), Cancel::NEVER)

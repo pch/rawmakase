@@ -22,7 +22,8 @@ pub(super) struct Statement {
 
 /// Every statement in the catalog's production code (tests left out).
 pub(super) fn catalog_statements() -> Vec<Statement> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/catalog");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("src/catalog");
     let mut files = Vec::new();
     sources(&root, &mut files);
     files.sort();
@@ -293,7 +294,8 @@ fn only_inline_test_modules_are_left_out() {
 fn every_statement_in_the_catalog_is_found() {
     let found = catalog_statements();
     let mut written = 0;
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/catalog");
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("src/catalog");
     let mut files = Vec::new();
     sources(&root, &mut files);
     for path in files {

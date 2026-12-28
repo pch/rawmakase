@@ -254,8 +254,9 @@ mod tests {
         exif.extend([0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
         encoder.set_exif_metadata(exif)?;
         encoder.write_image(image.as_raw(), 1200, 800, image::ExtendedColorType::Rgb8)?;
-        let heic = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/data/formats/thumbnailed.heic");
+        let heic =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats/thumbnailed.heic");
         let heic_decodes = !cfg!(windows) && rawmakase_decode::raster::heif_decoder().is_ok();
         for (path, edge, upright) in [(&jpeg, 240, (160, 240)), (&heic, 240, (180, 240))] {
             if path == &heic && !heic_decodes {

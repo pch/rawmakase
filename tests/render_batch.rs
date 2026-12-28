@@ -21,9 +21,9 @@ fn renders_each_job_with_its_own_settings_and_skips_existing_outputs() {
     let dir = tempfile::tempdir().unwrap();
     let raw = dir.path().join("chart.dng");
     std::fs::copy(
-        concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/corpus/charts/synthetic-d65.dng"
+        format!(
+            "{}/tests/corpus/charts/synthetic-d65.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         ),
         &raw,
     )

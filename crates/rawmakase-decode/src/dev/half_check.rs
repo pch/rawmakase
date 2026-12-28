@@ -477,9 +477,9 @@ mod tests {
 
     #[test]
     fn the_chart_is_checked_at_half_size() {
-        let chart = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../tests/corpus/charts/synthetic-d65.dng"
+        let chart = format!(
+            "{}/../../tests/corpus/charts/synthetic-d65.dng",
+            std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")
         );
         let c = check(chart.as_ref(), reference(Some(0.5)));
         assert!(c.error.is_none(), "{:?}", c.error);

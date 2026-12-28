@@ -1561,7 +1561,7 @@ mod tests {
     /// follows the folder chosen in Preferences, not the default directory.
     #[test]
     fn a_full_size_decode_reads_the_given_cache() -> Result<()> {
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
         let dir = tempfile::tempdir()?;
         let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
@@ -1590,7 +1590,7 @@ mod tests {
     /// into a second buffer renders.
     #[test]
     fn a_decode_for_export_holds_one_buffer_and_renders_the_same() -> Result<()> {
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
         let dir = tempfile::tempdir()?;
         let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");
@@ -1624,7 +1624,7 @@ mod tests {
     /// was measured with, as a decode of the file would (#868).
     #[test]
     fn a_cached_full_size_image_keeps_no_half_size_measurement() -> Result<()> {
-        let chart = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
             .join("../../tests/corpus/charts/synthetic-d65.dng");
         let dir = tempfile::tempdir()?;
         let cache = DecodeCache::new(dir.path().to_path_buf(), u64::MAX, "test");

@@ -62,8 +62,11 @@ CHECK_VENV ?= target/check-venv
 # rawmakase-mcp, rawmakase-midi, rawmakase-ai-masks and rawmakase-s3-upload are
 # built before the app's tests: they run `rawmakase mcp`, which runs the program
 # found beside it in target/debug, and the other programs found there.
+# Preserve mise's data directory when tests override XDG_DATA_HOME so mise's
+# Cargo/mbx wrapper still finds its toolchain and cache.
+MISE_DATA_DIR_DEFAULT := $(or $(MISE_DATA_DIR),$(if $(XDG_DATA_HOME),$(XDG_DATA_HOME)/mise,$(HOME)/.local/share/mise))
 TEST_DATA = $(CURDIR)/target/test-data
-TEST_ENV = RAWMAKASE_DATA_DIR="$(TEST_DATA)" XDG_DATA_HOME="$(TEST_DATA)"
+TEST_ENV = RAWMAKASE_DATA_DIR="$(TEST_DATA)" XDG_DATA_HOME="$(TEST_DATA)" MISE_DATA_DIR="$(MISE_DATA_DIR_DEFAULT)"
 # The tests build every target but the examples, which only link the app again
 # (clippy --all-targets checks them), and the doctests run after them, as in CI.
 TEST_TARGETS = --lib --bins --tests

@@ -71,8 +71,8 @@ fn a_value_or_version_this_release_doesnt_know_is_refused() {
 /// TIFF, an empty file, a missing one.
 #[test]
 fn a_file_that_isnt_a_copy_is_refused() {
-    let chart =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/charts/synthetic-d65.dng");
+    let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../../tests/corpus/charts/synthetic-d65.dng");
     let error = format!(
         "{:#}",
         open(&chart, &crate::photo::LensProfiles::none(), Cancel::NEVER)

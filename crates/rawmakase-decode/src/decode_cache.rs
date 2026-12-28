@@ -1226,8 +1226,9 @@ mod tests {
     #[test]
     fn a_cache_reads_only_its_builds_entries_and_returns_to_its_own_folder() -> Result<()> {
         let dir = tempfile::tempdir()?;
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/synthetic-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/synthetic-d65.dng");
         let one = DecodeCache::new(dir.path().join("decoded"), u64::MAX, "build-1");
         let two = DecodeCache::new(dir.path().join("decoded"), u64::MAX, "build-2");
         let (a, b) = (

@@ -310,8 +310,9 @@ mod tests {
 
     /// The camera profile the X100F corpus chart embeds, as a DCP.
     fn x100f_dcp() -> std::sync::Arc<[u8]> {
-        let chart = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/corpus/charts/fujifilm-x100f-d65.dng");
+        let chart =
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/corpus/charts/fujifilm-x100f-d65.dng");
         crate::dng::read(&chart)
             .and_then(|dng| dng.profile)
             .expect("the chart embeds a profile")

@@ -575,7 +575,8 @@ mod tests {
     #[test]
     fn the_fixtures_sps_sizes_are_read() {
         let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats");
         for (name, size) in [
             ("metadata.heic", (64, 64)),
             ("ten-bit.heic", (64, 64)),
@@ -595,7 +596,8 @@ mod tests {
     #[test]
     fn the_hdr_fixtures_sps_vui_is_read() {
         let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data/formats");
+            std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../tests/data/formats");
         for (name, expected) in [
             (
                 "hdr-pq-icc.heic",

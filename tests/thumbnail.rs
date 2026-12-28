@@ -163,7 +163,8 @@ fn reads_no_lens_profiles() {
     assert!(output.exists());
     // A RAW, which this chart is, though it holds no preview: it says so
     // rather than waiting on the profile.
-    let chart = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/charts/synthetic-d65.dng");
+    let chart = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("tests/corpus/charts/synthetic-d65.dng");
     let output = home.path().join("chart.png");
     let run = rawmakase(
         home.path(),
