@@ -208,7 +208,7 @@ browser automation.
 
 Before pushing a pull request branch, run the fast check below and push only
 when it passes. It catches formatting, lint, dependency-rule and test breakage
-in minutes; CI's Lint and test job then runs everything else. Use the current
+in minutes; CI's lint and test jobs then run everything else. Use the current
 stable Rust, as CI does; newer clippy releases add lints.
 
 ```sh
@@ -225,7 +225,7 @@ the app relies on. Name the crates you tested in the pull request.
 
 The fast check leaves the MSRV build, the other crates' tests, the
 workspace docs build, the Python calibration tests and `cargo deny` to CI. A
-pull request is not ready until CI's Lint and test job passes.
+pull request is not ready until CI's lint and test jobs pass.
 
 Run the full `make check` instead when the change:
 
