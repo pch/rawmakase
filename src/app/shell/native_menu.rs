@@ -648,6 +648,12 @@ mod tests {
         editor.view.shortcuts = true;
         assert!(!editor.menu_state(Action::BeforeMatchLensProfile, &ctx).0);
         editor.view.shortcuts = false;
+
+        // Disabled while busy in Develop.
+        editor.core.activity.begin_folder_change();
+        assert!(!editor.menu_state(Action::BeforeMatchLensProfile, &ctx).0);
+        editor.core.activity.finish_dialog();
+        assert!(editor.menu_state(Action::BeforeMatchLensProfile, &ctx).0);
         Ok(())
     }
 

@@ -671,6 +671,18 @@ fn before_match_lens_profile_persists_between_launches() -> anyhow::Result<()> {
     assert!(!e.view.before_match_lens_profile);
     let reopened_off = Editor::with_context(&ctx, None, saved(&path), Some(path.clone()));
     assert!(!reopened_off.view.before_match_lens_profile);
+
+    // A failed save reports an error through the messages channel.
+    let bad = dir.path().join("unwritable");
+    std::fs::create_dir(&bad)?;
+    e.core.session.set_file(Some(bad));
+    e.toggle_before_match_lens_profile();
+    assert!(e.view.before_match_lens_profile);
+    assert!(
+        e.core
+            .messages
+            .has_entry_with("Match lens profile not saved")
+    );
     Ok(())
 }
 

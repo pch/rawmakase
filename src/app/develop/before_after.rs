@@ -417,7 +417,11 @@ impl Editor {
     /// Before when it is on screen.
     pub(in crate::app) fn toggle_before_match_lens_profile(&mut self) {
         self.view.before_match_lens_profile = !self.view.before_match_lens_profile;
-        let _ = self.save_session();
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("Match lens profile not saved: {e:#}"));
+        }
         if self.view.compare.shows_before() {
             self.schedule();
         }
