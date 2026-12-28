@@ -123,9 +123,14 @@ browser automation.
   touches, and tell each reviewer to follow callers and error paths outside
   the diff.
 - Reviewers only read. They don't edit, commit, push, use `git stash`, or
-  re-bless references. If a reviewer has to build or run code, give it its own
-  worktree. Running several Cargo builds in one checkout makes them wait on
-  each other's lock. One agent runs the CI checks. Dataset and Camera Raw
+  re-bless references. Never clone or copy the repo into `/tmp` or a scratch
+  directory, and never override `CARGO_TARGET_DIR`: both defeat the shared
+  build cache and leave multi-GB orphan targets. If a reviewer genuinely needs
+  to build or run code, give it its own worktree (`isolation: "worktree"`).
+  Running several Cargo builds in one checkout makes them wait on each other's
+  lock. One agent (the author) runs the CI checks; reviewers should not re-run
+  full-workspace `cargo clippy --workspace`, `cargo doc` or `public-api.py`
+  unless reproducing a specific suspected defect. Dataset and Camera Raw
   parity runs follow `tests/corpus/README.md` and never run at the same time
   as each other.
 - Ask each reviewer to report findings in a fixed structure: severity,
@@ -206,10 +211,17 @@ browser automation.
 
 ## Before every push
 
-Before pushing a pull request branch, run the fast check below and push only
-when it passes. It catches formatting, lint, dependency-rule and test breakage
-in minutes; CI's lint and test jobs then run everything else. Use the current
-stable Rust, as CI does; newer clippy releases add lints.
+While iterating locally and between review rounds, scope clippy and tests to
+the crates and targets you touched (`cargo clippy --locked -p <touched crates> --all-targets -- -D warnings`
+and `cargo test --locked -p <touched crates>` — or a narrower existing target
+such as `--lib`, `--bins`, or `--test <name>` when only that target changed),
+and skip `cargo doc` until the final pre-push pass.
+
+Before pushing a pull request branch, run the fast check below once on the
+final revision and push only when it passes. It catches formatting, lint,
+dependency-rule and test breakage in minutes; CI's lint and test jobs then run
+everything else. Use the current stable Rust, as CI does; newer clippy releases
+add lints.
 
 ```sh
 cargo fmt --check

@@ -2,7 +2,6 @@
 //! nothing they print depends on them (benchmark's edit leaves profile
 //! corrections off), and with Adobe's 3,024 imported, reading them took ~2 s
 //! of each run.
-#![cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
