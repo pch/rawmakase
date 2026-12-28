@@ -421,27 +421,81 @@ impl ChromaDenoise {
             cancel,
         )?;
         cancel.check("Render superseded")?;
-        let coarse_up = coarse.up(plane.w, plane.h);
+        let mut coarse_up = coarse.up(plane.w, plane.h);
         drop(coarse);
         let threshold = self.threshold_at(photo_level, noise, finest_noise);
-        plane
+        let w = plane.w;
+        // Write reconstructed output into `coarse_up` while reading `plane` (detail)
+        // read-only, keeping the same 26-byte/pixel peak memory budget while rejecting
+        // isolated 1-pixel chroma noise impulses via 4-direction neighbor support.
+        coarse_up
             .data
             .par_iter_mut()
-            .zip(coarse_up.data.par_iter())
-            .for_each(|(d, c)| {
-                let size = d[0] * d[0] + d[1] * d[1];
+            .enumerate()
+            .for_each(|(i, c)| {
+                let d = plane.data[i];
+                let size = coherent_chroma_size(&plane, i % w, i / w);
                 let gain = if threshold <= 0. {
                     1.
+                } else if size <= 0. {
+                    0.
                 } else {
                     // As x / (1 + x) with x = (size / threshold²)^steepness, without
                     // overflowing where the threshold is tiny next to the detail.
-                    1. / (1. + (threshold * threshold / size).powi(ADAPTIVE_STEEPNESS))
+                    let ratio = (threshold * threshold) / size;
+                    if ratio > 1e12 {
+                        0.
+                    } else {
+                        1. / (1. + ratio.powi(ADAPTIVE_STEEPNESS))
+                    }
                 };
                 let gain = super::laplacian::partial_gain(gain, share);
-                *d = [c[0] + d[0] * gain, c[1] + d[1] * gain];
+                *c = [c[0] + d[0] * gain, c[1] + d[1] * gain];
             });
-        Ok(plane)
+        Ok(coarse_up)
     }
+}
+
+/// Effective chroma detail energy at `(x, y)` capped by 4-direction neighbor support.
+///
+/// Along a real color edge or a 1-pixel colored line, adjacent neighbors along the edge
+/// share the center's chroma detail (`dot(d, avg(prev, next)) ≈ |d|²`), leaving
+/// `size == |d|²` untouched. On an isolated 1-pixel chroma noise impulse, neighbors are
+/// opposite-sign or near zero, driving `support` to 0 so extreme-ISO magenta/green hot
+/// specks do not poke through the sixth-power knee.
+#[inline]
+fn coherent_chroma_size(band: &Plane, x: usize, y: usize) -> f32 {
+    let w = band.w;
+    let h = band.h;
+    let d = band.data[y * w + x];
+    let self_e = d[0] * d[0] + d[1] * d[1];
+    let support_dir = |a: [f32; 2], b: [f32; 2]| -> f32 {
+        let da = d[0] * a[0] + d[1] * a[1];
+        let db = d[0] * b[0] + d[1] * b[1];
+        da.min(db)
+    };
+    let (sh, sv, sd1, sd2) = if x >= 1 && x + 1 < w && y >= 1 && y + 1 < h {
+        let r0 = (y - 1) * w;
+        let r1 = y * w;
+        let r2 = (y + 1) * w;
+        (
+            support_dir(band.data[r1 + x - 1], band.data[r1 + x + 1]),
+            support_dir(band.data[r0 + x], band.data[r2 + x]),
+            support_dir(band.data[r0 + x - 1], band.data[r2 + x + 1]),
+            support_dir(band.data[r0 + x + 1], band.data[r2 + x - 1]),
+        )
+    } else {
+        let (ix, iy) = (x as isize, y as isize);
+        let at = |dx: isize, dy: isize| band.data[mirror(iy + dy, h) * w + mirror(ix + dx, w)];
+        (
+            support_dir(at(-1, 0), at(1, 0)),
+            support_dir(at(0, -1), at(0, 1)),
+            support_dir(at(-1, -1), at(1, 1)),
+            support_dir(at(1, -1), at(-1, 1)),
+        )
+    };
+    let support = sh.max(sv).max(sd1).max(sd2).max(0.);
+    self_e.min(2. * support)
 }
 
 /// Clips a white-balanced pixel below black while preserving its chroma direction
@@ -1016,27 +1070,41 @@ mod tests {
         let threshold = at_level(&d.thresholds, photo_level, geometric)
             * noise
             * (finest_noise / REFERENCE_NOISE).powf(at_level(&NOISE_EXPONENT, photo_level, linear));
-        let data = plane
+        let detail_plane = Plane {
+            w: plane.w,
+            h: plane.h,
+            data: plane
+                .data
+                .iter()
+                .zip(up.data.iter())
+                .map(|(v, u)| [v[0] - u[0], v[1] - u[1]])
+                .collect(),
+        };
+        let (w, h) = (plane.w, plane.h);
+        let data = coarse_up
             .data
             .iter()
-            .zip(up.data.iter().zip(coarse_up.data.iter()))
-            .map(|(v, (u, c))| {
-                let detail = [v[0] - u[0], v[1] - u[1]];
-                let size = detail[0] * detail[0] + detail[1] * detail[1];
+            .enumerate()
+            .map(|(i, c)| {
+                let detail = detail_plane.data[i];
+                let size = coherent_chroma_size(&detail_plane, i % w, i / w);
                 let gain = if threshold <= 0. {
                     1.
+                } else if size <= 0. {
+                    0.
                 } else {
-                    1. / (1. + (threshold * threshold / size).powi(ADAPTIVE_STEEPNESS))
+                    let ratio = (threshold * threshold) / size;
+                    if ratio > 1e12 {
+                        0.
+                    } else {
+                        1. / (1. + ratio.powi(ADAPTIVE_STEEPNESS))
+                    }
                 };
                 let gain = crate::develop::laplacian::partial_gain(gain, share);
                 [c[0] + detail[0] * gain, c[1] + detail[1] * gain]
             })
             .collect();
-        Plane {
-            w: plane.w,
-            h: plane.h,
-            data,
-        }
+        Plane { w, h, data }
     }
     /// [`noise`] from a level and its blur, as [`filter_side_by_side`] has them.
     fn noise_side_by_side(plane: &Plane, up: &Plane, measurable: &Mask) -> Option<f32> {
@@ -1189,5 +1257,69 @@ mod tests {
         let a = d.apply(&raw, Cancel::NEVER).unwrap();
         let b = d.apply(&pre_clipped, Cancel::NEVER).unwrap();
         assert_eq!(a.pixels, b.pixels);
+    }
+
+    #[test]
+    fn isolated_chroma_spikes_and_2x2_blobs_are_suppressed_while_edges_survive() {
+        let mut im = image(128, 128, |x, y| {
+            let base = 0.25;
+            let n = [
+                0.015 * hash(x, y, 0),
+                0.015 * hash(x, y, 1),
+                0.015 * hash(x, y, 2),
+            ];
+            let mut p = [base + n[0], base + n[1], base + n[2]];
+            // Strong isolated 1-pixel magenta spike.
+            if x == 24 && y == 64 {
+                p = [0.65, 0.04, 0.65];
+            }
+            // Strong 2×2 magenta Bayer noise blob.
+            if (44..46).contains(&x) && (64..66).contains(&y) {
+                p = [0.65, 0.04, 0.65];
+            }
+            // 1-pixel thin vertical magenta line (real coherent color feature).
+            if x == 76 && (20..108).contains(&y) {
+                p = [0.65, 0.04, 0.65];
+            }
+            // Broad color step edge on the right quarter.
+            if x >= 96 {
+                p = [0.75 + n[0], 0.08 + n[1], 0.08 + n[2]];
+            }
+            p
+        });
+        im.metadata.wb = [1.; 3];
+        let out = ChromaDenoise::new(0.25, 0.5, 0.5)
+            .unwrap()
+            .apply(&im, Cancel::NEVER)
+            .unwrap();
+        let mag = |im: &CameraImage, x: u32, y: u32| {
+            let [a, b] = chroma(im.pixels[(y * im.width + x) as usize]);
+            (a * a + b * b).sqrt()
+        };
+        let spike_ratio = mag(&out, 24, 64) / mag(&im, 24, 64);
+        assert!(
+            spike_ratio < 0.2,
+            "1-pixel chroma spike survived: {spike_ratio:.3}"
+        );
+        let blob_ratio = mag(&out, 44, 64) / mag(&im, 44, 64);
+        assert!(
+            blob_ratio < 0.4,
+            "2×2 chroma noise blob survived: {blob_ratio:.3}"
+        );
+        let line_ratio = mag(&out, 76, 64) / mag(&im, 76, 64);
+        assert!(
+            line_ratio > 0.85,
+            "1-pixel colored line lost: {line_ratio:.3}"
+        );
+        let edge_step: f32 = (20..108)
+            .map(|y| {
+                let out_d =
+                    chroma(out.pixels[y * 128 + 96])[0] - chroma(out.pixels[y * 128 + 95])[0];
+                let in_d = chroma(im.pixels[y * 128 + 96])[0] - chroma(im.pixels[y * 128 + 95])[0];
+                out_d / in_d
+            })
+            .sum::<f32>()
+            / 88.;
+        assert!(edge_step > 0.85, "color step edge blurred: {edge_step:.3}");
     }
 }
