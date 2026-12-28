@@ -186,7 +186,7 @@ pub(crate) struct AiBlend {
 /// renders at 50 keep almost no color noise, about as little as at 100 (#802).
 const LUMA_WEIGHTS: [(f32, f32); 4] = [(0., 0.), (0.25, 0.4375), (0.5, 0.7), (1., 1.)];
 /// AI source values (of white) below which a pixel's color is too uncertain to scale:
-/// there it is blended channel by channel instead.
+/// there a neutral luminance delta is added instead of scaling channels.
 const DARKEST: f32 = 1e-4;
 
 /// The weight at Amount `a` of the piecewise linear `curve`.
@@ -202,29 +202,73 @@ fn weight(curve: &[(f32, f32); 4], a: f32) -> f32 {
 impl AiBlend {
     /// The AI source with its luminance moved toward the plain recovered image's by
     /// Amount: each pixel keeps the AI source's color (its channels are scaled
-    /// together) and takes the blended luminance, the mean of the white-balanced
-    /// channels. Mixing camera values channel by channel would bring the plain image's
-    /// color noise back, since an equal change of unbalanced camera values is not
-    /// neutral. At Amount 1 the AI source itself.
+    /// together) and takes the blended luminance `(R + 2G + B) / 4` of the already
+    /// white-balanced camera pixels. Mixing channels directly would bring the plain
+    /// image's color noise back; weighting green twice matches the sensor's density
+    /// and avoids amplifying noisier red/blue channels. In deep shadows where the AI
+    /// luminance is too small to scale safely, neutral luminance is blended instead
+    /// of raw channels so deep-shadow color noise does not return. At Amount 1 the
+    /// AI source itself.
     pub(crate) fn apply(&self, plain: &Arc<CameraImage>) -> Arc<CameraImage> {
         let ai = self.source.image();
         if self.amount >= 1. {
             return ai.clone();
         }
         let wl = weight(&LUMA_WEIGHTS, self.amount);
-        let wb = plain.metadata.wb;
-        let luma = move |v: &[f32; 3]| (v[0] * wb[0] + v[1] * wb[1] + v[2] * wb[2]) / 3.;
+        // `CameraImage::pixels` are already white-balanced (`raw[c] * metadata.wb[c]`).
+        let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
         let pixels = plain
             .pixels
             .par_iter()
             .zip(ai.pixels.par_iter())
             .map(|(p, q)| {
                 let (lp, lq) = (luma(p), luma(q));
-                if lq > DARKEST {
-                    let k = (wl * lq + (1. - wl) * lp).max(0.) / lq;
-                    q.map(|v| v * k)
+                // Project any mixed-sign below-black channels of `q` (from un-denoised
+                // highlight rings or partial tiles) into `[0, ∞)` at constant luminance
+                // `lq_pos = lq.max(0.)` so `luma(q_nn) == lq_pos` and `0 <= q_nn[c] <= 4 * lq_pos`
+                // hold in every branch. Fast path (`lowest >= 0.`) is unchanged.
+                let (q_nn, lq_pos, lq_target) =
+                    if !(lq.is_finite() && q.iter().all(|v| v.is_finite())) {
+                        ([0.; 3], 0., 0.)
+                    } else {
+                        let lowest = q[0].min(q[1]).min(q[2]);
+                        if lowest >= 0. {
+                            (*q, lq, lq)
+                        } else if lq <= 0. {
+                            ([0.; 3], 0., lq)
+                        } else {
+                            let keep = lq / (lq - lowest);
+                            (q.map(|v| (lq + (v - lq) * keep).max(0.)), lq, lq)
+                        }
+                    };
+                let target = (wl * lq_target + (1. - wl) * lp).max(0.);
+                if target <= lq_pos {
+                    // Darkening (or unchanged): multiplicative attenuation `k` is in
+                    // `[0, 1]`, so scaling is bounded down to `lq_pos == 0` and preserves
+                    // both AI hue and exact target luminance even on colored shadows.
+                    if lq_pos > 0. {
+                        let k = target / lq_pos;
+                        q_nn.map(|v| (v * k).max(0.))
+                    } else {
+                        [0.; 3]
+                    }
+                } else if lq_pos >= DARKEST {
+                    let k = target / lq_pos;
+                    if k.is_finite() {
+                        q_nn.map(|v| (v * k).max(0.))
+                    } else {
+                        q_nn.map(|v| if v > 0. { f32::INFINITY } else { 0. })
+                    }
                 } else {
-                    std::array::from_fn(|c| p[c] + wl * (q[c] - p[c]))
+                    // Brightening below `DARKEST`: smoothly blend multiplicative gain
+                    // (`alpha = lq_pos / DARKEST`) with neutral luminance addition
+                    // (`1 - alpha`). `lq_pos` cancels in `alpha * (q_nn / lq_pos) =
+                    // q_nn / DARKEST`, and `neutral_w > 0` avoids `0.0 * Inf = NaN`
+                    // while keeping the transition across `DARKEST` continuous, bounded,
+                    // free of raw channel color noise, and exact in luminance.
+                    let dl = (target - lq_pos).max(0.);
+                    let neutral_w = 1. - lq_pos / DARKEST;
+                    q_nn.map(|v| (v + dl * (v / DARKEST + neutral_w)).max(0.))
                 }
             })
             .collect();
@@ -321,7 +365,7 @@ mod tests {
             .zip(&ai.image().pixels)
         {
             // Camera Raw's luminance weight at 50 (0.70), with the AI source's color.
-            let luma = |v: &[f32; 3]| (v[0] + v[1] + v[2]) / 3.;
+            let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
             let k = (0.7 * luma(a) + 0.3 * luma(p)) / luma(a);
             for c in 0..3 {
                 assert!((h[c] - a[c] * k).abs() < 1e-6);
@@ -382,8 +426,8 @@ mod tests {
     }
 
     /// Below Amount 100 the plain image's color noise does not come back (#802): each
-    /// pixel keeps the AI source's color and takes the blended luminance, measured on
-    /// white-balanced values.
+    /// pixel keeps the AI source's color and takes the blended luminance of the
+    /// already white-balanced camera pixels, without multiplying by `wb` a second time.
     #[test]
     fn amount_below_100_keeps_the_ai_colour_and_blends_luminance() {
         let wb = [2., 1., 1.5];
@@ -391,16 +435,17 @@ mod tests {
         let mut ai = image([0.1, 0.2, 0.1]);
         plain.metadata.wb = wb;
         ai.metadata.wb = wb;
-        // The plain pixels carry color noise around the AI's neutral grey.
+        // `CameraImage::pixels` are already white-balanced, so neutral grey has equal
+        // R, G, B. The plain pixels carry color noise around the AI's neutral grey.
         for (i, (p, a)) in plain.pixels.iter_mut().zip(&mut ai.pixels).enumerate() {
             let g = 0.1 + (i % 7) as f32 * 0.01;
-            *a = [g / wb[0], g / wb[1], g / wb[2]];
+            *a = [g; 3];
             let n = [
                 (i % 3) as f32 - 1.,
                 (i % 5) as f32 * 0.5 - 1.,
                 (i % 2) as f32 - 0.5,
             ];
-            *p = std::array::from_fn(|c| (g + 0.03 * n[c]) / wb[c]);
+            *p = std::array::from_fn(|c| g + 0.03 * n[c]);
         }
         let plain = Arc::new(plain);
         let source = AiSource::recover(ai, Cancel::NEVER).unwrap();
@@ -409,18 +454,17 @@ mod tests {
             amount: 0.5,
         }
         .apply(&plain);
-        let luma = |v: &[f32; 3]| (v[0] * wb[0] + v[1] * wb[1] + v[2] * wb[2]) / 3.;
+        let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
         for ((b, p), a) in blended
             .pixels
             .iter()
             .zip(&plain.pixels)
             .zip(&source.image().pixels)
         {
-            // The AI's color: the same balanced value in every channel.
-            let balanced: [f32; 3] = std::array::from_fn(|c| b[c] * wb[c]);
-            assert!((balanced[0] - balanced[1]).abs() < 1e-6, "{balanced:?}");
-            assert!((balanced[2] - balanced[1]).abs() < 1e-6, "{balanced:?}");
-            // Camera Raw's luminance weight at 50.
+            // The AI's neutral color is preserved.
+            assert!((b[0] - b[1]).abs() < 1e-6, "{b:?}");
+            assert!((b[2] - b[1]).abs() < 1e-6, "{b:?}");
+            // Camera Raw's luminance weight at 50 on `(R + 2G + B) / 4`.
             let expected = 0.7 * luma(a) + 0.3 * luma(p);
             assert!((luma(b) - expected).abs() < 1e-6);
         }
@@ -571,6 +615,152 @@ mod tests {
         assert!(
             reduced_raw.recovered.get().is_none(),
             "ordinary unrecovered RAW preview must stay eligible for its first recovery"
+        );
+    }
+
+    #[test]
+    fn ai_blend_does_not_double_apply_wb_or_reintroduce_deep_shadow_color_noise() {
+        let wb = [2.5, 1.0, 2.0];
+        let mut plain = image([0.2, 0.2, 0.2]);
+        let mut ai = image([0.2, 0.2, 0.2]);
+        plain.metadata.wb = wb;
+        ai.metadata.wb = wb;
+        // Pixel 0: midtone where green is clean and red has a +0.04 noise spike.
+        // Because `CameraImage::pixels` is already white-balanced, red must have weight
+        // 0.25 (not `wb[0] / 3 = 0.833`).
+        ai.pixels[0] = [0.2, 0.2, 0.2];
+        plain.pixels[0] = [0.24, 0.2, 0.2];
+        // Pixel 1: deep shadow below DARKEST where plain has strong raw color noise.
+        ai.pixels[1] = [5e-5, 5e-5, 5e-5];
+        plain.pixels[1] = [3e-4, 1e-5, 0.0];
+
+        let plain = Arc::new(plain);
+        let source = AiSource::recover(ai, Cancel::NEVER).unwrap();
+        let blended = AiBlend {
+            source,
+            amount: 0.5,
+        }
+        .apply(&plain);
+
+        // At amount 0.5, wl = 0.7 -> plain contributes 0.3 * (0.04 * 0.25) = 0.003.
+        let p0 = blended.pixels[0];
+        assert!((p0[0] - 0.203).abs() < 1e-5, "double-WB regression: {p0:?}");
+        assert!((p0[1] - 0.203).abs() < 1e-5 && (p0[2] - 0.203).abs() < 1e-5);
+
+        // Deep-shadow pixel stays neutral (no raw channel color noise leak).
+        let p1 = blended.pixels[1];
+        assert!(
+            (p1[0] - p1[1]).abs() < 1e-7 && (p1[2] - p1[1]).abs() < 1e-7,
+            "deep-shadow color noise leaked: {p1:?}"
+        );
+    }
+
+    #[test]
+    fn ai_blend_is_continuous_across_darkest_and_preserves_colored_shadow_darkening() {
+        let luma = |v: [f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
+
+        // 1. Brightening ramp crossing `DARKEST`: no channel jump at `t = DARKEST`,
+        //    and every sample preserves the exact blended luminance.
+        let steps = [0.99e-4f32, 0.999e-4, 1.0e-4, 1.001e-4, 1.01e-4];
+        let mut plain = image([0.; 3]);
+        let mut ai = image([0.; 3]);
+        for (i, &t) in steps.iter().enumerate() {
+            let q = [0., t, 2. * t];
+            ai.pixels[i] = q;
+            plain.pixels[i] = q.map(|v| 4. * v);
+        }
+        let plain = Arc::new(plain);
+        let source = AiSource::recover(ai, Cancel::NEVER).unwrap();
+        let blended = AiBlend {
+            source,
+            amount: 0.5,
+        }
+        .apply(&plain);
+        let wl = weight(&LUMA_WEIGHTS, 0.5);
+        for (i, &t) in steps.iter().enumerate() {
+            let out = blended.pixels[i];
+            let want_l = wl * t + (1. - wl) * (4. * t);
+            assert!(
+                (luma(out) - want_l).abs() < 1e-7,
+                "ramp[{i}] luma mismatch: got {}, want {want_l}",
+                luma(out)
+            );
+        }
+        // Adjacent samples across `DARKEST` (`0.999e-4` -> `1.001e-4`) move smoothly.
+        let below = blended.pixels[1];
+        let above = blended.pixels[3];
+        for c in 0..3 {
+            assert!(
+                (above[c] - below[c]).abs() < 2e-6,
+                "discontinuity at DARKEST in channel {c}: below={below:?}, above={above:?}"
+            );
+        }
+
+        // 2. Darkening colored shadow below `DARKEST`: preserves exact target luminance
+        //    instead of clipping R/B and retaining excess green brightness.
+        let plain_dark = Arc::new(image([0., 0., 0.]));
+        let mut ai_dark = image([0., 1e-4, 0.]);
+        ai_dark.pixels[0] = [0., 1e-4, 0.];
+        let source_dark = AiSource::recover(ai_dark, Cancel::NEVER).unwrap();
+        let dark_out = AiBlend {
+            source: source_dark,
+            amount: 0.005,
+        }
+        .apply(&plain_dark);
+        let wl_low = weight(&LUMA_WEIGHTS, 0.005);
+        let want_dark_l = wl_low * 0.5e-4;
+        let got = dark_out.pixels[0];
+        assert!(
+            (luma(got) - want_dark_l).abs() < 1e-9,
+            "colored shadow darkening retained excess luminance: got={got:?} (luma {}), want {want_dark_l}",
+            luma(got)
+        );
+        assert_eq!(got[0], 0.);
+        assert_eq!(got[2], 0.);
+
+        // 3. Mixed-sign below-black channels in `ai` (from un-denoised highlight rings
+        //    or partial tiles): preserve exact target luminance, stay continuous across
+        //    `lq == 0`, and never emit `NaN` when `plain` carries `+Inf`.
+        let mut plain_neg = image([0.; 3]);
+        let mut ai_neg = image([0.; 3]);
+        // Pixel 0: `lq < 0`, `target == 0` -> exact `[0, 0, 0]`.
+        ai_neg.pixels[0] = [-0.016, 0.005, 0.003];
+        plain_neg.pixels[0] = [-0.016, 0.005, 0.003];
+        // Pixel 1: `lq < 0`, brightened by positive `plain` -> exact `target`, neutral.
+        ai_neg.pixels[1] = [-0.01, 0.004, 0.001];
+        plain_neg.pixels[1] = [0.02, 0.02, 0.02];
+        // Pixel 2: `0 < lq < DARKEST` with negative red channel -> exact `target`.
+        ai_neg.pixels[2] = [-0.0098, 0.005, 0.0];
+        plain_neg.pixels[2] = [-0.0392, 0.02, 0.0];
+        // Pixel 3: `lq == DARKEST` with negative red channel -> exact `target`.
+        ai_neg.pixels[3] = [-0.01, 0.005, 0.0004];
+        plain_neg.pixels[3] = [-0.04, 0.02, 0.0016];
+        // Pixel 4: `+Inf` in `plain` with black `ai` -> no `NaN`.
+        ai_neg.pixels[4] = [0., 0., 0.];
+        plain_neg.pixels[4] = [f32::INFINITY, 0., 0.];
+
+        let source_neg = AiSource::recover(ai_neg.clone(), Cancel::NEVER).unwrap();
+        let neg_out = AiBlend {
+            source: source_neg,
+            amount: 0.5,
+        }
+        .apply(&Arc::new(plain_neg.clone()));
+        assert_eq!(neg_out.pixels[0], [0., 0., 0.]);
+        for i in 1..=3 {
+            let want =
+                (wl * luma(ai_neg.pixels[i]) + (1. - wl) * luma(plain_neg.pixels[i])).max(0.);
+            let got = neg_out.pixels[i];
+            assert!(
+                (luma(got) - want).abs() < 1e-6,
+                "mixed-sign pixel {i} luma mismatch: got={got:?} (luma {}), want {want}",
+                luma(got)
+            );
+            assert!(got.iter().all(|&v| v >= 0. && v.is_finite()));
+        }
+        assert!(
+            neg_out.pixels[4].iter().all(|v| !v.is_nan()),
+            "+Inf plain produced NaN: {:?}",
+            neg_out.pixels[4]
         );
     }
 }

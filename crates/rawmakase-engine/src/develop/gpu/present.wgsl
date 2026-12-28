@@ -125,6 +125,14 @@ fn sharpen_delta(d: f32, amount: f32, threshold: f32, halo: f32, dark: f32) -> f
     return k * select(shaped, shaped * dark, shaped < 0.0);
 }
 
+// `sharpening::Sharpener::shadow_taper` for `space` (0 = Srgb, 2 = ProPhoto).
+fn shadow_taper(blur: f32, space: u32) -> f32 {
+    let lo = select(0.005, 0.015, space == PROPHOTO);
+    let hi = select(0.295, 0.225, space == PROPHOTO);
+    let t = clamp((blur - lo) / (hi - lo), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 fn sharpen_plane(
     group: vec3<u32>,
     lid: vec3<u32>,
@@ -161,7 +169,7 @@ fn sharpen_plane(
         let i = pix_offset + id.y * p.width + id.x;
         let color = rgb(i);
         let d = luminance(color, space) - blur;
-        let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+        let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark) * shadow_taper(blur, space);
         let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
         pixels[3u * i] = result.r;
         pixels[3u * i + 1u] = result.g;
@@ -401,7 +409,7 @@ fn sharpen_vertical(
         vblur += scratch[scratch_offset + sy * p.width + bx] * weights[k];
     }
     let d = luminance(color, space) - vblur;
-    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark) * shadow_taper(vblur, space);
     return clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
 }
 fn finish_pixel(x: u32, y: u32, counting: bool) {

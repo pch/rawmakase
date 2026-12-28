@@ -417,17 +417,34 @@ fn mask_down(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[y * u.dst_w + x] = select(-1.0, black, unclipped);
 }
 
-// Reconstruct chroma level in-place: `dst` holds detail, `src_a` holds horizontally expanded coarse.
-// `u.f0` = threshold, `u.f1` = filtered share.
-@compute @workgroup_size(16, 16)
-fn up_vec2_v_reconstruct_chroma(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
-    let y = gid.y;
-    if (x >= u.dst_w || y >= u.dst_h) { return; }
+fn read_vec2_b(i: u32) -> vec2<f32> {
+    let p = i * 2u;
+    return vec2<f32>(src_b[p], src_b[p + 1u]);
+}
+
+// Reconstruct one chroma pixel: `src_a` holds horizontally expanded coarse, `src_b` holds
+// the read-only detail band. `u.f0` = threshold, `u.f1` = filtered share,
+// `u.f2` = unsupported energy floor in `(0, 1]`.
+fn reconstruct_chroma_pixel(x: u32, y: u32) -> vec2<f32> {
     let c = up_vec2_vertical(x, y);
-    let out = (y * u.dst_w + x) * 2u;
-    let d = vec2<f32>(dst[out], dst[out + 1u]);
-    let size = d.x * d.x + d.y * d.y;
+    let d = read_vec2_b(y * u.dst_w + x);
+    let self_e = d.x * d.x + d.y * d.y;
+    var size = self_e;
+    if (u.f2 < 1.0) {
+        let ix = i32(x);
+        let iy = i32(y);
+        let rm1 = mirror(iy - 1, u.dst_h) * u.dst_w;
+        let r0 = y * u.dst_w;
+        let rp1 = mirror(iy + 1, u.dst_h) * u.dst_w;
+        let xm1 = mirror(ix - 1, u.dst_w);
+        let xp1 = mirror(ix + 1, u.dst_w);
+        let sh = min(dot(d, read_vec2_b(r0 + xm1)), dot(d, read_vec2_b(r0 + xp1)));
+        let sv = min(dot(d, read_vec2_b(rm1 + x)), dot(d, read_vec2_b(rp1 + x)));
+        let sd1 = min(dot(d, read_vec2_b(rm1 + xm1)), dot(d, read_vec2_b(rp1 + xp1)));
+        let sd2 = min(dot(d, read_vec2_b(rm1 + xp1)), dot(d, read_vec2_b(rp1 + xm1)));
+        let support = max(max(max(sh, sv), max(sd1, sd2)), 0.0);
+        size = min(self_e, max(2.0 * support, u.f2 * self_e));
+    }
     var gain = 1.0;
     if (u.f0 > 0.0) {
         if (size <= 0.0) {
@@ -443,20 +460,33 @@ fn up_vec2_v_reconstruct_chroma(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let g = partial_gain(gain, u.f1);
-    dst[out] = c.x + d.x * g;
-    dst[out + 1u] = c.y + d.y * g;
+    return vec2<f32>(c.x + d.x * g, c.y + d.y * g);
 }
 
-// Write denoised chroma (`src_a`) back into camera RGB (`dst`), preserving square-root luminance.
+// Reconstruct coarser chroma level into `dst`: `src_a` = horizontally expanded coarse,
+// `src_b` = read-only detail band.
 @compute @workgroup_size(16, 16)
-fn chroma_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn up_vec2_v_reconstruct_chroma(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let x = gid.x;
+    let y = gid.y;
+    if (x >= u.dst_w || y >= u.dst_h) { return; }
+    let ch = reconstruct_chroma_pixel(x, y);
+    let out = (y * u.dst_w + x) * 2u;
+    dst[out] = ch.x;
+    dst[out + 1u] = ch.y;
+}
+
+// Fused level-0 chroma reconstruction + RGB writeback into `dst` (`photo`), preserving
+// square-root luminance.
+@compute @workgroup_size(16, 16)
+fn up_vec2_v_reconstruct_chroma_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
     let y = gid.y;
     if (x >= u.dst_w || y >= u.dst_h) { return; }
     let i = y * u.dst_w + x;
     let p = i * 3u;
     let luma = sqrt_luma(dst[p], dst[p + 1u], dst[p + 2u]);
-    let ch = read_vec2(i);
+    let ch = reconstruct_chroma_pixel(x, y);
     let g = luma - (ch.x + ch.y) * 0.25;
     let sr = max(g + ch.x, 0.0);
     let sg = max(g, 0.0);
@@ -466,16 +496,17 @@ fn chroma_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
     dst[p + 2u] = sb * sb;
 }
 
-// Write denoised chroma (`src_a`) and pre-extracted CA square-root luminance (`src_b`) into `dst`.
+// Fused level-0 chroma reconstruction + RGB writeback using pre-extracted CA square-root
+// luminance in `guide`.
 @compute @workgroup_size(16, 16)
-fn chroma_writeback_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn up_vec2_v_reconstruct_chroma_writeback_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
     let y = gid.y;
     if (x >= u.dst_w || y >= u.dst_h) { return; }
     let i = y * u.dst_w + x;
     let p = i * 3u;
-    let luma = src_b[i];
-    let ch = read_vec2(i);
+    let luma = guide[i];
+    let ch = reconstruct_chroma_pixel(x, y);
     let g = luma - (ch.x + ch.y) * 0.25;
     let sr = max(g + ch.x, 0.0);
     let sg = max(g, 0.0);
@@ -569,7 +600,7 @@ fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bx = gid.x;
     let by = gid.y;
     if (bx >= u.dst_w || by >= u.dst_h) { return; }
-    let out_idx = u.aux0 + by * u.dst_w + bx;
+    let out_idx = u.aux0 + (by * u.dst_w + bx) * 2u;
     let finest = u.aux1 == 1u;
     let white = bitcast<f32>(u.aux2);
     let wb = vec3<f32>(u.f0, u.f1, u.f2);
@@ -597,42 +628,64 @@ fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let enough_light = valid >= 8u;
+    let clean = select(0.0, 1.0, valid == 64u);
     dst[out_idx] = select(-1.0, energy / 64.0, enough_light && unclipped);
+    dst[out_idx + 1u] = clean;
     if (finest) {
-        dst[out_idx + u.dst_w * u.dst_h] =
-            select(-1.0, energy / 64.0, enough_light && below_white);
+        let fb_idx = out_idx + 2u * u.dst_w * u.dst_h;
+        dst[fb_idx] = select(-1.0, energy / 64.0, enough_light && below_white);
+        dst[fb_idx + 1u] = clean;
     }
 }
 
 // Reconstruct luminance level: `src_a` = horizontally expanded coarse, `src_b` = detail band,
-// `dst` = reconstructed level. `u.f0` = threshold, `u.f1` = filtered share.
+// `dst` = reconstructed level. `u.f0` = threshold, `u.f1` = filtered share, `u.f2` = strength.
 @compute @workgroup_size(16, 16)
 fn up_f32_v_reconstruct_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
     let y = gid.y;
     if (x >= u.dst_w || y >= u.dst_h) { return; }
     let out = up_f32_vertical(x, y);
-    var energy = 0.0;
+    var iso = 0.0;
     let ix = i32(x);
     let iy = i32(y);
-    for (var dy = -1; dy <= 1; dy++) {
+    for (var dy = -2; dy <= 2; dy++) {
         let row = mirror(iy + dy, u.dst_h) * u.dst_w;
-        for (var dx = -1; dx <= 1; dx++) {
+        for (var dx = -2; dx <= 2; dx++) {
             let v = src_b[row + mirror(ix + dx, u.dst_w)];
-            energy += (v * v) / 9.0;
+            iso += v * v;
         }
     }
-    var gain = 1.0;
+    iso /= 25.0;
+    let r_m2 = mirror(iy - 2, u.dst_h) * u.dst_w;
+    let r_m1 = mirror(iy - 1, u.dst_h) * u.dst_w;
+    let r_0 = y * u.dst_w;
+    let r_p1 = mirror(iy + 1, u.dst_h) * u.dst_w;
+    let r_p2 = mirror(iy + 2, u.dst_h) * u.dst_w;
+    let x_m2 = mirror(ix - 2, u.dst_w);
+    let x_m1 = mirror(ix - 1, u.dst_w);
+    let x_p1 = mirror(ix + 1, u.dst_w);
+    let x_p2 = mirror(ix + 2, u.dst_w);
+    let i = r_0 + x;
+    let d = src_b[i];
+    let mh = (src_b[r_0 + x_m2] + src_b[r_0 + x_m1] + d + src_b[r_0 + x_p1] + src_b[r_0 + x_p2]) * 0.2;
+    let mv = (src_b[r_m2 + x] + src_b[r_m1 + x] + d + src_b[r_p1 + x] + src_b[r_p2 + x]) * 0.2;
+    let md1 = (src_b[r_m2 + x_m2] + src_b[r_m1 + x_m1] + d + src_b[r_p1 + x_p1] + src_b[r_p2 + x_p2]) * 0.2;
+    let md2 = (src_b[r_m2 + x_p2] + src_b[r_m1 + x_p1] + d + src_b[r_p1 + x_m1] + src_b[r_p2 + x_m2]) * 0.2;
+    let dir = max(max(mh * mh, mv * mv), max(md1 * md1, md2 * md2));
+    let energy = max(0.7 * iso, dir);
+    var g_edge = 1.0;
     if (u.f0 > 0.0) {
         let ratio = (u.f0 * u.f0) / max(energy, 1e-20);
-        if (ratio > 1e18) {
-            gain = 0.0;
+        if (ratio > 1e12) {
+            g_edge = 0.0;
         } else {
-            gain = 1.0 / (1.0 + ratio * ratio);
+            let p3 = ratio * ratio * ratio;
+            g_edge = 1.0 / (1.0 + p3);
         }
     }
-    let i = y * u.dst_w + x;
-    dst[i] = out + src_b[i] * partial_gain(gain, u.f1);
+    let gain = 1.0 - u.f2 * (1.0 - g_edge);
+    dst[i] = out + d * partial_gain(gain, u.f1);
 }
 
 // Write denoised luminance (`src_a`) back into camera RGB (`dst`), preserving square-root chroma.

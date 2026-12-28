@@ -50,10 +50,22 @@ pub(crate) fn sharpen_with_radius(
     space: crate::color::OutputSpace,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    sharpen_in(im, r, sigma, local, space, |v| v.clamp(0., 1.), cancel)
+    let bounds = Sharpener::shadow_bounds(space);
+    sharpen_in(
+        im,
+        r,
+        sigma,
+        local,
+        space,
+        bounds,
+        |v| v.clamp(0., 1.),
+        cancel,
+    )
 }
 /// [`sharpen_with_radius`] of an HDR master's encoded values ([`super::hdr`]): nothing
-/// is clipped at white, and values stay at or above black.
+/// is clipped at white, and values stay at or above black. HDR masters encode linear
+/// ProPhoto values with the sRGB transfer curve, so the shadow taper uses the sRGB
+/// encoding bounds.
 pub(super) fn sharpen_unbounded(
     im: &mut Rendered,
     r: &Recipe,
@@ -62,14 +74,17 @@ pub(super) fn sharpen_unbounded(
     space: crate::color::OutputSpace,
     cancel: Cancel<'_>,
 ) -> Result<()> {
-    sharpen_in(im, r, sigma, local, space, |v| v.max(0.), cancel)
+    let bounds = Sharpener::shadow_bounds(crate::color::OutputSpace::Srgb);
+    sharpen_in(im, r, sigma, local, space, bounds, |v| v.max(0.), cancel)
 }
+#[allow(clippy::too_many_arguments)]
 fn sharpen_in(
     im: &mut Rendered,
     r: &Recipe,
     sigma: f32,
     local: Option<&MaskWeights>,
     space: crate::color::OutputSpace,
+    shadow_bounds: [f32; 2],
     bound: impl Fn(f32) -> f32 + Sync,
     cancel: Cancel<'_>,
 ) -> Result<()> {
@@ -111,7 +126,7 @@ fn sharpen_in(
             + local
                 .and_then(|w| w.delta(i))
                 .map_or(0., |d| d[slot::SHARPNESS]);
-        let delta = sharpener.delta(d, amount);
+        let delta = sharpener.delta_at(d, blur, amount, shadow_bounds);
         // Add only luminance detail, preserving inter-channel differences.
         for v in p {
             *v = bound(*v + delta);

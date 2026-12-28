@@ -47,6 +47,13 @@ pub(crate) struct Sharpener {
     /// Strength of dark halos relative to light ones.
     pub(crate) dark: f32,
 }
+/// Encoded luminance bounds `[lo, hi]` over which sharpening tapers from 0 in deep
+/// shadows to full strength, matching Camera Raw 19.0.1's shadow noise suppression
+/// (measured on synthetic noisy ramps across ISO 500–32,000).
+const SHADOW_SRGB: [f32; 2] = [0.005, 0.295];
+const SHADOW_ADOBE: [f32; 2] = [0.035, 0.300];
+const SHADOW_PROPHOTO: [f32; 2] = [0.015, 0.225];
+
 impl Sharpener {
     pub(crate) fn new(r: &Recipe) -> Self {
         Self {
@@ -59,8 +66,22 @@ impl Sharpener {
             dark: MEASURED_DARK,
         }
     }
+    /// Encoded luminance bounds for the shadow taper in `space`.
+    pub(crate) fn shadow_bounds(space: crate::color::OutputSpace) -> [f32; 2] {
+        match space {
+            crate::color::OutputSpace::Srgb => SHADOW_SRGB,
+            crate::color::OutputSpace::AdobeRgb => SHADOW_ADOBE,
+            crate::color::OutputSpace::ProPhoto => SHADOW_PROPHOTO,
+        }
+    }
+    /// Smooth shadow taper `0..=1` at blurred encoded luminance `blur`.
+    pub(crate) fn shadow_taper(blur: f32, [lo, hi]: [f32; 2]) -> f32 {
+        let t = ((blur - lo) / (hi - lo)).clamp(0., 1.);
+        t * t * (3. - 2. * t)
+    }
     /// The luminance change for high-pass `d` (luminance minus its blur) at `amount`
-    /// (the recipe's Amount plus any mask's Sharpness). Below zero it blurs.
+    /// (the recipe's Amount plus any mask's Sharpness) without shadow tapering.
+    /// Below zero it blurs.
     pub(crate) fn delta(&self, d: f32, amount: f32) -> f32 {
         if amount < 0. {
             return -d * (-amount).min(1.);
@@ -71,6 +92,16 @@ impl Sharpener {
             shaped * self.dark
         } else {
             shaped
+        }
+    }
+    /// [`Self::delta`] tapered in deep shadows using the blurred luminance `blur` so
+    /// positive sharpening does not amplify high-ISO shadow noise.
+    pub(crate) fn delta_at(&self, d: f32, blur: f32, amount: f32, bounds: [f32; 2]) -> f32 {
+        let delta = self.delta(d, amount);
+        if amount > 0. {
+            delta * Self::shadow_taper(blur, bounds)
+        } else {
+            delta
         }
     }
     /// How much of the sharpening Masking lets through for high-pass `d`: 1 where
@@ -144,10 +175,13 @@ pub fn preview(image: &Rendered, r: &Recipe, view: SharpeningPreview, scale: f32
             .map(|(k, weight)| horizontal[tap(y, k, h) as usize * w + x] * weight)
             .sum();
         let d = lum[i] - blur;
+        let bounds = Sharpener::shadow_bounds(space);
         match view {
-            SharpeningPreview::Amount => lum[i] + sharpener.delta(d, r.sharpening.max(0.)),
+            SharpeningPreview::Amount => {
+                lum[i] + sharpener.delta_at(d, blur, r.sharpening.max(0.), bounds)
+            }
             SharpeningPreview::Radius | SharpeningPreview::Detail => {
-                0.5 + sharpener.delta(d, EDGE_VIEW_AMOUNT)
+                0.5 + sharpener.delta_at(d, blur, EDGE_VIEW_AMOUNT, bounds)
             }
             SharpeningPreview::Masking => sharpener.mask(d),
         }
@@ -280,5 +314,31 @@ mod tests {
         let masked = at(0.5);
         assert_eq!((masked[0], masked[31]), (0, 0));
         assert_eq!((masked[15], masked[16]), (255, 255), "{masked:?}");
+    }
+
+    #[test]
+    fn shadow_taper_suppresses_positive_sharpening_in_deep_shadows_without_affecting_blur() {
+        use crate::color::OutputSpace;
+        let s = Sharpener::new(&measured(40.));
+        let amount = 40. / 150.;
+        for space in [
+            OutputSpace::Srgb,
+            OutputSpace::AdobeRgb,
+            OutputSpace::ProPhoto,
+        ] {
+            let bounds = Sharpener::shadow_bounds(space);
+            let full = s.delta(0.01, amount);
+            assert_eq!(s.delta_at(0.01, bounds[0], amount, bounds), 0.);
+            assert_eq!(s.delta_at(0.01, 0., amount, bounds), 0.);
+            let mid = s.delta_at(0.01, 0.5 * (bounds[0] + bounds[1]), amount, bounds);
+            assert!(
+                (mid - 0.5 * full).abs() < 1e-6,
+                "{space:?}: {mid} vs {full}"
+            );
+            assert!((s.delta_at(0.01, bounds[1], amount, bounds) - full).abs() < 1e-6);
+            assert!((s.delta_at(0.01, 0.6, amount, bounds) - full).abs() < 1e-6);
+            // Negative local Sharpness blurs even in deep shadows.
+            assert_eq!(s.delta_at(0.05, 0., -0.5, bounds), s.delta(0.05, -0.5));
+        }
     }
 }

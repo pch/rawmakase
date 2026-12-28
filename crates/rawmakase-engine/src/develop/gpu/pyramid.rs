@@ -31,7 +31,7 @@ const PIPELINE_NAMES: [&str; 29] = [
     "mask_down_l0",
     "mask_down",
     "up_vec2_v_reconstruct_chroma",
-    "chroma_writeback",
+    "up_vec2_v_reconstruct_chroma_writeback",
     "luma_extract",
     "down_f32_h",
     "down_f32_v",
@@ -49,7 +49,7 @@ const PIPELINE_NAMES: [&str; 29] = [
     "chroma_extract_ca",
     "mask_l0_ca",
     "luma_extract_ca",
-    "chroma_writeback_luma",
+    "up_vec2_v_reconstruct_chroma_writeback_luma",
 ];
 
 const P_CHROMA_EXTRACT: usize = 0;
@@ -62,7 +62,7 @@ const P_CHROMA_STATS: usize = 6;
 const P_MASK_DOWN_L0: usize = 7;
 const P_MASK_DOWN: usize = 8;
 const P_UP_VEC2_RECON: usize = 9;
-const P_CHROMA_WRITEBACK: usize = 10;
+const P_UP_VEC2_RECON_WRITEBACK: usize = 10;
 const P_LUMA_EXTRACT: usize = 11;
 const P_DOWN_F32_H: usize = 12;
 const P_DOWN_F32_V: usize = 13;
@@ -80,7 +80,7 @@ const P_HALVE_RGB: usize = 24;
 const P_CHROMA_EXTRACT_CA: usize = 25;
 const P_MASK_L0_CA: usize = 26;
 const P_LUMA_EXTRACT_CA: usize = 27;
-const P_CHROMA_WRITEBACK_LUMA: usize = 28;
+const P_UP_VEC2_RECON_WRITEBACK_LUMA: usize = 28;
 
 /// Host abstraction decoupling [`GpuPyramid`] from headless export vs. UI preview submission.
 pub(super) trait PyramidHost {
@@ -740,8 +740,10 @@ impl GpuPyramid {
 
         // --- CPU exact quantile & per-level thresholds ---
         let mut thresholds = vec![0f32; levels.len()];
+        let mut floors = vec![1f32; levels.len()];
         let mut finer_noise = 0f32;
         let mut finest_noise = 0f32;
+        let mut level1_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
@@ -752,29 +754,81 @@ impl GpuPyramid {
                     blocks.push((energy, raw_stats[off + b * 2 + 1]));
                 }
             }
-            let noise =
-                color_noise::chain_level_noise(l, color_noise::smoothest(blocks), finer_noise);
+            let measured = color_noise::smoothest(blocks);
+            let noise = color_noise::chain_level_noise(l, measured, finer_noise);
             if l == 0 {
                 finest_noise = noise;
+            } else if l == 1 {
+                level1_noise = measured;
             }
             finer_noise = noise;
             thresholds[l] = denoise.threshold_at(photo_level, noise, finest_noise);
+        }
+        for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
+            floors[l] = denoise.unsupported_floor(photo_level, level1_noise, offset);
         }
 
         if cancel.is_cancelled() {
             return Err(host.cancelled());
         }
 
-        // --- Pass 2: Bottom-up reconstruction + writeback into `photo` ---
+        // --- Pass 2: Bottom-up reconstruction + fused level-0 writeback into `photo` ---
+        // Coarser levels (`l >= 1`) ping-pong into two smaller buffers (`<= W/2×H/2` and
+        // `<= W/4×H/4`) so `planes[l]` (detail) stays read-only for 3×3 directional support.
+        // Level 0 fuses reconstruction and writeback directly into `photo`, avoiding an
+        // extra full-resolution chroma buffer.
+        let recon_a = if levels.len() > 1 {
+            let (w1, h1, _, _) = levels[1];
+            Some(Self::alloc_storage(
+                device,
+                "Chroma recon A",
+                u64::from(w1) * u64::from(h1) * 8,
+                false,
+            ))
+        } else {
+            None
+        };
+        let recon_b = if levels.len() > 2 {
+            let (w2, h2, _, _) = levels[2];
+            Some(Self::alloc_storage(
+                device,
+                "Chroma recon B",
+                u64::from(w2) * u64::from(h2) * 8,
+                false,
+            ))
+        } else {
+            None
+        };
+        let luma_ca = ca_buf.as_ref().map(|_| {
+            Self::alloc_storage(
+                device,
+                "Chroma CA luma",
+                u64::from(width) * u64::from(height) * 4,
+                false,
+            )
+        });
+
         let mut encoder = device.create_command_encoder(&Default::default());
-        for l in (0..levels.len()).rev() {
+        for l in (1..levels.len()).rev() {
             let (lw, lh, _, share) = levels[l];
             let (cw, ch) = (lw.div_ceil(2), lh.div_ceil(2));
+            let coarse_buf = if l + 1 == levels.len() {
+                &planes[l + 1]
+            } else if l % 2 == 1 {
+                recon_b.as_ref().expect("recon_b allocated")
+            } else {
+                recon_a.as_ref().expect("recon_a allocated")
+            };
+            let dst_buf = if l % 2 == 1 {
+                recon_a.as_ref().expect("recon_a allocated")
+            } else {
+                recon_b.as_ref().expect("recon_b allocated")
+            };
             self.dispatch(
                 device,
                 &mut encoder,
                 P_UP_VEC2_H,
-                &planes[l + 1],
+                coarse_buf,
                 &self.dummy,
                 &scratch,
                 PyramidParams {
@@ -790,8 +844,8 @@ impl GpuPyramid {
                 &mut encoder,
                 P_UP_VEC2_RECON,
                 &scratch,
-                &self.dummy,
                 &planes[l],
+                dst_buf,
                 PyramidParams {
                     src_w: lw,
                     src_h: ch,
@@ -799,22 +853,44 @@ impl GpuPyramid {
                     dst_h: lh,
                     f0: thresholds[l],
                     f1: share,
+                    f2: floors[l],
                     ..Default::default()
                 },
             );
         }
-        match &ca_buf {
-            Some(ca) => {
-                // `scratch` is free after bottom-up reconstruction and holds >= W * H f32s;
-                // extract CA-remapped square-root luminance into `scratch` before writing
-                // the CA-aligned, chroma-denoised RGB back into `photo` in-place.
+
+        // Level 0: expand coarse into `scratch`, then fuse reconstruction + RGB writeback.
+        let (lw, lh, _, share) = levels[0];
+        let (cw, ch) = (lw.div_ceil(2), lh.div_ceil(2));
+        let coarse0 = if levels.len() > 1 {
+            recon_a.as_ref().expect("recon_a allocated")
+        } else {
+            &planes[1]
+        };
+        self.dispatch(
+            device,
+            &mut encoder,
+            P_UP_VEC2_H,
+            coarse0,
+            &self.dummy,
+            &scratch,
+            PyramidParams {
+                src_w: cw,
+                src_h: ch,
+                dst_w: lw,
+                dst_h: ch,
+                ..Default::default()
+            },
+        );
+        match (&ca_buf, &luma_ca) {
+            (Some(ca), Some(luma)) => {
                 self.dispatch(
                     device,
                     &mut encoder,
                     P_LUMA_EXTRACT_CA,
                     photo,
                     ca,
-                    &scratch,
+                    luma,
                     PyramidParams {
                         src_w: width,
                         src_h: height,
@@ -823,34 +899,41 @@ impl GpuPyramid {
                         ..Default::default()
                     },
                 );
-                self.dispatch(
+                self.dispatch_with_guide(
                     device,
                     &mut encoder,
-                    P_CHROMA_WRITEBACK_LUMA,
-                    &planes[0],
+                    P_UP_VEC2_RECON_WRITEBACK_LUMA,
                     &scratch,
+                    &planes[0],
                     photo,
                     PyramidParams {
-                        src_w: width,
-                        src_h: height,
-                        dst_w: width,
-                        dst_h: height,
+                        src_w: lw,
+                        src_h: ch,
+                        dst_w: lw,
+                        dst_h: lh,
+                        f0: thresholds[0],
+                        f1: share,
+                        f2: floors[0],
                         ..Default::default()
                     },
+                    luma,
                 );
             }
-            None => self.dispatch(
+            _ => self.dispatch(
                 device,
                 &mut encoder,
-                P_CHROMA_WRITEBACK,
+                P_UP_VEC2_RECON_WRITEBACK,
+                &scratch,
                 &planes[0],
-                &self.dummy,
                 photo,
                 PyramidParams {
-                    src_w: width,
-                    src_h: height,
-                    dst_w: width,
-                    dst_h: height,
+                    src_w: lw,
+                    src_h: ch,
+                    dst_w: lw,
+                    dst_h: lh,
+                    f0: thresholds[0],
+                    f1: share,
+                    f2: floors[0],
                     ..Default::default()
                 },
             ),
@@ -930,8 +1013,9 @@ impl GpuPyramid {
             let bw = lw / 8;
             let bh = lh / 8;
             stats_offsets.push((total_stat_floats, bw, bh));
-            let count = (bw as usize) * (bh as usize);
-            // The finest band also supplies the luminance-only fallback.
+            let count = (bw as usize) * (bh as usize) * 2;
+            // Two floats per block (`energy`, `clean`). The finest band also supplies
+            // the luminance-only fallback stream.
             total_stat_floats += if stats_offsets.len() == 1 {
                 2 * count
             } else {
@@ -1099,27 +1183,30 @@ impl GpuPyramid {
         drop(mask_b);
         drop(stats_buf);
 
-        // --- CPU exact quantile & per-level thresholds ---
+        // --- CPU exact quantile & per-level thresholds/strengths ---
         let mut thresholds = vec![0f32; levels.len()];
+        let mut strengths = vec![0f32; levels.len()];
         let mut finer_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
             let estimate = |start| {
-                let mut energies: Vec<f32> = raw_stats[start..start + count]
+                let blocks: Vec<(f32, bool)> = raw_stats[start..start + 2 * count]
+                    .as_chunks::<2>()
+                    .0
                     .iter()
-                    .copied()
-                    .filter(|&e| e >= 0.)
+                    .filter_map(|&[energy, clean]| (energy >= 0.).then_some((energy, clean >= 0.5)))
                     .collect();
-                luminance_noise::band_noise_from_blocks(&mut energies)
+                luminance_noise::band_noise_from_blocks(&blocks)
             };
             let mut measured = estimate(off);
             if l == 0 && measured.is_none() {
-                measured = estimate(off + count);
+                measured = estimate(off + 2 * count);
             }
             let noise = luminance_noise::chain_level_noise(measured, finer_noise);
             finer_noise = Some(noise);
             thresholds[l] = denoise.threshold_at(photo_level, noise);
+            strengths[l] = denoise.strength_at(photo_level);
         }
 
         if cancel.is_cancelled() {
@@ -1170,6 +1257,7 @@ impl GpuPyramid {
                     dst_h: lh,
                     f0: thresholds[l],
                     f1: share,
+                    f2: strengths[l],
                     ..Default::default()
                 },
             );

@@ -8,26 +8,42 @@ See [preview performance](preview-performance.md) for how previews are rendered 
 
 Every change renders the real pipeline at viewport size in physical pixels (including display scale), from a resolution pyramid for Fit and zoomed-out views. When a render takes more than a moment, an edit publishes a reduced render first, labeled **Draft • refining**, and the full render replaces it: at 100% a reduced render of the region (also when panning), and for the whole photo one with at most a megapixel. Fast renders, and views still cached, go straight to full resolution. While an edit continues, the running render finishes and shows before the next one starts; a new photo, view or size cancels it, and an older result never replaces a newer one ([architecture](architecture.md#previews)).
 
-Sharpening (`develop/sharpening.rs`) is applied before resizing. New edits and Lightroom imports start at Lightroom Classic's raw defaults (Amount 40, Radius 1.0, Detail 25, Masking 0; every raw and DNG import in the catalogue sampled, process versions 2012 to 6) and render with an unsharp mask fitted to Camera Raw 18.7 on a synthetic chart (slanted edges, sine gratings of 0.04 to 0.3 cycles per pixel, texture, noisy flats; 45 renders). It is about 2.4 times the strength of RAWmakase's earlier operator (a luminance-only Gaussian unsharp mask, no longer rendered) on fine detail per Amount, shapes the high-pass as `d / (1 + (|d|/halo)³)` so strong edges get small halos, makes dark halos 0.57 of light ones, scales the strength with Detail (0.3× at 0, 2.1× at 100) and fades out detail below a Masking threshold. The Detail panel's reset gives the Lightroom defaults. As in Lightroom, holding Alt (Option) on a Sharpening slider shows a grayscale view in place of the photo while the button stays down (`sharpening::preview`, from a render without sharpening, grain or post-crop vignette): Amount the sharpened luminance, Radius and Detail the edges sharpening adds on mid gray (at Amount 150 whatever Amount is, so they stay visible), and Masking its mask, white where sharpening applies. Like the sharpening, the views are scaled with the photo at Fit, so they are judged at 100%. Masks' Sharpness is not shown. On desktops where Alt-drag moves the window (GNOME, some X11 window managers), the window manager takes the drag first. Camera Raw's ringing at Detail above 50 and its gentler sharpening of noise in deep shadows are not modelled. Full-resolution region rendering includes the required sharpening halo, and its pixels match the full render. No separate Fit-only sharpening changes the result. Luminance noise reduction is described below.
+Sharpening (`develop/sharpening.rs`) is applied before resizing. New edits and Lightroom imports start at Lightroom Classic's raw defaults (Amount 40, Radius 1.0, Detail 25, Masking 0; every raw and DNG import in the catalogue sampled, process versions 2012 to 6) and render with an unsharp mask fitted to Camera Raw 18.7 on a synthetic chart (slanted edges, sine gratings of 0.04 to 0.3 cycles per pixel, texture, noisy flats; 45 renders). It is about 2.4 times the strength of RAWmakase's earlier operator (a luminance-only Gaussian unsharp mask, no longer rendered) on fine detail per Amount, shapes the high-pass as `d / (1 + (|d|/halo)³)` so strong edges get small halos, makes dark halos 0.57 of light ones, scales the strength with Detail (0.3× at 0, 2.1× at 100) and fades out detail below a Masking threshold. The Detail panel's reset gives the Lightroom defaults. As in Lightroom, holding Alt (Option) on a Sharpening slider shows a grayscale view in place of the photo while the button stays down (`sharpening::preview`, from a render without sharpening, grain or post-crop vignette): Amount the sharpened luminance, Radius and Detail the edges sharpening adds on mid gray (at Amount 150 whatever Amount is, so they stay visible), and Masking its mask, white where sharpening applies. Like the sharpening, the views are scaled with the photo at Fit, so they are judged at 100%. Masks' Sharpness is not shown. On desktops where Alt-drag moves the window (GNOME, some X11 window managers), the window manager takes the drag first. Camera Raw's ringing at Detail above 50 is not modelled. Positive sharpening tapers smoothly to zero in deep shadows using the blurred encoded luminance (`Sharpener::shadow_bounds` / `shadow_taper`, fitted to Camera Raw 19.0.1 across ISO 500–32,000 synthetic noise ramps) so default sharpening does not amplify high-ISO shadow noise; negative mask Sharpness blur is untapered. Full-resolution region rendering includes the required sharpening halo, and its pixels match the full render. No separate Fit-only sharpening changes the result. Luminance noise reduction is described below.
 
-Color noise reduction (`develop/color_noise.rs`) starts at Lightroom's raw default of 25 (Detail and Smoothness 50) and follows Camera Raw 18.7 as it renders photos, whose noise it knows from the camera's noise profile. The chroma of the camera image, in square-root values (where shot noise is about the same at every brightness), is split into a Laplacian pyramid. At each level the color noise is measured in the photo itself: the RMS of the level's detail in its smoothest 10% of 8×8 blocks, leaving out blocks near the sensor's clipping and, unless too few others remain (a dark, noisy photo), blocks with black pixels; a coarser level never counts more noise than the finer one, and a level with fewer than 16 such blocks takes 0.6 of the finer level's. Each level's detail is then kept by the sixth power of its size over a threshold, a multiple of that noise set by Amount, Detail and Smoothness, so noise goes and strong color edges stay sharp. On synthetic RGGB charts with the noise of a Nikon D7100 at ISO 2000 (from issue 465) and 1/16, 1/4 and 4 times it, each carrying its DNG noise profile, Camera Raw keeps the same share of the noise at each scale whatever its level, and at Amount 25 takes out about 95% of it at every scale; it keeps a little more of a clean photo's coarse color, which the thresholds follow as a power of the finest level's noise. Fitted to those renders (Amount 10–100, Detail and Smoothness 0–100), the share of noise kept at each of four scales differs from Camera Raw's by a mean |log ratio| of 0.13–0.24 over the 80 cases, against 1.4–2.0 for the operator fitted earlier to charts without a noise profile, where Camera Raw assumes little noise (`scripts/corpus/color-noise.py`). On the D7100 photo the noise measured at the finest level is 0.0086, against 0.0083 predicted from the noise profile Adobe's DNG Converter writes for it. It runs once on the camera image before everything else, as spot removal does. The Detail panel's reset gives Lightroom's default. Edits from earlier releases render with it too; the operators they were saved with are not kept.
+Color noise reduction (`develop/color_noise.rs`) starts at Lightroom's raw default of 25 (Detail and Smoothness 50) and follows Camera Raw 18.7–19.0 as it renders photos, whose noise it knows from the camera's noise profile. The chroma of the camera image, in square-root values (where shot noise is about the same at every brightness), is split into a six-level Laplacian pyramid (`levels 0..=5`, reaching coarse 32–64 px extreme-ISO blotches while scaling the coarsest band gently with `finest_noise` so low-ISO color stays untouched). At each level the color noise is measured in the photo itself: the RMS of the level's detail in its smoothest 10% of 8×8 blocks, leaving out blocks near the sensor's clipping and, unless too few others remain (a dark, noisy photo), blocks with black pixels; a coarser level never counts more noise than the finer one, and a level with fewer than 16 such blocks takes 0.6 of the finer level's. Each level's detail is then kept by the sixth power of its effective size over a
+threshold, a multiple of that noise set by Amount, Detail and Smoothness, so noise goes
+and strong color edges stay sharp. On fine scales (`photo_level < 2`) at high ISO
+(measured from post-binomial level-1 noise scaled by `0.65^-offset` over
+`1.35–2.70 × REFERENCE_NOISE`, so full, `Decode::Half`, and area-reduced decodes agree
+without Nyquist aliasing), each pixel's effective chroma energy smoothly ramps in
+4-direction 3-tap neighbor support (`min(dot(d, prev), dot(d, next))`) down to a
+`0.005 * |d|²` floor (and ramps off as `Amount -> 0`), keeping low/mid-ISO calibration,
+coarse spots, small colored features, and sharp corners untouched while rejecting
+isolated 1-pixel and 2×2 extreme-ISO magenta/green Bayer noise spikes. On synthetic RGGB charts with the noise of a Nikon D7100 at ISO 2000 (from issue 465) and 1/16, 1/4 and 4 times it, each carrying its DNG noise profile, Camera Raw keeps the same share of the noise at each scale whatever its level, and at Amount 25 takes out about 95% of it at every scale; it keeps a little more of a clean photo's coarse color, which the thresholds follow as a power of the finest level's noise. Fitted to those renders (Amount 10–100, Detail and Smoothness 0–100), the share of noise kept at each of four scales differs from Camera Raw's by a mean |log ratio| of 0.13–0.24 over the 80 cases, against 1.4–2.0 for the operator fitted earlier to charts without a noise profile, where Camera Raw assumes little noise (`scripts/corpus/color-noise.py`). On the D7100 photo the noise measured at the finest level is 0.0086, against 0.0083 predicted from the noise profile Adobe's DNG Converter writes for it. It runs once on the camera image before everything else, as spot removal does. The Detail panel's reset gives Lightroom's default. Edits from earlier releases render with it too; the operators they were saved with are not kept.
 
 Luminance noise reduction (`develop/luminance_noise.rs`) runs on the full camera
 image after Color noise reduction, before retouching, the preview pyramid and tone
 mapping. A five-level Laplacian pyramid of square-root luminance separates fine
 grain from multi-pixel blotches. Each band estimates its noise from the tenth
 percentile of 8×8 block energies, excluding blocks with near-clipped camera channels
-or too few samples above luminance black. When too few blocks remain in the finest
-band, it falls back to screening for clipping by luminance. Unmeasurable coarser
-bands fall back to the finer band's estimate. Amount raises a soft threshold,
-Detail protects fine structure and Contrast protects coarser structure. A band's
-3×3 neighborhood energy distinguishes coherent detail from isolated noise specks. Color Detail
-does not control luminance reduction. The result preserves square-root chroma.
-Both amounts at zero bypass the stage; saved slider values and XMP units are
-unchanged. The preview cache keys the source and all noise settings, and CPU and
-GPU rendering sample the same denoised image. This is an approximation, not Adobe's
-algorithm: texture-only scenes can overestimate noise, and high amounts can lose
-faint detail.
+and preferring blocks completely free of luminance-black pixels (falling back to
+partially above-black blocks only when fewer than sixteen clean blocks exist) so
+black-clipped high-ISO shadows do not bias the estimate low. When too few blocks
+remain in the finest band, it falls back to screening for clipping by luminance.
+Unmeasurable coarser bands fall back to 0.6× the finer band's estimate. Per-band
+flat-noise suppression strength is decoupled from edge protection and fitted to
+Camera Raw 19.0.1 across ISO 500–32,000: Amount follows a piecewise-linear curve
+with a kink at 25, Contrast multiplies coarser bands down to restore macro
+variation without altering fine grain suppression, and Detail moves a sixth-power
+edge-protection threshold evaluated against `max(0.7 * iso_5x5, dir_5tap)` (combining
+isotropic 5×5 energy with the strongest 4-direction 5-tap coherent signed average) so
+flat areas attenuate uniformly without heavy-tailed outlier specks while oriented edges
+and fine texture stay sharp. Color Detail does not control luminance reduction. The result preserves
+square-root chroma. Both amounts at zero bypass the stage; saved slider values and
+XMP units are unchanged. The preview cache keys the source and all noise settings,
+and CPU and GPU rendering sample the same denoised image. This is an approximation,
+not Adobe's algorithm: texture-only scenes can overestimate noise, and high amounts
+can lose faint detail.
 
 ### Noise reduction on a reduced decode
 
@@ -37,8 +53,7 @@ its pyramid as the photo's from level `−log₂(photo_scale)` on: level 1 for a
 half-size draft, a little under 1 for one of a photo with an odd side
 (`demosaic::half` rounds up), 1.2 for 2560 pixels of a 6000-pixel photo. Color
 noise reduction takes the photo's thresholds there (geometrically between two
-levels, the noise exponent linearly), luminance noise reduction its Detail and
-Contrast weights. Between two of the photo's levels a level's settings are
+levels, the noise exponent linearly), luminance noise reduction its suppression strength and edge threshold. Between two of the photo's levels a level's settings are
 interpolated. A level that straddles the start of the photo's unfiltered residual
 takes the last level's settings and is filtered in proportion to its part before the
 residual: of each detail, it removes that share of what a whole level would. A level
@@ -54,17 +69,18 @@ Measured on a synthetic photo (an RGGB mosaic of flats and texture with shot noi
 demosaiced bilinearly) against the photo denoised and rendered at the reduced size,
 as the share of the noise each keeps at 1, 2, 4 and 8 output pixels relative to the
 share the photo keeps: for its half-size decode and for it reduced to 0.43 by area,
-the worst |log ratio| over six settings fell from 1.02 to 0.71 (mean 0.37 to 0.26);
-for color at its default 25, from 0.47 to 0.13. At 2 output pixels and coarser the
-worst fell from 0.63 to 0.43 (mean 0.28 to 0.15), every setting closer than before
-but two reduced to 0.43, a little further than before: color Amount 10 (0.43
-against 0.40) and color 25 with Detail and Smoothness 80 (0.25 against 0.20). At 1
+the worst |log ratio| over six settings stays bounded by `preview_renderer`'s measured
+table (at most `0.71` for color Amount 10, `0.28` / `0.20` for color at its default 25,
+and `0.37` / `0.45` for color 25 with Detail and Smoothness 80, where removing the
+coarse level-5 floor exposes the fine-scale ratio at ~2% residual noise). At 1
 pixel a reduced decode also holds noise aliased from the photo's finer scales, which
 the photo's finest level took out: at color Amount 10 a decode keeps about twice
 the photo's share there, and with Luminance Detail 20 and Contrast 50, 1.4 times.
 Starting the decode's levels half a level finer instead helped luminance and made
-low color Amounts worse. Texture keeps its detail within 5% of the photo's (the
-test allows 10%). The half-size decode of a photo with an odd side denoises within
+low color Amounts worse. Texture keeps its detail within 10% of the photo's across all
+scales for color NR and at 4–8 px for luminance NR (within 20% at 1–2 px where
+luminance NR softens fine noisy texture on full-res photos more than on a reduced
+decode). The half-size decode of a photo with an odd side denoises within
 0.03% of what noise reduction changes of an even photo's. AI Denoise refuses reduced
 decodes.
 
@@ -90,8 +106,10 @@ each pixel's values.
 
 Rendering blends the two recovered images by Amount before color and luminance noise
 reduction, which then apply as without it. Each pixel keeps the AI source's color, its
-channels scaled together, and takes a luminance (the mean of the white-balanced
-channels) blended from the two by a weight; at 100% it is the AI source itself.
+channels scaled together, and takes a luminance (`(R + 2G + B) / 4` of the already
+white-balanced camera channels, matching sensor green density) blended from the two by
+a weight, falling back to a neutral luminance delta in deep shadows so raw channel
+color noise does not return; at 100% it is the AI source itself.
 The weight is Camera Raw 18.7's: its Denoise records the blend it applies (`BlendParams`)
 as 0.4375 at Amount 25, 0.70 at 50 and 1 at 100 (and a second value, 0.5, 0.75 and 1).
 That the first is luminance's and linear interpolation between them (from 0 at 0) are

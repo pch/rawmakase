@@ -121,6 +121,11 @@ fn sharpen_delta(d: f32, amount: f32, threshold: f32, halo: f32, dark: f32) -> f
     let shaped = d / (1.0 + r * r * r);
     return k * select(shaped, shaped * dark, shaped < 0.0);
 }
+// `sharpening::Sharpener::shadow_taper` in sRGB-encoded HDR.
+fn shadow_taper(blur: f32) -> f32 {
+    let t = clamp((blur - 0.005) / (0.295 - 0.005), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
 // `quality::sharpen_unbounded`: the detail added unclipped above white.
 @compute @workgroup_size(16, 16)
 fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -133,7 +138,7 @@ fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.y * p.width + id.x;
     let color = rgb(i);
     let d = luminance(color) - blur;
-    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark) * shadow_taper(blur);
     let result = max(color + vec3(delta), vec3(0.0));
     pixels[3u * i] = result.r;
     pixels[3u * i + 1u] = result.g;
