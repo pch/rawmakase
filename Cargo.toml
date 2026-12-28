@@ -350,6 +350,67 @@ panic = "abort"
 # crate it cut the test build's compile time by roughly a third or more, as CI
 # (which sets the same) already had. Set CARGO_PROFILE_DEV_DEBUG=full to step
 # through code with a debugger.
+#
+# Workspace crates compile unoptimized by default so the large UI, app, catalog
+# and CLI crates build quickly on every edit and CI PR run (where rust-cache
+# strips workspace artifacts). Third-party dependencies compile once at
+# opt-level = 1 and stay cached (preserving rustc cross-crate generic sharing
+# and keeping cold CI builds and cache size within budget), while hot
+# pixel/RAW/imaging and core library workspace crates keep opt-level = 1 so
+# interactive preview, RAW decoding, rendering, export, stack limits and test
+# suites stay fast. `rawmakase-ctl` also keeps opt-level = 1 so its large
+# clap-derived subcommand enum does not overflow Windows' 1 MiB default stack.
 [profile.dev]
-opt-level = 1
+opt-level = 0
 debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.dev.package.rawmakase-core]
+opt-level = 1
+
+[profile.dev.package.rawmakase-ctl]
+opt-level = 1
+
+[profile.dev.package.rawmakase-decode]
+opt-level = 1
+
+[profile.dev.package.rawmakase-denoise]
+opt-level = 1
+
+[profile.dev.package.rawmakase-dust]
+opt-level = 1
+
+[profile.dev.package.rawmakase-engine]
+opt-level = 1
+
+[profile.dev.package.rawmakase-export]
+opt-level = 1
+
+[profile.dev.package.rawmakase-faces]
+opt-level = 1
+
+[profile.dev.package.rawmakase-filter-kernel]
+opt-level = 1
+
+[profile.dev.package.rawmakase-hdr-merge]
+opt-level = 1
+
+[profile.dev.package.rawmakase-inference]
+opt-level = 1
+
+[profile.dev.package.rawmakase-model]
+opt-level = 1
+
+[profile.dev.package.rawmakase-pano]
+opt-level = 1
+
+[profile.dev.package.rawmakase-raw]
+opt-level = 1
+
+[profile.dev.package.rawmakase-selection]
+opt-level = 1
+
+[profile.dev.package.rawmakase-upscale]
+opt-level = 1

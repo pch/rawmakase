@@ -80,6 +80,14 @@ fn main() {
     // In release builds, both follow HEAD, which mcp_guide tracks.
     mcp_guide();
     build_identity();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        // Match Linux and macOS's 8 MiB main-thread stack reserve instead of
+        // MSVC's 1 MiB default so unoptimized dev/test builds of `rawmakase.exe`
+        // do not overflow the main thread stack during CLI parsing or UI frames.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=packaging/windows/rawmakase.ico");

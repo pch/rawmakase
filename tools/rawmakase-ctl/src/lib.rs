@@ -2974,4 +2974,22 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         server.join().unwrap();
     }
+
+    /// Windows executables default to a 1 MiB main-thread stack; building the
+    /// derived clap command tree must stay well under that limit so both
+    /// `rawmakase-ctl` and `rawmakase` (which embeds `Cli`) start cleanly on
+    /// Windows even in dev/test builds.
+    #[test]
+    fn cli_parser_fits_inside_windows_default_stack() {
+        use clap::CommandFactory;
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(|| {
+                let cmd = Cli::command();
+                assert!(cmd.has_subcommands());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
 }

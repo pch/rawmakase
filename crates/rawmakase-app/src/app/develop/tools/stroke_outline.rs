@@ -330,14 +330,20 @@ mod tests {
 
     #[test]
     fn a_dense_scribble_takes_work_bounded_by_the_grid() {
-        // Back and forth 4096 times over one place with a wide brush: still quick.
+        // Back and forth 4096 times over one place with a wide brush: still quick
+        // even when `rawmakase-app` is built unoptimized (`opt-level = 0`), while
+        // a quadratic sweep over grid × segments would take tens of seconds.
         let path: Vec<[f32; 2]> = (0..4096)
             .map(|k| [if k % 2 == 0 { 100. } else { 400. }, 100. + (k % 7) as f32])
             .collect();
         let started = std::time::Instant::now();
         let edges = outline(&path, 250., 2.);
         assert!(!edges.is_empty());
-        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "took {elapsed:?}"
+        );
     }
 
     #[test]
