@@ -317,6 +317,24 @@ fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor) {
     });
 }
 
+/// Handle state held while a range bar is being dragged. When several handles
+/// share a spot and the drag starts before horizontal movement (`t == at`),
+/// resolution waits until the first frame with `t != at` so dragging away from
+/// a stacked pair or edge always grabs the movable handle.
+#[derive(Clone, Copy)]
+enum ActiveHandle {
+    Fixed(Handle),
+    Tied { fallback: Handle, at: f32 },
+}
+
+impl ActiveHandle {
+    fn handle(self) -> Handle {
+        match self {
+            Self::Fixed(h) | Self::Tied { fallback: h, .. } => h,
+        }
+    }
+}
+
 /// One range: a full-width gradient bar with its caption above, an integrated
 /// falloff trapezoid over the bar, and outer/inner triangle handles underneath.
 /// Dragging moves the nearest handle between its neighbours; double-clicking
@@ -359,7 +377,7 @@ fn range_points(
         let active = ui.id().with("active");
         if response.double_clicked() {
             swatch.reset_points(range);
-            ui.data_mut(|d| d.remove::<Handle>(active));
+            ui.data_mut(|d| d.remove::<ActiveHandle>(active));
         } else if let Some(p) = response.interact_pointer_pos() {
             let t = egui::remap_clamp(p.x, rail_inner.left()..=rail_inner.right(), 0. ..=1.);
             if response.drag_started() || response.clicked() {
@@ -369,24 +387,61 @@ fn range_points(
                 let pick_t =
                     egui::remap_clamp(press_x, rail_inner.left()..=rail_inner.right(), 0. ..=1.);
                 // A range whose points aren't in order offers no handle.
-                let handle = swatch.nearest_handle(range, pick_t);
-                ui.data_mut(|d| match handle {
-                    Some(handle) => {
-                        d.insert_temp(active, handle);
+                let picked = swatch.nearest_handle(range, pick_t).map(|h| {
+                    if !response.drag_started() {
+                        return ActiveHandle::Fixed(h);
                     }
-                    None => d.remove::<Handle>(active),
+                    let pts = swatch.range_points(range);
+                    let at = pts[h.index()];
+                    let tied = |k: usize| (pts[k] - at).abs() < 1e-4;
+                    let has_tie = (0..4).filter(|&k| tied(k)).count() > 1;
+                    if !has_tie {
+                        ActiveHandle::Fixed(h)
+                    } else if t > at {
+                        ActiveHandle::Fixed(Handle::ALL[(0..4).rfind(|&k| tied(k)).unwrap()])
+                    } else if t < at {
+                        ActiveHandle::Fixed(Handle::ALL[(0..4).find(|&k| tied(k)).unwrap()])
+                    } else {
+                        ActiveHandle::Tied { fallback: h, at }
+                    }
+                });
+                ui.data_mut(|d| match picked {
+                    Some(state) => {
+                        d.insert_temp(active, state);
+                    }
+                    None => d.remove::<ActiveHandle>(active),
                 });
             }
             if (response.dragged()
                 || (response.drag_stopped() && ui.input(crate::app::ui::widgets::drag_released))
                 || response.clicked())
-                && let Some(handle) = ui.data(|d| d.get_temp::<Handle>(active))
+                && let Some(state) = ui.data(|d| d.get_temp::<ActiveHandle>(active))
             {
+                let handle = match state {
+                    ActiveHandle::Fixed(h) => h,
+                    ActiveHandle::Tied { fallback, at } => {
+                        let pts = swatch.range_points(range);
+                        let tied = |k: usize| (pts[k] - at).abs() < 1e-4;
+                        let resolved = if t > at {
+                            (0..4).rfind(|&k| tied(k)).map(|k| Handle::ALL[k])
+                        } else if t < at {
+                            (0..4).find(|&k| tied(k)).map(|k| Handle::ALL[k])
+                        } else {
+                            None
+                        };
+                        if let Some(h) = resolved {
+                            ui.data_mut(|d| d.insert_temp(active, ActiveHandle::Fixed(h)));
+                            h
+                        } else {
+                            fallback
+                        }
+                    }
+                };
                 swatch.move_handle(range, handle, t);
             }
         }
         if !ui.is_enabled() || (!response.dragged() && !response.is_pointer_button_down_on()) {
-            ui.data_mut(|d| d.remove::<Handle>(active));
+            ui.data_mut(|d| d.remove::<ActiveHandle>(active));
         }
 
         let points = swatch.range_points(range);
@@ -395,7 +450,8 @@ fn range_points(
             None
         } else {
             let dragged = if response.dragged() || response.is_pointer_button_down_on() {
-                ui.data(|d| d.get_temp::<Handle>(active))
+                ui.data(|d| d.get_temp::<ActiveHandle>(active))
+                    .map(ActiveHandle::handle)
             } else {
                 None
             };

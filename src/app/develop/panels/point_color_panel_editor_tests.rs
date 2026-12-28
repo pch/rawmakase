@@ -349,24 +349,35 @@ fn point_color_range_bars_drag_and_double_click_reset() {
             ..Default::default()
         },
     );
+    let before_release =
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    let release_end = Pos2::new(end.x + 6., start.y);
     let _ = run(
         &mut editor,
         egui::RawInput {
             time: Some(0.15),
-            events: vec![egui::Event::PointerButton {
-                pos: end,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
+            events: vec![
+                egui::Event::PointerMoved(release_end),
+                egui::Event::PointerButton {
+                    pos: release_end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
             ..Default::default()
         },
     );
     let moved = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    let expected_release = egui::remap_clamp(
+        release_end.x,
+        (hue_bounds.x0 as f32 + 5.)..=(hue_bounds.x1 as f32 - 5.),
+        0. ..=1.,
+    );
     assert!(
-        moved[0] > initial.range_points(Range::Hue)[0] + 0.1,
-        "dragging outer Hue Range handle should move point 0: before={:?}, after={moved:?}",
-        initial.range_points(Range::Hue)
+        moved[0] > before_release[0] && (moved[0] - expected_release).abs() < 1e-3,
+        "release-frame pointer move should advance point 0 from {:.4} to {expected_release:.4}: after={moved:?}",
+        before_release[0]
     );
     let (steps, applied) = editor.core.document.edit.history().steps();
     assert_eq!(applied, 1);
@@ -374,16 +385,16 @@ fn point_color_range_bars_drag_and_double_click_reset() {
 
     // Aborting a drag with Escape stops without applying that frame's pointer move.
     let before_escape = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
-    let drag_mid = Pos2::new(end.x + 10., start.y);
-    let further = Pos2::new(end.x + 28., start.y);
+    let drag_mid = Pos2::new(release_end.x + 10., start.y);
+    let further = Pos2::new(release_end.x + 22., start.y);
     let _ = run(
         &mut editor,
         egui::RawInput {
             time: Some(0.20),
             events: vec![
-                egui::Event::PointerMoved(end),
+                egui::Event::PointerMoved(release_end),
                 egui::Event::PointerButton {
-                    pos: end,
+                    pos: release_end,
                     button: egui::PointerButton::Primary,
                     pressed: true,
                     modifiers: egui::Modifiers::NONE,
@@ -427,7 +438,8 @@ fn point_color_range_bars_drag_and_double_click_reset() {
         at_escape,
         "Escape abort must not apply that frame's moved pointer position (before={before_escape:?})"
     );
-    // Release pointer cleanly before the double-click reset below.
+    // Release pointer cleanly before the double-click reset below and confirm
+    // the release leaves the aborted range untouched.
     let _ = run(
         &mut editor,
         egui::RawInput {
@@ -440,6 +452,11 @@ fn point_color_range_bars_drag_and_double_click_reset() {
             }],
             ..Default::default()
         },
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
+        at_escape,
+        "releasing after Escape must leave the range unchanged"
     );
 
     // Double-clicking the bar resets the range back to the swatch's defaults.
@@ -474,6 +491,82 @@ fn point_color_range_bars_drag_and_double_click_reset() {
     assert_eq!(
         editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
         initial.range_points(Range::Hue)
+    );
+
+    // Coincident handles at the left edge ([0, 0, ...]): pressing inside the
+    // left edge strip and dragging right must select the movable inner handle.
+    let mut low_sat = PointColor::sampled([0.6, 0.14, 0.55]);
+    low_sat.saturation_range = [0.0, 0.0, 0.28, 0.83];
+    editor.core.document.edit.setup_mut().point_colors[0] = low_sat;
+    let out = run(&mut editor, egui::RawInput::default());
+    let sat_bounds = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessibility is on")
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Sat Range:")))
+        .and_then(|n| n.bounds())
+        .expect("Sat Range accessible bar");
+    // 0.5 pt inside rail.left() (which is hit_area.left() + 4.0) maps to rail_inner left (0.0).
+    let edge_press = Pos2::new(
+        sat_bounds.x0 as f32 + 4.5,
+        (sat_bounds.y0 + sat_bounds.y1) as f32 * 0.5,
+    );
+    let drag_right = Pos2::new(edge_press.x + 24., edge_press.y);
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.80),
+            events: vec![
+                egui::Event::PointerMoved(edge_press),
+                egui::Event::PointerButton {
+                    pos: edge_press,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    // Hold stationary past max_click_duration (0.8 s) so drag_started fires at t == at.
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(1.70),
+            events: vec![egui::Event::PointerMoved(edge_press)],
+            ..Default::default()
+        },
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(1.75),
+            events: vec![egui::Event::PointerMoved(drag_right)],
+            ..Default::default()
+        },
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(1.80),
+            events: vec![egui::Event::PointerButton {
+                pos: drag_right,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    let sat_after =
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Saturation);
+    assert!(
+        sat_after[1] > 0.05,
+        "dragging right after hold from coincident [0, 0, ...] edge handles must move InnerLow: {sat_after:?}"
     );
 }
 
