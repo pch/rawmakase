@@ -26,7 +26,7 @@ use rawmakase_cancel::Cancel;
 use rayon::prelude::*;
 
 /// Pyramid levels with a threshold below the finest.
-pub(crate) const LEVELS: usize = 4;
+pub(crate) const LEVELS: usize = 5;
 /// The thresholds, as multiples of each level's measured noise
 /// (finest first), at the Amounts Camera Raw rendered: fitted to the color noise it
 /// keeps at each scale of synthetic noisy charts carrying their noise profile, at
@@ -38,6 +38,7 @@ const ADAPTIVE_THRESHOLDS: [[f32; 4]; LEVELS + 1] = [
     [1.86, 4.29, 5.98, 5.98],
     [1.29, 2.74, 3.34, 3.35],
     [1.29, 2.74, 3.34, 3.35],
+    [0.75, 1.5, 1.85, 1.85],
 ];
 /// Detail's factors on each level's threshold, at 0, 25, 50, 75 and 100: higher
 /// Detail keeps more of the finest color.
@@ -45,6 +46,7 @@ const ADAPTIVE_DETAIL: [[f32; 5]; LEVELS + 1] = [
     [1.2, 1.11, 1., 0.58, 0.26],
     [1.13, 1.07, 1., 0.73, 0.54],
     [0.91, 0.93, 1., 1.16, 1.3],
+    [0.95, 0.95, 1., 1.06, 1.4],
     [0.95, 0.95, 1., 1.06, 1.4],
     [0.95, 0.95, 1., 1.06, 1.4],
 ];
@@ -56,6 +58,7 @@ const ADAPTIVE_SMOOTHNESS: [[f32; 5]; LEVELS + 1] = [
     [0.53, 0.8, 1., 1.14, 1.21],
     [0.28, 0.61, 1., 1.63, 2.12],
     [0.28, 0.61, 1., 1.63, 2.12],
+    [0.28, 0.61, 1., 1.63, 2.12],
 ];
 
 /// The finest level's noise the thresholds were fitted at, in square-root camera
@@ -64,7 +67,7 @@ const REFERENCE_NOISE: f32 = 0.0075;
 /// How much faster than the noise each level's threshold grows, as a power of the
 /// finest level's noise over [`REFERENCE_NOISE`]: Camera Raw keeps more of the coarse
 /// color of clean photos than of noisy ones.
-const NOISE_EXPONENT: [f32; LEVELS + 1] = [0.16, 0.05, 0.1, 0.6, 0.6];
+const NOISE_EXPONENT: [f32; LEVELS + 1] = [0.16, 0.18, 0.1, 0.6, 0.6, 0.6];
 /// Detail is kept by the sixth power of its size over the threshold, so a strong
 /// color edge stays as sharp as Camera Raw keeps it while noise well under the
 /// threshold goes.
@@ -1321,5 +1324,94 @@ mod tests {
             .sum::<f32>()
             / 88.;
         assert!(edge_step > 0.85, "color step edge blurred: {edge_step:.3}");
+    }
+
+    #[test]
+    fn coarse_extreme_iso_blotches_are_suppressed_and_respond_to_smoothness() {
+        // Synthetic extreme-ISO flat grey carrying strong pixel noise (so `finest_noise`
+        // is ~10× `REFERENCE_NOISE`) plus a 64-pixel-wavelength sinusoidal chroma blotch
+        // that lives in level 5 (32–64 px). Smoothness must attenuate the blotch at high
+        // noise, while a clean low-ISO image carrying the same coarse color wave keeps it.
+        let (w, h) = (256, 256);
+        // Put the 64-px blotch on the right half so the left half provides clean
+        // noise blocks rather than confounding the noise estimator with the wave.
+        let wave = |x: u32, _y: u32| {
+            if x < w / 2 {
+                0.
+            } else {
+                0.015 * ((x - w / 2) as f32 * std::f32::consts::TAU / 64.).sin()
+            }
+        };
+        let make = |noise_amp: f32| {
+            let mut im = image(w, h, |x, y| {
+                let b = wave(x, y);
+                let n = [
+                    noise_amp * hash(x, y, 0),
+                    noise_amp * hash(x, y, 1),
+                    noise_amp * hash(x, y, 2),
+                ];
+                [
+                    (0.25 + n[0] + b).max(0.),
+                    (0.25 + n[1]).max(0.),
+                    (0.25 + n[2] - b).max(0.),
+                ]
+            });
+            im.metadata.wb = [1.; 3];
+            im
+        };
+        // Project `B - G` chroma onto the exact 64-px blotch basis to isolate level-5 energy.
+        let blotch_amp = |im: &CameraImage| {
+            let (mut num, mut den) = (0f64, 0f64);
+            for y in 0..h {
+                for x in 0..w {
+                    let wv = f64::from(wave(x, y));
+                    let c = chroma(im.pixels[(y * w + x) as usize]);
+                    num += f64::from(c[0] - c[1]) * wv;
+                    den += wv * wv;
+                }
+            }
+            (num / den).abs()
+        };
+
+        let noisy = make(0.08);
+        let before_noisy = blotch_amp(&noisy);
+        let s0 = ChromaDenoise::new(0.25, 0.5, 0.)
+            .unwrap()
+            .apply(&noisy, Cancel::NEVER)
+            .unwrap();
+        let s50 = ChromaDenoise::new(0.25, 0.5, 0.5)
+            .unwrap()
+            .apply(&noisy, Cancel::NEVER)
+            .unwrap();
+        let s100 = ChromaDenoise::new(0.25, 0.5, 1.)
+            .unwrap()
+            .apply(&noisy, Cancel::NEVER)
+            .unwrap();
+        let (k0, k50, k100) = (
+            blotch_amp(&s0) / before_noisy,
+            blotch_amp(&s50) / before_noisy,
+            blotch_amp(&s100) / before_noisy,
+        );
+        assert!(
+            k50 < 0.35,
+            "default Smoothness 50 left too much 64-px extreme-ISO blotch: {k50:.3}"
+        );
+        assert!(
+            k100 < k0 * 0.5,
+            "Smoothness did not control 64-px blotch: s0={k0:.3} s50={k50:.3} s100={k100:.3}"
+        );
+
+        // On a low-noise image, the same 64-px coarse color wave is real color and survives.
+        let clean = make(0.002);
+        let before_clean = blotch_amp(&clean);
+        let clean_out = ChromaDenoise::new(0.25, 0.5, 0.5)
+            .unwrap()
+            .apply(&clean, Cancel::NEVER)
+            .unwrap();
+        let kept_clean = blotch_amp(&clean_out) / before_clean;
+        assert!(
+            kept_clean > 0.9,
+            "clean low-ISO 64-px color was attenuated: {kept_clean:.3}"
+        );
     }
 }
