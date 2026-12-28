@@ -12,7 +12,11 @@ use std::{fs, path::Path, process::Command};
 fn relative_paths_roundtrip() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let output = Command::new(std::env::current_exe()?)
-        .args(["--exact", "relative_paths_child", "--nocapture"])
+        .args([
+            "--exact",
+            "persistence::relative_paths_child",
+            "--nocapture",
+        ])
         .current_dir(dir.path())
         .env("RAWMAKASE_RELATIVE_PATH_TEST", "1")
         .env("RAWMAKASE_DATA_DIR", dir.path().join("data"))

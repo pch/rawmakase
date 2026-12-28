@@ -29,7 +29,8 @@ Read these from the request. Defaults in brackets.
   in the main checkout or on `main`, move them to a branch first.
 - Make the commits tell the story: squash fixups. Commit by explicit path.
   Never commit Adobe profiles, RAW files or machine paths.
-- Run the CI checks from `AGENTS.md` ("Before every push") plus any relevant
+- Run the targeted checks while iterating, and the full fast check from
+  `AGENTS.md` ("Before every push") once before pushing, plus any relevant
   dataset, dependency or rendering check. Note anything you could not run.
 - Docs-only changes skip this skill: they go straight to `main` with
   `[skip ci]`.
@@ -41,8 +42,12 @@ Each round is a new `delegate_task` call. Never continue a review with
 
 - `clientRequestId`: `<topic>-review-r<N>-<short head sha>`, stable across
   retries of the same round. Keep the returned `taskId`.
-- Give the reviewer its own worktree (`isolation: "worktree"`) if it needs to
-  build or run code. Commit first: uncommitted edits are not copied.
+- Give the reviewer its own worktree (`isolation: "worktree"`) only if it
+  actually needs to build or run code; most reviews are read-only and need no
+  build. Commit first: uncommitted edits are not copied. Reviewers must never
+  clone the repo into `/tmp` or a scratch folder, override `CARGO_TARGET_DIR`,
+  or re-run full-workspace `cargo clippy --workspace` / `public-api.py` checks
+  already run by the author.
 - Large diffs touching several risk areas: one reviewer per area that the diff
   actually touches (see `AGENTS.md`), at most about four.
 
