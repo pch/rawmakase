@@ -1619,13 +1619,15 @@ fn dragging_a_rail_button_reorders_the_rail() {
     assert!(center(crop).y > center(rail_id(DevelopTab::History)).y);
 
     // Cmd-click opens the rail's menu and leaves the button alone, also when
-    // Cmd is let go within the click's last frame.
+    // Cmd is let go and the pointer leaves the rail within the click's last
+    // frame.
     let at = center(presets);
     panel_frame(&mut e, vec![Event::PointerMoved(at)], FocusedButton::No);
     press(&mut e, at, true);
     let events = vec![
         button(at, false, Modifiers::COMMAND),
         Event::ModifiersChanged(Modifiers::NONE),
+        Event::PointerMoved(at - vec2(300., 0.)),
     ];
     panel_frame(&mut e, events, FocusedButton::No);
     panel_frame(&mut e, vec![], FocusedButton::No);

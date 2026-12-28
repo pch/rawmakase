@@ -575,11 +575,17 @@ impl Editor {
                         );
                         let background = ui.allocate_rect(rail, Sense::hover());
                         let for_menu = release.is_some_and(|(_, held)| held.command || held.ctrl);
-                        let open_menu = background.contains_pointer()
-                            && ui.input(|i| {
-                                i.pointer.secondary_clicked()
-                                    || (for_menu && i.pointer.primary_clicked())
-                            });
+                        // By where it was released, as `for_menu` keeps the
+                        // button there from being clicked.
+                        let released_here = release.is_some_and(|(at, _)| {
+                            rail.intersect(ui.clip_rect()).contains(at)
+                                && (ui.ctx().layer_id_at(at))
+                                    .is_none_or(|layer| layer == ui.layer_id())
+                        });
+                        let open_menu = ui.input(|i| {
+                            (background.contains_pointer() && i.pointer.secondary_clicked())
+                                || (for_menu && released_here && i.pointer.primary_clicked())
+                        });
                         menu_at_pointer(&background, open_menu, |ui| {
                             menu_width(ui, 160.);
                             ui.spacing_mut().item_spacing.y = 0.;
