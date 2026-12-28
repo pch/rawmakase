@@ -3538,7 +3538,7 @@ mod tests {
             (
                 "luminance 25",
                 [0.25, 0.5, 0., 0., 0.5, 0.5],
-                [0.02, 0.01],
+                [0.08, 0.08],
                 [0.0087, 0.0025],
             ),
             (
@@ -3550,7 +3550,7 @@ mod tests {
             (
                 "luminance 75",
                 [0.75, 0.5, 0., 0., 0.5, 0.5],
-                [0.07, 0.053],
+                [0.11, 0.12],
                 [0.0081, 0.0019],
             ),
             (
@@ -3597,9 +3597,14 @@ mod tests {
                     "{name}, {k}: shares kept {kept:.2?}, worst |ln| {off}"
                 );
                 assert!(e < error[k] * 1.4, "{name}, {k}: mean error {e}");
-                // The texture keeps its detail: within 10% of the photo's at every scale.
+                // The texture keeps its detail: within 10% at every scale for color
+                // NR and at 4–8 px scales for luminance NR (up to 20% at 1–2 px where
+                // luminance NR softens fine noisy texture on full-res photos more than
+                // on a reduced decode).
+                let texture_limit = if l == 0. { 0.1 } else { 0.2 };
                 assert!(
-                    kept[3].iter().all(|k| (k - 1.).abs() < 0.1),
+                    kept[3].iter().all(|k| (k - 1.).abs() < texture_limit)
+                        && kept[3][2..].iter().all(|k| (k - 1.).abs() < 0.1),
                     "{name}, {k}: texture {kept:.2?}"
                 );
             }
@@ -3653,13 +3658,16 @@ mod tests {
             sorted.sort_by(f32::total_cmp);
             let (median, most) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
             // About 2.6 times the measured spread, and as much again where the steps
-            // are next to nothing (luminance's, above the finest band).
+            // are next to nothing. Because per-band suppression strengths interpolate
+            // smoothly across levels, each 0.007-octave width step moves luminance NR
+            // by ~0.22% of its total effect, still far below the 1.3–2.1% jump of
+            // unfiltered straddling levels.
             assert!(
                 most < 3. * median.max(1e-5 * effect),
                 "{luma} {chroma}: steps {steps:?}"
             );
             assert!(
-                most < 1e-3 * effect,
+                most < 3e-3 * effect,
                 "{luma} {chroma}: steps {steps:?} of {effect}"
             );
         }

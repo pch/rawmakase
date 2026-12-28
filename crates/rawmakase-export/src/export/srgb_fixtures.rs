@@ -33,123 +33,123 @@ const SRGB_ICC: &str = "d68baed8428c7b500c33a60da52a08a845b4bf4ae4745cbda046811e
 const RECORDED: &[(&str, &str)] = &[
     (
         "plain.jpg",
-        "b56a3ce76edb0427788efd6e5b0acb99d36377eccee6b497c5727041b06e393b",
+        "5c06097a866c6437011002744458d3e67eb9f077e700db6c64fe0f709029031c",
     ),
     (
         "plain.tif",
-        "af9d561d11c4a15c7540c3b22db71df1f3e1b10a4543b4e048062767857060d7",
+        "46a2d9bb0a8f5026df5f31c4acf693d9ddd19637cff8eb7256a4501a199af9d1",
     ),
     (
         "plain.png",
-        "225cf051d056158e8380208e0d963b381444caba36335a9098e4acbec603854f",
+        "2eed34c11f4874b5ed7f48f3a515c8c63c2238820abc613717264bd75d729bdf",
     ),
     (
         "resized.jpg",
-        "d62295148a64dfb733fb8484fd733a3380e4061a643aa8797fcc916fd100c798",
+        "c4a2c16be64e839167a482c16cb8ae55c211e108f984e26244145c105d015226",
     ),
     (
         "resized.tif",
-        "8f0bb747b66e998947892e93a312d147e582312b264e8ababf8918936f78c020",
+        "8ad2a9fd993b79ce1002bc2616b35696399fbe04eb833003366ddb1f1432d80b",
     ),
     (
         "resized.png",
-        "bb2ea3fd010c83ae3cc236fbb85faa8cbc5426c840c4b56c36bb6a3328dab7de",
+        "2f465e1e67991f5c5dd6b33bab0fa222e72bf9d59745a0727d1351ddc7b62f13",
     ),
     (
         "sharpened.jpg",
-        "a58c9f4efbee8fd047c50e53bd5a7a465ffab8386dc413c41733038defdae3d8",
+        "5b93d0c31df5bfc7a38bab904bc8ea67fa4bb4eb015c1222c972cbffb5b64de6",
     ),
     (
         "sharpened.tif",
-        "873b61e13bfed25406ac5cc91b4e7d55363c353e43cde4eccbecbf005967af83",
+        "75492756d538e941c1e08b1cfdfbe304dca9d9172904e56206b55a9486fa41cd",
     ),
     (
         "sharpened.png",
-        "e0cc1c86438631cb729d9b682e2f98a9f275dfcd0124d811f321dcf2df4efda8",
+        "d175555db0fc959133b053575f3d34fc76d8100a2b8b6d0d0e18414d41fe1d22",
     ),
     (
         "local-detail.jpg",
-        "4c89122d71976ff355b2940d22280f95199577d0f98a513eb4f7a6a4fc604159",
+        "12ef7c68efda782c86a1bb1aa4be5afa1f237155e6fc62ee236f8d12e1e25437",
     ),
     (
         "local-detail.tif",
-        "bab6cf825b57bb93f218903063f911a0169af7c24b4c20e77321ca82160526db",
+        "79492570303a0a0a0d36c9711c00001f3f6387f4cbd35ff57cea794b848783fe",
     ),
     (
         "local-detail.png",
-        "f5cf8bb3aaa38b582d82960c72a144bfa26d76237747542c1c0329a57029ca78",
+        "067f597ca85bb5de56caf62b850bd6dd67dd8ee8c601c883834e8a6ffb84cd46",
     ),
     (
         "grain.jpg",
-        "71597575277287b25a48fdd170ddb519912d4deb7df626b6b93fb73d3f8993cf",
+        "c08437399566fee70f2bd3504da2c586e086c1f00417c6c1844507d6c4249bda",
     ),
     (
         "grain.tif",
-        "2575c33edb6e0acdadeac573d79d66160aa21e49134888bced700b05adb5ff38",
+        "c3c19c01a587d005d0ceb93447ed2dedbb1eb8b6ddd7d6931004cac768c05cfe",
     ),
     (
         "grain.png",
-        "b1573f8af6d871bd5b492ac09bb49f748b7b2dd0bcc4670f826537ce9382c211",
+        "8073b8c90395ccca80d1d43fe3702aaa2240858b41c4c7256a52915216a76280",
     ),
     (
         "vignette-highlight.jpg",
-        "337bd7263c42a79aaa1dc7034e2ea475add80753ba7ec2be61804e9e581da952",
+        "764fd1ed2ce0391fe6e946908abbd4782f4353c22044ceaeee3f073057ab6337",
     ),
     (
         "vignette-highlight.tif",
-        "e4b5f15da3c7379ee955127681087ff401334fb1bc421eada5c1711a67315cff",
+        "31e4a83c4658f3c2bb5d0b65e150222495c510f1e571f38cefc13e835a4b5659",
     ),
     (
         "vignette-highlight.png",
-        "4734c0b4209857980296f1b599a8b818c10d8acd28ca8f47cd9f8722286b8389",
+        "4c7514351d956c3765a10069a382619b002379e05333662bf2bc6f27d763bfb9",
     ),
     (
         "vignette-color.jpg",
-        "9f84cd84cdba78e8b52de386e0099bdc44a34397cf12786188a4d000ef3a901d",
+        "86b3392fc21dc82545cd9501007c0d900f63fc03bb7bf6131e6f730d3ff996ed",
     ),
     (
         "vignette-color.tif",
-        "d8bbe30acc919a93ab4ffc40ae2f21614c5d73bf2dfff980eda3d8e8d39563cf",
+        "22b025575488e36d558c07500f580d8d4287394e30314eeb4c29b428f563c755",
     ),
     (
         "vignette-color.png",
-        "682344c09bf722f2a2fcf547218e76cbf1169683fd4091028bcbc8079785b1f3",
+        "195c67898d612bca8d9227cb18330b21ff7c3f35144e6eaef6eee4a8e0592912",
     ),
     (
         "vignette-paint.jpg",
-        "3f5668f7e1d4dce9033e6ee524ee8bb3f10ce8a873a1bb4dc104e8718eac403d",
+        "1e8f51d1e2995e264f85df1cedd6838eeaa347a8704befd1b3862cedc04a2aff",
     ),
     (
         "vignette-paint.tif",
-        "9e22fd0755c9242497c9c0839f9a40e320305ad5bb83f7b2fa53a9ff30771660",
+        "575f985cec84a13c445e2bb0f861d904033e9e7ab18a9a1b87fba9c57362f136",
     ),
     (
         "vignette-paint.png",
-        "9c93b892448bd024a4cca91a90749314fde3696c420d73b47b1211fe5d882b19",
+        "b298d9543dd29774c878a8d9bda77d7d52409f0d4844f32852548f3b29040aa5",
     ),
     (
         "watermark.jpg",
-        "348836374cd6f939d33749ab5ec630d59686080872dfe32db937316bbe97a56f",
+        "87f3c80ffb3e505939fe6ff811810a7fb0786863d57d316993b9ab7adb8a042d",
     ),
     (
         "watermark.tif",
-        "bf889f6f005b461ad21b98432f26cd2172dc6e6528cc8854a228346c9f202ffc",
+        "f7168437ba886cda349b81cf8f6c5207de4b43b67b46d79fd2805e586c7f16de",
     ),
     (
         "watermark.png",
-        "f4f05d81bb9f29fa6ae89e614f35b80ce7e27d3588ece81956ddccacd9c984fe",
+        "2d864e04f60a4f24efd626b60f4260e6090f6506bc71d57a3912e133c154f87b",
     ),
     (
         "chart.jpg",
-        "62efe1893f4bf10bce81cd2d98fadfe2d470a64e89e81c6efd8cbd0c75c1237f",
+        "34d8ee75c427c2370f8d7f970049e09d502ef7971cf4db9ff78ef89b8f0c6588",
     ),
     (
         "chart.tif",
-        "88d4603b7251251275bd0f0dd3cc437f669b613b92c4d7168a9785fc8bccf852",
+        "587435f71af0efa56ad6f1e8abcd770d6afedd743b8c0364816cf8b399e1d38a",
     ),
     (
         "chart.png",
-        "e3bbc1a4ddb8084b59c1211e0b4cead10bb7bf461e73af9b5463c44e160087f1",
+        "9bae417a2d80e8f48f368f6be8158e2b9bd9299b9da6ac8a2da2edab863ca2bb",
     ),
 ];
 
@@ -478,14 +478,14 @@ fn a_graphic_watermark_over_an_srgb_export_matches_its_fixture() -> Result<()> {
 const RECORDED_GRAPHIC: &[(&str, &str)] = &[
     (
         "graphic.jpg",
-        "e792a20f0be347baaf79456719a9a71db1b238ca8d0b03d7761c59aa8a02ea89",
+        "bb3eb8c1334f8b14d372d0275c682bdefb6712c22fb8eb762f584c2b02857952",
     ),
     (
         "graphic.tif",
-        "8c97d6a516cbab7b4f38eb3e53639c232a4a754207806a5f52869e1763a8969d",
+        "b1d348d038556ba57163bd59d7bcffd36a289e05d5f5df3b741b44b8634095da",
     ),
     (
         "graphic.png",
-        "0a90549dafefd4cc006499a6b0ffa06deb3c1cd2d12b3c104ad6c73cffe4bb51",
+        "19439227f5699b512b6c2de5efa31c18c4bb7b83ec007b5262207073e46181f6",
     ),
 ];

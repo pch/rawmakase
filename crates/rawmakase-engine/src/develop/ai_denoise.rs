@@ -186,7 +186,7 @@ pub(crate) struct AiBlend {
 /// renders at 50 keep almost no color noise, about as little as at 100 (#802).
 const LUMA_WEIGHTS: [(f32, f32); 4] = [(0., 0.), (0.25, 0.4375), (0.5, 0.7), (1., 1.)];
 /// AI source values (of white) below which a pixel's color is too uncertain to scale:
-/// there it is blended channel by channel instead.
+/// there a neutral luminance delta is added instead of scaling channels.
 const DARKEST: f32 = 1e-4;
 
 /// The weight at Amount `a` of the piecewise linear `curve`.
@@ -202,18 +202,21 @@ fn weight(curve: &[(f32, f32); 4], a: f32) -> f32 {
 impl AiBlend {
     /// The AI source with its luminance moved toward the plain recovered image's by
     /// Amount: each pixel keeps the AI source's color (its channels are scaled
-    /// together) and takes the blended luminance, the mean of the white-balanced
-    /// channels. Mixing camera values channel by channel would bring the plain image's
-    /// color noise back, since an equal change of unbalanced camera values is not
-    /// neutral. At Amount 1 the AI source itself.
+    /// together) and takes the blended luminance `(R + 2G + B) / 4` of the already
+    /// white-balanced camera pixels. Mixing channels directly would bring the plain
+    /// image's color noise back; weighting green twice matches the sensor's density
+    /// and avoids amplifying noisier red/blue channels. In deep shadows where the AI
+    /// luminance is too small to scale safely, neutral luminance is blended instead
+    /// of raw channels so deep-shadow color noise does not return. At Amount 1 the
+    /// AI source itself.
     pub(crate) fn apply(&self, plain: &Arc<CameraImage>) -> Arc<CameraImage> {
         let ai = self.source.image();
         if self.amount >= 1. {
             return ai.clone();
         }
         let wl = weight(&LUMA_WEIGHTS, self.amount);
-        let wb = plain.metadata.wb;
-        let luma = move |v: &[f32; 3]| (v[0] * wb[0] + v[1] * wb[1] + v[2] * wb[2]) / 3.;
+        // `CameraImage::pixels` are already white-balanced (`raw[c] * metadata.wb[c]`).
+        let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
         let pixels = plain
             .pixels
             .par_iter()
@@ -224,7 +227,8 @@ impl AiBlend {
                     let k = (wl * lq + (1. - wl) * lp).max(0.) / lq;
                     q.map(|v| v * k)
                 } else {
-                    std::array::from_fn(|c| p[c] + wl * (q[c] - p[c]))
+                    let dl = (1. - wl) * (lp - lq);
+                    q.map(|v| (v + dl).max(0.))
                 }
             })
             .collect();
@@ -321,7 +325,7 @@ mod tests {
             .zip(&ai.image().pixels)
         {
             // Camera Raw's luminance weight at 50 (0.70), with the AI source's color.
-            let luma = |v: &[f32; 3]| (v[0] + v[1] + v[2]) / 3.;
+            let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
             let k = (0.7 * luma(a) + 0.3 * luma(p)) / luma(a);
             for c in 0..3 {
                 assert!((h[c] - a[c] * k).abs() < 1e-6);
@@ -382,8 +386,8 @@ mod tests {
     }
 
     /// Below Amount 100 the plain image's color noise does not come back (#802): each
-    /// pixel keeps the AI source's color and takes the blended luminance, measured on
-    /// white-balanced values.
+    /// pixel keeps the AI source's color and takes the blended luminance of the
+    /// already white-balanced camera pixels, without multiplying by `wb` a second time.
     #[test]
     fn amount_below_100_keeps_the_ai_colour_and_blends_luminance() {
         let wb = [2., 1., 1.5];
@@ -391,16 +395,17 @@ mod tests {
         let mut ai = image([0.1, 0.2, 0.1]);
         plain.metadata.wb = wb;
         ai.metadata.wb = wb;
-        // The plain pixels carry color noise around the AI's neutral grey.
+        // `CameraImage::pixels` are already white-balanced, so neutral grey has equal
+        // R, G, B. The plain pixels carry color noise around the AI's neutral grey.
         for (i, (p, a)) in plain.pixels.iter_mut().zip(&mut ai.pixels).enumerate() {
             let g = 0.1 + (i % 7) as f32 * 0.01;
-            *a = [g / wb[0], g / wb[1], g / wb[2]];
+            *a = [g; 3];
             let n = [
                 (i % 3) as f32 - 1.,
                 (i % 5) as f32 * 0.5 - 1.,
                 (i % 2) as f32 - 0.5,
             ];
-            *p = std::array::from_fn(|c| (g + 0.03 * n[c]) / wb[c]);
+            *p = std::array::from_fn(|c| g + 0.03 * n[c]);
         }
         let plain = Arc::new(plain);
         let source = AiSource::recover(ai, Cancel::NEVER).unwrap();
@@ -409,18 +414,17 @@ mod tests {
             amount: 0.5,
         }
         .apply(&plain);
-        let luma = |v: &[f32; 3]| (v[0] * wb[0] + v[1] * wb[1] + v[2] * wb[2]) / 3.;
+        let luma = |v: &[f32; 3]| (v[0] + 2. * v[1] + v[2]) * 0.25;
         for ((b, p), a) in blended
             .pixels
             .iter()
             .zip(&plain.pixels)
             .zip(&source.image().pixels)
         {
-            // The AI's color: the same balanced value in every channel.
-            let balanced: [f32; 3] = std::array::from_fn(|c| b[c] * wb[c]);
-            assert!((balanced[0] - balanced[1]).abs() < 1e-6, "{balanced:?}");
-            assert!((balanced[2] - balanced[1]).abs() < 1e-6, "{balanced:?}");
-            // Camera Raw's luminance weight at 50.
+            // The AI's neutral color is preserved.
+            assert!((b[0] - b[1]).abs() < 1e-6, "{b:?}");
+            assert!((b[2] - b[1]).abs() < 1e-6, "{b:?}");
+            // Camera Raw's luminance weight at 50 on `(R + 2G + B) / 4`.
             let expected = 0.7 * luma(a) + 0.3 * luma(p);
             assert!((luma(b) - expected).abs() < 1e-6);
         }
@@ -571,6 +575,43 @@ mod tests {
         assert!(
             reduced_raw.recovered.get().is_none(),
             "ordinary unrecovered RAW preview must stay eligible for its first recovery"
+        );
+    }
+
+    #[test]
+    fn ai_blend_does_not_double_apply_wb_or_reintroduce_deep_shadow_color_noise() {
+        let wb = [2.5, 1.0, 2.0];
+        let mut plain = image([0.2, 0.2, 0.2]);
+        let mut ai = image([0.2, 0.2, 0.2]);
+        plain.metadata.wb = wb;
+        ai.metadata.wb = wb;
+        // Pixel 0: midtone where green is clean and red has a +0.04 noise spike.
+        // Because `CameraImage::pixels` is already white-balanced, red must have weight
+        // 0.25 (not `wb[0] / 3 = 0.833`).
+        ai.pixels[0] = [0.2, 0.2, 0.2];
+        plain.pixels[0] = [0.24, 0.2, 0.2];
+        // Pixel 1: deep shadow below DARKEST where plain has strong raw color noise.
+        ai.pixels[1] = [5e-5, 5e-5, 5e-5];
+        plain.pixels[1] = [3e-4, 1e-5, 0.0];
+
+        let plain = Arc::new(plain);
+        let source = AiSource::recover(ai, Cancel::NEVER).unwrap();
+        let blended = AiBlend {
+            source,
+            amount: 0.5,
+        }
+        .apply(&plain);
+
+        // At amount 0.5, wl = 0.7 -> plain contributes 0.3 * (0.04 * 0.25) = 0.003.
+        let p0 = blended.pixels[0];
+        assert!((p0[0] - 0.203).abs() < 1e-5, "double-WB regression: {p0:?}");
+        assert!((p0[1] - 0.203).abs() < 1e-5 && (p0[2] - 0.203).abs() < 1e-5);
+
+        // Deep-shadow pixel stays neutral (no raw channel color noise leak).
+        let p1 = blended.pixels[1];
+        assert!(
+            (p1[0] - p1[1]).abs() < 1e-7 && (p1[2] - p1[1]).abs() < 1e-7,
+            "deep-shadow color noise leaked: {p1:?}"
         );
     }
 }

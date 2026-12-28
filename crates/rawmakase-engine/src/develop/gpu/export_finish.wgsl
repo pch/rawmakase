@@ -123,6 +123,21 @@ fn sharpen_delta(d: f32, amount: f32, threshold: f32, halo: f32, dark: f32) -> f
     return k * select(shaped, shaped * dark, shaped < 0.0);
 }
 
+// `sharpening::Sharpener::shadow_taper` for `space` (0 = Srgb, 1 = AdobeRgb, 2 = ProPhoto).
+fn shadow_taper(blur: f32, space: u32) -> f32 {
+    var lo = 0.005;
+    var hi = 0.295;
+    if space == 1u {
+        lo = 0.035;
+        hi = 0.300;
+    } else if space == 2u {
+        lo = 0.015;
+        hi = 0.225;
+    }
+    let t = clamp((blur - lo) / (hi - lo), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
 @compute @workgroup_size(16, 16)
 fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.width || id.y >= p.height { return; }
@@ -134,7 +149,7 @@ fn sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.y * p.width + id.x;
     let color = rgb(i);
     let d = luminance(color) - blur;
-    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark) * shadow_taper(blur, p.output_space);
     let result = clamp(color + vec3(delta), vec3(0.0), vec3(1.0));
     pixels[3u * i] = result.r;
     pixels[3u * i + 1u] = result.g;
@@ -429,7 +444,7 @@ fn hdr_sharpen(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.y * p.width + id.x;
     let color = rgb(i);
     let d = luminance(color) - blur;
-    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark);
+    let delta = sharpen_delta(d, p.amount, p.threshold, p.halo, p.dark) * shadow_taper(blur, 0u);
     let result = max(color + vec3(delta), vec3(0.0));
     pixels[3u * i] = result.r;
     pixels[3u * i + 1u] = result.g;

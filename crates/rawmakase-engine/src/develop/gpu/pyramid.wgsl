@@ -569,7 +569,7 @@ fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let bx = gid.x;
     let by = gid.y;
     if (bx >= u.dst_w || by >= u.dst_h) { return; }
-    let out_idx = u.aux0 + by * u.dst_w + bx;
+    let out_idx = u.aux0 + (by * u.dst_w + bx) * 2u;
     let finest = u.aux1 == 1u;
     let white = bitcast<f32>(u.aux2);
     let wb = vec3<f32>(u.f0, u.f1, u.f2);
@@ -597,15 +597,18 @@ fn luma_block_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let enough_light = valid >= 8u;
+    let clean = select(0.0, 1.0, valid == 64u);
     dst[out_idx] = select(-1.0, energy / 64.0, enough_light && unclipped);
+    dst[out_idx + 1u] = clean;
     if (finest) {
-        dst[out_idx + u.dst_w * u.dst_h] =
-            select(-1.0, energy / 64.0, enough_light && below_white);
+        let fb_idx = out_idx + 2u * u.dst_w * u.dst_h;
+        dst[fb_idx] = select(-1.0, energy / 64.0, enough_light && below_white);
+        dst[fb_idx + 1u] = clean;
     }
 }
 
 // Reconstruct luminance level: `src_a` = horizontally expanded coarse, `src_b` = detail band,
-// `dst` = reconstructed level. `u.f0` = threshold, `u.f1` = filtered share.
+// `dst` = reconstructed level. `u.f0` = threshold, `u.f1` = filtered share, `u.f2` = strength.
 @compute @workgroup_size(16, 16)
 fn up_f32_v_reconstruct_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
@@ -615,22 +618,25 @@ fn up_f32_v_reconstruct_luma(@builtin(global_invocation_id) gid: vec3<u32>) {
     var energy = 0.0;
     let ix = i32(x);
     let iy = i32(y);
-    for (var dy = -1; dy <= 1; dy++) {
+    for (var dy = -2; dy <= 2; dy++) {
         let row = mirror(iy + dy, u.dst_h) * u.dst_w;
-        for (var dx = -1; dx <= 1; dx++) {
+        for (var dx = -2; dx <= 2; dx++) {
             let v = src_b[row + mirror(ix + dx, u.dst_w)];
-            energy += (v * v) / 9.0;
+            energy += v * v;
         }
     }
-    var gain = 1.0;
+    energy /= 25.0;
+    var g_edge = 1.0;
     if (u.f0 > 0.0) {
         let ratio = (u.f0 * u.f0) / max(energy, 1e-20);
-        if (ratio > 1e18) {
-            gain = 0.0;
+        if (ratio > 1e12) {
+            g_edge = 0.0;
         } else {
-            gain = 1.0 / (1.0 + ratio * ratio);
+            let p3 = ratio * ratio * ratio;
+            g_edge = 1.0 / (1.0 + p3);
         }
     }
+    let gain = 1.0 - u.f2 * (1.0 - g_edge);
     let i = y * u.dst_w + x;
     dst[i] = out + src_b[i] * partial_gain(gain, u.f1);
 }

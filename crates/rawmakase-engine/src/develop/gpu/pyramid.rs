@@ -930,8 +930,9 @@ impl GpuPyramid {
             let bw = lw / 8;
             let bh = lh / 8;
             stats_offsets.push((total_stat_floats, bw, bh));
-            let count = (bw as usize) * (bh as usize);
-            // The finest band also supplies the luminance-only fallback.
+            let count = (bw as usize) * (bh as usize) * 2;
+            // Two floats per block (`energy`, `clean`). The finest band also supplies
+            // the luminance-only fallback stream.
             total_stat_floats += if stats_offsets.len() == 1 {
                 2 * count
             } else {
@@ -1099,27 +1100,30 @@ impl GpuPyramid {
         drop(mask_b);
         drop(stats_buf);
 
-        // --- CPU exact quantile & per-level thresholds ---
+        // --- CPU exact quantile & per-level thresholds/strengths ---
         let mut thresholds = vec![0f32; levels.len()];
+        let mut strengths = vec![0f32; levels.len()];
         let mut finer_noise = None;
         for (l, &(_, _, photo_level, _)) in levels.iter().enumerate() {
             let (off, bw, bh) = stats_offsets[l];
             let count = (bw as usize) * (bh as usize);
             let estimate = |start| {
-                let mut energies: Vec<f32> = raw_stats[start..start + count]
+                let blocks: Vec<(f32, bool)> = raw_stats[start..start + 2 * count]
+                    .as_chunks::<2>()
+                    .0
                     .iter()
-                    .copied()
-                    .filter(|&e| e >= 0.)
+                    .filter_map(|&[energy, clean]| (energy >= 0.).then_some((energy, clean >= 0.5)))
                     .collect();
-                luminance_noise::band_noise_from_blocks(&mut energies)
+                luminance_noise::band_noise_from_blocks(&blocks)
             };
             let mut measured = estimate(off);
             if l == 0 && measured.is_none() {
-                measured = estimate(off + count);
+                measured = estimate(off + 2 * count);
             }
             let noise = luminance_noise::chain_level_noise(measured, finer_noise);
             finer_noise = Some(noise);
             thresholds[l] = denoise.threshold_at(photo_level, noise);
+            strengths[l] = denoise.strength_at(photo_level);
         }
 
         if cancel.is_cancelled() {
@@ -1170,6 +1174,7 @@ impl GpuPyramid {
                     dst_h: lh,
                     f0: thresholds[l],
                     f1: share,
+                    f2: strengths[l],
                     ..Default::default()
                 },
             );

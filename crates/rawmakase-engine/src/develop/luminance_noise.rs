@@ -19,6 +19,34 @@ pub(crate) const LEVELS: usize = 5;
 
 const BLACK: f32 = 1e-5;
 
+/// Per-band flat-noise suppression strengths at Amount 25 and Amount 100 (finest
+/// first), fitted to Camera Raw 19.0.1 across ISO 500–32,000 synthetic noise charts.
+/// Suppression increases piecewise linearly with a kink at Amount 25.
+const STRENGTH_25: [f32; LEVELS] = [0.49, 0.41, 0.32, 0.26, 0.18];
+const STRENGTH_100: [f32; LEVELS] = [0.99, 0.98, 0.96, 0.92, 0.75];
+/// Multiplier on each band's suppression strength at Contrast 100 (interpolated as
+/// `CONTRAST_100[l].powf(contrast)`): Contrast restores coarser luminance variation
+/// without altering the finest grain suppression.
+const CONTRAST_100: [f32; LEVELS] = [0.98, 0.78, 0.45, 0.18, 0.10];
+/// Base edge-protection threshold (in multiples of each band's measured noise) at
+/// Detail 50. Kept well above Gaussian noise so flat areas attenuate uniformly
+/// without heavy-tailed outlier specks while coherent edges stay above threshold.
+const DETAIL_BASE: [f32; LEVELS] = [3.6, 2.9, 2.7, 2.6, 2.6];
+/// Geometric multipliers on [`DETAIL_BASE`] at Detail 0 (smoother) and Detail 100
+/// (sharper texture preservation).
+const DETAIL_HIGH: f32 = 2.4;
+const DETAIL_LOW: f32 = 0.62;
+
+fn at_level(table: &[f32; LEVELS], photo_level: f32) -> f32 {
+    let level = photo_level.clamp(0., (LEVELS - 1) as f32);
+    let i = level as usize;
+    let f = level - i as f32;
+    if f == 0. {
+        return table[i];
+    }
+    table[i] + (table[i + 1] - table[i]) * f
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct LuminanceDenoise {
     amount: f32,
@@ -77,16 +105,33 @@ impl LuminanceDenoise {
         Ok(out)
     }
 
-    /// Soft-threshold value for band `photo_level` given its measured `noise`.
+    /// Flat-noise suppression strength for band `photo_level` (`0..=1`), fitted to
+    /// Camera Raw 19.0.1's piecewise-linear Amount curve and coarser-band Contrast
+    /// restoration.
+    pub(crate) fn strength_at(&self, photo_level: f32) -> f32 {
+        let a = self.amount.clamp(0., 1.);
+        let s25 = at_level(&STRENGTH_25, photo_level);
+        let s100 = at_level(&STRENGTH_100, photo_level);
+        let base = if a <= 0.25 {
+            s25 * (a / 0.25)
+        } else {
+            s25 + (s100 - s25) * ((a - 0.25) / 0.75)
+        };
+        let contrast = at_level(&CONTRAST_100, photo_level).powf(self.contrast.clamp(0., 1.));
+        (base * contrast).clamp(0., 1.)
+    }
+
+    /// Edge-protection threshold for band `photo_level` given its measured `noise`.
+    /// Independent of Amount and Contrast so flat areas keep uniform Gaussian grain
+    /// while Detail moves the boundary between preserved structure and smoothed noise.
     pub(crate) fn threshold_at(&self, photo_level: f32, noise: f32) -> f32 {
-        // Amount grows the threshold instead of just blending a fixed blur. Detail
-        // protects fine structures; Contrast protects coarser structure separately.
-        // Both change from the photo's finest band to the next: between them, a reduced
-        // decode's band takes them in proportion.
-        let coarse_share = photo_level.min(1.);
-        let detail = 2f32.powf((0.5 - self.detail) * (1.5 - coarse_share));
-        let contrast = 1. - self.contrast * 0.6 * coarse_share;
-        noise * 3.8 * self.amount.powf(1.3) * detail * contrast
+        let d = self.detail.clamp(0., 1.);
+        let detail_mult = if d <= 0.5 {
+            DETAIL_HIGH.powf(1. - 2. * d)
+        } else {
+            DETAIL_LOW.powf(2. * d - 1.)
+        };
+        noise * at_level(&DETAIL_BASE, photo_level) * detail_mult
     }
 
     /// Filters the current band and recurses to the coarser ones. The finest band
@@ -150,6 +195,9 @@ impl LuminanceDenoise {
         };
         let mut out = up(&coarse, plane.w, plane.h, cancel)?;
         let threshold = self.threshold_at(photo_level, noise);
+        let strength = self.strength_at(photo_level);
+        let w = plane.w;
+        let h = plane.h;
         out.data
             .par_chunks_mut(1024)
             .enumerate()
@@ -160,24 +208,40 @@ impl LuminanceDenoise {
                 for (j, p) in pixels.iter_mut().enumerate() {
                     let i = chunk * 1024 + j;
                     let d = band.data[i];
-                    // Judge detail by its neighborhood's energy. A threshold on a
-                    // single coefficient mistakes noise outliers for edges and
-                    // leaves isolated specks in otherwise smooth areas.
-                    let (x, y) = ((i % plane.w) as isize, (i / plane.w) as isize);
+                    // Judge coherent structure over a 5×5 neighborhood so random
+                    // Gaussian outliers average tightly around the noise floor and
+                    // do not poke through as isolated specks.
+                    let (x, y) = (i % w, i / w);
                     let mut energy = 0.;
-                    for dy in -1..=1 {
-                        for dx in -1..=1 {
-                            energy += band.data
-                                [mirror(y + dy, plane.h) * plane.w + mirror(x + dx, plane.w)]
-                            .powi(2)
-                                / 9.;
+                    if x >= 2 && x + 2 < w && y >= 2 && y + 2 < h {
+                        for dy in 0..5 {
+                            let row = &band.data[(y + dy - 2) * w + (x - 2)..][..5];
+                            for &v in row {
+                                energy += v * v;
+                            }
+                        }
+                    } else {
+                        let (ix, iy) = (x as isize, y as isize);
+                        for dy in -2..=2 {
+                            let r = mirror(iy + dy, h) * w;
+                            for dx in -2..=2 {
+                                let v = band.data[r + mirror(ix + dx, w)];
+                                energy += v * v;
+                            }
                         }
                     }
-                    let gain = if threshold <= 0. {
+                    energy /= 25.;
+                    let g_edge = if threshold <= 0. {
                         1.
                     } else {
-                        1. / (1. + (threshold * threshold / energy.max(1e-20)).powi(2))
+                        let ratio = (threshold * threshold) / energy.max(1e-20);
+                        if ratio > 1e12 {
+                            0.
+                        } else {
+                            1. / (1. + ratio * ratio * ratio)
+                        }
                     };
+                    let gain = 1. - strength * (1. - g_edge);
                     *p += d * partial_gain(gain, share);
                 }
             });
@@ -227,7 +291,7 @@ fn band_noise(
     cancel: Cancel<'_>,
 ) -> Result<Option<f32>> {
     let (bw, bh) = (band.w / 8, band.h / 8);
-    let mut energies: Vec<f32> = (0..bw * bh)
+    let blocks: Vec<(f32, bool)> = (0..bw * bh)
         .into_par_iter()
         .filter_map(|i| {
             if cancel.is_cancelled() {
@@ -247,11 +311,11 @@ fn band_noise(
                     energy += band.data[i].powi(2);
                 }
             }
-            (valid >= 8).then_some(energy / 64.)
+            (valid >= 8).then_some((energy / 64., valid == 64))
         })
         .collect();
     check(cancel)?;
-    Ok(band_noise_from_blocks(&mut energies))
+    Ok(band_noise_from_blocks(&blocks))
 }
 
 /// Chains a band's measured `noise` with `finer_noise`, clamping coarser bands to the
@@ -263,8 +327,19 @@ pub(crate) fn chain_level_noise(measured: Option<f32>, finer_noise: Option<f32>)
     }
 }
 
-/// Tenth-percentile RMS noise from valid 8×8 block mean-squared energies.
-pub(crate) fn band_noise_from_blocks(energies: &mut [f32]) -> Option<f32> {
+/// Tenth-percentile RMS noise from valid 8×8 block `(energy, all_above_black)` pairs.
+/// Prefers blocks completely free of black-clipped pixels so high-ISO shadows clipped
+/// at black do not bias the noise estimate low; falls back to all valid blocks when
+/// fewer than sixteen black-free blocks exist.
+pub(crate) fn band_noise_from_blocks(blocks: &[(f32, bool)]) -> Option<f32> {
+    let mut energies: Vec<f32> = blocks
+        .iter()
+        .filter(|(_, clean)| *clean)
+        .map(|(e, _)| *e)
+        .collect();
+    if energies.len() < 16 {
+        energies = blocks.iter().map(|(e, _)| *e).collect();
+    }
     if energies.len() < 16 {
         return None;
     }
@@ -503,5 +578,70 @@ mod tests {
             .apply(&pre_clipped, Cancel::NEVER)
             .unwrap();
         assert_eq!(out.pixels, expected.pixels);
+    }
+
+    #[test]
+    fn moderate_amount_suppresses_noise_and_keeps_gaussian_tail() {
+        let im = image(128, 128, |x, y| {
+            let noise: f32 = (0..6).map(|k| hash(x + 131 * k, y + 73 * k)).sum();
+            [(0.4 + 0.025 * noise).powi(2); 3]
+        });
+        let base_energy = energy(&im, 0.4);
+        for (amount, max_retained) in [(0.25, 0.50), (0.40, 0.35), (0.75, 0.12)] {
+            let out = LuminanceDenoise::new(amount, 0.5, 0.)
+                .unwrap()
+                .apply(&im, Cancel::NEVER)
+                .unwrap();
+            let retained = energy(&out, 0.4) / base_energy;
+            assert!(
+                retained < max_retained,
+                "amount {amount}: retained energy {retained:.3} >= {max_retained}"
+            );
+            let values: Vec<f32> = out.pixels.iter().map(|p| luma(*p)).collect();
+            let mean = values.iter().sum::<f32>() / values.len() as f32;
+            let variance =
+                values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+            let fourth =
+                values.iter().map(|v| (v - mean).powi(4)).sum::<f32>() / values.len() as f32;
+            let kurtosis = fourth / variance.powi(2);
+            assert!(
+                kurtosis < 5.,
+                "amount {amount}: heavy-tailed speckliness, kurtosis {kurtosis:.2}"
+            );
+        }
+    }
+
+    #[test]
+    fn black_clipped_shadow_blocks_do_not_bias_noise_estimate_low() {
+        // 32 clean blocks with RMS noise 0.05 (energy 0.0025) plus 100 partially-black
+        // shadow blocks with artificially tiny energy (1e-6). Clean blocks must win.
+        let mut blocks = vec![(0.0025, true); 32];
+        blocks.extend(std::iter::repeat_n((1e-6, false), 100));
+        let est = band_noise_from_blocks(&blocks).unwrap();
+        assert!((est - 0.05).abs() < 1e-6, "clean blocks ignored: {est}");
+
+        // With fewer than 16 clean blocks, fall back to all valid blocks.
+        let mut sparse = vec![(0.0025, true); 8];
+        sparse.extend(std::iter::repeat_n((0.0004, false), 20));
+        let fallback = band_noise_from_blocks(&sparse).unwrap();
+        assert!(
+            (fallback - 0.02).abs() < 1e-6,
+            "fallback estimate wrong: {fallback}"
+        );
+    }
+
+    #[test]
+    fn contrast_restores_coarser_bands_while_keeping_fine_grain_suppressed() {
+        let low_c = LuminanceDenoise::new(0.5, 0.5, 0.).unwrap();
+        let high_c = LuminanceDenoise::new(0.5, 0.5, 1.).unwrap();
+        assert!(
+            high_c.strength_at(0.) > low_c.strength_at(0.) * 0.95,
+            "Contrast should leave fine-grain suppression intact"
+        );
+        assert!(
+            high_c.strength_at(3.) < low_c.strength_at(3.) * 0.25
+                && high_c.strength_at(4.) < low_c.strength_at(4.) * 0.15,
+            "Contrast should reduce coarser-band suppression"
+        );
     }
 }
