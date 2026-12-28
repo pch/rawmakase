@@ -11,7 +11,7 @@ use crate::app::shell::panels::{DevelopTab, EditCategory, PanelChange, Workspace
 use crate::app::ui::design::{Tone, inset, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::theme;
-use crate::app::ui::widgets::{SectionGroup, SectionSide};
+use crate::app::ui::widgets::{SectionGroup, SectionSide, menu_at_pointer, menu_item, menu_width};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 
 /// The rail's width, wide enough for 34×34 pt buttons with 20 pt icons.
@@ -22,7 +22,7 @@ const BUTTON_SIZE: f32 = 34.;
 const ICON_SIZE: f32 = 20.;
 /// Vertical spacing between adjacent rail button centres.
 const ROW_PITCH: f32 = 40.;
-/// Vertical gap (including the hairline divider) between the three rail groups.
+/// Vertical gap a separator adds between the buttons around it.
 const GROUP_GAP: f32 = 16.;
 
 /// The five Edit adjustment categories, top to bottom on the rail.
@@ -65,6 +65,143 @@ const TABS: [(DevelopTab, Icon, &str); 3] = [
     (DevelopTab::Looks, Icon::Looks, "Looks"),
     (DevelopTab::History, Icon::History, "History"),
 ];
+
+/// The tooltips' last line.
+const MOVE_HINT: &str = if cfg!(target_os = "macos") {
+    "⌘-drag to move · ⌘-click for options"
+} else {
+    "Ctrl-drag to move · Ctrl-click for options"
+};
+
+/// A separator's entry in the session's `rail_order`; there may be several.
+pub(super) const SEPARATOR: &str = "separator";
+
+/// One of the rail's buttons, or a separator between them.
+pub(super) enum RailItem {
+    Category(usize),
+    Tool(Tool, &'static str, &'static str),
+    Generator(crate::app::extensions::retouch_generator::Offer),
+    Tab(DevelopTab, Icon, &'static str),
+    Separator,
+}
+impl RailItem {
+    /// Its name in the session's `rail_order`.
+    pub(super) fn key(&self) -> String {
+        match self {
+            Self::Category(index) => format!("category:{:?}", CATEGORIES[*index].0),
+            Self::Tool(tool, ..) => format!("tool:{tool:?}"),
+            Self::Generator(offer) => format!("generator:{}", offer.extension),
+            Self::Tab(tab, ..) => format!("tab:{tab:?}"),
+            Self::Separator => SEPARATOR.to_owned(),
+        }
+    }
+    /// What Customize Rail calls it.
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Category(index) => CATEGORIES[*index].2,
+            Self::Tool(.., name) | Self::Tab(.., name) => name,
+            Self::Generator(offer) => &offer.name,
+            Self::Separator => "Separator",
+        }
+    }
+    /// The app's icon for it; a generator's is its extension's.
+    pub(super) fn icon(&self) -> Option<Icon> {
+        match self {
+            Self::Category(index) => Some(CATEGORIES[*index].1),
+            Self::Tool(tool, ..) => Some(tool_icon(*tool)),
+            Self::Tab(_, icon, _) => Some(*icon),
+            Self::Generator(_) | Self::Separator => None,
+        }
+    }
+}
+/// The rail button being dragged, by its key.
+struct DraggedRailItem(String);
+
+/// Drops a `T` being dragged when Escape is pressed, which egui answers only
+/// without Cmd held, or when the window loses focus and may miss the release.
+pub(super) fn cancel_drag<T: std::any::Any + Send + Sync>(ctx: &egui::Context) {
+    if ctx.input(|i| {
+        i.key_pressed(egui::Key::Escape) || i.events.contains(&egui::Event::WindowFocused(false))
+    }) && egui::DragAndDrop::has_payload_of_type::<T>(ctx)
+    {
+        egui::DragAndDrop::clear_payload(ctx);
+    }
+}
+
+/// Where and with what held the primary button was released this frame: the
+/// pointer and the keys may have changed since.
+pub(super) fn released(ctx: &egui::Context) -> Option<(Pos2, egui::Modifiers)> {
+    ctx.input(|i| {
+        i.events.iter().rev().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers,
+            } => Some((*pos, *modifiers)),
+            _ => None,
+        })
+    })
+}
+
+/// The `saved` order with every button of `default` in it: one it lacks (a
+/// newly installed extension's) goes after the button before it in `default`.
+/// A button saved twice keeps its first place.
+fn full_order(saved: &[String], default: Vec<String>) -> Vec<String> {
+    if saved.is_empty() {
+        return default;
+    }
+    let mut order: Vec<String> = Vec::with_capacity(saved.len());
+    for key in saved {
+        if key == SEPARATOR || !order.contains(key) {
+            order.push(key.clone());
+        }
+    }
+    let mut before = None;
+    for key in default.into_iter().filter(|key| key != SEPARATOR) {
+        if !order.contains(&key) {
+            let at = order.iter().position(|k| Some(k) == before.as_ref());
+            order.insert(at.map_or(0, |at| at + 1), key.clone());
+        }
+        before = Some(key);
+    }
+    order
+}
+/// `order` with its entry shown at `from` moved to `slot`, or None where that
+/// changes nothing. Both count the entries `shown`, by their places in `order`;
+/// `slot` is their count for the end.
+pub(super) fn moved(
+    order: &[String],
+    shown: &[usize],
+    from: usize,
+    slot: usize,
+) -> Option<Vec<String>> {
+    if slot == from || slot == from + 1 {
+        return None;
+    }
+    let to = shown.get(slot).copied().or(shown.last().map(|at| at + 1))?;
+    let from = *shown.get(from)?;
+    let mut moved = order.to_vec();
+    let key = moved.remove(from);
+    moved.insert(if to > from { to - 1 } else { to }, key);
+    (moved != order).then_some(moved)
+}
+/// The centre of each of `items` below the rail's top.
+fn row_centers(items: &[(usize, RailItem)]) -> Vec<f32> {
+    let mut next = 27.;
+    items
+        .iter()
+        .map(|(_, item)| {
+            if matches!(item, RailItem::Separator) {
+                next += GROUP_GAP;
+                next - (ROW_PITCH + GROUP_GAP) * 0.5
+            } else {
+                next += ROW_PITCH;
+                next - ROW_PITCH
+            }
+        })
+        .collect()
+}
 
 /// What a click on the rail asked for.
 enum TabClick {
@@ -335,10 +472,51 @@ impl Editor {
             DevelopTab::History => self.history_tab(ui),
         }
     }
+    /// What the rail shows, top to bottom in the user's order, each with its
+    /// place in that order, and the order itself. An extension's tool not
+    /// offered now is only in the order.
+    pub(super) fn rail_items(&self) -> (Vec<(usize, RailItem)>, Vec<String>) {
+        let offered = self.rail_tools();
+        let mut items: Vec<RailItem> = (0..CATEGORIES.len()).map(RailItem::Category).collect();
+        items.push(RailItem::Separator);
+        items.extend(
+            DRAWER_TOOLS
+                .into_iter()
+                .filter(|(tool, ..)| offered.contains(tool))
+                .map(|(tool, tip, name)| RailItem::Tool(tool, tip, name)),
+        );
+        items.extend(self.rail_generators().into_iter().map(RailItem::Generator));
+        items.push(RailItem::Separator);
+        items.extend(TABS.map(|(tab, icon, name)| RailItem::Tab(tab, icon, name)));
+        let keys = items.iter().map(RailItem::key).collect();
+        let order = full_order(&self.view.rail_order, keys);
+        let shown = order
+            .iter()
+            .enumerate()
+            .filter_map(|(at, key)| {
+                if key == SEPARATOR {
+                    return Some((at, RailItem::Separator));
+                }
+                let i = items.iter().position(|item| item.key() == *key)?;
+                Some((at, items.swap_remove(i)))
+            })
+            .collect();
+        (shown, order)
+    }
+    /// Keeps `order` for the rail; empty puts it back as it first was.
+    pub(super) fn set_rail_order(&mut self, order: Vec<String>) {
+        self.view.rail_order = order;
+        self.save_panels();
+    }
+    /// Draws the rail and returns what a click on it asked for. Cmd-dragging
+    /// a button moves it: it follows the pointer while the others make room
+    /// where it would go, and releasing it off the rail or pressing Escape
+    /// leaves the order as it was. Cmd-clicking the rail opens its menu.
     fn develop_rail(&mut self, ui: &mut egui::Ui, open: bool) -> Option<TabClick> {
         let palette = theme::palette(ui.ctx());
         let dot_color = edited_dot_color(&palette);
         let mut click = None;
+        let mut reordered = None;
         let tool = self.view.tool();
         let photo = self.core.document.full().is_some() && !self.view.compare.before_only();
         let recipe = self.core.document.edit.recipe().clone();
@@ -354,30 +532,70 @@ impl Editor {
             .show(ui, |ui| {
                 // Taller than the window when many generators are offered:
                 // the rail then scrolls, without a bar it is too narrow for.
-                let offered = self.rail_tools();
-                let generators = self.rail_generators();
-                let tool_count = DRAWER_TOOLS
-                    .iter()
-                    .filter(|(t, ..)| offered.contains(t))
-                    .count()
-                    + generators.len();
-                let rows = CATEGORIES.len() + tool_count + TABS.len();
-                let height = 27. + ROW_PITCH * rows as f32 + GROUP_GAP * 2. + 16.;
+                let (mut items, order) = self.rail_items();
                 egui::ScrollArea::vertical()
                     .id_salt("develop-rail-scroll")
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink([false; 2])
                     .show(ui, |ui| {
                         let top = ui.max_rect();
+                        cancel_drag::<DraggedRailItem>(ui.ctx());
+                        let release = released(ui.ctx());
+                        // The button being dragged and the pointer's height.
+                        let lifted = egui::DragAndDrop::payload::<DraggedRailItem>(ui.ctx())
+                            .zip(release.map(|(at, _)| at).or(ui.ctx().pointer_latest_pos()))
+                            .filter(|(_, at)| ui.clip_rect().contains(*at))
+                            .map(|(dragged, at)| (dragged, at.y));
+                        if let Some((dragged, at)) = &lifted {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                            // Measured in the order kept, so the rows moving
+                            // aside don't change the slot under the pointer.
+                            let slot = row_centers(&items)
+                                .iter()
+                                .filter(|center| top.top() + **center < *at)
+                                .count();
+                            let shown: Vec<usize> = items.iter().map(|(at, _)| *at).collect();
+                            let from = items.iter().position(|(_, item)| item.key() == dragged.0);
+                            if let Some(from) = from
+                                && let Some(order) = moved(&order, &shown, from, slot)
+                            {
+                                let item = items.remove(from);
+                                items.insert(if slot > from { slot - 1 } else { slot }, item);
+                                if release.is_some() {
+                                    egui::DragAndDrop::clear_payload(ui.ctx());
+                                    reordered = Some(order);
+                                }
+                            }
+                        }
+                        let centers = row_centers(&items);
+                        let height = centers.last().map_or(0., |y| y + ROW_PITCH + 16.);
                         let rail = Rect::from_min_size(
                             top.min,
                             Vec2::new(top.width(), height.max(ui.available_height())),
                         );
-                        ui.allocate_rect(rail, Sense::hover());
+                        let background = ui.allocate_rect(rail, Sense::hover());
+                        let for_menu = release.is_some_and(|(_, held)| held.command || held.ctrl);
+                        let open_menu = background.contains_pointer()
+                            && ui.input(|i| {
+                                i.pointer.secondary_clicked()
+                                    || (for_menu && i.pointer.primary_clicked())
+                            });
+                        menu_at_pointer(&background, open_menu, |ui| {
+                            menu_width(ui, 160.);
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            if menu_item(ui, "Customize Rail…", "", true, false) {
+                                self.modal = Some(crate::app::Modal::CustomizeRail);
+                            }
+                            let custom = !self.view.rail_order.is_empty();
+                            if menu_item(ui, "Reset Rail", "", custom, false) {
+                                reordered = Some(Vec::new());
+                            }
+                        });
                         let button =
                     |ui: &mut egui::Ui,
                      y: f32,
                      id: egui::Id,
+                     key: &str,
                      active: bool,
                      enabled: bool,
                      edited: bool,
@@ -387,13 +605,13 @@ impl Editor {
                         let center = Pos2::new(rail.center().x, rail.top() + y);
                         let rect = Rect::from_center_size(center, Vec2::splat(BUTTON_SIZE));
                         let sense = if enabled {
-                            Sense::click()
+                            Sense::click_and_drag()
                         } else {
-                            Sense::hover()
+                            Sense::DRAG
                         };
                         let response = ui
                             .interact(rect, id, sense)
-                            .on_hover_text(tip)
+                            .on_hover_text(format!("{tip}\n{MOVE_HINT}"))
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         response.widget_info(|| {
                             egui::WidgetInfo::selected(
@@ -403,14 +621,29 @@ impl Editor {
                                 a11y_name,
                             )
                         });
+                        if response.drag_started() && ui.input(|i| i.modifiers.command) {
+                            egui::DragAndDrop::set_payload(
+                                ui.ctx(),
+                                DraggedRailItem(key.to_owned()),
+                            );
+                        }
+                        let lifted = lifted.as_ref().filter(|(dragged, _)| dragged.0 == key);
                         let hovered = enabled && response.hovered();
-                        if active || hovered {
+                        let (painter, center) = match lifted {
+                            Some((_, at)) => {
+                                let layer = egui::LayerId::new(egui::Order::Tooltip, id);
+                                (ui.ctx().layer_painter(layer), Pos2::new(center.x, *at))
+                            }
+                            None => (ui.painter().clone(), center),
+                        };
+                        let rect = Rect::from_center_size(center, rect.size());
+                        if active || hovered || lifted.is_some() {
                             let fill =
                                 palette.tone(if active { Tone::OUTLINE } else { Tone::RAISED });
-                            ui.painter().rect_filled(rect, radius::CARD, fill);
+                            painter.rect_filled(rect, radius::CARD, fill);
                         }
                         if active {
-                            ui.painter().rect_filled(
+                            painter.rect_filled(
                                 Rect::from_min_size(
                                     Pos2::new(rail.right() - 2.5, rect.top() + 7.),
                                     Vec2::new(2.5, rect.height() - 14.),
@@ -425,18 +658,18 @@ impl Editor {
                             (_, _, true) => Tone::TEXT,
                             _ => Tone::MUTED,
                         });
-                        paint(ui.painter(), center, tint);
+                        paint(&painter, center, tint);
                         if edited {
-                            ui.painter().circle_filled(
+                            painter.circle_filled(
                                 Pos2::new(rect.right() - 4.5, rect.top() + 4.5),
                                 2.25,
                                 dot_color,
                             );
                         }
-                        response.clicked()
+                        response.clicked() && !for_menu
                     };
                         let divider = |ui: &egui::Ui, y: f32| {
-                            let sep_y = rail.top() + y - ROW_PITCH * 0.5 + GROUP_GAP * 0.5;
+                            let sep_y = rail.top() + y;
                             ui.painter().line_segment(
                                 [
                                     Pos2::new(rail.left() + 10., sep_y),
@@ -445,113 +678,98 @@ impl Editor {
                                 Stroke::new(space::HAIR, palette.tone(Tone::OUTLINE_STRONG)),
                             );
                         };
-                        // Group 1: the five Edit adjustment categories. Strictly
-                        // one rail button is active at a time across the rail.
-                        let mut y = 27.;
-                        for (index, (cat, icon, name, desc)) in CATEGORIES.into_iter().enumerate() {
-                            let active = editing && active_cat == cat;
-                            let edited = edited_cats[index];
-                            let shortcut = category_shortcut(index);
-                            let state = if edited { " (edited)" } else { "" };
-                            let tip = if active {
-                                format!("Hide {name}{state} · {desc} · {shortcut}")
-                            } else {
-                                format!("{name}{state} · {desc} · {shortcut}")
-                            };
-                            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, icon, c, ICON_SIZE, tint)
-                            };
-                            if button(
-                                ui,
-                                y,
-                                category_id(cat),
-                                active,
-                                true,
-                                edited,
-                                name,
-                                tip,
-                                &paint,
-                            ) {
-                                click = Some(TabClick::Category(cat));
-                            }
-                            y += ROW_PITCH;
-                        }
-                        // Group 2: interactive canvas tools and extension generators.
-                        divider(ui, y);
-                        y += GROUP_GAP;
-                        for (t, tip, _) in DRAWER_TOOLS {
-                            if !offered.contains(&t) {
-                                continue;
-                            }
-                            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, tool_icon(t), c, ICON_SIZE, tint)
-                            };
-                            if button(
-                                ui,
-                                y,
-                                tool_id(t),
-                                tool == t,
-                                photo,
-                                false,
-                                tip,
-                                tip.to_string(),
-                                &paint,
-                            ) {
-                                click = Some(TabClick::Tool(t));
-                            }
-                            y += ROW_PITCH;
-                        }
                         let open_on = self.open_rail_generator().map(|o| o.provenance);
-                        for offer in generators {
-                            let broken = self.generator_icon_broken(&offer, ICON_SIZE);
-                            let icon = self.generator_icon(&offer).filter(|_| !broken);
-                            let paint =
-                                |p: &egui::Painter, c: Pos2, tint: egui::Color32| match &icon {
-                                    Some(uri) => icons::paint_uri_at(p, uri, c, ICON_SIZE, tint),
-                                    None => icons::paint_at(
-                                        p,
-                                        Icon::Failed,
-                                        c,
-                                        ICON_SIZE,
-                                        palette.warning(),
-                                    ),
-                                };
-                            let tip = if broken {
-                                format!("{} · its icon can't be shown", offer.name)
-                            } else {
-                                offer.name.clone()
-                            };
-                            let active = open_on.as_deref() == Some(offer.provenance.as_str());
-                            let id = generator_id(&offer.provenance);
-                            if button(ui, y, id, active, photo, false, &offer.name, tip, &paint) {
-                                click = Some(TabClick::Generator(offer.provenance));
+                        // Strictly one rail button is active at a time.
+                        for ((_, item), y) in items.into_iter().zip(centers) {
+                            let key = &item.key();
+                            match item {
+                                RailItem::Separator => divider(ui, y),
+                                RailItem::Category(index) => {
+                                    let (cat, icon, name, desc) = CATEGORIES[index];
+                                    let active = editing && active_cat == cat;
+                                    let edited = edited_cats[index];
+                                    let shortcut = category_shortcut(index);
+                                    let state = if edited { " (edited)" } else { "" };
+                                    let hide = if active { "Hide " } else { "" };
+                                    let tip = format!("{hide}{name}{state} · {desc} · {shortcut}");
+                                    let paint = |p: &egui::Painter, c: Pos2, tint: Color32| {
+                                        icons::paint_at(p, icon, c, ICON_SIZE, tint)
+                                    };
+                                    let id = category_id(cat);
+                                    if button(
+                                        ui, y, id, key, active, true, edited, name, tip, &paint,
+                                    ) {
+                                        click = Some(TabClick::Category(cat));
+                                    }
+                                }
+                                RailItem::Tool(t, tip, _) => {
+                                    let paint = |p: &egui::Painter, c: Pos2, tint: Color32| {
+                                        icons::paint_at(p, tool_icon(t), c, ICON_SIZE, tint)
+                                    };
+                                    let (id, active) = (tool_id(t), tool == t);
+                                    let text = tip.to_string();
+                                    if button(
+                                        ui, y, id, key, active, photo, false, tip, text, &paint,
+                                    ) {
+                                        click = Some(TabClick::Tool(t));
+                                    }
+                                }
+                                RailItem::Generator(offer) => {
+                                    let broken = self.generator_icon_broken(&offer, ICON_SIZE);
+                                    let icon = self.generator_icon(&offer).filter(|_| !broken);
+                                    let paint =
+                                        |p: &egui::Painter, c: Pos2, tint: Color32| match &icon {
+                                            Some(uri) => {
+                                                icons::paint_uri_at(p, uri, c, ICON_SIZE, tint)
+                                            }
+                                            None => icons::paint_at(
+                                                p,
+                                                Icon::Failed,
+                                                c,
+                                                ICON_SIZE,
+                                                palette.warning(),
+                                            ),
+                                        };
+                                    let tip = if broken {
+                                        format!("{} · its icon can't be shown", offer.name)
+                                    } else {
+                                        offer.name.clone()
+                                    };
+                                    let active =
+                                        open_on.as_deref() == Some(offer.provenance.as_str());
+                                    let id = generator_id(&offer.provenance);
+                                    let name = &offer.name;
+                                    if button(
+                                        ui, y, id, key, active, photo, false, name, tip, &paint,
+                                    ) {
+                                        click = Some(TabClick::Generator(offer.provenance));
+                                    }
+                                }
+                                RailItem::Tab(tab, icon, name) => {
+                                    let active = open && self.core.panels.develop_tab == tab;
+                                    let verb = if active { "Hide" } else { "Show" };
+                                    let tip = format!("{verb} {name}");
+                                    let paint = |p: &egui::Painter, c: Pos2, tint: Color32| {
+                                        icons::paint_at(p, icon, c, ICON_SIZE, tint)
+                                    };
+                                    let id = rail_id(tab);
+                                    if button(
+                                        ui, y, id, key, active, true, false, name, tip, &paint,
+                                    ) {
+                                        click = Some(if active {
+                                            TabClick::Fold
+                                        } else {
+                                            TabClick::Open(tab)
+                                        });
+                                    }
+                                }
                             }
-                            y += ROW_PITCH;
-                        }
-                        // Group 3: Presets, Looks and History.
-                        divider(ui, y);
-                        y += GROUP_GAP;
-                        for (tab, icon, name) in TABS {
-                            let active = open && self.core.panels.develop_tab == tab;
-                            let tip = if active {
-                                format!("Hide {name}")
-                            } else {
-                                format!("Show {name}")
-                            };
-                            let paint = |p: &egui::Painter, c: Pos2, tint: egui::Color32| {
-                                icons::paint_at(p, icon, c, ICON_SIZE, tint)
-                            };
-                            if button(ui, y, rail_id(tab), active, true, false, name, tip, &paint) {
-                                click = Some(if active {
-                                    TabClick::Fold
-                                } else {
-                                    TabClick::Open(tab)
-                                });
-                            }
-                            y += ROW_PITCH;
                         }
                     });
             });
+        if let Some(order) = reordered {
+            self.set_rail_order(order);
+        }
         click
     }
     /// The History tab: the open photo's Snapshots over its History.
@@ -577,5 +795,52 @@ impl Editor {
                 self.snapshots_section(ui);
                 self.history_section(ui);
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{full_order, moved};
+
+    fn keys(names: &str) -> Vec<String> {
+        names.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_button_missing_from_the_saved_order_follows_its_default_neighbour() {
+        let default = keys("basic separator crop fill separator presets");
+        let full = |saved| full_order(&keys(saved), default.clone());
+        assert_eq!(full(""), default);
+        assert_eq!(
+            full("presets separator crop gone basic"),
+            keys("presets separator crop fill gone basic")
+        );
+        assert_eq!(full("crop"), keys("basic crop fill presets"));
+        assert_eq!(
+            full("crop separator basic crop fill separator presets basic"),
+            keys("crop separator basic fill separator presets")
+        );
+    }
+
+    #[test]
+    fn a_moved_entry_lands_in_its_slot_and_hidden_ones_stay() {
+        let order = keys("basic hidden separator crop separator");
+        let to = |from, slot| moved(&order, &[0, 2, 3, 4], from, slot);
+        assert_eq!(
+            to(2, 0),
+            Some(keys("crop basic hidden separator separator"))
+        );
+        assert_eq!(
+            to(0, 4),
+            Some(keys("hidden separator crop separator basic"))
+        );
+        assert_eq!(
+            to(3, 1),
+            Some(keys("basic hidden separator separator crop"))
+        );
+        assert_eq!(to(1, 1), None);
+        assert_eq!(to(1, 2), None);
+        let twice = keys("basic separator separator");
+        assert_eq!(moved(&twice, &[0, 1, 2], 1, 3), None);
     }
 }

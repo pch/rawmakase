@@ -937,6 +937,7 @@ impl Editor {
         self.sync_scope_window(&ctx);
         self.preset_rename_window(&ctx);
         self.preset_manager_window(&ctx);
+        self.customize_rail_window(&ctx);
         self.curve_save_window(&ctx);
         self.preferences_window(&ctx);
         // Above Preferences, where Change… asks it.

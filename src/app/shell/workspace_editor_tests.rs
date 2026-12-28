@@ -1502,6 +1502,281 @@ fn hovering_bottom_preset_does_not_oscillate_or_shift_fingerprint_card() {
     }
 }
 
+/// Cmd-dragging a rail button moves it anywhere on the rail, across the kinds of
+/// button, without clicking it, and the session keeps the order; Escape, losing
+/// focus or a release off the rail leaves it, as a drag without Cmd does. Tools
+/// move without a photo open too.
+#[test]
+fn dragging_a_rail_button_reorders_the_rail() {
+    use crate::app::develop::panels::side_tabs::{category_id, rail_id, tool_id};
+    use crate::app::develop::state::Tool;
+    use crate::app::shell::panels::{DevelopTab, EditCategory, WorkspacePanel};
+    use eframe::egui::{Event, Key, Modifiers, vec2};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    for _ in 0..3 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    let center = |id| ctx.read_response(id).expect("a rail button").rect.center();
+    let button = |pos, pressed, modifiers| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    let press = |e: &mut Editor, pos, pressed| {
+        let held = ctx.input(|i| i.modifiers);
+        panel_frame(e, vec![button(pos, pressed, held)], FocusedButton::No);
+    };
+    let escape = Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let basic = category_id(EditCategory::Basic);
+    let drag = |e: &mut Editor, id, to: Pos2, cancel: Option<Event>| {
+        let from = center(id);
+        panel_frame(e, vec![Event::PointerMoved(from)], FocusedButton::No);
+        press(e, from, true);
+        for at in [from.lerp(to, 0.5), to] {
+            panel_frame(e, vec![Event::PointerMoved(at)], FocusedButton::No);
+        }
+        panel_frame(e, vec![], FocusedButton::No);
+        let held = center(id);
+        if let Some(cancel) = cancel {
+            panel_frame(e, vec![cancel], FocusedButton::No);
+        }
+        // Where the pointer goes within the release's frame doesn't matter.
+        let held_keys = ctx.input(|i| i.modifiers);
+        let away = Event::PointerMoved(center(basic) + vec2(0., 100.));
+        panel_frame(
+            e,
+            vec![button(to, false, held_keys), away],
+            FocusedButton::No,
+        );
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+        held
+    };
+    let presets = rail_id(DevelopTab::Presets);
+    let top = center(basic) - vec2(0., 10.);
+
+    drag(&mut e, presets, top, None);
+    assert!(e.view.rail_order.is_empty(), "moved without Cmd");
+    let cmd = Event::ModifiersChanged(Modifiers::COMMAND);
+    panel_frame(&mut e, vec![cmd.clone()], FocusedButton::No);
+    let kept = center(presets);
+    // The others make room while it is held, and close up again on Escape.
+    let held = drag(&mut e, presets, top, Some(escape));
+    assert_eq!(held, center(basic));
+    assert_eq!(center(presets), kept);
+    drag(&mut e, presets, top - vec2(300., 0.), None);
+    assert!(e.view.rail_order.is_empty());
+    drag(&mut e, presets, top, Some(Event::WindowFocused(false)));
+    assert!(e.view.rail_order.is_empty(), "moved after losing focus");
+    let events = vec![Event::WindowFocused(true), cmd];
+    panel_frame(&mut e, events, FocusedButton::No);
+
+    drag(&mut e, presets, top, None);
+    assert!(center(presets).y < center(basic).y);
+    assert!(!e.panel_shown(WorkspacePanel::Presets), "a drag clicked");
+    drag(
+        &mut e,
+        rail_id(DevelopTab::Looks),
+        center(basic) - vec2(0., 10.),
+        None,
+    );
+    let crop = tool_id(Tool::Crop);
+    let end = center(rail_id(DevelopTab::History)) + vec2(0., 10.);
+    drag(&mut e, crop, end, None);
+    let order = [
+        "tab:Presets",
+        "tab:Looks",
+        "category:Basic",
+        "category:Color",
+        "category:Detail",
+        "category:Optics",
+        "category:Effects",
+        "separator",
+        "tool:Remove",
+        "tool:RedEye",
+        "tool:Mask",
+        "separator",
+        "tab:History",
+        "tool:Crop",
+    ];
+    assert_eq!(e.view.rail_order, order);
+    assert!(center(crop).y > center(rail_id(DevelopTab::History)).y);
+
+    // Cmd-click opens the rail's menu and leaves the button alone, also when
+    // Cmd is let go within the click's last frame.
+    let at = center(presets);
+    panel_frame(&mut e, vec![Event::PointerMoved(at)], FocusedButton::No);
+    press(&mut e, at, true);
+    let events = vec![
+        button(at, false, Modifiers::COMMAND),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ];
+    panel_frame(&mut e, events, FocusedButton::No);
+    panel_frame(&mut e, vec![], FocusedButton::No);
+    assert!(egui::Popup::is_any_open(&ctx));
+    assert!(!e.panel_shown(WorkspacePanel::Presets), "Cmd-click clicked");
+    egui::Popup::close_all(&ctx);
+
+    let saved = serde_json::to_string(&e.session_snapshot().0).unwrap();
+    let session = serde_json::from_str(&saved).unwrap();
+    let e = Editor::with_context(&egui::Context::default(), None, session, None);
+    assert_eq!(e.view.rail_order, order);
+}
+
+/// Customize Rail moves a row where it is dropped, unless Escape came first,
+/// and removes a separator, each at once on the rail.
+#[test]
+fn customize_rail_moves_rows_and_removes_separators() {
+    use crate::app::develop::panels::rail_window::{remove_id, row_id};
+    let ctx = egui::Context::default();
+    let mut e = Editor::with_context(
+        &ctx,
+        None,
+        crate::app::preferences::session::Session::default(),
+        None,
+    );
+    e.core.module = Module::Develop;
+    e.onboarding.visible = false;
+    e.modal = Some(Modal::CustomizeRail);
+    // The window grows to its list over its first frames.
+    for _ in 0..10 {
+        panel_frame(&mut e, vec![], FocusedButton::No);
+    }
+    let press = |e: &mut Editor, from: Pos2, to: Pos2, cancel: Option<egui::Event>| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let steps = [
+            egui::Event::PointerMoved(from),
+            button(from, true),
+            egui::Event::PointerMoved(from.lerp(to, 0.5)),
+            egui::Event::PointerMoved(to),
+        ];
+        for event in steps.into_iter().chain(cancel) {
+            panel_frame(e, vec![event], FocusedButton::No);
+        }
+        // Where the pointer goes within the release's frame doesn't matter.
+        let release = vec![button(to, false), egui::Event::PointerMoved(from)];
+        panel_frame(e, release, FocusedButton::No);
+        // Read back once drawn twice: `read_response` prefers the pass before.
+        for _ in 0..2 {
+            panel_frame(e, vec![], FocusedButton::No);
+        }
+    };
+    let rect = |id| ctx.read_response(id).expect("a row").rect;
+    // The first separator follows the five categories.
+    let first = rect(row_id("category:Basic", 0));
+    let from = rect(row_id("separator", 0)).center();
+    let to = first.center() - egui::vec2(0., first.height() / 4.);
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    press(&mut e, from, to, Some(escape));
+    assert!(e.view.rail_order.is_empty(), "moved after Escape");
+    assert!(matches!(e.modal, Some(Modal::CustomizeRail)));
+    press(&mut e, from, to, None);
+    assert_eq!(e.view.rail_order[..2], ["separator", "category:Basic"]);
+    let remove = rect(remove_id(row_id("separator", 0))).center();
+    press(&mut e, remove, remove, None);
+    assert_eq!(e.view.rail_order[0], "category:Basic");
+    assert_eq!(
+        e.view
+            .rail_order
+            .iter()
+            .filter(|k| *k == "separator")
+            .count(),
+        1
+    );
+    assert!(matches!(e.modal, Some(Modal::CustomizeRail)));
+}
+
+/// The rail's menu, a button being moved, and Customize Rail
+/// (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_of_customize_rail() {
+    use crate::app::develop::panels::side_tabs::rail_id;
+    use crate::app::shell::panels::DevelopTab;
+    use crate::app::ui::shots::{shot, shot_after};
+    let size = egui::vec2(1200., 800.);
+    let develop = |e: &mut Editor, _: &egui::Context| {
+        e.core.module = Module::Develop;
+        e.onboarding.visible = false;
+    };
+    let draw = |e: &mut Editor, ctx: &egui::Context| {
+        let mut ui = egui::Ui::new(
+            ctx.clone(),
+            egui::Id::new("customize-rail-shot"),
+            egui::UiBuilder::new()
+                .layer_id(egui::LayerId::background())
+                .max_rect(ctx.content_rect()),
+        );
+        e.draw(&mut ui);
+    };
+    let button = |pos, button, pressed, modifiers| egui::Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers,
+    };
+    let presets = |ctx: &egui::Context| {
+        let button = ctx.read_response(rail_id(DevelopTab::Presets));
+        button.expect("the Presets button").rect.center()
+    };
+    shot_after("customize-rail-menu", size, develop, draw, |harness| {
+        let at = presets(&harness.ctx);
+        harness.hover_at(at);
+        for pressed in [true, false] {
+            let secondary = egui::PointerButton::Secondary;
+            harness.event(button(at, secondary, pressed, egui::Modifiers::NONE));
+            harness.run_steps(2);
+        }
+    });
+    shot_after("customize-rail-drag", size, develop, draw, |harness| {
+        let at = presets(&harness.ctx);
+        let cmd = egui::Modifiers::COMMAND;
+        harness.event(egui::Event::ModifiersChanged(cmd));
+        harness.hover_at(at);
+        harness.event(button(at, egui::PointerButton::Primary, true, cmd));
+        harness.run_steps(1);
+        for y in [100., 200., 300.] {
+            harness.hover_at(at - egui::vec2(0., y));
+            harness.run_steps(1);
+        }
+    });
+    shot(
+        "customize-rail-window",
+        size,
+        |e, ctx| {
+            develop(e, ctx);
+            e.modal = Some(Modal::CustomizeRail);
+        },
+        draw,
+    );
+}
+
 /// Clicking each of the 5 Edit categories on Develop's 44 pt right rail switches
 /// the single right panel 1:1, clicking the active category folds Adjustments,
 /// and switching between categories, tools, and Presets keeps strictly one active.

@@ -826,6 +826,15 @@ pub struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub histogram_hidden: bool,
+    /// Develop's right rail as the user ordered it, by each button's key, with
+    /// its separators; empty until it is changed. Kept for an extension's tool while
+    /// it is not offered.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub rail_order: Vec<String>,
     /// Develop's Slider Keys mode is turned on; off by default.
     #[serde(
         default,

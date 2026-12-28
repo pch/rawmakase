@@ -71,6 +71,8 @@ const FIXED: &[(&str, &str, usize)] = &[
     // frame's input as egui got it, plus the hovered slider's plain/Shift Up
     // and Down nudge (which leaves Alt+Up/Down free for Develop categories).
     ("ui/widgets.rs", "Event::Key {", 5),
+    // Escape while a rail button or a Customize Rail row is dragged.
+    ("develop/panels/side_tabs.rs", "key_pressed(", 1),
     // RangeBar: focused graph's Backspace/Delete reset and Left/Right nudging.
     ("ui/range_bar.rs", "consume_key(", 4),
     // Any key stops the grid's glide or cancels a pending wheel or rail click.

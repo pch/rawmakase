@@ -225,6 +225,8 @@ pub(super) const DEVELOP: &[Shortcut] = &[
     ("Esc", "Slider: cancel the drag under way"),
     ("Shift+drag", "Grading wheel: hue or saturation only"),
     ("Cmd+drag", "Grading wheel: fine adjustment"),
+    ("Cmd+drag", "Right rail: move an icon"),
+    ("Cmd+click", "Right rail: customize or reset it"),
     ("Shift+drag", "Point curve: move a point up or down only"),
     ("Option+drag", "Point curve: fine adjustment"),
     ("Option+click", "Point curve: add a point on the line"),

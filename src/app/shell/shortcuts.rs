@@ -599,6 +599,8 @@ static DEVELOP: &[Row] = &[
         "Grading wheel: hue or saturation only",
     ),
     row(&[Text("Cmd+drag")], "Grading wheel: fine adjustment"),
+    row(&[Text("Cmd+drag")], "Right rail: move an icon"),
+    row(&[Text("Cmd+click")], "Right rail: customize or reset it"),
     row(
         &[Text("Shift+drag")],
         "Point curve: move a point up or down only",
