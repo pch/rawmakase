@@ -477,6 +477,8 @@ pub(crate) struct MeasuresKey {
     signed: Option<Same<CameraImage>>,
     matrix: [[u32; 3]; 3],
     clip: [u32; 3],
+    file_correction: bool,
+    hdr_lens_correction: bool,
     recipe: Recipe,
 }
 impl Keyed for MeasuresKey {
@@ -492,19 +494,26 @@ impl MeasuresKey {
         r: &Recipe,
         camera: crate::develop::Camera,
     ) -> Self {
+        let file_correction = !r.file_lens_correction_left_out(&copy.metadata);
         Self {
             copy: Same::of(copy),
             unretouched: unretouched.map(Same::of),
             signed: signed.map(Same::of),
             matrix: camera.matrix.map(|row| row.map(f32::to_bits)),
             clip: camera.clip.map(f32::to_bits),
+            file_correction,
+            hdr_lens_correction: file_correction
+                && r.file_lens_correction(&copy.metadata).is_some(),
             recipe: stage_recipes(r).measures,
         }
     }
     /// Whether `other` shares the same copy and every non-white-balance setting read by
     /// `as_shot_stage` (valid when the profile supplies an as-shot white balance).
     pub(crate) fn as_shot_same(&self, other: &Self) -> bool {
-        if self.copy != other.copy {
+        if self.copy != other.copy
+            || self.file_correction != other.file_correction
+            || self.hdr_lens_correction != other.hdr_lens_correction
+        {
             return false;
         }
         let strip_wb = |r: &Recipe| Recipe {

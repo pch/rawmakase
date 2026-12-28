@@ -305,9 +305,9 @@ grading in its HDR domain (`grade_hdr`); in black & white the gray, unclipped, c
 first, and the table and grading tone it, as in SDR). It writes linear ProPhoto unclipped; `present_hdr.wgsl` sharpens it on
 sRGB-curve-encoded values with ProPhoto luminance, applies the limit, and encodes
 extended sRGB held to the display's headroom (`color::hdr_output::extended_srgb`,
-which the CPU preview uses too). The HDR tone curve is sampled every 1/32 stop over
-log2 scene value from 2^-16 to 2^12, linear below and a power above; Whites' gains
-are read as the CPU reads them.
+which the CPU preview uses too). The HDR tone curve runs analytically on the GPU
+(`HdrTone::Extended` in `look_encode`/`look_decode` space, matching the CPU); Whites'
+gains are read as the CPU reads them.
 
 It covers what `pixel_params::supported_hdr` accepts: a master that renders
 (Exposure, Whites, Blacks, Shadows, white balance, Contrast, Levels and the tone
@@ -514,7 +514,7 @@ doesn't render the master, the CPU's (`render_hdr`, `render_hdr_preview`,
 keeps asking for EDR, so macOS keeps reporting the headroom it marks by; for the
 highlights view, a headroom that moves by a tenth of a stop renders it again. The
 Basic panel's note says what the landed view shows and what its colors mean. Where the
-master is refused (Whites above +50, say), the view judges the SDR rendition, and the
+master is refused (Clarity above +50, say), the view judges the SDR rendition, and the
 Basic panel's note falls back to its ordinary SDR presentation note.
 
 ## What the master renders
@@ -527,18 +527,18 @@ HDR reference family):
 | --- | --- |
 | S3 default | Identity from scene 0.5 up (`scene_tone::hdr_whites::IDENTITY_FROM`), with the default black point's toe below, whatever the sensor's white or the photo's maximum. SDR's shoulder to the white point is not applied. |
 | Exposure | A gain before S3, as in SDR. |
-| Whites | A measured gain over scene value (`scene_tone::hdr_whites`), the same at every sensor white and HDR limit. Negative Whites is the same at every photo maximum too (the gained curve RGBTone). Positive Whites is Camera Raw 19.0.1's closed-form gain `1 + A · S / (S + 1)` keyed on `S = 0.25 R + 0.50 G + 0.25 B` and applied before the default black toe (so it stretches the shadow key too, and keeps colors' saturation). Its amplitude `1 + A(w, L) = (1 + A₁₀₀(L))^(w^1.409)` with `A₁₀₀(L) = (4 / min(L, 2))² − 1` follows the photo's level `PhotoMeasures::hdr_whites_level` (from the non-flat 99th-percentile grid luminance, Exposure, and narrow-DR lift) and plateaus from a level of 2 up. Rendered up to +50; above it refused because the per-photo level still misses Camera Raw on holdout photos at +75 and +100. |
+| Whites | A measured gain over scene value (`scene_tone::hdr_whites`), the same at every sensor white and HDR limit. Negative Whites is the same at every photo maximum too (the gained curve RGBTone). Positive Whites is Camera Raw 19.0.1's closed-form gain `1 + A · S / (S + 1)` keyed on `S = 0.25 R + 0.50 G + 0.25 B` and applied before the default black toe (so it stretches the shadow key too, and keeps colors' saturation). Its amplitude `1 + A(w, L) = (1 + A₁₀₀(L))^(w^1.385)` with `A₁₀₀(L) = (4 / min(L, 2))² − 1` follows the photo's level `PhotoMeasures::hdr_whites_level` (from `hdr_whites_quantiles`: built-in lens vignetting and distortion crop when active, 3×3 median, non-flat 99th-percentile on the 128 px grid excluding flat/dark-noise cells, pre-median `hdr_whites_p01` narrow-DR lift, and Exposure) and plateaus from a level of 2 up. Renders across the full −100 to +100 range. |
 | Blacks, default black | As in SDR, on values below 1; values above white are left alone. |
 | Profile look table | An HDR profile's 3D table on overrange-encoded values, as the DNG SDK applies it; an ordinary profile's keeps the values above white it scales, its value looked up in the table's own encoding (an sRGB-encoded table's, as camera-matching profiles have, extended above white), and above scene value 1, past its last value slice, a linear table's hue shift fades out over two stops (`camera_profiles::HDR_TABLE_FADE`) rather than holding that slice's, which turned bright warm light yellow: channel by channel from the held result to the hue-unshifted one (its saturation and value scales kept), each channel at least 0.45 of the held one (`HDR_TABLE_FLOOR`), so no channel falls as the light brightens and brightness keeps its order through the curve after; an sRGB-encoded table (a camera-matching profile's, Monochrome ones among them) holds its top slice ([hue above white](records/hdr-stage1-results.md#hue-above-white)). An HDR profile's sRGB-encoded table looks up the sRGB encoding of the overrange-encoded value. |
-| Profile tone curve | `camera_profiles::hdr_tone`: an HDR profile's curve by the DNG SDK's overrange rule; an ordinary curve by the measured extension (ACR3's measured HDR curve, and a fitted deviation for other curves); a curve that never brightens as the identity. RGBTone, except an ordinary curve above white: each channel through it from white up, blended from RGBTone at half white (`hdr_tone::channels_above_white`), as RGBTone along the extension's rising slope turned warm light yellow ([hue above white](records/hdr-stage1-results.md#hue-above-white)). |
+| Profile tone curve | `camera_profiles::hdr_tone`: an HDR profile's curve by the DNG SDK's overrange rule; a curve that never brightens as the identity; any brightening ordinary curve follows itself up to the tangent point from `(1.0, 1.37255)` (`2.6425×` graphics white at scene white) onto its concave shoulder in `hdr_look::encode` space, then continues straight along that tangent line (C¹-linear above `~16.29×` white via `hdr_look::decode`), covering ACR3 and every camera-matching curve including Fujifilm HS20/HS30EXR. RGBTone, except an ordinary curve above white: each channel through it from white up, blended from RGBTone at half white (`hdr_tone::channels_above_white`), as RGBTone along the extension's rising slope turned warm light yellow ([hue above white](records/hdr-stage1-results.md#hue-above-white)). |
 | Look table | A look's HSV table (Adobe Color's and the other Adobe Raw looks', RAWmakase Color's) after the profile's, on overrange-encoded values, as the DNG SDK applies an HDR profile's, unclipped. |
-| Look curve | `camera_profiles::hdr_look`, after the profile's curve: the look's curve in an encoding that is sRGB's up to graphics white and logarithmic above. A curve that ends at white follows itself up to its largest lift, then runs parallel to the identity at that lift, at most 16 (so a curve that never lifts renders as the identity); one that ends below white continues along its slope there. A look whose curve is the identity (a `.cube` look's) applies none, so its light above 16 is not held there. RGBTone. |
+| Look curve | `camera_profiles::hdr_look`, after the profile's curve: the look's curve in an encoding that is sRGB's up to graphics white, C¹-logarithmic up to `KNEE` (~16.29 times white), and C¹-linear above `KNEE`. A curve that ends at white follows itself up to its largest lift, then runs parallel to the identity at that lift, at most 16 (so a curve that never lifts renders as the identity); one that ends below white continues along its slope there. A look whose curve is the identity (a `.cube` look's) applies none, so its light above 16 is not held there. RGBTone. |
 | Look settings | A look's own sliders and settings (Lightroom's B&W and creative looks carry Contrast, Blacks, Exposure, Saturation, color mixer and parametric-curve settings) are added to the user's, as in SDR (`Recipe::with_profile_adjustments`), and render as those sliders do; one whose rendering isn't measured refuses the master, naming the look. A B&W look renders the black & white mix. |
 | Profile Amount | As in SDR, the look's table, RGB table, curve and settings at that amount (`Enhanced::at_amount`), then rendered by the rules here. |
 | Contrast | `develop::basic_tone::HdrContrast`, after the look, from the SDR Contrast curve at the photo's pivot (measured on the SDR rendering), in the look curve's encoding. Positive Contrast follows its curve up to its largest lift, then runs parallel to the identity at that lift; negative Contrast is its curve stretched in stops, its fixed point 1.671 times higher and white at 16. Above 16 positive Contrast adds a constant and negative continues along its slope. RGBTone. |
 | Levels | RAWmakase's own (Camera Raw has none), after Contrast: as a point curve of its shape renders, as in SDR up to white and along its slope at white above it (none when the white point is below white). |
 | Parametric curve | After Levels, RGBTone on the same encoding, its regions and splits laid over black to four stops above white (16); values above 16 are left alone. |
-| Point curve | `color::hdr_curve::apply_master`, after the parametric curve: the master curve via Camera Raw's C1-smooth hue-preserving secant on the look curve's encoding, as in SDR up to white; above it, along the curve's slope at its last point (a natural spline's own derivative there, before clamping), held back above 16 times white toward about 49 times (`hdr_curve::hold`), as Camera Raw holds steep curves. A curve whose last point is left of white continues along that slope from its last point, below white too, where SDR holds its value; it renders when that reaches at most 1.06 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`), and steeper ones are refused. |
+| Point curve | `color::hdr_curve::apply_master`, after the parametric curve: the master curve via Camera Raw's C1-smooth hue-preserving secant on `hdr_look::encode`'s C¹ log-to-linear encoding, as in SDR up to white; above the curve's last knot, straight along its natural-spline derivative there (the C¹-linear top branch of `hdr_look::decode` above ~16.29× white matches Camera Raw's high-slope ceiling without a separate hold heuristic). A curve whose last point is left of white continues along that slope from its last point, below white too, where SDR holds its value — including steep left-of-white curves. |
 | Refine Saturation | `color::hdr_curve::apply_master`, on the master point curve from 0% to 100%: SDR's rule on the same encoded values — keeping the color's channel differences from before the curve around the Photoshop luma (`0.30 R + 0.59 G + 0.11 B`) of the per-channel curved color `[f(R), f(G), f(B)]`, without SDR's bound at white (with it light above white loses its color). |
 | Channel curves | `color::hdr_curve::channel`, after the master curve: each channel's own curve on that channel of the look curve's encoding of ProPhoto RGB, by the master curve's rule, its output held at 16. An identity curve leaves its channel alone. |
 | Look's channel curves | After the user's channel curves (`tone::LookChannels`, docs/lightroom-profiles.md#channel-curves-in-looks): each of the look's Red, Green and Blue curves on that channel of the same encoding, by the rule of the look's curve above. An identity curve leaves its channel alone. |
@@ -552,10 +552,10 @@ HDR reference family):
 | Shadows | The SDR local tone operator (`develop::local_tone`) on scene values, unclipped: its gain at a pixel's base level as in SDR, before S3. |
 | Highlights | Positive: the SDR operator's lift as for Shadows up to the stop under 1.5 stops below the sensor's white (log2 scene luminance at the recipe's Exposure: near graphics white at the photo's own exposure, under it when Exposure darkens the photo). Over that stop the lift `s·G` fades into `room·tanh(s^0.8·1.1·G / room)`, `room` being the distance to 0.1 stop under the sensor's white (`develop::hdr_highlights`), as Camera Raw's converges under a ceiling that moves with Exposure whatever the slider. Under that knee the rule's lift is held softly under the level the knee renders to (the rule itself up to half the room to it), and over the fade it rises to the saturated lift only where that is higher, so a brighter pixel never renders darker and nothing passes the ceiling. At +100, above white, it is 0.119 / 0.273 stop from Camera Raw (median / p95) on the validation photos and 0.102 / 0.199 on the holdout (the rule alone 0.190 / 0.700 and 0.116 / 0.351), and 0.055 / 0.065 with the photos 2 stops darker (2.330 / 2.499): at their own exposure still 2 to 4 times SDR's error below white ([record](records/hdr-stage1-results.md#highlights-and-shadows)). Negative: the SDR rule's pull unchanged. At −100, above white, it is 0.097 / 0.269 stop from Camera Raw on the validation photos and 0.155 / 0.231 on the holdout, at −50 0.049 / 0.155 and 0.083 / 0.121: 2 to 7 times SDR's error below white, with no bias on average (each photo's own strength; softer than Camera Raw's on night scenes), and its color within SDR's at the photo's own exposure. Both signs render though they miss the rule for refused controls ([decisions](records/hdr-stage1-results.md#decisions)). |
 | Clarity | −100 to +50: negative Clarity (`develop::clarity`) runs after `GlobalTone` as Camera Raw 19.0.1's linear-light Gaussian blur of fast ProPhoto luminance (`L255 = 0.25 R + 0.50 G + 0.25 B`, σ = `0.01416` × long edge), blended in `sqrt(L255)` with post-Exposure shadow taper (`L255^(1/4)` smootherstep from `0.005` to `0.222`) and squared back to linear luminance (`L_out = ((1 − a_eff)·sqrt(L) + a_eff·sqrt(B))²`, with residual lens-vignetting alignment between the measurement copy and render, and no highlight taper or `+1.0 EV` lift cap in HDR); positive Clarity (`develop::clarity_rule`) runs on scene values up to +50. Above +50 it is refused (+75 and +100 miss on holdout). |
-| Dehaze | −70 to +100: the SDR operator, with the photo's haze, unclipped, as in SDR. Below −70 it is refused (−100 still misses below white on holdout). |
+| Dehaze | −100 to +100: the SDR operator, with the photo's haze, unclipped, as in SDR (negative Dehaze uses Camera Raw 19.0.1's geometric slider law `p · (I_100 / p)^m`, transmission `t_100 = (1 − 0.86 d)^4.7`, and additive smoothstep-tapered Exposure-invariant veil floor `0.0295 · mean(Y / sensor_white)`). |
 | Post-crop vignette | Darkening in Highlight Priority runs in S3 (`CurveSet::set_vignette`, keyed on `max(R, G, B) / 2^(exposure + camera_exposure)`) and in Color Priority runs in S4 (`CameraProfile::finish_hdr_with`, before the profile tone curve, `white = 1.0`), both with full `Highlights` protection; Paint Overlay (both signs) and Highlight/Color Priority lightening run after sharpening in `hdr_spatial_finish` on linear values, unclipped ([Vignette and grain](#vignette-and-grain)). |
 | Grain | After the vignette: SDR's grain added to sRGB-curve-encoded values extended above 1, its strength going on above white and fading out by 16 times white. |
-| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity (−100 to +50), Dehaze (−50 to +100) and Texture through the same stages as their global sliders, weighted by the mask (negative Clarity composing multiplicatively at `0.75×` mask attenuation); Contrast below white only, Color fading out by white, Whites, Blacks, Saturation and Hue (at any Amount and overlapping), Sharpness and Noise on the encoded master; Point Tone Curves (0–200% Amount for `[0, 1]` curves) and Color Grading (at any Amount) sequentially per mask in linear ProPhoto RGB ([Masks](#masks)). |
+| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity (−100 to +50), Dehaze (−100 to +100) and Texture through the same stages as their global sliders, weighted by the mask (negative Clarity composing multiplicatively at `0.75×` mask attenuation; negative mask Dehaze scaling at `1.25×` and clamping combined negative Dehaze at `−100`); Contrast below white only, Color fading out by white, Whites, Blacks, Saturation and Hue (at any Amount and overlapping), Sharpness and Noise on the encoded master; Point Tone Curves (0–200% Amount for `[0, 1]` curves, 0–100% for curves ending left of white) and Color Grading (at any Amount) sequentially per mask in linear ProPhoto RGB ([Masks](#masks)). |
 | HDR limit | Each channel rolled off to 2^limit from 97% of it (`model::hdr::roll_off`), last. |
 | Sharpening, resizing | On sRGB-curve-encoded values of the master's primaries, unclipped, with ProPhoto luminance; the limit applies after them. |
 
@@ -804,8 +804,8 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   stay 2-point lines; all other curves form `g = scale(a − 1)` and resample `g(f(x))` at
   16 evenly spaced integer-rounded knots `x_k = 17·k / 255` into a refitted natural cubic
   spline) for both SDR and HDR (`0.002–0.016` stop median above white across twelve photos
-  at Amount 150–200%). Curves ending left of white stay refused above Amount 100%, and
-  curves ending steeply left of white (`> LEFT_END_MEASURED`) stay refused at any Amount.
+  at Amount 150–200%). Curves ending left of white render up to Amount 100% (including
+  steep ones) and stay refused above Amount 100%.
 - **Color Grading** at any Amount (0–200%): runs after the mask's point curves in linear
   ProPhoto RGB (and after Black & White conversion, as in SDR), grading each channel in
   the normalized HDR tone-curve encoding `u = hdr_look::encode(x) / hdr_look::encode(16)`
@@ -817,35 +817,31 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   (`0.004–0.016` stop median above white across twelve validation and holdout photos at
   Amount 150–200%).
 
-A Curve that ends left of white at Amount above 100% or ends steeply left of white
+A Curve that ends left of white at Amount above 100%
 refuses the master by name. A mask's Clarity renders where both the masks' own Clarity
 and, with the photo's and a look's own, every pixel stays from −100 to +50, the global
 slider's range: positive masks add to the photo's in the global slider's stage, while
 negative masks compose multiplicatively with Camera Raw's 0.75× mask attenuation
 (`clarity::combined_neg_alpha`). The check is conservative, taking each mask's Clarity
-at its Amount as reaching every pixel. A mask's Dehaze renders from −50 up to +100, and within
-−70 to +100 with the photo's and look's own, overlapping masks added: it adds to the
-photo's in the global slider's stage too, and above +60 the master's is a little
-stronger, growing to 1.1 times at +100 (`scene_tone::hdr_mask_dehaze`), as Camera Raw's
-mask Dehaze is stronger than its global slider; past +100 the haze fraction continues
-along its last segment (`haze::omega_hdr`). Negative mask Dehaze below −50 is refused:
-at −70 the master misses below white by 0.012 stop (`0.451` against SDR `0.439` on six
-photos), while −30 and −50 pass cleanly. A masked master renders on the CPU.
+at its Amount as reaching every pixel. A mask's Dehaze renders across the full −100 to
++100 range, and up to +100 alone or combined with the photo's and look's own, overlapping
+masks added: negative mask Dehaze on RAW/HDR files scales by Camera Raw's `1.25×` factor
+and clamps the combined negative total at −100 (`SceneTone::apply_dehaze`), while positive
+mask Dehaze adds to the photo's in the global slider's stage and above +60 grows up to
+1.1 times at +100 (`scene_tone::hdr_mask_dehaze`), past +100 continuing along
+`haze::omega_hdr`'s last segment. A masked master renders on the CPU.
 
 ## What is refused
 
 `model::hdr::check_recipe` refuses the master, not the edit, when the edit uses
 something without a measured HDR rendering: a negative conversion (its positive is a
-print, [negative conversion](negative-conversion.md#limits)), Whites above
-+50, a point curve (global or in a
-mask, master or channel) whose last point is left of white and which, continued from
-it, passes 1.06 at white in the curve's encoding (`hdr_curve::LEFT_END_MEASURED`),
-Clarity above +50, Dehaze below −70,
+print, [negative conversion](negative-conversion.md#limits)), Clarity above +50,
 a mask's Curve that ends left of white at Amount above 100%, a mask's Clarity outside
 −100 to +50 (alone or with the photo's own), a mask's
-Dehaze below −50 or outside −70 to +100 with the photo's own, a look that sets any of
+Dehaze above +100 (alone or with the photo's own), an ordinary profile curve that ends
+below white or lacks a concave shoulder tangent, and a look that sets any of
 these ("Clarity above +50, which the look sets, …"; Adobe
-Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render), and ordinary tone curves unlike the measured family. The edit stays valid and keeps HDR on, so nothing is downgraded:
+Vivid's Clarity +10 and Adobe Landscape's Highlights −12 render). The edit stays valid and keeps HDR on, so nothing is downgraded:
 its SDR rendition renders all of it, and the reason is shown where the master is
 asked for.
 
@@ -858,10 +854,11 @@ These files qualify:
   HLG or linear light, at full range, in BT.709, BT.2020 or Display P3 (RAWmakase's
   own HDR exports among them), or in [other primaries](#other-primaries-and-curves)
   ITU-T H.273 gives chromaticities for, and a JPEG XL in custom chromaticities;
-- a HEIC whose `nclx` says PQ or HLG in BT.709, BT.2020, Display P3 or the
-  [other primaries](#other-primaries-and-curves), with a matrix of BT.709, BT.601 or
-  BT.2020's non-constant luminance, and no ICC profile or one whose `cicp` tag says
-  the same, on macOS and where libheif decodes it ([HDR HEIC](#hdr-heic));
+- a HEIC whose `nclx` or ICC profile `cicp` tag says PQ or HLG (at full range) in
+  BT.709, BT.2020, Display P3 or the [other primaries](#other-primaries-and-curves),
+  with a matrix (from `nclx`, or from the HEVC SPS VUI when `nclx` is absent, falling
+  back to MIAF's BT.601 default when VUI omits it) of BT.709, BT.601 or BT.2020's
+  non-constant luminance, on macOS and where libheif decodes it ([HDR HEIC](#hdr-heic));
 - on macOS, and where libheif decodes it, a HEIC with a gain map over an SDR base:
   an iPhone's own (Apple's auxiliary image) or an ISO 21496-1 `tmap`
   ([HEIC gain maps](#heic-gain-maps));
@@ -967,9 +964,11 @@ RAWmakase has no HEVC decoder ([dependencies](dependencies.md)), so an HDR HEIC'
 light decodes exactly only where the system's decoder gives its signal back as coded,
 converted to RGB by the file's matrix and range and nothing else. Its color is that
 of its ICC profile when it has one, which then describes the pixels, an `nclx` beside
-it giving only how they convert to RGB (ISO/IEC 23008-12); without a profile, the
-`nclx`'s. So a profile's `cicp` tag names its HDR, an `nclx` beside it gives the
-matrix, and an HDR `nclx` must say the same HDR as the profile.
+it (or, when `nclx` is absent, the HEVC SPS VUI color description in `hvcC`, or MIAF's
+default BT.601 when VUI omits the matrix) giving only how they convert to RGB
+(ISO/IEC 23008-12); without a profile, the `nclx`'s. So a profile's `cicp` tag names
+its HDR, an `nclx` or HEVC SPS VUI beside it gives the matrix, and an HDR `nclx` or
+HDR VUI must say the same HDR as the profile.
 
 - **macOS:** ImageIO decodes the file into a color space of its own, CoreGraphics'
   space of its CICP (`kCGColorSpaceITUR_2100_PQ` and the others) or one of its
@@ -988,15 +987,13 @@ The signal then decodes as any HDR file's does, by BT.2100, in f32, and its Libr
 preview is RAWmakase's tone map. Refused for Develop:
 - **"HDR"** on Windows, whose decoder (Windows Imaging Component with Microsoft's
   extensions) isn't checked, and CI's Windows runners have no HEVC extension to
-  check it with; with HDR only a profile's `cicp` names, without an `nclx`, whose
-  matrix is then the HEVC stream's own or MIAF's default (BT.601), which RAWmakase
-  doesn't read and the decoders aren't checked to agree on (libheif converts constant
-  luminance as non-constant), though both give the fixture's patches back; with a
-  profile without a `cicp` tag of PQ or HLG at full range beside an HDR `nclx`, which
-  then describes SDR pixels; with a profile whose `cicp` says other primaries or
-  another transfer than the `nclx`; and in XYZ or unspecified primaries;
-- **"HDR matrix N"** for an `nclx` matrix that isn't one: constant luminance (10, 13)
-  and ICtCp (14).
+  check it with; without an `nclx` when the HEVC SPS VUI cannot be parsed from `hvcC`
+  (or tiles disagree on it); with a profile without a `cicp` tag of PQ or HLG at full
+  range beside an HDR `nclx`, which then describes SDR pixels; with a profile whose
+  `cicp` says other primaries or another transfer than an HDR `nclx` or HDR VUI; and
+  in XYZ or unspecified primaries;
+- **"HDR matrix N"** for an `nclx` or HEVC SPS VUI matrix that isn't one: constant
+  luminance (10, 13) and ICtCp (14).
 
 ### HEIC gain maps
 

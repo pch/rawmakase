@@ -3313,6 +3313,14 @@ mod tests {
                 HdrGamut::Rec2020.prophoto_to_rgb(),
                 bt2020,
             ),
+            // PQ in BT.2020 named only by an ICC profile's `cicp` (without an `nclx`),
+            // its BT.601 matrix verified from the HEVC SPS VUI.
+            (
+                "hdr-pq-icc.heic",
+                "pq",
+                HdrGamut::Rec2020.prophoto_to_rgb(),
+                bt2020,
+            ),
         ] {
             if cfg!(windows) {
                 assert_eq!(super::probe(&fixture(name)).unwrap_err().0, "HDR");
@@ -3363,6 +3371,7 @@ mod tests {
     #[test]
     fn hdr_heics_that_dont_decode_exactly_are_refused() {
         use super::heif::{Nclx, cicp_profile, hdr_refusal};
+        use super::hevc::Vui;
         let nclx = |primaries, transfer, matrix| {
             Some(Nclx {
                 primaries,
@@ -3371,51 +3380,197 @@ mod tests {
                 full_range: true,
             })
         };
+        let vui = |primaries, transfer, matrix, full_range| {
+            Some(Vui {
+                primaries,
+                transfer,
+                matrix,
+                full_range,
+            })
+        };
         let icc =
             |primaries, transfer| cicp_profile(primaries, transfer).unwrap().encode().unwrap();
         let (pq, pq_p3, sdr) = (icc(9, 16), icc(12, 16), icc(12, 13));
-        let why = |n: Option<Nclx>, icc: Option<&Vec<u8>>| {
-            hdr_refusal(n, icc.map(|i| i.as_slice())).map(|u| u.0)
+        let why = |n: Option<Nclx>, icc: Option<&Vec<u8>>, v: Option<Vui>| {
+            hdr_refusal(n, icc.map(|i| i.as_slice()), v).map(|u| u.0)
         };
-        assert_eq!(why(nclx(9, 13, 14), None), None, "SDR is the decoder's");
-        assert_eq!(why(None, Some(&sdr)), None, "SDR is the decoder's");
+        assert_eq!(
+            why(nclx(9, 13, 14), None, None),
+            None,
+            "SDR is the decoder's"
+        );
+        assert_eq!(why(None, Some(&sdr), None), None, "SDR is the decoder's");
         if cfg!(windows) {
-            assert_eq!(why(nclx(9, 16, 9), None).as_deref(), Some("HDR"));
-            assert_eq!(why(None, Some(&pq)).as_deref(), Some("HDR"));
+            assert_eq!(why(nclx(9, 16, 9), None, None).as_deref(), Some("HDR"));
+            assert_eq!(
+                why(None, Some(&pq), vui(Some(1), Some(13), Some(6), Some(true))).as_deref(),
+                Some("HDR")
+            );
             return;
         }
         for matrix in [1, 5, 6, 9] {
-            assert_eq!(why(nclx(9, 16, matrix), None), None);
-            assert_eq!(why(nclx(12, 18, matrix), None), None);
+            assert_eq!(why(nclx(9, 16, matrix), None, None), None);
+            assert_eq!(why(nclx(12, 18, matrix), None, None), None);
+            assert_eq!(
+                why(
+                    None,
+                    Some(&pq),
+                    vui(Some(1), Some(13), Some(matrix as u8), Some(true))
+                ),
+                None
+            );
         }
-        assert_eq!(why(nclx(1, 16, 1), None), None);
-        assert_eq!(why(nclx(2, 16, 9), None).as_deref(), Some("HDR"));
+        assert_eq!(why(nclx(1, 16, 1), None, None), None);
+        assert_eq!(why(nclx(2, 16, 9), None, None).as_deref(), Some("HDR"));
         // DCI-P3 with its own white opens; XYZ primaries don't.
-        assert_eq!(why(nclx(11, 16, 9), None), None);
-        assert_eq!(why(nclx(10, 16, 9), None).as_deref(), Some("HDR"));
-        assert_eq!(why(nclx(9, 16, 10), None).as_deref(), Some("HDR matrix 10"));
-        assert_eq!(why(nclx(9, 18, 14), None).as_deref(), Some("HDR matrix 14"));
-        // A profile describes the pixels: HDR its `cicp` names opens beside an `nclx`,
-        // which then gives only the matrix. Without one, the matrix is the HEVC
-        // stream's or MIAF's default, unread: refused, as the fixture is. A profile that
-        // doesn't say the HDR an `nclx` says, or says other HDR, is refused.
-        assert_eq!(why(None, Some(&pq)).as_deref(), Some("HDR"));
+        assert_eq!(why(nclx(11, 16, 9), None, None), None);
+        assert_eq!(why(nclx(10, 16, 9), None, None).as_deref(), Some("HDR"));
         assert_eq!(
-            super::probe(&fixture("hdr-pq-icc.heic")).unwrap_err().0,
-            "HDR"
+            why(nclx(9, 16, 10), None, None).as_deref(),
+            Some("HDR matrix 10")
         );
-        assert_eq!(why(nclx(9, 16, 9), Some(&pq)), None);
-        assert_eq!(why(nclx(1, 13, 6), Some(&pq)), None);
         assert_eq!(
-            why(nclx(9, 16, 14), Some(&pq)).as_deref(),
+            why(nclx(9, 18, 14), None, None).as_deref(),
             Some("HDR matrix 14")
         );
-        assert_eq!(why(nclx(9, 16, 9), Some(&sdr)).as_deref(), Some("HDR"));
-        assert_eq!(why(nclx(9, 16, 9), Some(&pq_p3)).as_deref(), Some("HDR"));
-        assert_eq!(why(nclx(9, 18, 9), Some(&pq)).as_deref(), Some("HDR"));
-        assert_eq!(why(None, Some(&icc(10, 16))).as_deref(), Some("HDR"));
+        // A profile describes the pixels: HDR its `cicp` names opens beside an `nclx`,
+        // or without one when the HEVC SPS VUI names a supported matrix (or omits it,
+        // defaulting to MIAF's BT.601). Unparsed VUI, unsupported VUI matrices (10, 13,
+        // 14), narrow-range ICC `cicp`, or conflicting HDR primaries/transfer are refused.
+        assert_eq!(why(None, Some(&pq), None).as_deref(), Some("HDR"));
+        assert_eq!(why(None, Some(&pq), Some(Vui::default())), None);
+        assert_eq!(
+            why(None, Some(&pq), vui(None, None, Some(2), Some(true))),
+            None
+        );
+        for bad in [10u8, 13, 14] {
+            assert_eq!(
+                why(
+                    None,
+                    Some(&pq),
+                    vui(Some(9), Some(16), Some(bad), Some(true))
+                )
+                .as_deref(),
+                Some(format!("HDR matrix {bad}").as_str())
+            );
+        }
+        assert_eq!(
+            why(
+                None,
+                Some(&pq),
+                vui(Some(12), Some(16), Some(9), Some(true))
+            )
+            .as_deref(),
+            Some("HDR")
+        );
+        assert_eq!(
+            why(None, Some(&pq), vui(Some(9), Some(18), Some(9), Some(true))).as_deref(),
+            Some("HDR")
+        );
+        // Narrow-range ICC `cicp` is refused.
+        let mut narrow_pq_prof = cicp_profile(9, 16).unwrap();
+        narrow_pq_prof.cicp.as_mut().unwrap().full_range = false;
+        let narrow_pq = narrow_pq_prof.encode().unwrap();
+        assert_eq!(
+            why(
+                None,
+                Some(&narrow_pq),
+                vui(Some(1), Some(13), Some(6), Some(true))
+            )
+            .as_deref(),
+            Some("HDR")
+        );
+        super::probe(&fixture("hdr-pq-icc.heic")).unwrap();
+        assert_eq!(why(nclx(9, 16, 9), Some(&pq), None), None);
+        assert_eq!(why(nclx(1, 13, 6), Some(&pq), None), None);
+        assert_eq!(
+            why(nclx(9, 16, 14), Some(&pq), None).as_deref(),
+            Some("HDR matrix 14")
+        );
+        assert_eq!(
+            why(nclx(9, 16, 9), Some(&sdr), None).as_deref(),
+            Some("HDR")
+        );
+        assert_eq!(
+            why(nclx(9, 16, 9), Some(&pq_p3), None).as_deref(),
+            Some("HDR")
+        );
+        assert_eq!(why(nclx(9, 18, 9), Some(&pq), None).as_deref(), Some("HDR"));
+        assert_eq!(
+            why(None, Some(&icc(10, 16)), Some(Vui::default())).as_deref(),
+            Some("HDR")
+        );
         // libheif's own PQ file, the matrix BT.2020's, opens.
         super::probe(&fixture("pq.heic")).unwrap();
+
+        // Patching `hdr-pq-icc.heic`'s SPS VUI `matrix_coeffs` to unsupported matrices
+        // (10 = BT.2020 CL, 13 = chromaticity-derived CL, 14 = ICtCp) is rejected by
+        // `probe` with `"HDR matrix N"`.
+        let base = std::fs::read(fixture("hdr-pq-icc.heic")).unwrap();
+        let hvcc_at = base.windows(4).position(|w| w == b"hvcC").unwrap();
+        let hvcc_len = u32::from_be_bytes(base[hvcc_at - 4..hvcc_at].try_into().unwrap()) as usize;
+        let hvcc_end = hvcc_at - 4 + hvcc_len;
+        // Locate the SPS NAL (header 0x42, 0x01) inside `hvcC`.
+        let sps_rel = base[hvcc_at..hvcc_end]
+            .windows(2)
+            .position(|w| w == [0x42, 0x01])
+            .unwrap();
+        let sps_at = hvcc_at + sps_rel;
+        let sps_len = u16::from_be_bytes([base[sps_at - 2], base[sps_at - 1]]) as usize;
+        let sps_nal = &base[sps_at..sps_at + sps_len];
+        // Unescape RBSP, locate `(primaries=1, transfer=13, matrix=6)` in bits, and
+        // replace `matrix` in place (same byte length for 10, 13, 14).
+        let mut rbsp = Vec::with_capacity(sps_nal.len());
+        let mut zeros = 0;
+        for &b in &sps_nal[2..] {
+            if zeros >= 2 && b == 3 {
+                zeros = 0;
+                continue;
+            }
+            zeros = if b == 0 { zeros + 1 } else { 0 };
+            rbsp.push(b);
+        }
+        let mut bits: Vec<u8> = rbsp
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1))
+            .collect();
+        let pat: Vec<u8> = [
+            1u8, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0,
+        ]
+        .to_vec();
+        let bit_pos = bits
+            .windows(pat.len())
+            .position(|w| w == pat.as_slice())
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [10u8, 13, 14] {
+            for i in 0..8 {
+                bits[bit_pos + 18 + i] = (bad >> (7 - i)) & 1;
+            }
+            let patched_rbsp: Vec<u8> = bits
+                .chunks(8)
+                .map(|c| c.iter().fold(0u8, |a, &b| (a << 1) | b))
+                .collect();
+            let mut patched_nal = vec![0x42, 0x01];
+            let mut z = 0;
+            for b in patched_rbsp {
+                if z >= 2 && b <= 3 {
+                    patched_nal.push(3);
+                    z = 0;
+                }
+                z = if b == 0 { z + 1 } else { 0 };
+                patched_nal.push(b);
+            }
+            assert_eq!(patched_nal.len(), sps_len);
+            let mut file_bytes = base.clone();
+            file_bytes[sps_at..sps_at + sps_len].copy_from_slice(&patched_nal);
+            let path = dir.path().join(format!("hdr-pq-icc-m{bad}.heic"));
+            std::fs::write(&path, file_bytes).unwrap();
+            assert_eq!(
+                super::probe(&path).unwrap_err().0,
+                format!("HDR matrix {bad}")
+            );
+        }
     }
 
     /// The light of a HEIC gain-map fixture in linear Display P3, and its base (its

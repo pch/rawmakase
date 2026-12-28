@@ -333,6 +333,8 @@ pub(super) struct HeicFile {
     pictures: Vec<(u32, Arc<hevc::Config>)>,
     icc: Option<Vec<u8>>,
     nclx: Option<Nclx>,
+    /// The HEVC SPS VUI color description shared by all tiles of the primary image.
+    vui: Option<hevc::Vui>,
     orientation: Orientation,
     refused: Option<Unsupported>,
     /// Its gain map, read where the system decoder decodes maps (not on Windows),
@@ -409,10 +411,14 @@ impl HeicFile {
                 .all(|(_, c)| (c.depth, c.chroma) == (depth, chroma)),
             "The HEIF image's tiles differ in depth or chroma"
         );
+        let vui = layout.tiles[0]
+            .1
+            .vui
+            .filter(|first| layout.tiles.iter().all(|(_, c)| c.vui == Some(*first)));
         let animated = [b"msf1", b"hevc", b"hevx", b"hevm", b"hevs"];
         // The system's decoder decides what chroma and depth it reads, and
         // says what to install when there is none.
-        let refused = if let Some(why) = heif::hdr_refusal(nclx, icc.as_deref()) {
+        let refused = if let Some(why) = heif::hdr_refusal(nclx, icc.as_deref(), vui) {
             Some(why)
         } else if heif.brands.iter().any(|b| animated.contains(&b)) {
             Some(Unsupported("animated".into()))
@@ -429,6 +435,7 @@ impl HeicFile {
             pictures,
             icc,
             nclx,
+            vui,
             refused,
             map,
             map_pictures,
@@ -473,7 +480,7 @@ impl HeicFile {
         }
         if let Some(own) = self.own_thumbnail.clone() {
             let own = [own];
-            if self.stored_in(&own).is_err() || self.coded_in(&own).is_err() {
+            if self.stored_in(&own).is_err() || self.coded_in(&own, None).is_err() {
                 self.own_thumbnail = None;
             }
         }
@@ -548,7 +555,7 @@ impl HeicFile {
     /// profile's, that [`heif::hdr_refusal`] doesn't refuse.
     pub(super) fn hdr_decodes(&self) -> bool {
         let icc = self.icc.as_deref();
-        heif::names_hdr(self.nclx, icc) && heif::hdr_refusal(self.nclx, icc).is_none()
+        heif::names_hdr(self.nclx, icc) && heif::hdr_refusal(self.nclx, icc, self.vui).is_none()
     }
 
     /// Its gain map, as [`gain_map_of`] reads it; refused or not, the image opens
@@ -588,11 +595,21 @@ impl HeicFile {
     /// 160×64), and the decoded image is still held to the header's size.
     fn coded_within(&mut self) -> Result<()> {
         let pictures = self.pictures.clone();
-        self.coded_in(&pictures)
+        let expected_vui = if self.nclx.is_none() && self.hdr_decodes() {
+            self.vui
+        } else {
+            None
+        };
+        self.coded_in(&pictures, expected_vui)
     }
 
-    /// [`HeicFile::coded_within`] of `pictures`.
-    fn coded_in(&mut self, pictures: &[(u32, Arc<hevc::Config>)]) -> Result<()> {
+    /// [`HeicFile::coded_within`] of `pictures`. When `expected_vui` is `Some`,
+    /// primary image tiles' in-band SPS NAL units (if any) must agree with it.
+    fn coded_in(
+        &mut self,
+        pictures: &[(u32, Arc<hevc::Config>)],
+        expected_vui: Option<hevc::Vui>,
+    ) -> Result<()> {
         let too_large = || anyhow!("The HEVC image is coded at more than 150 megapixels");
         // Each distinct picture, and how often it is placed.
         let mut placed: Vec<(u32, u128, &hevc::Config)> = Vec::new();
@@ -619,6 +636,7 @@ impl HeicFile {
         // identical tiles may have, read and count it once.
         let larger = || anyhow!("The HEIF image data is larger than the file");
         let mut budget = self.file.metadata()?.len();
+        let mut counted = std::collections::HashSet::new();
         let mut read = HashMap::new();
         let mut total = 0;
         for (id, count, config) in placed {
@@ -626,19 +644,24 @@ impl HeicFile {
                 .heif
                 .extents(id)
                 .ok_or_else(|| anyhow!("The HEIF image data is missing or cut off"))?;
-            let key = (stored, config.length_size);
+            let check_vui =
+                expected_vui.filter(|_| self.layout.tiles.iter().any(|(tid, _)| *tid == id));
+            let extent_key = (stored.clone(), config.length_size);
+            let key = (stored, config.length_size, check_vui);
             let in_data = match read.get(&key) {
                 Some(largest) => *largest,
                 None => {
                     let len = key.0.1.iter().try_fold(0u64, |n, (_, l)| n.checked_add(*l));
-                    budget = len
-                        .and_then(|len| budget.checked_sub(len))
-                        .ok_or_else(larger)?;
+                    if counted.insert(extent_key) {
+                        budget = len
+                            .and_then(|len| budget.checked_sub(len))
+                            .ok_or_else(larger)?;
+                    }
                     let data = self
                         .heif
                         .data_up_to(&mut self.file, id, len.unwrap_or(0))
                         .ok_or_else(|| anyhow!("The HEIF image data is missing or cut off"))?;
-                    let largest = hevc::largest_coded_in(&data, config.length_size)
+                    let largest = hevc::largest_coded_in(&data, config.length_size, check_vui)
                         .ok_or_else(|| anyhow!("The HEVC image data is corrupt"))?;
                     *read.entry(key).or_insert(largest)
                 }
@@ -897,7 +920,7 @@ impl ImageDecoder for HeicFile {
         if let Ok(Some(map)) = &self.map {
             let (map, ours) = (map.clone(), self.map_pictures.clone());
             let all: Vec<_> = self.pictures.iter().chain(&ours).cloned().collect();
-            if self.stored_in(&ours).is_err() || self.coded_in(&all).is_err() {
+            if self.stored_in(&ours).is_err() || self.coded_in(&all, None).is_err() {
                 let _ = map.decoded.set(Err(gain_map::damaged()));
                 self.map = Ok(None);
             }
@@ -1048,6 +1071,7 @@ mod tests {
             chroma: 1,
             length_size: 4,
             coded: coded.to_vec(),
+            vui: None,
         }
     }
 
@@ -1370,6 +1394,12 @@ mod tests {
         let mut heic = HeicFile::open(&path).unwrap();
         heic.stored().unwrap();
         heic.coded_within().unwrap();
+        // When an ICC-only HDR primary requires VUI validation (`Some(vui)`) while
+        // the alpha sharing its extents does not (`None`), the shared extents must
+        // still be counted once against the file's byte budget.
+        let vui = heic.vui.expect("metadata.heic SPS VUI");
+        let pictures = heic.pictures.clone();
+        heic.coded_in(&pictures, Some(vui)).unwrap();
     }
 
     /// Extents that repeat one stretch of the file make an item larger than

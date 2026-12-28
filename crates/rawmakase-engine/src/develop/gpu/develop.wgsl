@@ -162,7 +162,7 @@ fn hsv_to_rgb(h: f32, v: f32, s: f32) -> vec3<f32> {
     return rgb;
 }
 fn hue_of(rgb: vec3<f32>, max_v: f32, d: f32) -> f32 {
-    if d < 1e-9 {
+    if d < max(max_v * 1e-5, 1e-9) {
         return 0.0;
     } else if max_v == rgb.x {
         return rem_euclid((rgb.y - rgb.z) / d, 6.0) / 6.0;
@@ -364,18 +364,25 @@ fn overrange_tone(x: f32) -> f32 {
     let top = tone_eval(1.0);
     return top + (x - 1.0) * (top - tone_eval(0.999)) / 0.001;
 }
-// hdr_look::encode and decode: the sRGB curve up to white, a log curve above it.
+// hdr_look::encode and decode: sRGB up to white, C1-logarithmic to LOOK_KNEE,
+// and C1-linear above LOOK_KNEE.
 fn look_encode(x: f32) -> f32 {
     if x <= 1.0 {
         return srgb_encode(max(x, 0.0));
     }
-    return 1.0 + LOOK_SLOPE / LOOK_BEND * log2(1.0 + LOOK_BEND * log2(x));
+    if x <= LOOK_KNEE {
+        return 1.0 + LOOK_SCALE * log((x + LOOK_OFFSET) / (1.0 + LOOK_OFFSET));
+    }
+    return LOOK_KNEE_ENCODED + (x - LOOK_KNEE) / LOOK_TOP_SLOPE;
 }
 fn look_decode(e: f32) -> f32 {
     if e <= 1.0 {
         return srgb_decode(max(e, 0.0));
     }
-    return exp2((exp2((e - 1.0) * LOOK_BEND / LOOK_SLOPE) - 1.0) / LOOK_BEND);
+    if e <= LOOK_KNEE_ENCODED {
+        return (1.0 + LOOK_OFFSET) * exp((e - 1.0) / LOOK_SCALE) - LOOK_OFFSET;
+    }
+    return LOOK_KNEE + LOOK_TOP_SLOPE * (e - LOOK_KNEE_ENCODED);
 }
 // LookTone::evaluate: a look curve (`evaluate_as_look`) with samples at `curve` and
 // its rule at `tone` (as `P_HDR_LOOK`) on an encoded value, and above where it ends,
@@ -474,24 +481,12 @@ fn encoded_curve(curve: u32, e: f32) -> f32 {
         return lut(offset(P_PARAMETRIC_LUT), 1024u, max(e, 0.0) / top) * top;
     }
     // HdrPointCurve::evaluate: the curve up to white (or its last point left of
-    // white), then on along its end slope, held above four stops over white
-    // (hdr_curve::hold) unless it is the identity.
-    var out = 0.0;
+    // white), then on along its end slope.
     let start = p(P_HDR_CURVES + 2u);
     if e <= start {
-        out = lut(offset(P_MASTER), 4096u, e);
-    } else {
-        out = p(P_HDR_CURVES + 3u) + p(P_HDR_CURVES + 4u) * (e - start);
+        return lut(offset(P_MASTER), 4096u, e);
     }
-    if p(P_HDR_CURVES + 5u) == 0.0 {
-        return out;
-    }
-    let knee = look_encode(LOOK_PEAK);
-    if out <= knee {
-        return out;
-    }
-    let room = HDR_CURVE_HOLD - knee;
-    return knee + room * (1.0 - exp(-(out - knee) / room));
+    return p(P_HDR_CURVES + 3u) + p(P_HDR_CURVES + 4u) * (e - start);
 }
 // HdrCurves::apply's last step on channel `c`'s encoded value: its own curve, when it
 // applies (hdr_curve::channel: the samples up to white or its last point left of it,
@@ -694,26 +689,22 @@ fn hdr_colour_stage(pro: vec3<f32>, scene: vec3<f32>) -> vec3<f32> {
     }
     return max(RGB_TO_PRO * rgb, vec3(0.0));
 }
-// The HDR tone curve (`HdrTone::evaluate`) from its samples over log2 scene value
-// (`pixel_params::hdr_tone_table`): log2–log2 interpolation, linear below the first
-// sample, and the last samples' slope above the last.
+// The HDR tone curve (`HdrTone::evaluate`): identity for non-brightening curves,
+// or the profile's own curve up to `start` in `hdr_look::encode` space and straight
+// along its tangent slope above it.
 fn hdr_curve(x: f32) -> f32 {
     if !(x > 0.0) {
         return 0.0;
     }
-    let base = offset(P_HDR + 1u);
-    let n = HDR_TONE.z;
-    let f = (log2(x) - HDR_TONE.x) / HDR_TONE.y;
-    if f <= 0.0 {
-        return x * exp2(table(base) - HDR_TONE.x);
+    if p(P_HDR + 1u) == 1.0 {
+        return x;
     }
-    if f >= n - 1.0 {
-        let a = table(base + i32(n) - 2);
-        let b = table(base + i32(n) - 1);
-        return exp2(b + (b - a) * (f - (n - 1.0)));
+    let e = look_encode(x);
+    let start = p(P_HDR + 2u);
+    if e <= start {
+        return tone_eval(x);
     }
-    let i = floor(f);
-    return exp2(mix(table(base + i32(i)), table(base + i32(i) + 1), f - i));
+    return look_decode(p(P_HDR + 3u) + p(P_HDR + 4u) * (e - start));
 }
 // CameraProfile::finish_hdr, then `HdrFinish::finish` without what follows the
 // profile: the profile's look table (on overrange-encoded values for an HDR profile),
@@ -796,17 +787,7 @@ fn raw_vibrance(pro: vec3<f32>, base: i32) -> vec3<f32> {
     }
     let mn = min(q.x, min(q.y, q.z));
     let d = mx - mn;
-    var h = 0.0;
-    if d >= 1e-9 {
-        if mx == q.x {
-            h = (q.y - q.z) / d;
-        } else if mx == q.y {
-            h = (q.z - q.x) / d + 2.0;
-        } else {
-            h = (q.x - q.y) / d + 4.0;
-        }
-        h = rem_euclid(h / 6.0, 1.0);
-    }
+    let h = hue_of(q, mx, d);
     let s = d / mx;
     var sat_axis = array<f32, 12>(0.0, 0.02, 0.06, 0.12, 0.20, 0.32, 0.45, 0.58, 0.70, 0.82, 0.91, 1.0);
     var val_axis = array<f32, 11>(0.0, 0.004, 0.015, 0.04, 0.08, 0.16, 0.30, 0.50, 0.75, 0.95, 1.0);
@@ -1807,19 +1788,12 @@ fn haze_omega_rendered(s_in: f32) -> f32 {
     }
     return 0.72 + (0.88 - 0.72) * (s - 0.75) / 0.25;
 }
-// scene_tone::haze: optical-depth multiplier for negative Dehaze `mag = -s`.
-fn haze_neg_strength(mag_in: f32) -> f32 {
-    let s = clamp(mag_in, 0.0, 1.0);
-    if s <= 0.25 {
-        return 0.50 * s / 0.25;
+// scene_tone::haze: positive Dehaze fraction for HDR masters, extending past +100.
+fn haze_omega_hdr(s: f32) -> f32 {
+    if s <= 1.0 {
+        return haze_omega(s);
     }
-    if s <= 0.50 {
-        return 0.50 + (1.25 - 0.50) * (s - 0.25) / 0.25;
-    }
-    if s <= 0.75 {
-        return 1.25 + (2.30 - 1.25) * (s - 0.50) / 0.25;
-    }
-    return 2.30 + (4.30 - 2.30) * (s - 0.75) / 0.25;
+    return 0.88 + (0.88 - 0.46) / (1.0 - 0.5) * (s - 1.0);
 }
 fn haze_neg_strength_rendered(mag_in: f32) -> f32 {
     let s = clamp(mag_in, 0.0, 1.0);
@@ -1876,7 +1850,11 @@ fn dehaze_positive(pro: vec3<f32>, s: f32, pos: vec2<f32>, tone_gain: f32) -> ve
     let density = haze_density(pos, y_rel);
     let pixel_dc = max(min(min(pro.x / air.x, pro.y / air.y), pro.z / air.z), 0.0);
     let d = min(density, pixel_dc) * haze_dark_weight(y);
-    let omega = select(haze_omega(s), haze_omega_rendered(s), p(P_HAZE_RENDERED) != 0.0);
+    let omega = select(
+        select(haze_omega(s), haze_omega_hdr(s), V_HDR),
+        haze_omega_rendered(s),
+        p(P_HAZE_RENDERED) != 0.0,
+    );
     let drop = min(omega * d, 1.0 - 0.28);
     let t = 1.0 - drop;
     let j = (pro - drop * air) / t;
@@ -1897,14 +1875,35 @@ fn dehaze_negative(pro: vec3<f32>, s: f32, pos: vec2<f32>, tone_gain: f32) -> ve
     let ya = max(dot(air, lw), 1e-9);
     let y_rel = y / ya;
     let density = haze_density(pos, y_rel);
-    let d = min(density, y_rel) * haze_dark_weight(y);
-    var t: f32;
+    let d_local = min(density, y_rel) * haze_dark_weight(y);
     if p(P_HAZE_RENDERED) != 0.0 {
-        t = 1.0 / (1.0 + haze_neg_strength_rendered(-s) * d);
-    } else {
-        t = exp(-haze_neg_strength(-s) * d);
+        let t = 1.0 / (1.0 + haze_neg_strength_rendered(min(-s, 1.0)) * d_local);
+        return t * pro + (1.0 - t) * air;
     }
-    return t * pro + (1.0 - t) * air;
+    let m = -s;
+    let vf_u = clamp((0.25 - d_local) / (0.25 - 0.10), 0.0, 1.0);
+    let vf_w = vf_u * vf_u * (3.0 - 2.0 * vf_u);
+    let d = min(d_local + p(P_HAZE + 5u) * vf_w, 1.0);
+    let t100 = powf(max(1.0 - 0.86 * d, 0.0), 4.7);
+    let ac_v = max(air, vec3(0.0));
+    let i100 = t100 * pro + (1.0 - t100) * ac_v;
+    if abs(m - 1.0) < 1e-6 {
+        return i100;
+    }
+    let t_lin = powf(t100, m);
+    var out = vec3<f32>(0.0);
+    for (var c = 0u; c < 3u; c += 1u) {
+        let pc = pro[c];
+        let ac = ac_v[c];
+        let base = max(pc, 0.0);
+        let neg = min(pc, 0.0);
+        let i100_pos = t100 * base + (1.0 - t100) * ac;
+        let eps = max(1e-5 * ac, 1e-9);
+        let pos = max(powf(base + eps, 1.0 - m) * powf(i100_pos + eps, m) - eps, 0.0);
+        let v = select(max(pos, ac), min(pos, ac), base < ac);
+        out[c] = v + neg * t_lin;
+    }
+    return out;
 }
 fn level(v: f32) -> f32 {
     let bp = p(P_LEVELS);
@@ -2677,7 +2676,15 @@ fn post_neg_clarity(
 fn scene_stage(pro_in: vec3<f32>, pos: vec2<f32>, clarity_lum: f32, clarity_l255: f32, i: u32) -> vec3<f32> {
     var dehaze = p(P_DEHAZE);
     if (V_MASKS && masked) {
-        dehaze += delta[L_DEHAZE];
+        let md = delta[L_DEHAZE];
+        if md < 0.0 && p(P_HAZE_RENDERED) == 0.0 {
+            dehaze = max(dehaze + 1.25 * md, -1.0);
+        } else if md > 0.0 && V_HDR {
+            let t = clamp((md - 0.6) / (1.0 - 0.6), 0.0, 1.0);
+            dehaze += md * (1.0 + 0.1 * t);
+        } else {
+            dehaze = max(dehaze + md, -1.0);
+        }
     }
     if !V_DEHAZE {
         dehaze = 0.0;

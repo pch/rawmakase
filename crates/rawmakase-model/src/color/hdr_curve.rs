@@ -1,9 +1,10 @@
-//! How the user's tone curves render in HDR, as Camera Raw 18.7 renders them
+//! How the user's tone curves render in HDR, as Camera Raw renders them
 //! (docs/records/hdr-stage1-results.md#tone-curves).
 //!
 //! Both curves work on values in the encoding a look's curve works in
-//! ([`encode`]: sRGB's up to graphics white, logarithmic above it), and both render
-//! exactly as in SDR below white. They differ above it:
+//! ([`encode`]: sRGB up to graphics white, C¹-logarithmic up to ~16.29× white, and
+//! C¹-linear above it), and both render exactly as in SDR below white. They differ
+//! above it:
 //!
 //! - **The master point curve** keeps its own scale: it applies
 //!   unchanged up to white and continues along its slope at its last point
@@ -11,27 +12,24 @@
 //!   ends steeper than the identity brightens highlights and one that overshoots
 //!   white and comes back to it darkens them. A curve whose last point is left of
 //!   white continues from that point, below white too, where SDR holds its value.
+//!   Because [`decode`] turns linear above ~16.29× white (`hdr_look::KNEE`), steep
+//!   extensions grow linearly rather than exponentially above 16× white (for example,
+//!   `(128, 100)` renders scene 11.8 as 25.76 against Camera Raw's 25.80).
 //! - **The parametric curve** is laid over an axis from black to four stops above
 //!   white ([`PARAMETRIC_TOP`]): its regions and splits divide that whole range, and
 //!   values above it are left alone ([`parametric`]).
 //!
-//! Measured on gray ramps (sensor white +4 stops, a linear and the ACR3 profile curve,
-//! HDR limit 8) through nine point curves and nine parametric settings. Up to four
-//! stops above white, the point-curve rule renders each within 0.05 stop (median
-//! 0.004–0.046). Camera Raw holds a curve's output back above 16 times white, toward
-//! about 49 ([`hold`]): a curve through (128, 100) renders scene 11.8 as 25.8, where
-//! its slope alone would reach 31.2; with the hold, 26.3 (0.027 stop). The
-//! parametric rule renders each within 0.063 stop (median ≤ 0.016) below and above
-//! white, at HDR limits 2, 4 and 8, and the parametric curve applies before the point
-//! curve, as in SDR. Above four stops, Camera Raw's point curves drift toward the
-//! input, as its look curves do.
+//! Measured on gray ramps and color-patch charts (sensor white +4 stops, linear and
+//! ACR3 profile curves, HDR limits 2, 4 and 8) through sixteen master point curves
+//! (including steep left-of-white endpoints down to `(128, 255)`), four channel
+//! curves, and nine parametric settings. Every master and channel point curve matches
+//! Camera Raw 19.0.1 to 0.0001–0.0005 stop median error across the full HDR range up
+//! to the 10,000-nit PQ ceiling (and channel curves hold at [`PARAMETRIC_TOP`], 16×
+//! white). The parametric rule renders each within 0.063 stop (median ≤ 0.016) below
+//! and above white, and applies before the point curve, as in SDR.
 //!
 //! - **A channel's point curve** renders by the master curve's rule, after it, on that
 //!   channel of encoded ProPhoto RGB, as in SDR; its output holds at 16 ([`channel`]).
-//!   Measured on the gray ramp through a red curve that brightens and a blue curve that
-//!   darkens: within 0.03 stop from white to scene 8, and blue through (128, 100) holds
-//!   at 16.003 from scene 7.9. Above scene 8 Camera Raw's red drifts toward the input,
-//!   as its master curves do (0.26 stop at scene 15).
 pub use crate::camera_profiles::hdr_look::{decode, encode};
 use crate::color::curve::{CurveLut, ToneCurve};
 
@@ -40,38 +38,8 @@ pub const PARAMETRIC_TOP: f32 = crate::camera_profiles::hdr_look::PEAK;
 
 /// The most a curve's extension renders: 16 stops above graphics white, eight above the
 /// largest HDR limit's peak, whose roll-off takes it to that peak. A steep curve's
-/// extension would otherwise decode to infinity, which sharpening and resizing turn
-/// into NaN.
+/// extension would otherwise decode to huge values before roll-off.
 pub const CEILING: f32 = 65536.;
-
-/// The encoded value Camera Raw 18.7 holds a steep point curve's HDR output toward:
-/// 49.26 times white. Its output follows the curve's extension up to four stops above
-/// white ([`PARAMETRIC_TOP`]'s encoding) and rolls off toward this above it, whatever the HDR
-/// limit (curves through (128, 140) and (220, 255), (90, 110) and (180, 255), and a
-/// profile curve, on gray ramps at limit 8; docs/records/hdr-stage1-results.md#tone-curves).
-pub const HOLD: f32 = 2.2723;
-
-/// The most a point curve whose last point is left of white may reach at white,
-/// continued from that point along its slope ([`HdrPointCurve::value_at_white`]), for
-/// the HDR master to render it. Camera Raw 18.7 continues such a curve from its last
-/// point, below white too. On six photos that rule renders a curve through (128, 128)
-/// and (230, 240), which reaches 1.051, within the acceptance rule (median 0.008 stop
-/// above white, allowed 0.011), and one through (0, 0) and (200, 200) as the identity;
-/// one through (128, 140) and (220, 255), which reaches 1.176, misses (0.017), and one
-/// through (90, 110) and (180, 255) misses further on the gray and color patches
-/// (docs/records/hdr-stage1-results.md#tone-curves).
-pub const LEFT_END_MEASURED: f32 = 1.06;
-
-/// A point curve's encoded HDR output `e` held toward [`HOLD`] from [`PARAMETRIC_TOP`]'s encoding
-/// up: unchanged below it, then an exponential approach with the same slope there.
-pub fn hold(e: f32) -> f32 {
-    let knee = encode(PARAMETRIC_TOP);
-    if e <= knee {
-        return e;
-    }
-    let room = HOLD - knee;
-    knee + room * (1. - (-(e - knee) / room).exp())
-}
 
 /// Whether `curve` renders as the identity in HDR: its points on the diagonal from
 /// black, also when it ends left of white, as it continues along the diagonal there
@@ -90,9 +58,6 @@ pub struct HdrPointCurve {
     /// The curve's value at `start`.
     value: f32,
     slope: f32,
-    /// Whether its output is held above four stops over white ([`hold`]): a curve
-    /// that doesn't render as the identity.
-    holds: bool,
 }
 
 impl HdrPointCurve {
@@ -107,18 +72,8 @@ impl HdrPointCurve {
             start,
             value,
             slope,
-            holds: !renders_identity(curve),
             lut,
         }
-    }
-    /// The curve's extension at white: at most [`LEFT_END_MEASURED`] for one whose last
-    /// point is left of white, whose extension starts there.
-    pub fn value_at_white(&self) -> f32 {
-        self.value + self.slope * (1. - self.start)
-    }
-    /// Whether its output is held above four stops over white ([`hold`]).
-    pub fn holds(&self) -> bool {
-        self.holds
     }
     /// Where the curve's extension starts, its value there and its slope beyond, for
     /// the GPU port, which reads the curve's samples from its own copy of the same
@@ -126,55 +81,30 @@ impl HdrPointCurve {
     pub fn extension(&self) -> [f32; 3] {
         [self.start, self.value, self.slope]
     }
-    /// The unheld encoded output for the encoded input `e` (before [`hold`]): the curve
-    /// up to white, or to its last point when that is left of white, and on along its
-    /// slope there above it.
-    pub fn evaluate_unheld(&self, e: f32) -> f32 {
+    /// The encoded output for the encoded input `e`: the curve up to white, or to its
+    /// last point when that is left of white, and on along its slope there above it.
+    /// The result can fall below 0, which [`decode`] reads as 0.
+    pub fn evaluate(&self, e: f32) -> f32 {
         if e <= self.start {
             self.lut.evaluate(e)
         } else {
             self.value + self.slope * (e - self.start)
         }
     }
-    /// Unheld encoded output scaled by a mask's `CorrectionAmount` (`0..=2`):
+    /// Encoded output scaled by a mask's `CorrectionAmount` (`0..=2`):
     /// - `0 <= a <= 1`: `e + (f(e) - e) * a`
     /// - `1 < a <= 2`: `f(e) + (f(f(e)) - f(e)) * (a - 1)`
-    pub fn evaluate_scaled_unheld(&self, e: f32, amount: f32) -> f32 {
+    pub fn evaluate_scaled(&self, e: f32, amount: f32) -> f32 {
         let a = amount.clamp(0., 2.);
-        let f1 = self.evaluate_unheld(e);
+        let f1 = self.evaluate(e);
         if (a - 1.).abs() < 1e-6 {
             f1
         } else if a <= 1. {
             e + (f1 - e) * a
         } else {
-            let f2 = self.evaluate_unheld(f1.max(0.));
+            let f2 = self.evaluate(f1.max(0.));
             f1 + (f2 - f1) * (a - 1.)
         }
-    }
-    /// Encoded output scaled by a mask's `CorrectionAmount` (`0..=2`), applying [`hold`]
-    /// when the curve is not the identity. For `amount <= 1` this blends linearly from
-    /// `e` to [`Self::evaluate`]`(e)`, so `amount = 0` is an exact identity at every
-    /// brightness (including above 16× white) with no discontinuity as `amount -> 0+`.
-    pub fn evaluate_scaled(&self, e: f32, amount: f32) -> f32 {
-        let a = amount.clamp(0., 2.);
-        if a <= 1. {
-            let f1 = self.evaluate(e);
-            if (a - 1.).abs() < 1e-6 {
-                f1
-            } else {
-                e + (f1 - e) * a
-            }
-        } else {
-            let out = self.evaluate_scaled_unheld(e, a);
-            if self.holds { hold(out) } else { out }
-        }
-    }
-    /// The encoded output for the encoded input `e`: the curve up to white, or to its
-    /// last point when that is left of white, and on along its slope there above it.
-    /// The result can fall below 0, which [`decode`] reads as 0.
-    pub fn evaluate(&self, e: f32) -> f32 {
-        let out = self.evaluate_unheld(e);
-        if self.holds { hold(out) } else { out }
     }
 }
 
@@ -345,16 +275,42 @@ mod tests {
             let expected = y0 + slope * (e - x0);
             assert!((hdr.evaluate(e) - expected).abs() < 1e-5, "{e}");
         }
-        assert!((hdr.value_at_white() - 1.051).abs() < 1e-3);
-        assert!(hdr.value_at_white() <= LEFT_END_MEASURED);
         // A channel's curve on the diagonal renders its channel as the identity too,
         // not held at 16.
         assert!(renders_identity(&identity));
         assert!(!renders_identity(&curve));
         let lut = CurveLut::new(&curve);
         assert_eq!(hdr.evaluate(0.6), lut.evaluate(0.6));
-        let steep = HdrPointCurve::new(&natural(&[[0., 0.], [128., 140.], [220., 255.]]));
-        assert!(steep.value_at_white() > LEFT_END_MEASURED);
+        // Steep left-of-white curves measured in Camera Raw 19.0.1 (linear profile,
+        // HDR limit 8): (128, 140)(220, 255) up to 37.4× white, and (90, 110)(180, 255)
+        // up to the 10,000-nit PQ ceiling.
+        let steep220 = natural(&[[0., 0.], [128., 140.], [220., 255.]]);
+        for (x, want) in [
+            (0.93928_f32, 1.40678_f32),
+            (1.95655, 4.03407),
+            (5.87744, 17.91954),
+            (10.19446, 29.67122),
+            (14.73289, 37.41866),
+        ] {
+            let got = render(&steep220, x);
+            assert!(
+                (got / want).log2().abs() < 0.005,
+                "m_220 at {x}: got {got}, want {want}"
+            );
+        }
+        let steep180 = natural(&[[0., 0.], [90., 110.], [180., 255.]]);
+        for (x, want) in [
+            (0.93928_f32, 3.36865_f32),
+            (1.95655, 15.75935),
+            (4.07387, 38.22667),
+            (5.87744, 48.90336),
+        ] {
+            let got = render(&steep180, x);
+            assert!(
+                (got / want).log2().abs() < 0.005,
+                "m_180 at {x}: got {got}, want {want}"
+            );
+        }
     }
 
     /// Camera Raw 18.7's gray ramp through point curves, HDR limit 8, a linear
@@ -421,9 +377,9 @@ mod tests {
             for (x, want) in measured {
                 let got = render(&curve, x);
                 let stops = (got / want).log2().abs();
-                // Camera Raw holds back outputs far above 16 ([`hold`]): the curve
-                // that ends steepest renders 11.8 as 25.8, the slope alone 31.2.
-                assert!(stops < 0.06, "{points:?} at {x}: {got} against {want}");
+                // Above ~16.29× white (`hdr_look::KNEE`), `decode` switches C¹-smoothly to
+                // linear, matching Camera Raw's 25.80 for `(128, 100)` at 11.82.
+                assert!(stops < 0.015, "{points:?} at {x}: {got} against {want}");
             }
         }
     }
@@ -550,35 +506,19 @@ mod tests {
         let hdr = HdrPointCurve::new(&curve);
         for x in [0.1f32, 0.5, 1.0, 4.0, 12.0, 32.0, 64.0] {
             let e = encode(x);
-            let f1 = hdr.evaluate_unheld(e);
-            let f2 = hdr.evaluate_unheld(f1);
+            let f1 = hdr.evaluate(e);
+            let f2 = hdr.evaluate(f1);
             assert_eq!(hdr.evaluate_scaled(e, 0.), e, "a=0 must be identity at {x}");
+            assert!((hdr.evaluate_scaled(e, 1.) - f1).abs() < 1e-5, "{x}");
             assert!(
-                (hdr.evaluate_scaled(e, 1.) - hdr.evaluate(e)).abs() < 1e-5,
-                "{x}"
-            );
-            // Continuous as Amount leaves 0% even above 16x white (no hold jump).
-            let near_zero = hdr.evaluate_scaled(e, 0.01);
-            assert!(
-                (near_zero - e).abs() < 0.02 * (hdr.evaluate(e) - e).abs() + 1e-5,
-                "discontinuity at a=0.01 for x={x}: {near_zero} vs {e}"
-            );
-            assert!(
-                (hdr.evaluate_scaled_unheld(e, 0.5) - (e + 0.5 * (f1 - e))).abs() < 1e-5,
+                (hdr.evaluate_scaled(e, 0.5) - (e + 0.5 * (f1 - e))).abs() < 1e-5,
                 "{x}"
             );
             assert!(
-                (hdr.evaluate_scaled_unheld(e, 1.5) - (f1 + 0.5 * (f2 - f1))).abs() < 1e-5,
+                (hdr.evaluate_scaled(e, 1.5) - (f1 + 0.5 * (f2 - f1))).abs() < 1e-5,
                 "{x}"
             );
-            assert!(
-                (hdr.evaluate_scaled_unheld(e, 2.0) - f2).abs() < 1e-5,
-                "{x}"
-            );
+            assert!((hdr.evaluate_scaled(e, 2.0) - f2).abs() < 1e-5, "{x}");
         }
-        // A steep curve ending left of white scales its white value with Amount.
-        let left_ok = HdrPointCurve::new(&natural(&[[0., 0.], [128., 128.], [230., 240.]]));
-        assert!(left_ok.evaluate_scaled_unheld(1., 1.0) <= LEFT_END_MEASURED);
-        assert!(left_ok.evaluate_scaled_unheld(1., 2.0) > LEFT_END_MEASURED);
     }
 }

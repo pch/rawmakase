@@ -54,23 +54,27 @@ pub(super) fn names_hdr(nclx: Option<Nclx>, icc: Option<&[u8]>) -> bool {
             .is_some_and(|(_, t, _)| matches!(t, 16 | 18))
 }
 
-/// Why an HDR HEIC of color `nclx` and ICC profile `icc` can't open as an HDR edit,
-/// if it can't; `None` for an SDR one. Its signal decodes exactly only where the
-/// system decoder gives it back as coded, converted to RGB by a matrix it applies as
-/// a matrix, which its `nclx` names. An ICC profile, when there is one, describes the
-/// pixels, and the `nclx` beside it only how they convert to RGB (ISO/IEC 23008-12);
-/// without a profile, the `nclx` describes them. Refused:
-/// - **"HDR"** on Windows, whose decoder isn't checked; without an `nclx`, HDR a
-///   profile's `cicp` names, as its matrix is then the HEVC stream's own or MIAF's
-///   default, which RAWmakase doesn't read (libheif converts constant luminance as
-///   non-constant); for a profile without a `cicp` tag of PQ or HLG at full range
-///   beside an HDR `nclx`, or one whose `cicp` names other primaries or another
-///   transfer than the `nclx`; and for primaries RAWmakase doesn't decode HDR in
-///   ([`hdr_primaries`]);
-/// - **"HDR matrix N"** for an `nclx` matrix but BT.709 (1), BT.601 (5, 6) and
-///   BT.2020's non-constant luminance (9): constant luminance and ICtCp aren't
-///   matrices.
-pub(super) fn hdr_refusal(nclx: Option<Nclx>, icc: Option<&[u8]>) -> Option<super::Unsupported> {
+/// Why an HDR HEIC of color `nclx`, ICC profile `icc` and HEVC SPS VUI `vui` can't
+/// open as an HDR edit, if it can't; `None` for an SDR one. Its signal decodes
+/// exactly only where the system decoder gives it back as coded, converted to RGB by
+/// a matrix it applies as a matrix, which its `nclx` or (without an `nclx`) its HEVC
+/// SPS VUI names (or MIAF's default BT.601 when VUI omits the matrix). An ICC profile,
+/// when there is one, describes the pixels, and the `nclx` or VUI beside it only how
+/// they convert to RGB (ISO/IEC 23008-12); without a profile, the `nclx` describes
+/// them. Refused:
+/// - **"HDR"** on Windows, whose decoder isn't checked; without an `nclx` when the
+///   SPS VUI couldn't be read or tiles disagree on it; for a profile without a `cicp`
+///   tag of PQ or HLG at full range beside an HDR `nclx`, or one whose `cicp` names
+///   other primaries or another transfer than an HDR `nclx` or HDR VUI; and for
+///   primaries RAWmakase doesn't decode HDR in ([`hdr_primaries`]);
+/// - **"HDR matrix N"** for an `nclx` or VUI matrix other than BT.709 (1), BT.601
+///   (5, 6) and BT.2020's non-constant luminance (9): constant luminance (10, 13)
+///   and ICtCp (14) aren't matrices.
+pub(super) fn hdr_refusal(
+    nclx: Option<Nclx>,
+    icc: Option<&[u8]>,
+    vui: Option<super::hevc::Vui>,
+) -> Option<super::Unsupported> {
     use super::Unsupported;
     if !names_hdr(nclx, icc) {
         return None;
@@ -79,11 +83,8 @@ pub(super) fn hdr_refusal(nclx: Option<Nclx>, icc: Option<&[u8]>) -> Option<supe
     if cfg!(windows) {
         return refused();
     }
-    let Some(nclx) = nclx else {
-        return refused();
-    };
-    let primaries = match icc {
-        Some(icc) => {
+    let (primaries, matrix) = match (nclx, icc) {
+        (Some(nclx), Some(icc)) => {
             let Some((primaries, transfer, true)) =
                 icc_cicp(icc).filter(|(_, t, _)| matches!(t, 16 | 18))
             else {
@@ -92,14 +93,38 @@ pub(super) fn hdr_refusal(nclx: Option<Nclx>, icc: Option<&[u8]>) -> Option<supe
             if nclx.hdr() && (nclx.primaries, nclx.transfer) != (primaries, transfer) {
                 return refused();
             }
-            primaries
+            (primaries, nclx.matrix)
         }
-        None => nclx.primaries,
+        (Some(nclx), None) => (nclx.primaries, nclx.matrix),
+        (None, Some(icc)) => {
+            let Some((primaries, transfer, true)) =
+                icc_cicp(icc).filter(|(_, t, _)| matches!(t, 16 | 18))
+            else {
+                return refused();
+            };
+            let Some(vui) = vui else {
+                return refused();
+            };
+            if let (Some(vp), Some(vt)) = (vui.primaries, vui.transfer)
+                && matches!(vt, 16 | 18)
+                && (u16::from(vp), u16::from(vt)) != (primaries, transfer)
+            {
+                return refused();
+            }
+            // When VUI omits colour_description or says unspecified (2), both ImageIO
+            // and libheif follow MIAF's default BT.601 matrix (6).
+            let matrix = match vui.matrix {
+                None | Some(2) => 6,
+                Some(m) => u16::from(m),
+            };
+            (primaries, matrix)
+        }
+        (None, None) => unreachable!("names_hdr requires nclx or icc"),
     };
     if !hdr_primaries(primaries) {
         refused()
-    } else if ![1, 5, 6, 9].contains(&nclx.matrix) {
-        Some(Unsupported(format!("HDR matrix {}", nclx.matrix)))
+    } else if ![1, 5, 6, 9].contains(&matrix) {
+        Some(Unsupported(format!("HDR matrix {matrix}")))
     } else {
         None
     }

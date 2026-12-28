@@ -216,21 +216,12 @@ impl HdrSettings {
     }
 }
 
-/// The highest Whites (−1 to 1) the HDR master renders.
-const POSITIVE_WHITES_MEASURED: f32 = 0.5;
 /// The Clarity range (−1 to 1) the HDR master renders: negative Clarity renders down
 /// to −100 (Camera Raw 19.0.1's linear-blur `sqrt`-blend operator); positive Clarity
 /// renders up to +50, where the SDR rule stays within the HDR tolerances while +75/+100
-/// miss on holdout (docs/records/hdr-stage1-results.md#presence).
+/// miss on validation and holdout (docs/records/hdr-stage1-results.md#presence).
 const CLARITY_MIN: f32 = -1.0;
 const CLARITY_MAX: f32 = 0.5;
-/// The most negative Dehaze (−1 to 1) the HDR master renders: positive Dehaze renders
-/// up to +100, where its HDR error on photos is its SDR one; after the unified
-/// dark-channel Dehaze overhaul (#1282), −70 passes on validation, holdout and all
-/// twelve photos, while −100 still misses below white on holdout
-/// (docs/records/hdr-stage1-results.md#round-3-refusals-re-measured-2026-12-26).
-const DEHAZE_MEASURED: f32 = -0.7;
-const MASK_DEHAZE_MIN: f32 = -0.5;
 
 /// Refuses the HDR master of an active HDR edit that this release can render only in
 /// SDR: an adjustment, look or profile whose rendering above graphics white has not
@@ -240,13 +231,13 @@ const MASK_DEHAZE_MIN: f32 = -0.5;
 /// Measured: white balance, Exposure, Contrast, Shadows, Highlights (positive saturating
 /// under the sensor's white, negative the SDR rule's pull: both render though further
 /// from Camera Raw above white than SDR is below it, docs/records/hdr-stage1-results.md#decisions),
-/// Whites up to +50, Blacks, the HDR limit,
+/// Whites, Blacks, the HDR limit,
 /// Color Grading (the SDR curves in a domain that compresses the HDR range),
 /// the post-crop vignette (including a darkening vignette's Highlights) and grain,
-/// the master point curve (at any Refine Saturation, 0–100%), the channels' point curves (also those whose last point is
-/// left of white, within [`crate::color::hdr_curve::LEFT_END_MEASURED`]) and the parametric curve, and
+/// the master point curve (at any Refine Saturation, 0–100%), the channels' point curves
+/// (including those whose last point is left of white) and the parametric curve, and
 /// Levels as a point curve of its shape ([`crate::color::hdr_curve`]), Texture (on the
-/// camera's samples, as in SDR), Clarity from −100 to +50 and Dehaze from −70 to +100
+/// camera's samples, as in SDR), Clarity from −100 to +50 and Dehaze from −100 to +100
 /// (the SDR operators, unclipped),
 /// Point Color (its swatches in color grading's HDR domain),
 /// masks whose sliders are Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites,
@@ -256,7 +247,7 @@ const MASK_DEHAZE_MIN: f32 = -0.5;
 /// and Clarity and Dehaze within [`masked_clarity_measured`] and
 /// [`masked_dehaze_measured`],
 /// camera profiles
-/// (their curves within [`crate::camera_profiles::hdr_tone`]'s family), looks (their
+/// (ordinary and HDR, [`crate::camera_profiles::hdr_tone`]), looks (their
 /// tables and curve, [`crate::camera_profiles::hdr_look`], at any Profile Amount, and
 /// their own settings checked as the user's), and what works
 /// on the camera's samples before tone: lens corrections, geometry, noise reduction,
@@ -302,7 +293,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
     }
     if !masked_dehaze_measured(&r) {
         anyhow::bail!(
-            "A mask's Dehaze below −50, or outside −70 to +100 with the photo's own, is not supported in HDR yet"
+            "A mask's Dehaze above +100, alone or with the photo's own, is not supported in HDR yet"
         );
     }
     // A look's own settings render as the user's sliders do, added to them, and its
@@ -328,7 +319,7 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
         }
         if !masked_dehaze_measured(folded) {
             anyhow::bail!(
-                "A mask's Dehaze below −50, or outside −70 to +100 with the photo's and the look's own, is not supported in HDR yet"
+                "A mask's Dehaze above +100, alone or with the photo's and the look's own, is not supported in HDR yet"
             );
         }
     }
@@ -340,33 +331,15 @@ fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
 fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
     // The SDR rendition's sliders are not here: they never change the master (Camera
     // Raw 18.7's is bit-identical with each at ±50), so it renders with them set.
-    let unmeasured: [(&'static str, bool); 6] = [
+    let unmeasured: [(&'static str, bool); 3] = [
         // A converted negative renders as a print (the engine's `renders_as_print`):
         // without the profile's tone curve and the default white point and black, with
         // a shoulder that brings its highlights down to white. What a print renders
         // above white isn't designed or measured; its SDR rendition renders it, as an
         // HDR file's does (`check_hdr_file`).
         ("A negative conversion", r.negative.is_some()),
-        // Camera Raw's positive Whites follows the photo's level, which twice the 99th
-        // percentile predicts to 0.17 stop; above +50 that error grows past the HDR
-        // tolerances (docs/records/hdr-stage1-results.md#whites).
-        ("Whites above +50", r.whites > POSITIVE_WHITES_MEASURED),
-        // A point curve whose last point is left of white continues from it along its
-        // slope, as Camera Raw's does; measured up to a value at white of
-        // `LEFT_END_MEASURED` (docs/records/hdr-stage1-results.md#tone-curves).
-        (
-            "A point curve that ends steeply left of white",
-            std::iter::once(&r.curve)
-                .chain(&r.effects.channels)
-                .any(|c| {
-                    c.points.last().is_some_and(|p| p[0] < 1.)
-                        && crate::color::hdr_curve::HdrPointCurve::new(c).value_at_white()
-                            > crate::color::hdr_curve::LEFT_END_MEASURED
-                }),
-        ),
         ("Clarity above +50", r.effects.clarity > CLARITY_MAX),
         ("Clarity below −100", r.effects.clarity < CLARITY_MIN),
-        ("Dehaze below −70", r.effects.dehaze < DEHAZE_MEASURED),
     ];
     unmeasured
         .into_iter()
@@ -375,9 +348,9 @@ fn unmeasured(r: &super::recipe::Recipe) -> Option<&'static str> {
 
 /// Why a mask's point tone curves cannot render in HDR: a curve (master or channel)
 /// whose last point is left of white at `Amount` above 100% (not measured on the
-/// refitted spline), or at `Amount <= 100%` whose continuation at `amount` passes
-/// [`crate::color::hdr_curve::LEFT_END_MEASURED`] at white. Curves spanning `[0, 1]`
-/// render at any `Amount` (`0..=200%`) via [`crate::color::curve::ToneCurve::scale_for_mask`].
+/// refitted spline). Curves spanning `[0, 1]` render at any `Amount` (`0..=200%`) via
+/// [`crate::color::curve::ToneCurve::scale_for_mask`], and left-of-white curves render
+/// at `Amount <= 100%`.
 fn unrendered_mask_curve(
     curves: &crate::model::masks::LocalCurves,
     amount: f32,
@@ -390,16 +363,6 @@ fn unrendered_mask_curve(
         .any(|c| c.points.last().is_some_and(|p| p[0] < 1.));
     if has_left_end && amount > 1. + 1e-6 {
         return Some("Curve that ends left of white at Amount above 100%");
-    }
-    if std::iter::once(&curves.master)
-        .chain(&curves.channels)
-        .any(|c| {
-            c.points.last().is_some_and(|p| p[0] < 1.)
-                && crate::color::hdr_curve::HdrPointCurve::new(c).evaluate_scaled_unheld(1., amount)
-                    > crate::color::hdr_curve::LEFT_END_MEASURED
-        })
-    {
-        return Some("Curve that ends steeply left of white");
     }
     None
 }
@@ -433,28 +396,21 @@ fn masked_clarity_measured(r: &super::recipe::Recipe) -> bool {
 }
 
 /// Whether the masks' Dehaze stays in the range measured for them: negative mask
-/// Dehaze down to [`MASK_DEHAZE_MIN`] (−50), and with the photo's own, within the
-/// global slider's range (`DEHAZE_MEASURED` to +100). A mask's Dehaze works in the
-/// global slider's stage, a little stronger above +60 (docs/records/hdr-stage1-results.md#masks,
-/// #round-3-refusals-re-measured-2026-12-26). As for Clarity, each active mask's Dehaze
-/// at its Amount is taken as reaching every pixel, positive masks and negative ones
-/// apart.
+/// Dehaze renders down to −100 (clamped at −100 when combined with global Dehaze, as in
+/// Camera Raw 19.0.1), and positive mask Dehaze renders up to +100 alone and combined
+/// with the photo's own. As for Clarity, each active mask's positive Dehaze at its
+/// Amount is taken as reaching every pixel.
 fn masked_dehaze_measured(r: &super::recipe::Recipe) -> bool {
-    let masks: Vec<f32> = r
+    let pos_sum: f32 = r
         .masks
         .iter()
-        .filter(|g| g.is_active() && g.adjust.dehaze != 0.)
+        .filter(|g| g.is_active() && g.adjust.dehaze > 0.)
         .map(|g| g.adjust.dehaze * g.amount)
-        .collect();
-    if masks.is_empty() {
+        .sum();
+    if pos_sum == 0. {
         return true;
     }
-    let (neg_sum, pos_sum) = masks.iter().fold((0f32, 0f32), |(neg, pos), &v| {
-        (neg + v.min(0.), pos + v.max(0.))
-    });
-    let lo = r.effects.dehaze + neg_sum;
-    let hi = r.effects.dehaze + pos_sum;
-    neg_sum >= MASK_DEHAZE_MIN - 1e-5 && lo >= DEHAZE_MEASURED - 1e-5 && hi <= 1. + 1e-5
+    pos_sum <= 1. + 1e-5 && r.effects.dehaze + pos_sum <= 1. + 1e-5
 }
 
 /// Whether `r` renders an HDR master of the photo `m` describes, and if not, why;
@@ -737,16 +693,11 @@ mod tests {
         r.contrast = -0.4;
         r.shadows = 0.5;
         assert!(check_recipe(&r).is_ok());
-        // Positive Whites follows the photo's level (`scene_tone::hdr_whites`), up to +50.
+        // Positive Whites follows the photo's level (`scene_tone::hdr_whites`), up to +100.
         r.whites = 0.5;
         assert!(check_recipe(&r).is_ok());
-        r.whites = 0.51;
-        assert!(
-            check_recipe(&r)
-                .unwrap_err()
-                .to_string()
-                .contains("Whites above +50")
-        );
+        r.whites = 1.0;
+        assert!(check_recipe(&r).is_ok());
         r.whites = -0.5;
         // The color stage renders in HDR (docs/hdr.md#the-color-stage).
         let mut colour = r.clone();
@@ -826,21 +777,18 @@ mod tests {
         blacks_hi.masks[0].adjust.blacks = -1.0;
         assert!(check_recipe(&blacks_hi).is_ok());
         // Negative mask Clarity renders down to −100 (combined with the photo's own);
-        // combined Clarity above +50 or below −100 is refused.
+        // combined Clarity above +50 or below −100 is refused. Negative mask Dehaze
+        // renders down to −100.
         let mut neg_cl = masked.clone();
         neg_cl.masks[0].adjust.clarity = -1.0;
         assert!(check_recipe(&neg_cl).is_ok());
-        type Slider = fn(&mut crate::model::masks::LocalAdjust);
-        let refused: [(&str, Slider); 2] = [
-            ("Clarity", |a| a.clarity = 0.6),
-            ("Dehaze", |a| a.dehaze = -0.6),
-        ];
-        for (name, set) in refused {
-            let mut edit = masked.clone();
-            set(&mut edit.masks[0].adjust);
-            let error = check_recipe(&edit).unwrap_err().to_string();
-            assert!(error.contains(&format!("A mask's {name}")), "{error}");
-        }
+        let mut neg_dhz = masked.clone();
+        neg_dhz.masks[0].adjust.dehaze = -1.0;
+        assert!(check_recipe(&neg_dhz).is_ok());
+        let mut hi_cl = masked.clone();
+        hi_cl.masks[0].adjust.clarity = 0.6;
+        let error = check_recipe(&hi_cl).unwrap_err().to_string();
+        assert!(error.contains("A mask's Clarity"), "{error}");
         // Mask Hue renders in HDR across ±180° at every Amount (0–200%) and with
         // overlapping masks.
         let mut mask_hue = masked.clone();
@@ -924,8 +872,8 @@ mod tests {
         clarity.masks.push(second);
         let error = check_recipe(&clarity).unwrap_err().to_string();
         assert!(error.contains("A mask's Clarity"), "{error}");
-        // Dehaze renders in masks from −50 up to +100, and within −70 to +100 with the
-        // photo's own, overlapping masks added.
+        // Dehaze renders in masks across −100 to +100 (negative combinations clamp at
+        // −100 as in Camera Raw 19.0.1); positive combinations past +100 stay refused.
         let mut dehaze = masked.clone();
         dehaze.masks[0].adjust.dehaze = 0.6;
         dehaze.effects.dehaze = 0.4;
@@ -933,10 +881,12 @@ mod tests {
         let mut full = dehaze.clone();
         (full.masks[0].adjust.dehaze, full.effects.dehaze) = (1., 0.);
         assert!(check_recipe(&full).is_ok());
-        let mut neg = dehaze.clone();
-        (neg.masks[0].adjust.dehaze, neg.effects.dehaze) = (-0.5, -0.2);
-        assert!(check_recipe(&neg).is_ok());
-        for (mask, own) in [(0.7, 0.4), (0.5, 0.6), (-0.51, 0.), (-0.5, -0.25)] {
+        for (mask, own) in [(-0.5, -0.2), (-0.7, 0.), (-1.0, 0.), (-1.0, -1.0)] {
+            let mut neg = dehaze.clone();
+            (neg.masks[0].adjust.dehaze, neg.effects.dehaze) = (mask, own);
+            assert!(check_recipe(&neg).is_ok(), "{mask} {own}");
+        }
+        for (mask, own) in [(0.7, 0.4), (0.5, 0.6)] {
             let mut edit = dehaze.clone();
             edit.masks[0].adjust.dehaze = mask;
             edit.effects.dehaze = own;
@@ -950,6 +900,13 @@ mod tests {
         overlapping.effects.dehaze = 0.35;
         overlapping.masks.push(second);
         assert!(check_recipe(&overlapping).is_err());
+        // Positive mask Dehaze above +100 is refused even when global Dehaze is negative.
+        let mut pos_over = dehaze.clone();
+        pos_over.effects.dehaze = -1.0;
+        pos_over.masks[0].adjust.dehaze = 1.0;
+        pos_over.masks[0].amount = 2.0;
+        let error = check_recipe(&pos_over).unwrap_err().to_string();
+        assert!(error.contains("A mask's Dehaze"), "{error}");
         // A look's Clarity adds to the sum.
         clarity.masks.pop();
         let mut look = crate::camera_profiles::open::color(&crate::camera_data::Metadata {
@@ -975,7 +932,7 @@ mod tests {
         );
         // A mask's Curve renders in HDR with the same bounds as global point curves:
         // Refine Saturation 0–100%, Amount up to 200% for `[0, 1]` curves, and
-        // left-of-white curves up to Amount 100% and LEFT_END_MEASURED.
+        // left-of-white curves (including steep ones) up to Amount 100%.
         let mut mask_curve = r.clone();
         mask_curve.masks = vec![crate::model::masks::MaskGroup {
             components: vec![crate::model::masks::MaskComponent::new(
@@ -1004,11 +961,7 @@ mod tests {
         assert!(check_recipe(&mask_curve).is_ok());
         mask_curve.masks[0].curves.master.points =
             vec![[0., 0.], [128. / 255., 140. / 255.], [220. / 255., 1.]];
-        let error = check_recipe(&mask_curve).unwrap_err().to_string();
-        assert!(error.contains("ends steeply left of white"), "{error}");
-        mask_curve.masks[0].hidden = true;
         assert!(check_recipe(&mask_curve).is_ok());
-        mask_curve.masks[0].hidden = false;
         mask_curve.masks[0].curves.master = Default::default();
         mask_curve.masks[0].curves.channels[0].points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
         assert!(check_recipe(&mask_curve).is_ok());
@@ -1030,7 +983,7 @@ mod tests {
         mask_curve.masks[0].amount = 1.0;
         mask_curve.masks[0].curves.channels[0].points =
             vec![[0., 0.], [128. / 255., 140. / 255.], [220. / 255., 1.]];
-        assert!(check_recipe(&mask_curve).is_err());
+        assert!(check_recipe(&mask_curve).is_ok());
         // Defringe renders, with Black & White too: the master skips it there, as
         // Camera Raw 18.7's HDR render changes nothing.
         let mut defringe = r.clone();
@@ -1038,11 +991,7 @@ mod tests {
         assert!(check_recipe(&defringe).is_ok());
         defringe.effects.monochrome = true;
         assert!(check_recipe(&defringe).is_ok());
-        let unmeasured: [fn(&mut Recipe); 3] = [
-            |r| r.effects.clarity = 0.6,
-            |r| r.effects.dehaze = -0.71,
-            |r| r.effects.dehaze = -1.0,
-        ];
+        let unmeasured: [fn(&mut Recipe); 1] = [|r| r.effects.clarity = 0.6];
         for change in unmeasured {
             let mut edit = r.clone();
             change(&mut edit);
@@ -1053,10 +1002,8 @@ mod tests {
             assert!(check_recipe(&edit).is_ok());
         }
         // Point and parametric curves render, at any Refine Saturation (0% to 100%),
-        // and so does a curve whose first point is right of black, and one whose last
-        // point is left of white as far as it was measured: continued from that point,
-        // it reaches at most 1.06 at white. Camera Raw's curves through (128, 128) and
-        // (230, 240), and through (200, 200), render; through (220, 255) doesn't.
+        // including curves whose first point is right of black or whose last point is
+        // steeply left of white.
         let curve = |points: &[[f32; 2]]| -> Vec<[f32; 2]> {
             points.iter().map(|p| [p[0] / 255., p[1] / 255.]).collect()
         };
@@ -1073,18 +1020,16 @@ mod tests {
         r.curve_saturation = 1.;
         r.curve.points = vec![[0.2, 0.], [1., 1.]];
         assert!(check_recipe(&r).is_ok());
-        for (points, renders) in [
-            (&[[0., 0.], [128., 128.], [230., 240.]][..], true),
-            (&[[0., 0.], [200., 200.]], true),
-            (&[[51., 51.], [204., 204.]], true),
-            (&[[0., 0.], [128., 140.], [220., 255.]], false),
-            (&[[0., 0.], [90., 110.], [180., 255.]], false),
+        for points in [
+            &[[0., 0.], [128., 128.], [230., 240.]][..],
+            &[[0., 0.], [200., 200.]],
+            &[[51., 51.], [204., 204.]],
+            &[[0., 0.], [128., 140.], [220., 255.]],
+            &[[0., 0.], [90., 110.], [180., 255.]],
         ] {
             r.curve.points = curve(points);
-            assert_eq!(check_recipe(&r).is_ok(), renders, "{points:?}");
+            assert!(check_recipe(&r).is_ok(), "{points:?}");
         }
-        let error = check_recipe(&r).unwrap_err().to_string();
-        assert!(error.contains("ends steeply left of white"), "{error}");
         // A channel's own curve renders too, by the same rule.
         r.curve = Default::default();
         r.effects.channels[1].points = vec![[0., 0.], [0.5, 0.6], [1., 1.]];
@@ -1092,7 +1037,7 @@ mod tests {
         r.effects.channels[1].points = vec![[0., 0.], [0.8, 0.8]];
         assert!(check_recipe(&r).is_ok());
         r.effects.channels[1].points = curve(&[[0., 0.], [128., 140.], [220., 255.]]);
-        assert!(check_recipe(&r).is_err());
+        assert!(check_recipe(&r).is_ok());
     }
 
     /// Looks render their master: an HSV table and a curve, as Adobe Color is, an RGB

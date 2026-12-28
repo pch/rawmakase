@@ -134,13 +134,17 @@ impl SceneTone {
         tone_gain: f32,
         local: Option<&LocalDelta>,
     ) -> [f32; 3] {
+        let rendered = self.haze.as_ref().is_some_and(|h| h.haze.rendered);
         let mask = local.map_or(0., |d| d[slot::DEHAZE]);
-        let dehaze = self.dehaze
-            + if self.hdr {
+        let dehaze = (self.dehaze
+            + if mask < 0. && !rendered {
+                1.25 * mask
+            } else if mask > 0. && self.hdr {
                 hdr_mask_dehaze(mask)
             } else {
                 mask
-            };
+            })
+        .max(-1.);
         if dehaze > 0. {
             // The photo's haze, removed in proportion to the amount.
             self.haze.as_ref().map_or(pro, |haze| {
@@ -169,9 +173,9 @@ impl SceneTone {
                     "rendered haze is SDR-only"
                 );
                 let strength = if haze.haze.rendered {
-                    haze::neg_strength_rendered(-dehaze)
+                    haze::neg_strength_rendered((-dehaze).min(1.))
                 } else {
-                    haze::neg_strength(-dehaze)
+                    -dehaze
                 };
                 haze.apply_negative(
                     pro,
@@ -259,18 +263,25 @@ mod tests {
             d
         };
         let (p, pos) = (scene[12 * w + 7], [7., 12.]);
-        for (global, local) in [(0.3, 0.3), (0., 0.6), (0.4, -0.6), (-0.2, -0.3)] {
+        for (global, local, want) in [
+            (0.3, 0.3, 0.6),
+            (0., 0.6, 0.6),
+            (0.4, -0.6, -0.35),
+            (-0.2, -0.3, -0.575),
+            (-0.5, -0.5, -1.0),
+        ] {
             let masked = tone(global).apply(p, pos, 1., Some(&mask(local)));
             assert_eq!(
                 masked,
-                tone(global + local).apply(p, pos, 1., None),
-                "{global} {local}"
+                tone(want).apply(p, pos, 1., None),
+                "{global} {local} -> {want}"
             );
         }
         let removed = tone(0.6).apply(p, pos, 1., None);
         assert!(removed[1] < tone(0.).apply(p, pos, 1., None)[1] - 0.01);
+        // Camera Raw scales negative mask Dehaze by 1.25x, so +50 and mask -40 cancel.
         assert_eq!(
-            tone(0.5).apply(p, pos, 1., Some(&mask(-0.5))),
+            tone(0.5).apply(p, pos, 1., Some(&mask(-0.4))),
             tone(0.).apply(p, pos, 1., None)
         );
     }
@@ -364,5 +375,50 @@ mod tests {
             (out[0] / colour[0] - gray / l255).abs() < 1e-4,
             "{out:?} {gray}"
         );
+    }
+
+    /// Rendered-file negative mask Dehaze keeps 1.0× scaling (so mask `-0.5` matches global
+    /// `-0.5` and cancels global `+0.5`), whereas RAW negative mask Dehaze applies Camera
+    /// Raw's 1.25× mask factor.
+    #[test]
+    fn negative_mask_dehaze_scales_only_on_raw_and_hdr() {
+        use std::sync::Arc;
+        let (w, h) = (32, 32);
+        let scene: Vec<[f32; 3]> = (0..w * h)
+            .map(|i| if i % w < 16 { [0.08; 3] } else { [0.85; 3] })
+            .collect();
+        let p = [0.12, 0.10, 0.08];
+        let pos = [4., 16.];
+
+        let rendered_haze = Arc::new(haze::Haze::of_rendered(&scene, &scene, w, h));
+        let raw_haze = Arc::new(haze::Haze::of(&scene, &scene, w, h));
+        let make = |dehaze: f32, haze: Arc<haze::Haze>, rendered: bool| {
+            let mut r = Recipe::default();
+            r.effects.dehaze = dehaze;
+            let measures = PhotoMeasures {
+                rendered,
+                ..Default::default()
+            };
+            SceneTone::new(
+                &r,
+                &measures,
+                Some(haze::Dehazing::new(haze, [w as u32, h as u32], 0.)),
+            )
+        };
+        let mut mask_neg = LocalDelta::default();
+        mask_neg[slot::DEHAZE] = -0.5;
+
+        // Rendered: mask -0.5 equals global -0.5, and global +0.5 + mask -0.5 cancels to identity.
+        let r_global = make(-0.5, rendered_haze.clone(), true).apply_dehaze(p, pos, 1., None);
+        let r_mask =
+            make(0., rendered_haze.clone(), true).apply_dehaze(p, pos, 1., Some(&mask_neg));
+        let r_cancel = make(0.5, rendered_haze, true).apply_dehaze(p, pos, 1., Some(&mask_neg));
+        assert_eq!(r_mask, r_global);
+        assert_eq!(r_cancel, p);
+
+        // RAW: mask -0.5 equals global -0.625 (1.25×).
+        let raw_global = make(-0.625, raw_haze.clone(), false).apply_dehaze(p, pos, 1., None);
+        let raw_mask = make(0., raw_haze, false).apply_dehaze(p, pos, 1., Some(&mask_neg));
+        assert_eq!(raw_mask, raw_global);
     }
 }

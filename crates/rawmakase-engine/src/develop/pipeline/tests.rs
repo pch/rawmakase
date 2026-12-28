@@ -6248,3 +6248,178 @@ fn neg_clarity_radial_vignetting_at_clip_preserves_flat_field() {
         );
     }
 }
+
+#[test]
+fn hdr_whites_quantiles_applies_builtin_vignetting_excludes_flat_cells_and_preserves_p01() {
+    use rawmakase_model::optics::{LensCorrection, Radial};
+
+    // 256x256 measurement frame (> 128 px edge so 3x3 median and 2x2 cell reduction run).
+    // Most cells have a subtle textured ramp around 0.25; a 24x24 flat highlight sits at
+    // 0.90 (excluded as flat from p99); a 24x24 textured highlight sits in the corner at
+    // 0.40 (lifted by built-in vignetting to ~0.80); and 2% of pixels are fine dark dots
+    // (0.01) interleaved inside bright cells so 128 px box-averaging would wash them out
+    // while pre-reduction `hdr_whites_p01` preserves them.
+    let (w, h) = (256usize, 256usize);
+    let mut pixels = vec![[0f32; 3]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let v = if x < 40 && y < 40 {
+                // Smoothly ramped corner highlight (~2.4% of frame; survives 3x3 median and non-flat check).
+                0.36 + 0.08 * (x as f32 / 40.)
+            } else if (100..148).contains(&x) && (100..148).contains(&y) {
+                // Strictly flat interior highlight (~3.5% of frame, excluded from non-flat p99).
+                0.90
+            } else if (220..236).contains(&y) && x % 2 == 0 {
+                // Fine dark texture (dark dots adjacent to midtones, ~3% of pixels).
+                0.01
+            } else {
+                0.20 + 0.05 * (x as f32 / w as f32)
+            };
+            pixels[y * w + x] = [v; 3];
+        }
+    }
+
+    let make_image = |lens: Option<LensCorrection>| CameraImage {
+        recovered: Default::default(),
+        width: w as u32,
+        height: h as u32,
+        pixels: pixels.clone().into(),
+        metadata: Metadata {
+            width: w as u32,
+            height: h as u32,
+            wb: [1.; 3],
+            daylight_wb: [1.; 3],
+            matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            lens,
+            ..Default::default()
+        },
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+
+    let measure = |im: &CameraImage, r: &Recipe| {
+        let cam = camera_stage(&im.metadata, r);
+        crate::develop::pipeline::tone::photo_measures(Source::new(im), r, cam)
+    };
+
+    let base_recipe = Recipe::default();
+    let plain_im = make_image(None);
+    let plain_m = measure(&plain_im, &base_recipe);
+    // Flat 0.90 patch (-0.15 EV) is excluded from `hdr_whites_p99`; textured corner sits near 0.40 (-1.32 EV).
+    assert!(
+        plain_m.hdr_whites_p99 > -1.6 && plain_m.hdr_whites_p99 < -1.0,
+        "expected textured corner (~-1.32 EV) and flat 0.90 (-0.15 EV) excluded, got {}",
+        plain_m.hdr_whites_p99
+    );
+    // Fine dark pixels (0.01 = -6.64 EV) survive pre-reduction `hdr_whites_p01` (not averaged to ~-3 EV).
+    assert!(
+        plain_m.hdr_whites_p01 < -5.0,
+        "expected fine dark tail preserved in hdr_whites_p01, got {}",
+        plain_m.hdr_whites_p01
+    );
+
+    // Built-in vignetting (2x gain at r = 1) with `default_on = true, vignetting_measured = false`
+    // lifts the corner highlight in `hdr_whites_p99` while leaving SDR `whites_p99` untouched.
+    let vig_lens = LensCorrection {
+        source: "test".into(),
+        default_on: true,
+        vignetting: Radial::new(vec![0.0, 1.0], vec![1.0, 2.0]),
+        vignetting_measured: false,
+        ..Default::default()
+    };
+    let vig_im = make_image(Some(vig_lens.clone()));
+    let vig_m = measure(&vig_im, &base_recipe);
+    assert!(
+        vig_m.hdr_whites_p99 > plain_m.hdr_whites_p99 + 0.5,
+        "built-in vignetting should lift corner hdr_whites_p99 by > 0.5 EV: plain={} vig={}",
+        plain_m.hdr_whites_p99,
+        vig_m.hdr_whites_p99
+    );
+    assert!(
+        (vig_m.whites_p99 - plain_m.whites_p99).abs() < 1e-6,
+        "SDR whites_p99 must stay unchanged: plain={} vig={}",
+        plain_m.whites_p99,
+        vig_m.whites_p99
+    );
+
+    // Turning off built-in file lens correction, disabling `lens_builtin`, or marking
+    // vignetting already measured skips applying it in `hdr_whites_quantiles`.
+    let no_lens_recipe = Recipe {
+        lens_file_correction: false,
+        ..Default::default()
+    };
+    let off_m = measure(&vig_im, &no_lens_recipe);
+    assert!(
+        (off_m.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
+        "disabling file lens correction should match plain: off={} plain={}",
+        off_m.hdr_whites_p99,
+        plain_m.hdr_whites_p99
+    );
+    let no_builtin_recipe = Recipe {
+        lens_builtin: false,
+        ..Default::default()
+    };
+    let no_builtin_m = measure(&vig_im, &no_builtin_recipe);
+    assert!(
+        (no_builtin_m.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
+        "disabling lens_builtin should match plain: no_builtin={} plain={}",
+        no_builtin_m.hdr_whites_p99,
+        plain_m.hdr_whites_p99
+    );
+    // Cached `CurveSet::with_photo_measures` must also distinguish `lens_builtin` in `MeasuresKey`.
+    let vig_arc = std::sync::Arc::new(vig_im);
+    let cache = crate::develop::stage_cache::MeasuresCache::default();
+    let cached_source = Source {
+        measured: Some(&vig_arc),
+        measures: Some(&cache),
+        ..Source::new(&vig_arc)
+    };
+    let cam_on = camera_stage(&vig_arc.metadata, &base_recipe);
+    let cached_on = CurveSet::with_photo_measures(cached_source, &base_recipe, cam_on);
+    let cam_off = camera_stage(&vig_arc.metadata, &no_builtin_recipe);
+    let cached_off = CurveSet::with_photo_measures(cached_source, &no_builtin_recipe, cam_off);
+    assert_eq!(
+        cache.lock().unwrap().len(),
+        2,
+        "MeasuresKey must not alias lens_builtin=true and lens_builtin=false"
+    );
+    assert!(
+        (cached_on.measures.hdr_whites_p99 - vig_m.hdr_whites_p99).abs() < 1e-5
+            && (cached_off.measures.hdr_whites_p99 - plain_m.hdr_whites_p99).abs() < 1e-5,
+        "cached hdr_whites_p99 must honor lens_builtin: on={} off={} plain={}",
+        cached_on.measures.hdr_whites_p99,
+        cached_off.measures.hdr_whites_p99,
+        plain_m.hdr_whites_p99
+    );
+    // Marking `vignetting_measured = true` means `measured_copy` itself carries vignetting,
+    // so `hdr_whites_quantiles` must NOT double-apply it (comparing on a scene without the
+    // flat interior patch, which vignetting turns into a radial gradient).
+    let no_flat_pixels: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            let v = if x < 40 && y < 40 {
+                0.36 + 0.08 * (x as f32 / 40.)
+            } else {
+                0.20 + 0.05 * (x as f32 / w as f32)
+            };
+            [v; 3]
+        })
+        .collect();
+    let make_no_flat = |lens: Option<LensCorrection>| CameraImage {
+        pixels: no_flat_pixels.clone().into(),
+        ..make_image(lens)
+    };
+    let once_unmeasured = measure(&make_no_flat(Some(vig_lens.clone())), &base_recipe);
+    let mut already_measured = vig_lens;
+    already_measured.vignetting_measured = true;
+    let once_measured = measure(&make_no_flat(Some(already_measured)), &base_recipe);
+    assert!(
+        (once_measured.hdr_whites_p99 - once_unmeasured.hdr_whites_p99).abs() < 0.05,
+        "vignetting_measured=true should apply vignetting once, not twice: measured={} unmeasured={}",
+        once_measured.hdr_whites_p99,
+        once_unmeasured.hdr_whites_p99
+    );
+}

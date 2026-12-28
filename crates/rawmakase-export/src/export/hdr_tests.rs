@@ -859,7 +859,7 @@ fn camera_raw_sdr_export_gain_map_and_fallback() -> Result<()> {
 
     // Master-refused HDR edit falls back to HDR-off and populates sdr_fallback.
     let mut refused_recipe = recipe;
-    refused_recipe.whites = 0.9;
+    refused_recipe.effects.clarity = 0.6;
     let refused_photo = photo(
         image,
         &dir.path().join("refused.dng"),
@@ -890,7 +890,7 @@ fn camera_raw_sdr_export_gain_map_and_fallback() -> Result<()> {
         refused_noted
             .sdr_fallback
             .as_deref()
-            .is_some_and(|r| r.contains("Whites")),
+            .is_some_and(|r| r.contains("Clarity")),
         "{:?}",
         refused_noted.sdr_fallback
     );

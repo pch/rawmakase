@@ -1762,22 +1762,21 @@ mod tests {
     }
 
     /// A curve that ends steeply extends far past every limit; the master stays finite
-    /// through sharpening and resizing and reaches the curve's hold (about 49 times
-    /// white, `hdr_curve::hold`) or the limit, whichever is lower, not black.
+    /// through sharpening and resizing and rolls off to the limit, not black.
     #[test]
     fn a_steep_curve_rolls_off_to_the_limit_through_sharpening_and_resizing() -> anyhow::Result<()>
     {
         // All above white after the ACR3 curve, so on the curve's extension.
         let im = grays(&[0.5, 2., 8.]);
         let mut r = hdr_recipe(&im);
+        r.hdr.limit = 4.;
         r.curve.points = vec![[0.99, 0.], [1., 1.]];
         r.sharpening = 0.5;
-        let held = crate::color::hdr_curve::decode(crate::color::hdr_curve::HOLD);
         for max_edge in [0, 12] {
             let out = render_hdr(&im, &r.checked()?, None, max_edge, Cancel::NEVER)?;
-            // Every gray renders near the hold or the limit: none is lost to NaN.
+            // Every gray renders near the limit: none is lost to NaN.
             let darkest = out.pixels.iter().flatten().fold(f32::MAX, |a, v| a.min(*v));
-            assert!(darkest > out.peak.min(held) * 0.85, "{max_edge}: {darkest}");
+            assert!(darkest > out.peak * 0.9, "{max_edge}: {darkest}");
             assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
         }
         Ok(())
@@ -2131,8 +2130,8 @@ mod tests {
     /// Color leave light above white alone, its Whites lifts light above white too, and
     /// Sharpness and Noise leave tone alone; Blacks, Hue and Saturation render at any
     /// Amount and with overlapping masks. Mask Clarity outside −100 to +50 and Mask
-    /// Dehaze below −50 refuse the master by name, and the GPU leaves a masked master to
-    /// the CPU.
+    /// Dehaze above +100 (alone or combined with the photo's own) refuse the master by
+    /// name, and the GPU leaves a masked master to the CPU.
     #[test]
     fn a_mask_renders_in_the_master_with_the_global_sliders_it_shares() -> Result<()> {
         use crate::develop::pipeline::pixel_params::supported_hdr;
@@ -2497,7 +2496,13 @@ mod tests {
             let out = render(&r)?;
             assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
         }
-        // Mask Clarity outside −100..+50 and Mask Dehaze below −50 still refuse.
+        // Mask Dehaze renders down to −100 cleanly.
+        let neg_dhz = render(&everywhere(LocalAdjust {
+            dehaze: -1.0,
+            ..Default::default()
+        }))?;
+        assert!(neg_dhz.pixels.iter().flatten().all(|v| v.is_finite()));
+        // Mask Clarity outside −100..+50 and positive Mask Dehaze above +100 still refuse.
         for (name, adjust, amount) in [
             (
                 "Clarity",
@@ -2518,10 +2523,10 @@ mod tests {
             (
                 "Dehaze",
                 LocalAdjust {
-                    dehaze: -0.6,
+                    dehaze: 0.6,
                     ..Default::default()
                 },
-                1.0,
+                2.0,
             ),
         ] {
             let mut r = everywhere(adjust);
@@ -2734,8 +2739,8 @@ mod tests {
     }
 
     /// Texture renders in the master, on the camera image before tone as in SDR, and
-    /// Clarity from −100 to +50 and Dehaze from −70 to +100 by the SDR operators,
-    /// unclipped; Clarity above +50 and Dehaze below −70 still refuse it.
+    /// Clarity from −100 to +50 and Dehaze across −100 to +100 by the SDR operators,
+    /// unclipped; Clarity above +50 still refuses it.
     #[test]
     fn texture_clarity_and_dehaze_render_in_the_master() -> anyhow::Result<()> {
         let im = grays(&[0.2, 0.6, 1.5, 3.]);
@@ -2746,15 +2751,12 @@ mod tests {
             r.effects.clarity = clarity;
             render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         }
-        for dehaze in [0.3, 1., -0.3, -0.5, -0.7] {
+        for dehaze in [0.3, 1., -0.3, -0.5, -0.7, -1.] {
             r.effects.dehaze = dehaze;
             render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         }
         type Change = fn(&mut Recipe);
-        let refused: [(Change, &str); 2] = [
-            (|r| r.effects.clarity = 0.6, "Clarity above +50"),
-            (|r| r.effects.dehaze = -0.71, "Dehaze below"),
-        ];
+        let refused: [(Change, &str); 1] = [(|r| r.effects.clarity = 0.6, "Clarity above +50")];
         for (change, reason) in refused {
             let mut edit = r.clone();
             change(&mut edit);
@@ -2906,13 +2908,25 @@ mod tests {
     /// A switched-off panel's adjustments don't refuse the master.
     #[test]
     fn a_switched_off_panel_does_not_refuse_the_master() -> anyhow::Result<()> {
+        use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
         use crate::model::panels::{Panel, PanelState};
         let im = grays(&[0.5]);
         let mut r = hdr_recipe(&im);
-        // A point curve ending steeply left of white, which the master doesn't render.
-        r.curve.points = vec![[0., 0.], [128. / 255., 140. / 255.], [220. / 255., 1.]];
+        // A mask whose combined Dehaze exceeds +100, which the master refuses.
+        r.masks = vec![MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0., 0.],
+                to: [0., 1.],
+            })],
+            amount: 2.0,
+            adjust: LocalAdjust {
+                dehaze: 0.8,
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
         assert!(render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER).is_err());
-        r.panels.set(Panel::ToneCurve, PanelState::Off);
+        r.panels.set(Panel::Masks, PanelState::Off);
         render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
         Ok(())
     }
@@ -3573,7 +3587,9 @@ mod tests {
 
         // 5. Refused HDR edit falls back cleanly to HdrOff in PreviewRenderer.
         let mut refused = Recipe {
-            whites: 0.9,
+            negative: Some(crate::model::negative::NegativeConversion::new(
+                crate::model::negative::FilmType::Colour,
+            )),
             ..r.clone()
         };
         refused.hdr.enabled = true;
@@ -4132,30 +4148,18 @@ mod tests {
             "mask red curve must tone B&W: {p1_bw:?}"
         );
 
-        // 3. Negative Mask Dehaze down to −50 renders cleanly; −51 refuses.
-        let dhz50 = full_mask(
-            LocalAdjust {
-                dehaze: -0.5,
-                ..Default::default()
-            },
-            LocalCurves::default(),
-            1.0,
-        );
-        render_hdr(&im, &dhz50.checked()?, None, 0, Cancel::NEVER)?;
-        let dhz51 = full_mask(
-            LocalAdjust {
-                dehaze: -0.51,
-                ..Default::default()
-            },
-            LocalCurves::default(),
-            1.0,
-        );
-        assert!(
-            render_hdr(&im, &dhz51.checked()?, None, 0, Cancel::NEVER)
-                .unwrap_err()
-                .to_string()
-                .contains("A mask's Dehaze")
-        );
+        // 3. Negative Mask Dehaze renders down to −100 cleanly.
+        for dehaze in [-0.5, -0.7, -1.0] {
+            let dhz = full_mask(
+                LocalAdjust {
+                    dehaze,
+                    ..Default::default()
+                },
+                LocalCurves::default(),
+                1.0,
+            );
+            render_hdr(&im, &dhz.checked()?, None, 0, Cancel::NEVER)?;
+        }
         // Mask Color Grading renders through Amount 200%, scaling linearly in u-space.
         let mg_150 = render_hdr(
             &im,

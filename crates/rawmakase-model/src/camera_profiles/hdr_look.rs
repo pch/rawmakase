@@ -1,10 +1,10 @@
-//! How a look's tone curve renders in HDR, as Camera Raw 18.7 renders it
+//! How a look's tone curve renders in HDR, as Camera Raw renders it
 //! (docs/records/hdr-stage1-results.md#looks).
 //!
 //! A look's curve (`crs:ToneCurvePV2012` in its profile) works on sRGB-encoded values
 //! from 0 to 1 in SDR. In HDR, Camera Raw applies it in an encoding that is sRGB's up
-//! to graphics white and grows with the logarithm of the value above it
-//! ([`encode`]), and changes the curve above white in one of two ways:
+//! to graphics white, C¹-logarithmic up to [`KNEE`] (~16.29 times white), and C¹-linear
+//! above [`KNEE`] ([`encode`]), and changes the curve above white in one of two ways:
 //!
 //! - A curve that ends at white (its last point is 255, 255) follows itself up to
 //!   where it lifts its input most, and from there runs parallel to the identity at
@@ -14,27 +14,36 @@
 //!   its slope there.
 //!
 //! Measured on gray ramps (linear and ACR3 profile curves, sensor white +4 and +6
-//! stops, HDR limits 2, 4 and 8) through sixteen synthetic curves and Adobe Color's.
-//! The rule and the encoding's two constants, fitted on all of them, render each
-//! within 0.063 stop up to scene 15.5 (median 0.006). The result does not depend on the
-//! HDR limit. Above four stops, a curve that ends at white is held at [`PEAK`];
-//! Camera Raw drifts from it by up to 0.25 stop by five stops.
+//! stops, HDR limits 2, 4 and 8) through synthetic curves and Adobe Color's. The
+//! encoding matches Camera Raw's exact C¹ log-sRGB extension (`OFFSET`, `SCALE`,
+//! `KNEE`) to within 0.0005 stop across both look and point curves. Above four stops,
+//! a curve that ends at white is held at [`PEAK`]; Camera Raw drifts from it by up to
+//! 0.25 stop by five stops.
 use crate::color::{curve::CurveLut, srgb_decode, srgb_encode};
 
-/// The encoding's slope above white, in encoded units per stop at white.
-pub const SLOPE: f32 = 0.19207;
-/// How fast that slope falls with each stop above white.
-pub const BEND: f32 = 0.08544;
+/// Linear offset in the shifted log branch (`1 + SCALE * ln((x + OFFSET) / (1 + OFFSET))`).
+pub const OFFSET: f32 = -0.296_057_81;
+/// Log-branch scale chosen for C¹ continuity with sRGB at graphics white (`1.055 / 2.4 * (1 + OFFSET)`).
+pub const SCALE: f32 = (1.055 / 2.4) * (1. + OFFSET);
+/// Linear value where the encoding switches C¹-smoothly from logarithmic to linear.
+pub const KNEE: f32 = 16.292_45;
+/// Encoded value at [`KNEE`]: `1 + SCALE * ln((KNEE + OFFSET) / (1 + OFFSET))`.
+pub const KNEE_ENCODED: f32 = 1.966_515_7;
+/// Linear-per-encoded derivative above [`KNEE`]: `(KNEE + OFFSET) / SCALE`.
+pub const TOP_SLOPE: f32 = (KNEE + OFFSET) / SCALE;
 /// The brightest value a curve that ends at white renders: four stops above white.
 pub const PEAK: f32 = 16.;
 
-/// A value (linear, 1 = graphics white) in the encoding a look's curve works in, in
-/// HDR: sRGB's up to white, logarithmic above. Negative values encode as 0.
+/// A value (linear, 1 = graphics white) in the encoding a look's and point curve work
+/// in, in HDR: sRGB up to white, C¹-logarithmic up to [`KNEE`], and C¹-linear above
+/// [`KNEE`]. Negative values encode as 0.
 pub fn encode(x: f32) -> f32 {
     if x <= 1. {
         srgb_encode(x.max(0.))
+    } else if x <= KNEE {
+        1. + SCALE * ((x + OFFSET) / (1. + OFFSET)).ln()
     } else {
-        1. + SLOPE / BEND * (1. + BEND * x.log2()).log2()
+        KNEE_ENCODED + (x - KNEE) / TOP_SLOPE
     }
 }
 
@@ -42,8 +51,10 @@ pub fn encode(x: f32) -> f32 {
 pub fn decode(e: f32) -> f32 {
     if e <= 1. {
         srgb_decode(e.max(0.))
+    } else if e <= KNEE_ENCODED {
+        (1. + OFFSET) * ((e - 1.) / SCALE).exp() - OFFSET
     } else {
-        ((((e - 1.) * BEND / SLOPE).exp2() - 1.) / BEND).exp2()
+        KNEE + TOP_SLOPE * (e - KNEE_ENCODED)
     }
 }
 
@@ -136,8 +147,25 @@ mod tests {
     fn the_encoding_is_srgb_below_white_and_inverts() {
         assert_eq!(encode(0.5), srgb_encode(0.5));
         assert!((encode(1.) - 1.).abs() < 1e-6);
+        // C¹ continuity at graphics white (x = 1) and at the log-to-linear knee.
+        let eps = 1e-3;
+        let left_slope = (encode(1.) - encode(1. - eps)) / eps;
+        let right_slope = (encode(1. + eps) - encode(1.)) / eps;
+        assert!(
+            (left_slope - right_slope).abs() < 5e-4,
+            "slope kink at white: {left_slope} vs {right_slope}"
+        );
+        let knee_eps = 1e-2;
+        let knee_left = (encode(KNEE) - encode(KNEE - knee_eps)) / knee_eps;
+        let knee_right = (encode(KNEE + knee_eps) - encode(KNEE)) / knee_eps;
+        assert!(
+            (knee_left - knee_right).abs() < 1e-4,
+            "slope kink at knee: {knee_left} vs {knee_right}"
+        );
+        assert!((encode(KNEE) - KNEE_ENCODED).abs() < 1e-6);
+        assert!((decode(KNEE_ENCODED) - KNEE).abs() < 1e-4);
         for i in 0..=200 {
-            let x = (i as f32 / 200. * 14. - 8.).exp2();
+            let x = (i as f32 / 200. * 16. - 8.).exp2();
             let back = decode(encode(x));
             assert!((back / x - 1.).abs() < 1e-4, "{x} {back}");
         }
