@@ -391,12 +391,40 @@ pub(in crate::app) use crate::edit_session::before_after::Transfer;
 impl Editor {
     /// The settings Before shows: those copied to it, else the photo's starting
     /// settings (its raw defaults), framed as the edit on screen is (a hovered
-    /// preset's crop included).
+    /// preset's crop included), and with After's rendered lens profile when
+    /// [`super::state::ViewState::before_match_lens_profile`] is on.
     pub(in crate::app) fn before_settings(&self) -> Recipe {
-        crate::edit_session::before_after::framed_like(
-            self.before_unframed(),
-            self.settings_on_screen(),
-        )
+        let on_screen = self.settings_on_screen();
+        let framed =
+            crate::edit_session::before_after::framed_like(self.before_unframed(), on_screen);
+        if self.view.before_match_lens_profile {
+            let default_lens_builtin = self
+                .core
+                .document
+                .full()
+                .is_none_or(|i| i.metadata.lens.as_ref().is_none_or(|l| l.default_on));
+            crate::edit_session::before_after::match_lens_profile(
+                framed,
+                on_screen,
+                default_lens_builtin,
+            )
+        } else {
+            framed
+        }
+    }
+    /// Toggles whether Before/After views apply After's rendered lens profile
+    /// corrections to Before for display, persists the choice and re-renders
+    /// Before when it is on screen.
+    pub(in crate::app) fn toggle_before_match_lens_profile(&mut self) {
+        self.view.before_match_lens_profile = !self.view.before_match_lens_profile;
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("Match lens profile not saved: {e:#}"));
+        }
+        if self.view.compare.shows_before() {
+            self.schedule();
+        }
     }
     /// Before's settings as copied to it, else the photo's starting settings.
     fn before_unframed(&self) -> Recipe {
@@ -1249,6 +1277,81 @@ mod tests {
         e.schedule();
         assert!(e.preview.before.submitted.is_none());
         assert!(e.preview.before.region.is_none());
+    }
+
+    #[test]
+    fn match_lens_profile_updates_before_display_without_affecting_transfers() {
+        use crate::model::panels::{Panel, PanelState};
+
+        let mut e = editor();
+        e.core.document.set_image(photo());
+        e.view.viewport = Vec2::new(120., 80.);
+        e.core.document.edit.setup_mut().exposure = 0.8;
+        e.core.document.edit.setup_mut().lens_profile = true;
+        e.core.document.edit.setup_mut().lens_distortion = 1.3;
+        e.core.document.edit.setup_mut().lens_vignetting = 0.7;
+        e.core.document.edit.setup_mut().lens_ca = true;
+        e.core.document.edit.setup_mut().lens_manual_distortion = 0.25;
+
+        // Off by default (matches Lightroom Classic).
+        assert!(!e.view.before_match_lens_profile);
+        assert!(!e.before_settings().lens_profile);
+        assert!(!e.render_modes().before_match_lens_profile);
+
+        // Side by side: turning Match lens profile on updates Before and re-renders it.
+        e.set_compare(Compare::SideBySide(Axis::LeftRight));
+        e.schedule();
+        let before_id = e.preview.before.task.id();
+        e.preview.before.task.finish(before_id);
+
+        e.toggle_before_match_lens_profile();
+        assert!(e.view.before_match_lens_profile);
+        assert!(e.render_modes().before_match_lens_profile);
+        let matched = e.before_settings();
+        assert!(matched.lens_profile);
+        assert_eq!(matched.lens_distortion, 1.3);
+        assert_eq!(matched.lens_vignetting, 0.7);
+        assert!(matched.lens_ca);
+        // Tone and manual lens distortion stay Before's own.
+        assert_eq!(matched.exposure, 0.);
+        assert_eq!(matched.lens_manual_distortion, 0.);
+        assert!(e.preview.before.task.id() > before_id);
+
+        // Editing After's tone leaves Before alone; changing After's lens profile re-renders Before.
+        let matched_id = e.preview.before.task.id();
+        e.preview.before.task.finish(matched_id);
+        e.core.document.edit.setup_mut().exposure = 1.2;
+        e.schedule();
+        assert_eq!(e.preview.before.task.id(), matched_id);
+        e.core.document.edit.setup_mut().lens_distortion = 0.6;
+        e.schedule();
+        assert_eq!(e.before_settings().lens_distortion, 0.6);
+        assert!(e.preview.before.task.id() > matched_id);
+
+        // Turning After's Lens Corrections panel off also turns off the matched profile on Before.
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::LensCorrections, PanelState::Off);
+        assert!(!e.before_settings().lens_profile);
+        e.core
+            .document
+            .edit
+            .setup_mut()
+            .panels
+            .set(Panel::LensCorrections, PanelState::On);
+        assert!(e.before_settings().lens_profile);
+
+        // Copy Before to After still transfers Before's actual (unmatched) lens settings.
+        e.transfer(Transfer::BeforeToAfter);
+        assert!(!e.core.document.edit.recipe().lens_profile);
+        assert_eq!(e.core.document.edit.recipe().exposure, 0.);
+
+        // In Compare::Off, RenderModes does not flip on the toggle.
+        e.set_compare(Compare::Off);
+        assert!(!e.render_modes().before_match_lens_profile);
     }
 
     #[test]

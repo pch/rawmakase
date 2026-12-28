@@ -750,6 +750,7 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
+                before_match_lens_profile: session.before_match_lens_profile,
                 slider_keys: crate::app::develop::panels::slider_keys::SliderKeys::new(
                     session.slider_keys,
                 ),
@@ -911,6 +912,7 @@ impl Editor {
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
+                before_match_lens_profile: self.view.before_match_lens_profile,
                 slider_keys: self.view.slider_keys.on,
                 vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
                     self.view.vectorscope,

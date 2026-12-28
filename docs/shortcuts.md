@@ -197,7 +197,7 @@ Before;
 Tools' Crop, Spot Removal, White Balance Selector, Masking (Create New Mask),
 Targeted Adjustment and Guided Upright; Edit's Select None, Deselect Active
 Photo and Select Flagged Photos; and View's Grid, Compare, Survey, the zoom
-items, Magnifier, Before/After, Reference View, Camera Thumbnail, Show
+items, Magnifier, Before/After (including Match Lens Profile), Reference View, Camera Thumbnail, Show
 Clipping, Loupe Info, Grid View Style, Edit Panels (Basic, Color, Detail,
 Optics, Effects, Previous/Next Category, Presets, Looks, History), Toggle Side Panels,
 Toggle All Panels and Hide All but the Photo, with a check mark on the

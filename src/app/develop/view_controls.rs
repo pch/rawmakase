@@ -247,6 +247,17 @@ impl Editor {
                 ui.close();
             }
         }
+        menu_separator(ui);
+        if menu_item(
+            ui,
+            "Match lens profile",
+            "",
+            true,
+            self.view.before_match_lens_profile,
+        ) {
+            self.toggle_before_match_lens_profile();
+            ui.close();
+        }
     }
     /// Before's drop-down as a submenu of the photo menu, for a toolbar
     /// without room for it.

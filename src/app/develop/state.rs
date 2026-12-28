@@ -397,6 +397,7 @@ pub(in crate::app) struct RenderModes {
     pub(in crate::app) clipping: crate::rendered::ClipOverlay,
     pub(in crate::app) sdr_clipping: crate::rendered::ClipOverlay,
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
+    pub(in crate::app) before_match_lens_profile: bool,
     pub(in crate::app) zoom: bool,
     /// The swatch Point Color's Visualize Range shows.
     pub(in crate::app) visualized: Option<usize>,
@@ -425,6 +426,9 @@ pub(in crate::app) struct ViewState {
     /// The view Before was last shown in, alone, side by side or split, which
     /// the toolbar's Before shows it in again; Before alone at first.
     pub(in crate::app) before_view: crate::app::develop::before_after::Compare,
+    /// Whether Before/After views apply After's rendered lens profile
+    /// corrections to Before for display; off by default, saved in the session.
+    pub(in crate::app) before_match_lens_profile: bool,
     /// Before shown while the toolbar's Before button is held: what showed
     /// before the press, and when it was pressed, in egui's seconds.
     pub(in crate::app) before_peek: Option<(crate::app::develop::before_after::Compare, f64)>,
@@ -575,6 +579,7 @@ impl Default for ViewState {
             compare: Default::default(),
             histogram_shown: true,
             before_view: crate::app::develop::before_after::Compare::BeforeOnly,
+            before_match_lens_profile: false,
             before_peek: None,
             clipping: Default::default(),
             alt_view: None,
