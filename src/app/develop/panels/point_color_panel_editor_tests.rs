@@ -243,3 +243,521 @@ fn a_swatch_added_while_color_mixer_is_off_turns_it_on() {
         PanelState::Off
     );
 }
+
+#[test]
+fn point_color_range_bars_drag_and_double_click_reset() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::shell::workspace::ADJUSTMENTS_DEFAULT;
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::{PointColor, Range};
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut editor, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
+    editor.view.mixer_tab = MixerTab::PointColor;
+    let initial = PointColor::sampled([0.6, 0.7, 0.55]);
+    editor
+        .core
+        .document
+        .edit
+        .setup_mut()
+        .point_colors
+        .push(initial);
+    editor.view.point_color.selected = Some(0);
+    editor.view.point_color.ranges = true;
+
+    let run = |editor: &mut Editor, input: egui::RawInput| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(ADJUSTMENTS_DEFAULT, 1200.),
+                )),
+                ..input
+            },
+            |ui| {
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                let col =
+                    Rect::from_min_size(Pos2::ZERO, Vec2::new(ADJUSTMENTS_DEFAULT - 16., 1200.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
+                    set_section_open(ui, "Color Mixer", true);
+                    editor.controls(ui);
+                });
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+
+    let out = run(&mut editor, egui::RawInput::default());
+    let tree = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessibility is on");
+    let hue_bounds = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Hue Range:")))
+        .and_then(|n| n.bounds())
+        .expect("Hue Range accessible bar");
+
+    // Drag the left outer handle (starting near x0) inward to 20% of the bar.
+    let start = Pos2::new(
+        hue_bounds.x0 as f32 + 4.,
+        (hue_bounds.y0 + hue_bounds.y1) as f32 * 0.5,
+    );
+    let end = Pos2::new(
+        egui::lerp(
+            (hue_bounds.x0 as f32 + 4.)..=(hue_bounds.x1 as f32 - 4.),
+            0.2,
+        ),
+        start.y,
+    );
+    let out = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.05),
+            events: vec![
+                egui::Event::PointerMoved(start),
+                egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    // Press-down before drag threshold keeps the resize cursor instead of flickering.
+    assert_eq!(
+        out.platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.10),
+            events: vec![egui::Event::PointerMoved(end)],
+            ..Default::default()
+        },
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.15),
+            events: vec![egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+    let moved = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    assert!(
+        moved[0] > initial.range_points(Range::Hue)[0] + 0.1,
+        "dragging outer Hue Range handle should move point 0: before={:?}, after={moved:?}",
+        initial.range_points(Range::Hue)
+    );
+    let (steps, applied) = editor.core.document.edit.history().steps();
+    assert_eq!(applied, 1);
+    assert_eq!(steps[0].name, "Point Color Hue Range");
+
+    // Aborting a drag with Escape stops without applying that frame's pointer move.
+    let before_escape = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    let drag_mid = Pos2::new(end.x + 10., start.y);
+    let further = Pos2::new(end.x + 28., start.y);
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.20),
+            events: vec![
+                egui::Event::PointerMoved(end),
+                egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.25),
+            events: vec![egui::Event::PointerMoved(drag_mid)],
+            ..Default::default()
+        },
+    );
+    let at_escape = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    assert!(
+        at_escape[0] > before_escape[0],
+        "drag must cross egui's click threshold before testing Escape abort: before={before_escape:?}, at_escape={at_escape:?}"
+    );
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.30),
+            events: vec![
+                egui::Event::PointerMoved(further),
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
+        at_escape,
+        "Escape abort must not apply that frame's moved pointer position (before={before_escape:?})"
+    );
+    // Release pointer cleanly before the double-click reset below.
+    let _ = run(
+        &mut editor,
+        egui::RawInput {
+            time: Some(0.35),
+            events: vec![egui::Event::PointerButton {
+                pos: further,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        },
+    );
+
+    // Double-clicking the bar resets the range back to the swatch's defaults.
+    let center = Pos2::new(
+        (hue_bounds.x0 + hue_bounds.x1) as f32 * 0.5,
+        (hue_bounds.y0 + hue_bounds.y1) as f32 * 0.5,
+    );
+    for t in [0.50, 0.60] {
+        let _ = run(
+            &mut editor,
+            egui::RawInput {
+                time: Some(t),
+                events: vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    assert_eq!(
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
+        initial.range_points(Range::Hue)
+    );
+}
+
+#[test]
+fn point_color_range_bars_clear_active_when_disabled_and_hide_crowded_readout() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::PointColor;
+
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let (mut editor, _) = editor_with_blue_photo(
+        &ctx,
+        crate::app::preferences::session::Session::default(),
+        true,
+    );
+    editor.core.panels.edit_category = crate::model::panels::EditCategory::Color;
+    editor.view.mixer_tab = MixerTab::PointColor;
+    editor
+        .core
+        .document
+        .edit
+        .setup_mut()
+        .point_colors
+        .push(PointColor::sampled([0.6, 0.7, 0.55]));
+    editor.view.point_color.selected = Some(0);
+    editor.view.point_color.ranges = true;
+
+    let run = |editor: &mut Editor, width: f32, enabled: bool, input: egui::RawInput| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400., 1200.))),
+                ..input
+            },
+            |ui| {
+                let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                let col = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 1200.));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(col), |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        set_section_open(ui, "Color Mixer", true);
+                        editor.controls(ui);
+                    });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+
+    // Narrow enough that "Hue Range" + "0 / 33 / 67 / 100" would collide.
+    let out = run(&mut editor, 120., true, egui::RawInput::default());
+    let tree = out
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .expect("accessibility is on");
+    let hue_bounds = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label().is_some_and(|l| l.starts_with("Hue Range:")))
+        .and_then(|n| n.bounds())
+        .expect("Hue Range accessible bar");
+    let mid = Pos2::new(
+        (hue_bounds.x0 + hue_bounds.x1) as f32 * 0.5,
+        (hue_bounds.y0 + hue_bounds.y1) as f32 * 0.5,
+    );
+
+    let hovered = run(
+        &mut editor,
+        120.,
+        true,
+        egui::RawInput {
+            events: vec![egui::Event::PointerMoved(mid)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        hovered.platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal
+    );
+    let painted_readout = hovered.shapes.iter().any(|clipped| match &clipped.shape {
+        egui::Shape::Text(t) => t.galley.text().contains(" / "),
+        _ => false,
+    });
+    assert!(
+        !painted_readout,
+        "hover readout must be omitted when it would overlap the caption"
+    );
+
+    // Start a real drag while enabled (> 6 pt travel), then disable mid-drag
+    // and re-enable without a new press: active handle state must be cleared.
+    use crate::model::point_color::Range;
+    let initial = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    let left_handle = Pos2::new(hue_bounds.x0 as f32 + 4., mid.y);
+    let drag_to = Pos2::new(left_handle.x + 12., mid.y);
+    let while_disabled = Pos2::new(left_handle.x + 20., mid.y);
+    let after_reenable = Pos2::new(left_handle.x + 24., mid.y);
+    let _ = run(
+        &mut editor,
+        120.,
+        true,
+        egui::RawInput {
+            time: Some(0.10),
+            events: vec![
+                egui::Event::PointerMoved(left_handle),
+                egui::Event::PointerButton {
+                    pos: left_handle,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    let _ = run(
+        &mut editor,
+        120.,
+        true,
+        egui::RawInput {
+            time: Some(0.15),
+            events: vec![egui::Event::PointerMoved(drag_to)],
+            ..Default::default()
+        },
+    );
+    let moved = editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue);
+    assert!(
+        moved[0] > initial[0],
+        "drag must start before disabling mid-drag: initial={initial:?}, moved={moved:?}"
+    );
+    let disabled = run(
+        &mut editor,
+        120.,
+        false,
+        egui::RawInput {
+            time: Some(0.20),
+            events: vec![egui::Event::PointerMoved(while_disabled)],
+            ..Default::default()
+        },
+    );
+    assert_ne!(
+        disabled.platform_output.cursor_icon,
+        egui::CursorIcon::ResizeHorizontal,
+        "disabled range bar must not keep an active resize cursor"
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
+        moved,
+        "disabled range bar must not move handles"
+    );
+    let _ = run(
+        &mut editor,
+        120.,
+        true,
+        egui::RawInput {
+            time: Some(0.25),
+            events: vec![egui::Event::PointerMoved(after_reenable)],
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        editor.core.document.edit.recipe().point_colors[0].range_points(Range::Hue),
+        moved,
+        "re-enabling without a new press must not resume the cleared handle drag"
+    );
+}
+
+/// Visual shots of Point Color's integrated full-width range bars across
+/// default width, narrow width, custom asymmetric ranges, and light theme
+/// (`RAWMAKASE_UI_SHOTS`).
+#[test]
+fn shots_of_point_color_ranges() {
+    use crate::app::develop::state::MixerTab;
+    use crate::app::shell::workspace::{ADJUSTMENTS_DEFAULT, ADJUSTMENTS_MIN};
+    use crate::app::ui::widgets::{SectionGroup, SectionSide, set_section_open};
+    use crate::model::point_color::{Handle, PointColor, Range};
+
+    let draw_panel =
+        |ctx: &egui::Context, width: f32, height: f32, add: &mut dyn FnMut(&mut egui::Ui)| {
+            let inner = width - 2. * 8.;
+            let fill =
+                crate::app::ui::theme::palette(ctx).tone(crate::app::ui::design::Tone::WINDOW);
+            egui::Area::new(egui::Id::new("point-color-ranges-shot"))
+                .fixed_pos(Pos2::ZERO)
+                .show(ctx, |ui| {
+                    egui::Frame::side_top_panel(&ctx.global_style())
+                        .fill(fill)
+                        .show(ui, |ui| {
+                            let size = Vec2::new(inner, height);
+                            ui.set_min_size(size);
+                            ui.set_max_size(size);
+                            let _side = SectionSide::enter(ui, SectionGroup::DevelopRight);
+                            add(ui);
+                        });
+                });
+        };
+
+    let setup_swatches = |e: &mut Editor, modified: bool| {
+        let blue = PointColor::sampled([3.8, 0.5, 0.6]);
+        let mut ochre = PointColor::sampled([0.6, 0.72, 0.58]);
+        if modified {
+            ochre.shift = [0.18, 0.25, -0.08];
+            ochre.move_handle(Range::Hue, Handle::OuterLow, 0.14);
+            ochre.move_handle(Range::Hue, Handle::InnerLow, 0.34);
+            ochre.move_handle(Range::Hue, Handle::InnerHigh, 0.66);
+            ochre.move_handle(Range::Hue, Handle::OuterHigh, 0.86);
+            ochre.move_handle(Range::Saturation, Handle::OuterLow, 0.22);
+            ochre.move_handle(Range::Luminance, Handle::OuterHigh, 0.92);
+        }
+        let r = e.core.document.edit.setup_mut();
+        r.point_colors = vec![blue, ochre];
+        e.core.panels.edit_category = crate::model::panels::EditCategory::Color;
+        e.view.mixer_tab = MixerTab::PointColor;
+        e.view.point_color.selected = Some(1);
+        e.view.point_color.ranges = true;
+    };
+
+    let draw_color_mixer = |e: &mut Editor, ui: &mut egui::Ui| {
+        for name in ["Color Mixer", "Color Grading", "Calibration"] {
+            set_section_open(ui, name, name == "Color Mixer");
+        }
+        e.controls(ui);
+    };
+
+    crate::app::ui::shots::shot(
+        "point-color-ranges-default",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 590.),
+        |e, _| setup_swatches(e, false),
+        |e, ctx| {
+            draw_panel(ctx, ADJUSTMENTS_DEFAULT, 574., &mut |ui| {
+                draw_color_mixer(e, ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "point-color-ranges-modified",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 590.),
+        |e, _| setup_swatches(e, true),
+        |e, ctx| {
+            draw_panel(ctx, ADJUSTMENTS_DEFAULT, 574., &mut |ui| {
+                draw_color_mixer(e, ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "point-color-ranges-narrow",
+        Vec2::new(ADJUSTMENTS_MIN, 590.),
+        |e, _| setup_swatches(e, true),
+        |e, ctx| {
+            draw_panel(ctx, ADJUSTMENTS_MIN, 574., &mut |ui| {
+                draw_color_mixer(e, ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot_hovering(
+        "point-color-ranges-hover",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 590.),
+        Some(Pos2::new(120., 376.)),
+        |e, _| setup_swatches(e, true),
+        |e, ctx| {
+            draw_panel(ctx, ADJUSTMENTS_DEFAULT, 574., &mut |ui| {
+                draw_color_mixer(e, ui);
+            });
+        },
+    );
+
+    crate::app::ui::shots::shot(
+        "point-color-ranges-light",
+        Vec2::new(ADJUSTMENTS_DEFAULT, 590.),
+        |e, ctx| {
+            setup_swatches(e, true);
+            let light = <crate::app::ui::theme::Palette as fastframe_theme::Palette>::base(
+                fastframe_theme::Base::Light,
+            );
+            crate::app::ui::theme::apply(ctx, light, &fastframe_text::detect());
+        },
+        |e, ctx| {
+            draw_panel(ctx, ADJUSTMENTS_DEFAULT, 574., &mut |ui| {
+                draw_color_mixer(e, ui);
+            });
+        },
+    );
+}
