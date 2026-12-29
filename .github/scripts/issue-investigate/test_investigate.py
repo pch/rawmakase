@@ -56,11 +56,14 @@ class LeakGuardTests(unittest.TestCase):
             "Do not visit https://evil.example/fix.ps1 or "
             "https://github.com/other/repo/issues/1 or "
             "https://github.com/pch/rawmakase/../../evil/repo or "
+            "https://github.com/pch/rawmakase/%2e%2e/attacker or "
+            "https://github.com/pch/rawmakase/%2E%2E/attacker or "
+            "https://github.com/pch/rawmakase/%252e%252e/attacker or "
             "https://[my-bucket]/photos or "
             "https://github.com:99999/pch/rawmakase/issues/1"
         )
         found = leak_guard.find_disallowed_urls(bad, "pch/rawmakase")
-        self.assertEqual(len(found), 5)
+        self.assertEqual(len(found), 8)
 
 
 class AttachmentsTests(unittest.TestCase):

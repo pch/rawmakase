@@ -40,11 +40,13 @@ CLICKFIX_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:mshta(?:\.exe)?\s+https?://|certutil(?:\.exe)?\s+-urlcache|bitsadmin\s+/transfer)\b", re.IGNORECASE),
 )
 
-TRIVIAL_COMMENT_RE = re.compile(
-    r"^(?:thanks?!?|thank\s+you!?|thx!?|ty!?|\+1|me\s+too!?|same(?:\s+here)?!?|"
-    r"following|subscribed|bump|ping|ok(?:ay)?\.?|got\s+it\.?|cheers!?|👍|🙏|❤️|🎉|\s|[.!])+$",
-    re.IGNORECASE,
+TRIVIAL_PHRASES = frozenset(
+    {
+        "thanks", "thank you", "thx", "ty", "+1", "me too", "same", "same here",
+        "following", "subscribed", "bump", "ping", "ok", "okay", "got it", "cheers",
+    }
 )
+TRIVIAL_STRIP_CHARS = " \t\r\n.!?,;:-_~👍🙏❤️❤🎉👀✅"
 
 MUTE_REQUEST_RE = re.compile(
     r"(?:(?<!\w)/mute\b|\b(?:mute\s+(?:the\s+)?bot|stop\s+(?:the\s+)?bot|bot\s+stop|"
@@ -77,7 +79,26 @@ def is_trivial_comment(body: str) -> bool:
         return True
     if "```" in stripped or "http://" in stripped or "https://" in stripped:
         return False
-    return len(stripped) <= 48 and bool(TRIVIAL_COMMENT_RE.fullmatch(stripped))
+    if len(stripped) > 48:
+        return False
+    # Linear-time token check (avoids nested-quantifier regex backtracking).
+    cleaned = " ".join(
+        tok.strip(TRIVIAL_STRIP_CHARS).lower()
+        for tok in stripped.split()
+    ).strip()
+    if not cleaned:
+        return True
+    tokens = cleaned.split()
+    i = 0
+    while i < len(tokens):
+        if i + 1 < len(tokens) and f"{tokens[i]} {tokens[i + 1]}" in TRIVIAL_PHRASES:
+            i += 2
+            continue
+        if tokens[i] in TRIVIAL_PHRASES:
+            i += 1
+            continue
+        return False
+    return True
 
 
 def has_mute_request(comments: list[dict[str, Any]]) -> bool:

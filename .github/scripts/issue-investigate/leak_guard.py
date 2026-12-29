@@ -66,14 +66,30 @@ def find_disallowed_urls(body: str, repo: str) -> list[str]:
         except ValueError:
             bad.append(url)
             continue
-        normalized_path = posixpath.normpath(parsed.path or "/")
-        if not normalized_path.endswith("/") and (parsed.path or "").endswith("/"):
+        raw_path = parsed.path or "/"
+        decoded_path = raw_path
+        for _ in range(3):
+            next_decoded = urllib.parse.unquote(decoded_path)
+            if next_decoded == decoded_path:
+                break
+            decoded_path = next_decoded
+        raw_segments = raw_path.split("/")
+        decoded_segments = decoded_path.replace("\\", "/").split("/")
+        has_traversal = (
+            "\\" in raw_path
+            or "\\" in decoded_path
+            or "%" in decoded_path
+            or any(seg in (".", "..") for seg in raw_segments)
+            or any(seg in (".", "..") for seg in decoded_segments)
+        )
+        normalized_path = posixpath.normpath(decoded_path)
+        if not normalized_path.endswith("/") and decoded_path.endswith("/"):
             normalized_path += "/"
         if (
             parsed.scheme.lower() != "https"
             or (parsed.hostname or "").lower() != "github.com"
             or port not in (None, 443)
-            or ".." in (parsed.path or "").split("/")
+            or has_traversal
             or not normalized_path.lower().startswith(expected_prefix)
         ):
             bad.append(url)
