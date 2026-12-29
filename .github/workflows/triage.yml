@@ -33,6 +33,15 @@ jobs:
       github.event.sender.type != 'Bot'
       && !github.event.issue.pull_request
       && !(github.event_name == 'workflow_dispatch' && inputs.skip_triage)
+      && !(
+        github.event_name == 'issue_comment'
+        && (
+          github.event.comment.author_association == 'OWNER'
+          || github.event.comment.author_association == 'MEMBER'
+          || github.event.comment.author_association == 'COLLABORATOR'
+        )
+        && startsWith(github.event.comment.body, '/investigate')
+      )
     # Persist muted threads and prior replies on issue and comment events.
     cache-mode: write
     runs-on: ubuntu-latest
@@ -67,6 +76,19 @@ jobs:
       && (needs.triage.result == 'success' || needs.triage.result == 'skipped')
       && github.event.sender.type != 'Bot'
       && !github.event.issue.pull_request
+      && (
+        (github.event_name == 'issues' && github.event.action == 'opened')
+        || github.event_name == 'workflow_dispatch'
+        || (
+          github.event_name == 'issue_comment'
+          && (
+            github.event.comment.author_association == 'OWNER'
+            || github.event.comment.author_association == 'MEMBER'
+            || github.event.comment.author_association == 'COLLABORATOR'
+          )
+          && startsWith(github.event.comment.body, '/investigate')
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -109,6 +131,7 @@ jobs:
             --repo "${{ github.repository }}" \
             --issue-number "$ISSUE_NUMBER" \
             --event-name "${{ github.event_name }}" \
+            --event-action "${{ github.event.action || '' }}" \
             --comment-id "$COMMENT_ID" \
             --out-dir "$RUNNER_TEMP/investigate"
 

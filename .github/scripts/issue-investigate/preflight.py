@@ -101,6 +101,7 @@ def decide_preflight(
     comments: list[dict[str, Any]],
     *,
     event_name: str,
+    event_action: str = "",
     trigger_comment_id: int | None = None,
 ) -> dict[str, Any]:
     """Pure decision logic for preflight gating (unit-testable without network)."""
@@ -116,6 +117,9 @@ def decide_preflight(
 
     if issue.get("pull_request") is not None:
         return {**base, "skip_reason": "pull_request"}
+
+    if event_name == "issues" and event_action and event_action != "opened":
+        return {**base, "skip_reason": f"issue_action_{event_action}"}
 
     state = (issue.get("state") or "").lower()
     if state != "open" and event_name != "workflow_dispatch":
@@ -142,27 +146,21 @@ def decide_preflight(
         user_type = ((trigger_comment.get("user") or {}).get("type") or "")
         if user_type == "Bot":
             return {**base, "skip_reason": "bot_comment"}
+        assoc = (trigger_comment.get("author_association") or "").upper()
+        if assoc not in MAINTAINER_ASSOCIATIONS or not is_investigate_command(trigger_comment.get("body") or ""):
+            return {**base, "skip_reason": "comment_not_manual_trigger"}
 
     # Determine whether this run was explicitly forced by a maintainer.
-    force_investigate = event_name == "workflow_dispatch"
-    trigger_is_maintainer = False
-    if event_name == "issue_comment" and trigger_comment is not None:
-        assoc = (trigger_comment.get("author_association") or "").upper()
-        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
-        if trigger_is_maintainer and is_investigate_command(trigger_comment.get("body") or ""):
-            force_investigate = True
-    else:
-        assoc = (issue.get("author_association") or "").upper()
-        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
+    force_investigate = event_name in ("workflow_dispatch", "issue_comment")
+    trigger_is_maintainer = (
+        event_name == "issue_comment"
+        or (issue.get("author_association") or "").upper() in MAINTAINER_ASSOCIATIONS
+    )
     base["force_investigate"] = force_investigate
 
-    # Check high-confidence ClickFix / malware spam for untrusted users first
-    # (never skip warning users on untrusted spam, but never flag maintainers or manual runs).
+    # Check high-confidence ClickFix / malware spam for untrusted opened issues first.
     if not force_investigate and not trigger_is_maintainer:
-        if event_name == "issue_comment" and trigger_comment is not None:
-            check_text = trigger_comment.get("body") or ""
-        else:
-            check_text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
+        check_text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
         if is_clickfix_text(check_text):
             return {
                 **base,
@@ -179,12 +177,6 @@ def decide_preflight(
         if has_mute_request(comments):
             return {**base, "skip_reason": "muted_by_user"}
 
-        if event_name == "issue_comment" and trigger_comment is not None:
-            if trigger_is_maintainer:
-                return {**base, "skip_reason": "maintainer_comment"}
-            if is_trivial_comment(trigger_comment.get("body") or ""):
-                return {**base, "skip_reason": "trivial_comment"}
-
         last_human = latest_human_comment(comments)
         if last_human is not None:
             last_assoc = (last_human.get("author_association") or "").upper()
@@ -194,17 +186,16 @@ def decide_preflight(
     # Decide if Rust + attachment tools are worth preparing for this issue.
     all_texts = [issue.get("body") or "", *(c.get("body") or "" for c in comments)]
     has_attachments = bool(extract_attachment_urls(all_texts))
-    code_labels = {"bug", "camera-support", "lightroom-parity", "enhancement", "accessibility"}
-    docs_only_labels = {"question", "documentation"}
+    code_labels = {"bug", "camera-support", "lightroom-parity", "accessibility"}
+    docs_or_feature_labels = {"question", "documentation", "enhancement"}
 
     if force_investigate or has_attachments:
         needs_rust_env = True
-    elif labels and labels.issubset(docs_only_labels):
+    elif labels and labels.issubset(docs_or_feature_labels):
         needs_rust_env = False
     elif labels & code_labels:
         needs_rust_env = True
     else:
-        # Unlabeled or newly opened without triage labels: prepare Rust env.
         needs_rust_env = True
 
     return {
@@ -254,6 +245,7 @@ def main() -> int:
     parser.add_argument("--repo", required=True, help="owner/repo")
     parser.add_argument("--issue-number", required=True, type=int)
     parser.add_argument("--event-name", required=True)
+    parser.add_argument("--event-action", default="", help="GitHub event action (e.g. opened, reopened)")
     parser.add_argument("--comment-id", default="", help="Triggering comment ID on issue_comment")
     parser.add_argument("--out-dir", required=True, type=Path)
     args = parser.parse_args()
@@ -266,6 +258,7 @@ def main() -> int:
         issue,
         comments,
         event_name=args.event_name,
+        event_action=args.event_action.strip().lower(),
         trigger_comment_id=trigger_comment_id,
     )
 
