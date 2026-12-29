@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -61,6 +62,8 @@ ALLOWED_TEST_CRATES: dict[str, str] = {
     "rawmakase-cli": "crates/rawmakase-cli",
 }
 
+MAX_SUMMARY_CHARS = 3500
+MAX_WARNING_CHARS = 2500
 MAX_TURNS = 16
 MAX_READ_BYTES = 16_000
 MAX_CMD_OUTPUT_BYTES = 16_000
@@ -461,39 +464,90 @@ class SandboxRunner:
             ]
         return ["env", "-i", *env_args, *cmd]
 
+    @staticmethod
+    def _drain_stream(stream: Any, limit: int, out_chunks: list[bytes], overflow_flag: list[bool]) -> None:
+        kept = 0
+        try:
+            while True:
+                chunk = stream.read(4096)
+                if not chunk:
+                    break
+                if kept < limit:
+                    take = chunk[: limit - kept]
+                    out_chunks.append(take)
+                    kept += len(take)
+                    if len(take) < len(chunk):
+                        overflow_flag[0] = True
+                else:
+                    overflow_flag[0] = True
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
     def run(self, cmd: list[str], *, timeout: int, extra_env: dict[str, str] | None = None) -> dict[str, Any]:
         full_cmd = self.build_command(cmd, timeout=timeout, extra_env=extra_env)
         # Keep Python's timeout as a backstop (only reached if non-sandboxed or sudo itself hangs).
         outer_timeout = (timeout + 20) if self.sandbox_user else timeout
+        proc = subprocess.Popen(
+            full_cmd,
+            cwd=str(self.repo_root),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
+        stdout_truncated = [False]
+        stderr_truncated = [False]
+        t_out = threading.Thread(
+            target=self._drain_stream,
+            args=(proc.stdout, MAX_CMD_OUTPUT_BYTES, stdout_chunks, stdout_truncated),
+            daemon=True,
+        )
+        t_err = threading.Thread(
+            target=self._drain_stream,
+            args=(proc.stderr, MAX_CMD_OUTPUT_BYTES, stderr_chunks, stderr_truncated),
+            daemon=True,
+        )
+        t_out.start()
+        t_err.start()
+
+        outer_timed_out = False
         try:
-            proc = subprocess.run(
-                full_cmd,
-                cwd=str(self.repo_root),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=outer_timeout,
-                check=False,
-            )
-            timed_out = bool(self.sandbox_user and proc.returncode in (124, 137))
-            stderr = proc.stderr
-            if timed_out:
-                stderr += f"\n[sandbox timed out after {timeout}s]"
-            return {
-                "exit_code": -1 if timed_out else proc.returncode,
-                "stdout": _truncate(proc.stdout, MAX_CMD_OUTPUT_BYTES),
-                "stderr": _truncate(stderr, MAX_CMD_OUTPUT_BYTES),
-                "timed_out": timed_out,
-            }
-        except subprocess.TimeoutExpired as exc:
-            stdout = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            stderr = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-            return {
-                "exit_code": -1,
-                "stdout": _truncate(stdout, MAX_CMD_OUTPUT_BYTES),
-                "stderr": _truncate(stderr + f"\n[timed out after {timeout}s]", MAX_CMD_OUTPUT_BYTES),
-                "timed_out": True,
-            }
+            rc = proc.wait(timeout=outer_timeout)
+        except subprocess.TimeoutExpired:
+            outer_timed_out = True
+            try:
+                proc.kill()
+            except PermissionError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            rc = -1
+
+        t_out.join(timeout=5)
+        t_err.join(timeout=5)
+
+        stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
+        stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        if stdout_truncated[0]:
+            stdout_text += "\n... [output truncated]"
+        if stderr_truncated[0]:
+            stderr_text += "\n... [output truncated]"
+
+        timed_out = outer_timed_out or bool(self.sandbox_user and rc in (124, 137))
+        if timed_out:
+            stderr_text += f"\n[sandbox timed out after {timeout}s]"
+        return {
+            "exit_code": -1 if timed_out else rc,
+            "stdout": stdout_text,
+            "stderr": stderr_text,
+            "timed_out": timed_out,
+        }
 
 
 class InvestigatorToolset:
@@ -740,8 +794,8 @@ class InvestigatorToolset:
         if crate not in ALLOWED_TEST_CRATES:
             return {"error": f"crate not allowed: {crate}"}
         test_filter = str(args.get("test_filter") or "").strip()
-        if not test_filter or not re.fullmatch(r"[A-Za-z0-9_:.-]{1,120}", test_filter):
-            return {"error": "test_filter must be a simple test name filter (1..120 chars)"}
+        if not test_filter or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_:.-]{0,119}", test_filter):
+            return {"error": "test_filter must start with a letter, digit, or underscore (1..120 chars)"}
         if len(self.tests_run) >= 4:
             return {"error": "test execution budget (4 runs) exhausted"}
 
@@ -808,16 +862,39 @@ class InvestigatorToolset:
             verdict = "neutral"
         add_labels = [lbl for lbl in (args.get("add_labels") or []) if lbl in ALLOWED_LABELS]
         remove_labels = [lbl for lbl in (args.get("remove_labels") or []) if lbl in ALLOWED_LABELS]
+        summary = str(args.get("summary") or "").strip()
+        post_comment = bool(args.get("post_comment"))
+        malware_warning = bool(args.get("malware_warning"))
         raw_flagged = str(args.get("flagged_comment_id") or "").strip()
         flagged = raw_flagged if re.fullmatch(r"(?:issue|[0-9]+)", raw_flagged) else ""
+
+        if post_comment:
+            if not summary:
+                return {"error": "summary must be non-empty when post_comment is true"}
+            if malware_warning:
+                if len(summary) > MAX_WARNING_CHARS:
+                    return {
+                        "error": f"malware warning summary is {len(summary)} chars (limit {MAX_WARNING_CHARS}); shorten and call finish_run again"
+                    }
+                if not summary.startswith("> [!WARNING]"):
+                    return {"error": "malware warning summary must start with `> [!WARNING]`"}
+                if not flagged:
+                    return {"error": "flagged_comment_id must be a numeric comment ID or 'issue' when malware_warning is true"}
+                if flagged != "issue" and flagged not in summary:
+                    return {"error": f"malware warning summary must reference flagged comment ID {flagged}"}
+            elif len(summary) > MAX_SUMMARY_CHARS:
+                return {
+                    "error": f"summary is {len(summary)} chars (limit {MAX_SUMMARY_CHARS}); tighten and call finish_run again"
+                }
+
         self.finished_payload = {
             "verdict": verdict,
-            "summary": str(args.get("summary") or "").strip(),
+            "summary": summary,
             "repro_output": str(args.get("repro_output") or "").strip(),
-            "post_comment": bool(args.get("post_comment")),
+            "post_comment": post_comment,
             "add_labels": add_labels,
             "remove_labels": remove_labels,
-            "malware_warning": bool(args.get("malware_warning")),
+            "malware_warning": malware_warning,
             "flagged_comment_id": flagged,
             "maintainer_notes": str(args.get("maintainer_notes") or "").strip(),
         }

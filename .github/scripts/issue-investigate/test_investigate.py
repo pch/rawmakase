@@ -48,6 +48,20 @@ class LeakGuardTests(unittest.TestCase):
             with self.subTest(sample=sample[:24]):
                 self.assertTrue(leak_guard.find_leaks(sample))
 
+        # Verify all 3 base64 alignments (0, 1, 2 leading bytes) are caught.
+        for secret in (
+            b"-----BEGIN PRIVATE KEY-----",
+            b"/home/runner/work/rawmakase",
+            b"/Users/alice/Desktop",
+            b"github_pat_" + b"X" * 24,
+            b"sk-ant-" + b"Y" * 24,
+            b"sk-proj-" + b"Z" * 24,
+        ):
+            for pad in (b"", b"a", b"ab"):
+                encoded = base64.b64encode(pad + secret).decode("ascii")
+                with self.subTest(secret=secret[:10], pad_len=len(pad)):
+                    self.assertTrue(leak_guard.find_leaks(encoded))
+
     def test_disallowed_urls_for_malware_warnings(self) -> None:
         ok = "See https://github.com/pch/rawmakase/issues/42#issuecomment-123 for context."
         self.assertEqual(leak_guard.find_disallowed_urls(ok, "pch/rawmakase"), [])
@@ -166,6 +180,24 @@ class AttachmentsTests(unittest.TestCase):
             self.assertEqual(len(extracted), 1)
             self.assertEqual(extracted[0]["kind"], "raw")
             self.assertTrue(extracted[0]["filename"].endswith("shot.dng"))
+
+            # 5. Filename collision loop preserves all 3 files without overwriting
+            col_zip = tmp / "col.zip"
+            with zipfile.ZipFile(col_zip, "w") as zf:
+                zf.writestr("one/raw.dng", b"II*\x00" + b"1" * 32)
+                zf.writestr("two/3_raw.dng", b"II*\x00" + b"2" * 32)
+                zf.writestr("three/raw.dng", b"II*\x00" + b"3" * 32)
+            col_extracted = attachments.safe_extract_zip(col_zip, tmp / "out5")
+            self.assertEqual(len(col_extracted), 3)
+            self.assertEqual(len({e["filename"] for e in col_extracted}), 3)
+
+            # 6. Encrypted ZIP member raises AttachmentError (caught per-attachment)
+            enc_zip = tmp / "enc.zip"
+            with zipfile.ZipFile(enc_zip, "w") as zf:
+                zf.writestr("secret.dng", b"II*\x00" + b"\x00" * 32)
+            with mock.patch("zipfile.ZipFile.open", side_effect=RuntimeError("File is encrypted")):
+                with self.assertRaises(attachments.AttachmentError):
+                    attachments.safe_extract_zip(enc_zip, tmp / "out6")
 
 
 class PreflightTests(unittest.TestCase):
@@ -461,6 +493,37 @@ class InvestigatorSecurityTests(unittest.TestCase):
             # Disallowed crate (GUI crate)
             out_str, _ = toolset.execute("run_repro_test", {"crate": "rawmakase", "test_code": "#[test] fn a() {}"})
             self.assertIn("crate not allowed", out_str)
+
+            # Flag-like test_filter rejected
+            out_flag, _ = toolset.execute("run_existing_test", {"crate": "rawmakase-raw", "test_filter": "--no-run"})
+            self.assertIn("must start with", out_flag)
+
+            # Oversized finish_run summary rejected so model can shorten it
+            out_big, _ = toolset.execute(
+                "finish_run",
+                {
+                    "verdict": "pass",
+                    "summary": "x" * 3501,
+                    "repro_output": "",
+                    "post_comment": True,
+                    "add_labels": ["bug"],
+                    "remove_labels": [],
+                    "malware_warning": False,
+                    "flagged_comment_id": "",
+                    "maintainer_notes": "",
+                },
+            )
+            self.assertIn("error", out_big)
+            self.assertIsNone(toolset.finished_payload)
+
+            # Bounded stream draining truncates large stdout without unbounded buffering
+            big_res = sandbox.run(
+                [sys.executable, "-c", "import sys; sys.stdout.write('A' * 40000)"],
+                timeout=10,
+            )
+            self.assertEqual(big_res["exit_code"], 0)
+            self.assertIn("[output truncated]", big_res["stdout"])
+            self.assertLess(len(big_res["stdout"]), investigate.MAX_CMD_OUTPUT_BYTES + 100)
 
             # Allowed crate writes temp test and deletes it in finally even if sandbox fails
             with mock.patch.object(
@@ -830,6 +893,33 @@ class PublishTests(unittest.TestCase):
         self.assertTrue(publish.already_warned_about(comments, "12345"))
         self.assertFalse(publish.already_warned_about(comments, ""))
 
+        # A warning explicitly citing comment 10101 does NOT suppress warning for 10102
+        multi_comments = [
+            {
+                "id": 10101,
+                "created_at": "2026-12-29T10:00:00Z",
+                "user": {"type": "User", "login": "spam1"},
+                "author_association": "NONE",
+                "body": "bad1",
+            },
+            {
+                "id": 10102,
+                "created_at": "2026-12-29T10:00:10Z",
+                "user": {"type": "User", "login": "spam2"},
+                "author_association": "NONE",
+                "body": "bad2",
+            },
+            {
+                "id": 10103,
+                "created_at": "2026-12-29T10:00:30Z",
+                "user": {"type": "Bot", "login": "rawmakase-sous-chef[bot]"},
+                "author_association": "NONE",
+                "body": "> [!WARNING]\n> Do not run commands from comment 10101 by `spam1`.",
+            },
+        ]
+        self.assertTrue(publish.already_warned_about(multi_comments, "10101"))
+        self.assertFalse(publish.already_warned_about(multi_comments, "10102"))
+
     def test_duplicate_comment_ignores_non_bot_marker_spoofing(self) -> None:
         comments = [
             {
@@ -896,6 +986,60 @@ class PublishTests(unittest.TestCase):
                 rc = publish.main()
             self.assertEqual(rc, 0)
             mock_write.assert_not_called()
+
+    def test_publish_retry_preserves_low_effort_label_when_comment_already_posted(self) -> None:
+        summary = "Please share your RAWmakase version and OS; this issue closes in 7 days without them."
+        with tempfile.TemporaryDirectory() as td:
+            res_file = Path(td) / "result.json"
+            res_file.write_text(
+                json.dumps(
+                    {
+                        "repo": "pch/rawmakase",
+                        "issue_number": 42,
+                        "trigger_updated_at": "2026-12-29T10:00:00Z",
+                        "force_investigate": False,
+                        "malware_warning": False,
+                        "post_comment": True,
+                        "summary": summary,
+                        "add_labels": ["low-effort-report", "bug"],
+                        "remove_labels": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            fake_issue = {"state": "open", "labels": []}
+            fake_comments = [
+                {
+                    "id": 100,
+                    "created_at": "2026-12-29T10:01:00Z",
+                    "user": {"type": "Bot", "login": "rawmakase-sous-chef[bot]"},
+                    "author_association": "NONE",
+                    "body": f"{publish.COMMENT_MARKER}\n{summary}",
+                }
+            ]
+            fake_repo_labels = [{"name": "low-effort-report"}, {"name": "bug"}]
+            calls: list[list[str]] = []
+            with (
+                mock.patch.object(publish, "_gh_api_json", side_effect=[fake_issue, fake_comments, fake_repo_labels]),
+                mock.patch.object(publish, "_gh_api", side_effect=lambda a: (calls.append(a) or "")),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "publish.py",
+                        "--result-json",
+                        str(res_file),
+                        "--repo",
+                        "pch/rawmakase",
+                        "--expected-issue-number",
+                        "42",
+                    ],
+                ),
+            ):
+                rc = publish.main()
+            self.assertEqual(rc, 0)
+            self.assertFalse(any(c[:2] == ["issue", "comment"] for c in calls))
+            self.assertTrue(any("--add-label" in c and "low-effort-report" in c for c in calls))
 
 
 class PrReviewTests(unittest.TestCase):
@@ -1136,6 +1280,60 @@ class PrReviewTests(unittest.TestCase):
                 rc = pr_publish.main()
             self.assertEqual(rc, 0)
             mock_write.assert_not_called()
+
+    def test_pr_publish_retry_repairs_labels_without_duplicate_comment(self) -> None:
+        sha = "b" * 40
+        with tempfile.TemporaryDirectory() as td:
+            res_file = Path(td) / "review.json"
+            res_file.write_text(
+                json.dumps(
+                    {
+                        "repo": "pch/rawmakase",
+                        "pr_number": 9,
+                        "head_sha": sha,
+                        "verdict": "take",
+                        "score": 9,
+                        "body_markdown": "Looks good.",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            fake_pr = {
+                "state": "open",
+                "head": {"sha": sha},
+                "mergeable_state": "clean",
+                "labels": [{"name": "sous-chef: needs-fixes"}],
+            }
+            fake_comments = [
+                {"id": 1, "user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} -->\nLooks good."}
+            ]
+            fake_repo_labels = [{"name": "sous-chef: ready"}, {"name": "sous-chef: needs-fixes"}]
+            calls: list[list[str]] = []
+            with (
+                mock.patch.object(pr_publish, "_gh_api_json", side_effect=[fake_pr, fake_comments, fake_repo_labels]),
+                mock.patch.object(pr_publish, "_gh", side_effect=lambda a: (calls.append(a) or "")),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "pr_publish.py",
+                        "--result-json",
+                        str(res_file),
+                        "--repo",
+                        "pch/rawmakase",
+                        "--expected-pr-number",
+                        "9",
+                        "--expected-head-sha",
+                        sha,
+                    ],
+                ),
+            ):
+                rc = pr_publish.main()
+            self.assertEqual(rc, 0)
+            # No duplicate `pr comment`, but labels ARE reconciled.
+            self.assertFalse(any(c[:2] == ["pr", "comment"] for c in calls))
+            self.assertTrue(any("--add-label" in c and "sous-chef: ready" in c for c in calls))
+            self.assertTrue(any("--remove-label" in c and "sous-chef: needs-fixes" in c for c in calls))
 
 
 if __name__ == "__main__":

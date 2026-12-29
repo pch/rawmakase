@@ -145,32 +145,33 @@ def main() -> int:
         return 0
 
     comments = _gh_api_json(f"repos/{args.repo}/issues/{args.expected_pr_number}/comments", paginate=True)
-    if not payload.get("force") and find_last_reviewed_sha(comments) == live_head:
-        print(json.dumps({"published": False, "reason": "already_reviewed_head_sha"}))
-        return 0
+    already_commented = bool(not payload.get("force") and find_last_reviewed_sha(comments) == live_head)
 
-    rendered = render_pr_review(payload, repo=args.repo)
-
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
-        tf.write(rendered)
-        tmp_path = Path(tf.name)
-    try:
-        out = _gh(
-            [
-                "pr",
-                "comment",
-                str(args.expected_pr_number),
-                "--repo",
-                args.repo,
-                "--body-file",
-                str(tmp_path),
-            ]
+    comment_url = ""
+    if not already_commented:
+        rendered = render_pr_review(payload, repo=args.repo)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
+            tf.write(rendered)
+            tmp_path = Path(tf.name)
+        try:
+            out = _gh(
+                [
+                    "pr",
+                    "comment",
+                    str(args.expected_pr_number),
+                    "--repo",
+                    args.repo,
+                    "--body-file",
+                    str(tmp_path),
+                ]
+            )
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        comment_url = next(
+            (line.strip() for line in out.splitlines() if line.strip().startswith("https://github.com/")),
+            "",
         )
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-
-    comment_url = next((line.strip() for line in out.splitlines() if line.strip().startswith("https://github.com/")), "")
 
     current_labels = {lbl.get("name") for lbl in (pr.get("labels") or []) if lbl.get("name")}
     mergeable_state = str(pr.get("mergeable_state") or "").lower()
@@ -219,10 +220,12 @@ def main() -> int:
     print(
         json.dumps(
             {
-                "published": True,
+                "published": bool(comment_url or to_add or to_remove),
                 "pr_number": args.expected_pr_number,
                 "head_sha": live_head,
+                "commented": bool(comment_url),
                 "comment_url": comment_url,
+                "comment_skipped_duplicate": already_commented,
                 "added_labels": to_add,
                 "removed_labels": to_remove,
             },

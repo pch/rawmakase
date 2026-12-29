@@ -221,6 +221,19 @@ def _detect_magic_kind(head: bytes, ext: str) -> tuple[str, str]:
     return ("binary", ext)
 
 
+def _choose_unique_path(directory: Path, name: str, idx: int) -> Path:
+    """Return a non-existent path inside directory without overwriting earlier files."""
+    candidate = directory / name
+    if not candidate.exists():
+        return candidate
+    prefix_idx = idx
+    while True:
+        candidate = directory / f"{prefix_idx}_{name}"
+        if not candidate.exists():
+            return candidate
+        prefix_idx += 1
+
+
 def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[dict[str, Any]]:
     """Extract a ZIP archive safely with zip-slip, symlink, and decompression-bomb checks."""
     dest_root = dest_dir.resolve()
@@ -250,15 +263,13 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[dict[str, Any]]:
                 raise AttachmentError(f"archive contains unsafe path: {info.filename}")
 
             safe_name = _sanitize_filename(info.filename, f"member_{idx}")
-            target = (dest_root / safe_name).resolve()
+            target = _choose_unique_path(dest_root, safe_name, idx).resolve()
             if target.parent != dest_root:
                 raise AttachmentError(f"archive member escapes target dir: {info.filename}")
-            if target.exists():
-                target = dest_root / f"{idx}_{safe_name}"
 
             member_written = 0
             try:
-                with zf.open(info, "r") as src, target.open("wb") as dst:
+                with zf.open(info, "r") as src, target.open("xb") as dst:
                     while True:
                         chunk = src.read(CHUNK_SIZE)
                         if not chunk:
@@ -274,6 +285,10 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[dict[str, Any]]:
                                 f"archive exceeds {MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MiB uncompressed limit"
                             )
                         dst.write(chunk)
+            except (RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
+                if target.exists():
+                    target.unlink()
+                raise AttachmentError(f"archive member {safe_name} could not be decoded: {exc}") from exc
             except Exception:
                 if target.exists():
                     target.unlink()
@@ -375,9 +390,7 @@ def download_issue_attachments(texts: list[str], dest_dir: Path) -> dict[str, An
                 kind, suggested_ext = _detect_magic_kind(head, ext)
                 if not ext and suggested_ext:
                     name = f"{name}{suggested_ext}"
-                final_path = dest_dir / name
-                if final_path.exists():
-                    final_path = dest_dir / f"{idx}_{name}"
+                final_path = _choose_unique_path(dest_dir, name, idx)
                 tmp_path.rename(final_path)
                 os.chmod(final_path, 0o644)
 

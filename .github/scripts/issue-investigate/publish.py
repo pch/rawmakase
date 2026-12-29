@@ -147,11 +147,13 @@ def already_warned_about(comments: list[dict[str, Any]], flagged_target: str) ->
     if not target_lower:
         return False
     flagged_created_at = ""
+    flagged_author = ""
     if target_lower.isdigit():
         flagged_id = int(target_lower)
         for c in comments:
             if c.get("id") == flagged_id:
                 flagged_created_at = str(c.get("created_at") or "")
+                flagged_author = ((c.get("user") or {}).get("login") or "").lower()
                 break
 
     for c in reversed(comments):
@@ -166,9 +168,17 @@ def already_warned_about(comments: list[dict[str, Any]], flagged_target: str) ->
             continue
         if target_lower == "issue" or target_lower in body.lower():
             return True
-        # Also deduplicate against a bot/maintainer warning posted right after the flagged
-        # comment (for example by copilot-triage, which may not include the numeric ID).
-        if flagged_created_at and str(c.get("created_at") or "") > flagged_created_at:
+        # Legacy warning without numeric ID: match only if it does not cite a
+        # different comment ID AND is associated with the flagged author.
+        cited_ids = set(re.findall(r"\b\d{5,}\b", body))
+        if cited_ids:
+            continue
+        if (
+            flagged_created_at
+            and str(c.get("created_at") or "") > flagged_created_at
+            and flagged_author
+            and f"`{flagged_author}`" in body.lower()
+        ):
             return True
     return False
 
@@ -278,12 +288,14 @@ def main() -> int:
         if should_comment:
             rendered_body = render_comment(payload, repo=args.repo)
 
+    # Preserve low-effort-report on retry when the required comment was already posted.
+    has_comment = should_comment or (skip_comment_reason == "duplicate_comment")
     to_add, to_remove = compute_label_delta(
         current_labels,
         list(payload.get("add_labels") or []),
         list(payload.get("remove_labels") or []),
         malware_warning=malware_warning,
-        posting_comment=should_comment,
+        posting_comment=has_comment,
     )
     if to_add:
         repo_labels = {
