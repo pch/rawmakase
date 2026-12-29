@@ -131,6 +131,7 @@ jobs:
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           INVESTIGATE_MODEL: ${{ vars.INVESTIGATE_MODEL || 'gpt-6-luna' }}
+          INVESTIGATE_REASONING_EFFORT: ${{ vars.INVESTIGATE_REASONING_EFFORT || 'xhigh' }}
           NEEDS_RUST_ENV: ${{ steps.preflight.outputs.needs_rust_env }}
           DRY_RUN: ${{ steps.meta.outputs.dry_run }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -144,6 +145,7 @@ jobs:
             --attachments-dir /tmp/repro-attachments
             --out-file "$RUNNER_TEMP/investigate/result.json"
             --model "$INVESTIGATE_MODEL"
+            --reasoning-effort "$INVESTIGATE_REASONING_EFFORT"
             --sandbox-user repro
             --run-url "$RUN_URL"
           )

@@ -68,7 +68,7 @@ MAX_REPRO_CODE_BYTES = 32_768
 MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 SANDBOX_TIMEOUT_SECS = 180
 INSPECT_TIMEOUT_SECS = 30
-API_TIMEOUT_SECS = 120
+API_TIMEOUT_SECS = 300
 
 SYSTEM_PROMPT = """You are RAWmakase Sous Chef, a concise issue triage and reproduction investigator running inside an ephemeral, isolated GitHub Actions runner.
 
@@ -962,6 +962,7 @@ def run_investigation(
     repo_root: Path,
     attachments_dir: Path,
     model: str,
+    reasoning_effort: str = "xhigh",
     api_key: str,
     base_url: str,
     sandbox: SandboxRunner,
@@ -970,6 +971,13 @@ def run_investigation(
 ) -> dict[str, Any]:
     issue_texts = [event["issue"].get("body") or "", *(c.get("body") or "" for c in comments)]
     is_malware_fast_path = bool(event.get("malware_fast_path", False))
+    run_mode = str(event.get("run_mode") or "initial")
+    if is_malware_fast_path:
+        effective_effort = "medium"
+    elif run_mode == "followup":
+        effective_effort = "high" if reasoning_effort == "xhigh" else reasoning_effort
+    else:
+        effective_effort = reasoning_effort
     toolset = InvestigatorToolset(
         repo_root=repo_root,
         attachments_dir=attachments_dir,
@@ -1003,8 +1011,10 @@ def run_investigation(
             "input": next_input,
             "tools": tools,
             "parallel_tool_calls": True,
-            "max_output_tokens": 4096,
+            "max_output_tokens": 24576,
         }
+        if effective_effort in ("low", "medium", "high", "xhigh"):
+            payload["reasoning"] = {"effort": effective_effort}
         if previous_response_id:
             payload["previous_response_id"] = previous_response_id
 
@@ -1119,6 +1129,7 @@ def main() -> int:
     parser.add_argument("--attachments-dir", required=True, type=Path)
     parser.add_argument("--out-file", required=True, type=Path)
     parser.add_argument("--model", default="gpt-6-luna")
+    parser.add_argument("--reasoning-effort", default="xhigh", choices=["low", "medium", "high", "xhigh"])
     parser.add_argument("--sandbox-user", default="", help="Unprivileged Linux user for unshare --net sandbox.")
     parser.add_argument("--allow-rust-tools", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
@@ -1161,6 +1172,7 @@ def main() -> int:
         repo_root=args.repo_root,
         attachments_dir=args.attachments_dir,
         model=args.model,
+        reasoning_effort=args.reasoning_effort,
         api_key=api_key,
         base_url=base_url,
         sandbox=sandbox,

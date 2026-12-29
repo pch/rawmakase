@@ -19,6 +19,8 @@ sys.path.insert(0, str(SCRIPT_DIR))
 import attachments  # noqa: E402
 import investigate  # noqa: E402
 import leak_guard  # noqa: E402
+import pr_publish  # noqa: E402
+import pr_review  # noqa: E402
 import preflight  # noqa: E402
 import publish  # noqa: E402
 
@@ -889,6 +891,246 @@ class PublishTests(unittest.TestCase):
                 ),
             ):
                 rc = publish.main()
+            self.assertEqual(rc, 0)
+            mock_write.assert_not_called()
+
+
+class PrReviewTests(unittest.TestCase):
+    def test_pr_preflight_skips_owner_draft_and_already_reviewed(self) -> None:
+        sha = "a" * 40
+        pr_ext = {
+            "state": "open",
+            "draft": False,
+            "user": {"login": "contributor", "type": "User"},
+            "head": {"sha": sha},
+        }
+        res_ok = pr_review.decide_pr_preflight(pr_ext, [], repo_owner="pch", force=False)
+        self.assertTrue(res_ok["should_run"])
+        self.assertFalse(res_ok["is_rereview"])
+
+        # Owner PR skipped unless forced
+        pr_owner = {**pr_ext, "user": {"login": "pch", "type": "User"}}
+        res_owner = pr_review.decide_pr_preflight(pr_owner, [], repo_owner="pch", force=False)
+        self.assertFalse(res_owner["should_run"])
+        self.assertEqual(res_owner["skip_reason"], "owner_or_bot_pr")
+        res_forced = pr_review.decide_pr_preflight(pr_owner, [], repo_owner="pch", force=True)
+        self.assertTrue(res_forced["should_run"])
+
+        # Already reviewed head SHA skipped; non-bot marker does not count
+        user_spoof = [{"user": {"type": "User"}, "body": f"<!-- rawmakase-pr-review: {sha} -->"}]
+        self.assertTrue(pr_review.decide_pr_preflight(pr_ext, user_spoof, repo_owner="pch", force=False)["should_run"])
+        bot_done = [{"user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} -->"}]
+        res_dup = pr_review.decide_pr_preflight(pr_ext, bot_done, repo_owner="pch", force=False)
+        self.assertFalse(res_dup["should_run"])
+        self.assertEqual(res_dup["skip_reason"], "already_reviewed_head_sha")
+
+    def test_pr_tool_schemas_respect_strict_rules(self) -> None:
+        for tool in pr_review.build_pr_tool_schemas():
+            params = tool["parameters"]
+            self.assertIn("strict", tool)
+            self.assertIn("required", params)
+            if tool["strict"]:
+                self.assertEqual(set(params["required"]), set(params["properties"].keys()))
+
+    def test_pr_publish_label_sync_and_leak_guard(self) -> None:
+        to_add, to_remove = pr_publish.compute_pr_label_delta(
+            {"sous-chef: needs-fixes", "needs-rebase"},
+            verdict="take",
+            needs_rebase=False,
+        )
+        self.assertEqual(to_add, ["sous-chef: ready"])
+        self.assertEqual(set(to_remove), {"sous-chef: needs-fixes", "needs-rebase"})
+
+        sha = "b" * 40
+        good = {
+            "verdict": "take",
+            "score": 9,
+            "head_sha": sha,
+            "body_markdown": "### Findings\nNo actionable defects.\n\n### Recommendation\n@pch — **Take** *(9/10)*",
+            "model": "gpt-6-luna",
+            "reasoning_effort": "xhigh",
+            "turns": 4,
+            "input_tokens": 12000,
+            "output_tokens": 1500,
+            "run_url": "https://github.com/pch/rawmakase/actions/runs/1",
+        }
+        rendered = pr_publish.render_pr_review(good, repo="pch/rawmakase")
+        self.assertIn(f"<!-- rawmakase-pr-review: {sha} -->", rendered)
+        self.assertIn("`xhigh`", rendered)
+
+        leaked = {**good, "body_markdown": "Found /home/runner/secret"}
+        with self.assertRaises(pr_publish.PrPublishValidationError):
+            pr_publish.render_pr_review(leaked, repo="pch/rawmakase")
+
+        # Unknown mergeable_state (needs_rebase=None) preserves existing needs-rebase label
+        add_u, rem_u = pr_publish.compute_pr_label_delta(
+            {"sous-chef: needs-fixes", "needs-rebase"},
+            verdict="take",
+            needs_rebase=None,
+        )
+        self.assertEqual(add_u, ["sous-chef: ready"])
+        self.assertEqual(rem_u, ["sous-chef: needs-fixes"])
+
+    def test_split_unified_diff_handles_quoted_and_space_b_paths(self) -> None:
+        diff = (
+            'diff --git "a/docs/caf\\303\\251.md" "b/docs/caf\\303\\251.md"\n'
+            '--- "a/docs/caf\\303\\251.md"\n'
+            '+++ "b/docs/caf\\303\\251.md"\n'
+            "@@ -1 +1 @@\n+hi\n"
+            "diff --git a/dir b/file.rs b/dir b/file.rs\n"
+            "--- a/dir b/file.rs\n"
+            "+++ b/dir b/file.rs\n"
+            "@@ -1 +1 @@\n+ok\n"
+        )
+        sections = pr_review.split_unified_diff(diff)
+        self.assertIn("docs/café.md", sections)
+        self.assertIn("dir b/file.rs", sections)
+
+    def test_pr_finish_review_rejects_empty_and_oversized_and_includes_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ts = pr_review.PrReviewToolset(repo_root=root, full_diff="", delta_diff="")
+            err_empty = json.loads(
+                ts.execute("finish_review", {"verdict": "take", "score": 9, "body_markdown": "   ", "maintainer_notes": ""})
+            )
+            self.assertIn("error", err_empty)
+            self.assertIsNone(ts.finished_payload)
+
+            err_big = json.loads(
+                ts.execute(
+                    "finish_review",
+                    {"verdict": "take", "score": 9, "body_markdown": "x" * 20_001, "maintainer_notes": ""},
+                )
+            )
+            self.assertIn("error", err_big)
+            self.assertIsNone(ts.finished_payload)
+
+        prompt = pr_review.format_pr_prompt(
+            {
+                "repo": "pch/rawmakase",
+                "pr_number": 7,
+                "author": "alice",
+                "base_ref": "main",
+                "base_sha": "a" * 40,
+                "head_ref": "fix",
+                "head_sha": "b" * 40,
+                "additions": 1,
+                "deletions": 0,
+                "changed_files": 1,
+                "is_rereview": True,
+                "previous_reviewed_sha": "c" * 40,
+                "title": "Fix thing",
+                "body": "Body",
+                "files": [],
+                "checks": [],
+                "comments": [
+                    {
+                        "id": 10,
+                        "author": "rawmakase-sous-chef[bot]",
+                        "author_type": "Bot",
+                        "created_at": "2026-12-29T10:00:00Z",
+                        "body": "Prior finding #1",
+                    }
+                ],
+            }
+        )
+        self.assertIn("Prior finding #1", prompt)
+
+    def test_reasoning_effort_payload_and_stale_pr_publish_rejection(self) -> None:
+        captured: list[dict] = []
+
+        def fake_call(*, api_key, base_url, payload):
+            captured.append(payload)
+            return {
+                "id": "r1",
+                "usage": {"input_tokens": 10, "output_tokens": 10},
+                "output": [
+                    {
+                        "type": "function_call",
+                        "call_id": "c1",
+                        "name": "finish_review",
+                        "arguments": json.dumps(
+                            {
+                                "verdict": "take",
+                                "score": 9,
+                                "body_markdown": "Looks good.",
+                                "maintainer_notes": "ok",
+                            }
+                        ),
+                    }
+                ],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with mock.patch.object(pr_review, "call_openai_responses", side_effect=fake_call):
+                pr_review.run_pr_review(
+                    meta={
+                        "repo": "pch/rawmakase",
+                        "pr_number": 9,
+                        "author": "alice",
+                        "base_ref": "main",
+                        "base_sha": "a" * 40,
+                        "head_ref": "feat",
+                        "head_sha": "b" * 40,
+                        "additions": 1,
+                        "deletions": 0,
+                        "changed_files": 1,
+                        "is_rereview": False,
+                        "previous_reviewed_sha": "",
+                        "title": "T",
+                        "body": "B",
+                        "files": [],
+                        "checks": [],
+                        "comments": [],
+                    },
+                    full_diff="",
+                    delta_diff="",
+                    repo_root=root,
+                    model="gpt-6-luna",
+                    reasoning_effort="xhigh",
+                    api_key="k",
+                    base_url="https://api.openai.com/v1",
+                    run_url="",
+                )
+            self.assertEqual(captured[0]["reasoning"], {"effort": "xhigh"})
+            self.assertEqual(captured[0]["max_output_tokens"], 24576)
+
+            # Stale head SHA in pr_publish.main aborts without posting
+            res_file = root / "review.json"
+            res_file.write_text(
+                json.dumps(
+                    {
+                        "repo": "pch/rawmakase",
+                        "pr_number": 9,
+                        "head_sha": "b" * 40,
+                        "verdict": "take",
+                        "score": 9,
+                        "body_markdown": "Looks good.",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(pr_publish, "_gh_api_json", return_value={"state": "open", "head": {"sha": "f" * 40}}),
+                mock.patch.object(pr_publish, "_gh") as mock_write,
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "pr_publish.py",
+                        "--result-json",
+                        str(res_file),
+                        "--repo",
+                        "pch/rawmakase",
+                        "--expected-pr-number",
+                        "9",
+                        "--expected-head-sha",
+                        "b" * 40,
+                    ],
+                ),
+            ):
+                rc = pr_publish.main()
             self.assertEqual(rc, 0)
             mock_write.assert_not_called()
 
