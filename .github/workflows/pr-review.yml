@@ -1,0 +1,194 @@
+name: PR Review
+
+# Static, read-only external PR reviews. Checks out ONLY trusted `main`
+# (never PR code) and isolates GitHub write credentials in a separate job.
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: Pull request number to review
+        required: true
+        type: string
+      dry_run:
+        description: Preview in Job Summary without posting comments or labels
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  review:
+    name: Static PR review
+    if: >-
+      github.event.sender.type != 'Bot'
+      && (
+        github.event_name == 'workflow_dispatch'
+        || (
+          github.event_name == 'pull_request_target'
+          && !github.event.pull_request.draft
+          && github.event.pull_request.user.type != 'Bot'
+          && github.event.pull_request.user.login != github.repository_owner
+        )
+        || (
+          github.event_name == 'issue_comment'
+          && github.event.issue.pull_request != null
+          && (
+            github.event.comment.author_association == 'OWNER'
+            || github.event.comment.author_association == 'MEMBER'
+            || github.event.comment.author_association == 'COLLABORATOR'
+          )
+          && (
+            github.event.comment.body == '/review'
+            || startsWith(github.event.comment.body, '/review ')
+            || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"')))
+            || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\r\n"')))
+          )
+        )
+      )
+    # Job-level concurrency is acquired AFTER `if:` passes, so unrelated PR
+    # comments and our own bot's comment never cancel an active review/publish.
+    concurrency:
+      group: pr-review-${{ inputs.number || github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+    outputs:
+      should_publish: ${{ steps.run.outputs.should_publish }}
+      pr_number: ${{ steps.meta.outputs.pr_number }}
+      head_sha: ${{ steps.preflight.outputs.head_sha }}
+    steps:
+      # Always check out trusted default branch — NEVER PR head code.
+      - name: Checkout trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Resolve PR metadata
+        id: meta
+        env:
+          PR_NUMBER: ${{ inputs.number || github.event.pull_request.number || github.event.issue.number }}
+          FORCE: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'issue_comment' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid PR number: $PR_NUMBER" >&2
+            exit 1
+          fi
+          {
+            echo "pr_number=$PR_NUMBER"
+            echo "force=$FORCE"
+            echo "dry_run=$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Preflight and fetch PR diff (read-only)
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ steps.meta.outputs.pr_number }}
+          FORCE: ${{ steps.meta.outputs.force }}
+        run: |
+          args=(
+            preflight
+            --repo "${{ github.repository }}"
+            --pr-number "$PR_NUMBER"
+            --out-dir "$RUNNER_TEMP/pr-review"
+          )
+          if [ "$FORCE" = "true" ]; then
+            args+=(--force)
+          fi
+          python3 .github/scripts/issue-investigate/pr_review.py "${args[@]}"
+
+      - name: Run static review
+        id: run
+        if: steps.preflight.outputs.should_run == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PR_REVIEW_MODEL: ${{ vars.PR_REVIEW_MODEL || 'gpt-6-luna' }}
+          PR_REVIEW_REASONING_EFFORT: ${{ vars.PR_REVIEW_REASONING_EFFORT || 'xhigh' }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          args=(
+            review
+            --in-dir "$RUNNER_TEMP/pr-review"
+            --repo-root "$GITHUB_WORKSPACE"
+            --out-file "$RUNNER_TEMP/pr-review/result.json"
+            --model "$PR_REVIEW_MODEL"
+            --reasoning-effort "$PR_REVIEW_REASONING_EFFORT"
+            --run-url "$RUN_URL"
+          )
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/issue-investigate/pr_review.py "${args[@]}"
+
+      - name: Upload review result
+        if: steps.run.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-review-${{ steps.meta.outputs.pr_number }}
+          path: ${{ runner.temp }}/pr-review/result.json
+          retention-days: 1
+
+  publish:
+    name: Publish PR review
+    needs: [review]
+    if: >-
+      needs.review.result == 'success'
+      && needs.review.outputs.should_publish == 'true'
+    concurrency:
+      group: pr-review-publish-${{ needs.review.outputs.pr_number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout publisher scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/issue-investigate
+
+      - name: Download review result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-review-${{ needs.review.outputs.pr_number }}
+          path: ${{ runner.temp }}/pr-review
+
+      - name: Authenticate as RAWmakase Sous Chef
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.TRIAGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Validate and publish PR review
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR_NUMBER: ${{ needs.review.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+        run: |
+          python3 .github/scripts/issue-investigate/pr_publish.py \
+            --result-json "$RUNNER_TEMP/pr-review/result.json" \
+            --repo "${{ github.repository }}" \
+            --expected-pr-number "$PR_NUMBER" \
+            --expected-head-sha "$HEAD_SHA"

@@ -7,18 +7,20 @@ on:
       - 'website/**'
       - '.github/workflows/website.yml'
       - '.github/workflows/codeql.yml'
-      - '.github/triage.yml'
       - '.github/workflows/triage.yml'
+      - '.github/workflows/pr-review.yml'
       - '.github/workflows/workflow-lint.yml'
+      - '.github/scripts/issue-investigate/**'
       - '**.md'
   pull_request:
     paths-ignore:
       - 'website/**'
       - '.github/workflows/website.yml'
       - '.github/workflows/codeql.yml'
-      - '.github/triage.yml'
       - '.github/workflows/triage.yml'
+      - '.github/workflows/pr-review.yml'
       - '.github/workflows/workflow-lint.yml'
+      - '.github/scripts/issue-investigate/**'
       - '**.md'
   workflow_call:
     inputs:
