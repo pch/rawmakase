@@ -15,10 +15,6 @@ on:
         description: Preview without changing labels or posting comments
         type: boolean
         default: true
-      skip_triage:
-        description: Skip Copilot Triage and run only deep investigation
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -28,72 +24,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  triage:
-    if: >-
-      github.event.sender.type != 'Bot'
-      && !github.event.issue.pull_request
-      && !(github.event_name == 'workflow_dispatch' && inputs.skip_triage)
-      && !(
-        github.event_name == 'issue_comment'
-        && (
-          github.event.comment.author_association == 'OWNER'
-          || github.event.comment.author_association == 'MEMBER'
-          || github.event.comment.author_association == 'COLLABORATOR'
-        )
-        && startsWith(github.event.comment.body, '/investigate')
-      )
-    # Persist muted threads and prior replies on issue and comment events.
-    cache-mode: write
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Authenticate as RAWmakase Sous Chef
-        id: app-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.TRIAGE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
-          permission-contents: read
-          permission-issues: write
-      - uses: crmne/copilot-triage@da40025ec5ef48aecd6080893734b526a24e8850 # v0.20.1
-        with:
-          github-token: ${{ steps.app-token.outputs.token }}
-          engine: rubyllm
-          provider: openai
-          model: gpt-5.6-luna
-          api-key: ${{ secrets.OPENAI_API_KEY }}
-          kind: issue
-          number: ${{ inputs.number || github.event.issue.number }}
-          # Manual runs default to preview; both modes incur API usage.
-          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
-
   investigate:
     name: Investigate issue
-    needs: [triage]
-    if: >-
-      always()
-      && !cancelled()
-      && (needs.triage.result == 'success' || needs.triage.result == 'skipped')
-      && github.event.sender.type != 'Bot'
-      && !github.event.issue.pull_request
-      && (
-        (github.event_name == 'issues' && github.event.action == 'opened')
-        || github.event_name == 'workflow_dispatch'
-        || (
-          github.event_name == 'issue_comment'
-          && (
-            github.event.comment.author_association == 'OWNER'
-            || github.event.comment.author_association == 'MEMBER'
-            || github.event.comment.author_association == 'COLLABORATOR'
-          )
-          && startsWith(github.event.comment.body, '/investigate')
-        )
-      )
+    if: github.event.sender.type != 'Bot' && !github.event.issue.pull_request
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: read
       issues: read
+      pull-requests: read
     outputs:
       should_publish: ${{ steps.run.outputs.should_publish }}
       issue_number: ${{ steps.meta.outputs.issue_number }}
@@ -120,7 +59,7 @@ jobs:
             echo "dry_run=$DRY_RUN"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Preflight gate
+      - name: Preflight gate and related issue/PR search
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
@@ -200,6 +139,7 @@ jobs:
           args=(
             --event-json "$RUNNER_TEMP/investigate/event.json"
             --comments-json "$RUNNER_TEMP/investigate/thread-comments.json"
+            --related-json "$RUNNER_TEMP/investigate/related-items.json"
             --repo-root "$GITHUB_WORKSPACE"
             --attachments-dir /tmp/repro-attachments
             --out-file "$RUNNER_TEMP/investigate/result.json"

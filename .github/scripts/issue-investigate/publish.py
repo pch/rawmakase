@@ -29,6 +29,7 @@ ALLOWED_LABELS = frozenset(
     {
         "ready-for-impl",
         "needs-info",
+        "low-effort-report",
         "question",
         "bug",
         "enhancement",
@@ -54,6 +55,7 @@ def compute_label_delta(
     remove_labels: list[str],
     *,
     malware_warning: bool,
+    posting_comment: bool = True,
 ) -> tuple[list[str], list[str]]:
     """Compute safe, invariant-preserving (to_add, to_remove) label lists."""
     if malware_warning:
@@ -61,6 +63,10 @@ def compute_label_delta(
 
     clean_add = [lbl for lbl in dict.fromkeys(add_labels) if lbl in ALLOWED_LABELS]
     clean_remove = [lbl for lbl in dict.fromkeys(remove_labels) if lbl in ALLOWED_LABELS]
+
+    # Never add low-effort-report silently without a comment asking for missing details.
+    if not posting_comment and "low-effort-report" not in current_labels:
+        clean_add = [lbl for lbl in clean_add if lbl != "low-effort-report"]
 
     # Never remove a label we are also adding.
     add_set = set(clean_add)
@@ -168,9 +174,14 @@ def already_warned_about(comments: list[dict[str, Any]], flagged_target: str) ->
 
 
 def is_duplicate_comment(comments: list[dict[str, Any]], summary: str) -> bool:
-    """Return True if the latest investigation comment already has the exact same summary."""
+    """Return True if the latest bot investigation comment already has the same summary."""
     norm = " ".join(summary.split())
+    if not norm:
+        return False
     for c in reversed(comments):
+        user = c.get("user") or {}
+        if (user.get("type") or "") != "Bot":
+            continue
         body = c.get("body") or ""
         if COMMENT_MARKER in body:
             return norm in " ".join(body.split())
@@ -241,28 +252,15 @@ def main() -> int:
         return 0
 
     current_labels = {lbl.get("name") for lbl in (issue.get("labels") or []) if lbl.get("name")}
-    if "low-effort-report" in current_labels and not force_investigate and not malware_warning:
-        print(json.dumps({"published": False, "reason": "low_effort_report"}))
-        return 0
 
     comments = _gh_api_json(f"repos/{args.repo}/issues/{args.expected_issue_number}/comments", paginate=True)
-    if not force_investigate and not malware_warning and has_mute_request(comments):
-        print(json.dumps({"published": False, "reason": "muted_by_user"}))
-        return 0
-
-    to_add, to_remove = compute_label_delta(
-        current_labels,
-        list(payload.get("add_labels") or []),
-        list(payload.get("remove_labels") or []),
-        malware_warning=malware_warning,
-    )
-    if to_add:
-        repo_labels = {
-            lbl.get("name")
-            for lbl in _gh_api_json(f"repos/{args.repo}/labels?per_page=100", paginate=True)
-            if lbl.get("name")
-        }
-        to_add = [lbl for lbl in to_add if lbl in repo_labels]
+    if not force_investigate and not malware_warning:
+        if has_mute_request(comments):
+            print(json.dumps({"published": False, "reason": "muted_by_user"}))
+            return 0
+        if maintainer_replied_after(comments, str(payload.get("trigger_updated_at") or "")):
+            print(json.dumps({"published": False, "reason": "maintainer_replied_meanwhile"}))
+            return 0
 
     should_comment = bool(payload.get("post_comment"))
     skip_comment_reason = ""
@@ -273,16 +271,27 @@ def main() -> int:
             if already_warned_about(comments, flagged):
                 should_comment = False
                 skip_comment_reason = "already_warned"
-        else:
-            if not force_investigate and maintainer_replied_after(comments, str(payload.get("trigger_updated_at") or "")):
-                should_comment = False
-                skip_comment_reason = "maintainer_replied_meanwhile"
-            elif is_duplicate_comment(comments, str(payload.get("summary") or "")):
-                should_comment = False
-                skip_comment_reason = "duplicate_comment"
+        elif is_duplicate_comment(comments, str(payload.get("summary") or "")):
+            should_comment = False
+            skip_comment_reason = "duplicate_comment"
 
         if should_comment:
             rendered_body = render_comment(payload, repo=args.repo)
+
+    to_add, to_remove = compute_label_delta(
+        current_labels,
+        list(payload.get("add_labels") or []),
+        list(payload.get("remove_labels") or []),
+        malware_warning=malware_warning,
+        posting_comment=should_comment,
+    )
+    if to_add:
+        repo_labels = {
+            lbl.get("name")
+            for lbl in _gh_api_json(f"repos/{args.repo}/labels?per_page=100", paginate=True)
+            if lbl.get("name")
+        }
+        to_add = [lbl for lbl in to_add if lbl in repo_labels]
 
     if args.dry_run:
         print(
@@ -300,29 +309,8 @@ def main() -> int:
         )
         return 0
 
-    if to_add:
-        _gh_api(
-            [
-                "issue",
-                "edit",
-                str(args.expected_issue_number),
-                "--repo",
-                args.repo,
-                *(arg for lbl in to_add for arg in ("--add-label", lbl)),
-            ]
-        )
-    if to_remove:
-        _gh_api(
-            [
-                "issue",
-                "edit",
-                str(args.expected_issue_number),
-                "--repo",
-                args.repo,
-                *(arg for lbl in to_remove for arg in ("--remove-label", lbl)),
-            ]
-        )
-
+    # Post the comment BEFORE editing labels so a transient comment failure can
+    # never leave an orphaned `low-effort-report` auto-close label behind.
     comment_url = ""
     if should_comment and rendered_body:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as tf:
@@ -346,6 +334,29 @@ def main() -> int:
         finally:
             if tmp_path.exists():
                 tmp_path.unlink()
+
+    if to_add:
+        _gh_api(
+            [
+                "issue",
+                "edit",
+                str(args.expected_issue_number),
+                "--repo",
+                args.repo,
+                *(arg for lbl in to_add for arg in ("--add-label", lbl)),
+            ]
+        )
+    if to_remove:
+        _gh_api(
+            [
+                "issue",
+                "edit",
+                str(args.expected_issue_number),
+                "--repo",
+                args.repo,
+                *(arg for lbl in to_remove for arg in ("--remove-label", lbl)),
+            ]
+        )
 
     print(
         json.dumps(

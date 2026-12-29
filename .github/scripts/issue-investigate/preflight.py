@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Deterministic preflight gate for GitHub Actions issue investigation.
+"""Deterministic preflight gate and read-only related issue/PR search.
 
-Fetches the issue and its comments using a read-only GitHub token, decides
-whether deep investigation should run, and detects whether Rust/attachment
-tooling is needed before the workflow downloads apt packages or caches.
+Fetches the issue, thread comments, and candidate duplicate issues / related PRs
+using a read-only GitHub token, then decides whether investigation should run
+and whether Rust/attachment tooling is needed.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,16 @@ MUTE_REQUEST_RE = re.compile(
     r"(?:(?<!\w)/mute\b|\b(?:mute\s+(?:the\s+)?bot|stop\s+(?:the\s+)?bot|bot\s+stop|"
     r"please\s+stop\s+replying|stop\s+commenting|unsubscribe\s+bot)\b)",
     re.IGNORECASE,
+)
+
+SEARCH_STOPWORDS = frozenset(
+    {
+        "the", "and", "for", "with", "that", "this", "from", "when", "into", "does",
+        "not", "cant", "cannot", "dont", "after", "before", "about", "have", "has",
+        "using", "used", "work", "working", "issue", "bug", "feature", "request",
+        "rawmakase", "please", "add", "support", "make", "option", "allow", "should",
+        "would", "could", "there", "their", "while", "where", "which", "your", "some",
+    }
 )
 
 
@@ -92,8 +103,89 @@ def latest_human_comment(comments: list[dict[str, Any]]) -> dict[str, Any] | Non
 
 def is_investigate_command(body: str) -> bool:
     """Return True if a comment begins with `/investigate`."""
-    first_line = (body or "").strip().splitlines()[0].strip() if (body or "").strip() else ""
+    stripped = (body or "").strip()
+    if not stripped:
+        return False
+    first_line = stripped.splitlines()[0].strip()
     return bool(re.fullmatch(r"/investigate(?:\s+.*)?", first_line, re.IGNORECASE))
+
+
+def build_search_keywords(title: str, *, max_terms: int = 6) -> list[str]:
+    """Extract clean, high-signal search keywords from an issue title."""
+    raw_tokens = re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]{1,30}", title or "")
+    seen: set[str] = set()
+    terms: list[str] = []
+    for tok in raw_tokens:
+        clean = tok.strip("._-")
+        low = clean.lower()
+        if len(low) < 3 or low in SEARCH_STOPWORDS or low in seen:
+            continue
+        if low.isdigit():
+            continue
+        seen.add(low)
+        terms.append(clean)
+        if len(terms) >= max_terms:
+            break
+    return terms
+
+
+def _format_related_item(item: dict[str, Any]) -> dict[str, Any]:
+    body_snippet = " ".join((item.get("body") or "").split())[:220]
+    pr_info = item.get("pull_request")
+    return {
+        "number": item.get("number"),
+        "title": item.get("title") or "",
+        "state": item.get("state") or "",
+        "merged": bool(isinstance(pr_info, dict) and pr_info.get("merged_at")),
+        "labels": [lbl.get("name") for lbl in (item.get("labels") or []) if lbl.get("name")],
+        "html_url": item.get("html_url") or "",
+        "updated_at": item.get("updated_at") or "",
+        "snippet": body_snippet,
+    }
+
+
+def search_related_items(
+    repo: str,
+    title: str,
+    *,
+    exclude_number: int,
+    max_issues: int = 8,
+    max_prs: int = 6,
+) -> dict[str, Any]:
+    """Search GitHub (read-only) for candidate duplicate issues and related PRs."""
+    keywords = build_search_keywords(title)
+    if not keywords:
+        return {"keywords": [], "issues": [], "prs": [], "error": ""}
+
+    # Use up to 5 keywords for broad-enough recall without returning empty results.
+    query_terms = " ".join(keywords[:5])
+    issues: list[dict[str, Any]] = []
+    prs: list[dict[str, Any]] = []
+    errors: list[str] = []
+
+    for kind, limit, target_list in (
+        ("issue", max_issues, issues),
+        ("pr", max_prs, prs),
+    ):
+        q = f"repo:{repo} is:{kind} {query_terms}"
+        endpoint = f"search/issues?q={urllib.parse.quote(q, safe='')}&per_page={limit + 2}"
+        try:
+            data = _gh_api_json(endpoint, paginate=False)
+            for item in (data.get("items") or []):
+                if item.get("number") == exclude_number:
+                    continue
+                target_list.append(_format_related_item(item))
+                if len(target_list) >= limit:
+                    break
+        except Exception as exc:
+            errors.append(f"{kind} search failed: {exc}")
+
+    return {
+        "keywords": keywords[:5],
+        "issues": issues,
+        "prs": prs,
+        "error": "; ".join(errors),
+    }
 
 
 def decide_preflight(
@@ -111,15 +203,13 @@ def decide_preflight(
         "needs_rust_env": False,
         "force_investigate": False,
         "malware_fast_path": False,
+        "run_mode": "initial",
         "trigger_comment_id": str(trigger_comment_id or ""),
         "trigger_updated_at": "",
     }
 
     if issue.get("pull_request") is not None:
         return {**base, "skip_reason": "pull_request"}
-
-    if event_name == "issues" and event_action and event_action != "opened":
-        return {**base, "skip_reason": f"issue_action_{event_action}"}
 
     state = (issue.get("state") or "").lower()
     if state != "open" and event_name != "workflow_dispatch":
@@ -146,21 +236,26 @@ def decide_preflight(
         user_type = ((trigger_comment.get("user") or {}).get("type") or "")
         if user_type == "Bot":
             return {**base, "skip_reason": "bot_comment"}
-        assoc = (trigger_comment.get("author_association") or "").upper()
-        if assoc not in MAINTAINER_ASSOCIATIONS or not is_investigate_command(trigger_comment.get("body") or ""):
-            return {**base, "skip_reason": "comment_not_manual_trigger"}
 
     # Determine whether this run was explicitly forced by a maintainer.
-    force_investigate = event_name in ("workflow_dispatch", "issue_comment")
-    trigger_is_maintainer = (
-        event_name == "issue_comment"
-        or (issue.get("author_association") or "").upper() in MAINTAINER_ASSOCIATIONS
-    )
+    force_investigate = event_name == "workflow_dispatch"
+    trigger_is_maintainer = False
+    if event_name == "issue_comment" and trigger_comment is not None:
+        assoc = (trigger_comment.get("author_association") or "").upper()
+        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
+        if trigger_is_maintainer and is_investigate_command(trigger_comment.get("body") or ""):
+            force_investigate = True
+    else:
+        assoc = (issue.get("author_association") or "").upper()
+        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
     base["force_investigate"] = force_investigate
 
-    # Check high-confidence ClickFix / malware spam for untrusted opened issues first.
+    # Check high-confidence ClickFix / malware spam for untrusted users first.
     if not force_investigate and not trigger_is_maintainer:
-        check_text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
+        if event_name == "issue_comment" and trigger_comment is not None:
+            check_text = trigger_comment.get("body") or ""
+        else:
+            check_text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
         if is_clickfix_text(check_text):
             return {
                 **base,
@@ -168,14 +263,18 @@ def decide_preflight(
                 "skip_reason": "",
                 "needs_rust_env": False,
                 "malware_fast_path": True,
+                "run_mode": "malware",
             }
 
     if not force_investigate:
-        if "low-effort-report" in labels:
-            return {**base, "skip_reason": "low_effort_report"}
-
         if has_mute_request(comments):
             return {**base, "skip_reason": "muted_by_user"}
+
+        if event_name == "issue_comment" and trigger_comment is not None:
+            if trigger_is_maintainer:
+                return {**base, "skip_reason": "maintainer_comment"}
+            if is_trivial_comment(trigger_comment.get("body") or ""):
+                return {**base, "skip_reason": "trivial_comment"}
 
         last_human = latest_human_comment(comments)
         if last_human is not None:
@@ -183,20 +282,34 @@ def decide_preflight(
             if last_assoc in MAINTAINER_ASSOCIATIONS:
                 return {**base, "skip_reason": "maintainer_replied_last"}
 
-    # Decide if Rust + attachment tools are worth preparing for this issue.
+    if force_investigate:
+        run_mode = "deep"
+    elif event_name == "issue_comment":
+        run_mode = "followup"
+    else:
+        run_mode = "initial"
+
+    # Decide if Rust + attachment tools are worth preparing for this run.
     all_texts = [issue.get("body") or "", *(c.get("body") or "" for c in comments)]
     has_attachments = bool(extract_attachment_urls(all_texts))
+    new_comment_has_attachments = bool(
+        trigger_comment is not None and extract_attachment_urls([trigger_comment.get("body") or ""])
+    )
     code_labels = {"bug", "camera-support", "lightroom-parity", "accessibility"}
-    docs_or_feature_labels = {"question", "documentation", "enhancement"}
+    non_code_labels = {"question", "documentation", "enhancement"}
 
-    if force_investigate or has_attachments:
+    if force_investigate or has_attachments or new_comment_has_attachments:
         needs_rust_env = True
-    elif labels and labels.issubset(docs_or_feature_labels):
+    elif labels and labels.issubset(non_code_labels):
+        needs_rust_env = False
+    elif run_mode == "followup" and "low-effort-report" in labels:
+        # Pure-text reply to a low-effort report with no uploads: fast check without Rust build env.
         needs_rust_env = False
     elif labels & code_labels:
         needs_rust_env = True
     else:
-        needs_rust_env = True
+        # Newly opened unlabeled issue: prepare Rust env in case it's a concrete bug.
+        needs_rust_env = run_mode != "followup"
 
     return {
         **base,
@@ -204,6 +317,7 @@ def decide_preflight(
         "skip_reason": "",
         "needs_rust_env": needs_rust_env,
         "malware_fast_path": False,
+        "run_mode": run_mode,
     }
 
 
@@ -241,7 +355,7 @@ def _write_github_output(outputs: dict[str, Any]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Preflight gate for issue investigation.")
+    parser = argparse.ArgumentParser(description="Preflight gate and related issue/PR search.")
     parser.add_argument("--repo", required=True, help="owner/repo")
     parser.add_argument("--issue-number", required=True, type=int)
     parser.add_argument("--event-name", required=True)
@@ -262,14 +376,24 @@ def main() -> int:
         trigger_comment_id=trigger_comment_id,
     )
 
+    related: dict[str, Any] = {"keywords": [], "issues": [], "prs": [], "error": ""}
+    if decision["should_run"] and not decision["malware_fast_path"]:
+        related = search_related_items(
+            args.repo,
+            issue.get("title") or "",
+            exclude_number=args.issue_number,
+        )
+
     args.out_dir.mkdir(parents=True, exist_ok=True)
     event_payload = {
         "repo": args.repo,
         "event_name": args.event_name,
+        "event_action": args.event_action.strip().lower(),
         "issue_number": args.issue_number,
         "trigger_comment_id": trigger_comment_id,
         "force_investigate": decision["force_investigate"],
         "malware_fast_path": decision["malware_fast_path"],
+        "run_mode": decision["run_mode"],
         "trigger_updated_at": decision["trigger_updated_at"],
         "issue": {
             "number": issue.get("number"),
@@ -299,9 +423,10 @@ def main() -> int:
 
     (args.out_dir / "event.json").write_text(json.dumps(event_payload, indent=2), encoding="utf-8")
     (args.out_dir / "thread-comments.json").write_text(json.dumps(slim_comments, indent=2), encoding="utf-8")
+    (args.out_dir / "related-items.json").write_text(json.dumps(related, indent=2), encoding="utf-8")
 
     _write_github_output(decision)
-    print(json.dumps(decision, indent=2))
+    print(json.dumps({**decision, "related_issues": len(related["issues"]), "related_prs": len(related["prs"])}, indent=2))
     return 0
 
 
