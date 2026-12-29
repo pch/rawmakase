@@ -1,0 +1,316 @@
+#!/usr/bin/env python3
+"""Deterministic preflight gate for GitHub Actions issue investigation.
+
+Fetches the issue and its comments using a read-only GitHub token, decides
+whether deep investigation should run, and detects whether Rust/attachment
+tooling is needed before the workflow downloads apt packages or caches.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+from attachments import extract_attachment_urls  # noqa: E402
+
+MAINTAINER_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+# High-confidence ClickFix / fake-fix remote code execution signatures.
+CLICKFIX_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\biex\s*\(\s*(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b", re.IGNORECASE),
+    re.compile(
+        r"\binvoke-expression\b[^\n]{0,120}\b(?:invoke-restmethod|invoke-webrequest|downloadstring)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bpowershell(?:\.exe)?\b[^\n]{0,100}(?:-(?:enc|encodedcommand)\b|-w(?:indowstyle)?\s+hidden\b)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:curl|wget)\b[^\n|]{0,160}\|\s*(?:ba|z)?sh\b", re.IGNORECASE),
+    re.compile(r"\b(?:mshta(?:\.exe)?\s+https?://|certutil(?:\.exe)?\s+-urlcache|bitsadmin\s+/transfer)\b", re.IGNORECASE),
+)
+
+TRIVIAL_COMMENT_RE = re.compile(
+    r"^(?:thanks?!?|thank\s+you!?|thx!?|ty!?|\+1|me\s+too!?|same(?:\s+here)?!?|"
+    r"following|subscribed|bump|ping|ok(?:ay)?\.?|got\s+it\.?|cheers!?|👍|🙏|❤️|🎉|\s|[.!])+$",
+    re.IGNORECASE,
+)
+
+MUTE_REQUEST_RE = re.compile(
+    r"(?:(?<!\w)/mute\b|\b(?:mute\s+(?:the\s+)?bot|stop\s+(?:the\s+)?bot|bot\s+stop|"
+    r"please\s+stop\s+replying|stop\s+commenting|unsubscribe\s+bot)\b)",
+    re.IGNORECASE,
+)
+
+
+def is_clickfix_text(text: str) -> bool:
+    """Return True if text contains a high-confidence ClickFix/RCE payload pattern."""
+    if not text:
+        return False
+    return any(p.search(text) for p in CLICKFIX_PATTERNS)
+
+
+def is_trivial_comment(body: str) -> bool:
+    """Return True for short noise comments ('thanks', '+1', emoji) with no links/code."""
+    stripped = (body or "").strip()
+    if not stripped:
+        return True
+    if "```" in stripped or "http://" in stripped or "https://" in stripped:
+        return False
+    return len(stripped) <= 48 and bool(TRIVIAL_COMMENT_RE.fullmatch(stripped))
+
+
+def has_mute_request(comments: list[dict[str, Any]]) -> bool:
+    """Return True if any non-bot comment explicitly asked the bot to stop."""
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (user.get("type") or "") == "Bot":
+            continue
+        body = comment.get("body") or ""
+        if MUTE_REQUEST_RE.search(body):
+            return True
+    return False
+
+
+def latest_human_comment(comments: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Return the most recent non-Bot comment, or None."""
+    for comment in reversed(comments):
+        user = comment.get("user") or {}
+        if (user.get("type") or "") != "Bot":
+            return comment
+    return None
+
+
+def is_investigate_command(body: str) -> bool:
+    """Return True if a comment begins with `/investigate`."""
+    first_line = (body or "").strip().splitlines()[0].strip() if (body or "").strip() else ""
+    return bool(re.fullmatch(r"/investigate(?:\s+.*)?", first_line, re.IGNORECASE))
+
+
+def decide_preflight(
+    issue: dict[str, Any],
+    comments: list[dict[str, Any]],
+    *,
+    event_name: str,
+    trigger_comment_id: int | None = None,
+) -> dict[str, Any]:
+    """Pure decision logic for preflight gating (unit-testable without network)."""
+    base = {
+        "should_run": False,
+        "skip_reason": "",
+        "needs_rust_env": False,
+        "force_investigate": False,
+        "malware_fast_path": False,
+        "trigger_comment_id": str(trigger_comment_id or ""),
+        "trigger_updated_at": "",
+    }
+
+    if issue.get("pull_request") is not None:
+        return {**base, "skip_reason": "pull_request"}
+
+    state = (issue.get("state") or "").lower()
+    if state != "open" and event_name != "workflow_dispatch":
+        return {**base, "skip_reason": f"issue_state_{state or 'unknown'}"}
+
+    labels = {((lbl.get("name") or "").lower()) for lbl in (issue.get("labels") or [])}
+
+    trigger_comment: dict[str, Any] | None = None
+    if trigger_comment_id:
+        for c in comments:
+            if c.get("id") == trigger_comment_id:
+                trigger_comment = c
+                break
+
+    if trigger_comment is not None:
+        trigger_updated_at = str(trigger_comment.get("created_at") or "")
+    else:
+        trigger_updated_at = str(issue.get("updated_at") or issue.get("created_at") or "")
+    base["trigger_updated_at"] = trigger_updated_at
+
+    if event_name == "issue_comment":
+        if trigger_comment is None:
+            return {**base, "skip_reason": "comment_not_found"}
+        user_type = ((trigger_comment.get("user") or {}).get("type") or "")
+        if user_type == "Bot":
+            return {**base, "skip_reason": "bot_comment"}
+
+    # Determine whether this run was explicitly forced by a maintainer.
+    force_investigate = event_name == "workflow_dispatch"
+    trigger_is_maintainer = False
+    if event_name == "issue_comment" and trigger_comment is not None:
+        assoc = (trigger_comment.get("author_association") or "").upper()
+        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
+        if trigger_is_maintainer and is_investigate_command(trigger_comment.get("body") or ""):
+            force_investigate = True
+    else:
+        assoc = (issue.get("author_association") or "").upper()
+        trigger_is_maintainer = assoc in MAINTAINER_ASSOCIATIONS
+    base["force_investigate"] = force_investigate
+
+    # Check high-confidence ClickFix / malware spam for untrusted users first
+    # (never skip warning users on untrusted spam, but never flag maintainers or manual runs).
+    if not force_investigate and not trigger_is_maintainer:
+        if event_name == "issue_comment" and trigger_comment is not None:
+            check_text = trigger_comment.get("body") or ""
+        else:
+            check_text = f"{issue.get('title') or ''}\n{issue.get('body') or ''}"
+        if is_clickfix_text(check_text):
+            return {
+                **base,
+                "should_run": True,
+                "skip_reason": "",
+                "needs_rust_env": False,
+                "malware_fast_path": True,
+            }
+
+    if not force_investigate:
+        if "low-effort-report" in labels:
+            return {**base, "skip_reason": "low_effort_report"}
+
+        if has_mute_request(comments):
+            return {**base, "skip_reason": "muted_by_user"}
+
+        if event_name == "issue_comment" and trigger_comment is not None:
+            if trigger_is_maintainer:
+                return {**base, "skip_reason": "maintainer_comment"}
+            if is_trivial_comment(trigger_comment.get("body") or ""):
+                return {**base, "skip_reason": "trivial_comment"}
+
+        last_human = latest_human_comment(comments)
+        if last_human is not None:
+            last_assoc = (last_human.get("author_association") or "").upper()
+            if last_assoc in MAINTAINER_ASSOCIATIONS:
+                return {**base, "skip_reason": "maintainer_replied_last"}
+
+    # Decide if Rust + attachment tools are worth preparing for this issue.
+    all_texts = [issue.get("body") or "", *(c.get("body") or "" for c in comments)]
+    has_attachments = bool(extract_attachment_urls(all_texts))
+    code_labels = {"bug", "camera-support", "lightroom-parity", "enhancement", "accessibility"}
+    docs_only_labels = {"question", "documentation"}
+
+    if force_investigate or has_attachments:
+        needs_rust_env = True
+    elif labels and labels.issubset(docs_only_labels):
+        needs_rust_env = False
+    elif labels & code_labels:
+        needs_rust_env = True
+    else:
+        # Unlabeled or newly opened without triage labels: prepare Rust env.
+        needs_rust_env = True
+
+    return {
+        **base,
+        "should_run": True,
+        "skip_reason": "",
+        "needs_rust_env": needs_rust_env,
+        "malware_fast_path": False,
+    }
+
+
+def _gh_api_json(endpoint: str, *, paginate: bool = False) -> Any:
+    cmd = ["gh", "api"]
+    if paginate:
+        cmd.extend(["--paginate", "--slurp"])
+    cmd.append(endpoint)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"gh api {endpoint} failed (exit {proc.returncode}): {proc.stderr.strip()}")
+    data = json.loads(proc.stdout)
+    if paginate and isinstance(data, list):
+        flattened: list[Any] = []
+        for page in data:
+            if isinstance(page, list):
+                flattened.extend(page)
+            else:
+                flattened.append(page)
+        return flattened
+    return data
+
+
+def _write_github_output(outputs: dict[str, Any]) -> None:
+    out_file = os.environ.get("GITHUB_OUTPUT")
+    if not out_file:
+        return
+    with open(out_file, "a", encoding="utf-8") as fh:
+        for key, value in outputs.items():
+            if isinstance(value, bool):
+                rendered = "true" if value else "false"
+            else:
+                rendered = str(value)
+            fh.write(f"{key}={rendered}\n")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Preflight gate for issue investigation.")
+    parser.add_argument("--repo", required=True, help="owner/repo")
+    parser.add_argument("--issue-number", required=True, type=int)
+    parser.add_argument("--event-name", required=True)
+    parser.add_argument("--comment-id", default="", help="Triggering comment ID on issue_comment")
+    parser.add_argument("--out-dir", required=True, type=Path)
+    args = parser.parse_args()
+
+    trigger_comment_id = int(args.comment_id) if args.comment_id.strip().isdigit() else None
+    issue = _gh_api_json(f"repos/{args.repo}/issues/{args.issue_number}")
+    comments = _gh_api_json(f"repos/{args.repo}/issues/{args.issue_number}/comments", paginate=True)
+
+    decision = decide_preflight(
+        issue,
+        comments,
+        event_name=args.event_name,
+        trigger_comment_id=trigger_comment_id,
+    )
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    event_payload = {
+        "repo": args.repo,
+        "event_name": args.event_name,
+        "issue_number": args.issue_number,
+        "trigger_comment_id": trigger_comment_id,
+        "force_investigate": decision["force_investigate"],
+        "malware_fast_path": decision["malware_fast_path"],
+        "trigger_updated_at": decision["trigger_updated_at"],
+        "issue": {
+            "number": issue.get("number"),
+            "title": issue.get("title") or "",
+            "body": issue.get("body") or "",
+            "state": issue.get("state") or "",
+            "html_url": issue.get("html_url") or "",
+            "created_at": issue.get("created_at") or "",
+            "updated_at": issue.get("updated_at") or "",
+            "author": ((issue.get("user") or {}).get("login") or ""),
+            "author_association": issue.get("author_association") or "",
+            "labels": [lbl.get("name") for lbl in (issue.get("labels") or []) if lbl.get("name")],
+        },
+    }
+    slim_comments = [
+        {
+            "id": c.get("id"),
+            "html_url": c.get("html_url") or "",
+            "created_at": c.get("created_at") or "",
+            "author": ((c.get("user") or {}).get("login") or ""),
+            "author_type": ((c.get("user") or {}).get("type") or ""),
+            "author_association": c.get("author_association") or "",
+            "body": c.get("body") or "",
+        }
+        for c in comments
+    ]
+
+    (args.out_dir / "event.json").write_text(json.dumps(event_payload, indent=2), encoding="utf-8")
+    (args.out_dir / "thread-comments.json").write_text(json.dumps(slim_comments, indent=2), encoding="utf-8")
+
+    _write_github_output(decision)
+    print(json.dumps(decision, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

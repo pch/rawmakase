@@ -6,10 +6,12 @@ on:
     paths:
       - '.github/workflows/**'
       - '.github/triage.yml'
+      - '.github/scripts/**'
   pull_request:
     paths:
       - '.github/workflows/**'
       - '.github/triage.yml'
+      - '.github/scripts/**'
 
 permissions:
   contents: read
@@ -31,3 +33,4 @@ jobs:
           GOBIN="$RUNNER_TEMP/tools" go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.11
           "$RUNNER_TEMP/tools/actionlint"
           ruby -ryaml -e 'YAML.safe_load_file(".github/triage.yml")'
+          python3 -m unittest discover -s .github/scripts/issue-investigate -v

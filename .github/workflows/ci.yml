@@ -10,6 +10,7 @@ on:
       - '.github/triage.yml'
       - '.github/workflows/triage.yml'
       - '.github/workflows/workflow-lint.yml'
+      - '.github/scripts/issue-investigate/**'
       - '**.md'
   pull_request:
     paths-ignore:
@@ -19,6 +20,7 @@ on:
       - '.github/triage.yml'
       - '.github/workflows/triage.yml'
       - '.github/workflows/workflow-lint.yml'
+      - '.github/scripts/issue-investigate/**'
       - '**.md'
   workflow_call:
     inputs:

@@ -15,6 +15,10 @@ on:
         description: Preview without changing labels or posting comments
         type: boolean
         default: true
+      skip_triage:
+        description: Skip Copilot Triage and run only deep investigation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,7 +29,10 @@ concurrency:
 
 jobs:
   triage:
-    if: github.event.sender.type != 'Bot' && !github.event.issue.pull_request
+    if: >-
+      github.event.sender.type != 'Bot'
+      && !github.event.issue.pull_request
+      && !(github.event_name == 'workflow_dispatch' && inputs.skip_triage)
     # Persist muted threads and prior replies on issue and comment events.
     cache-mode: write
     runs-on: ubuntu-latest
@@ -50,3 +57,190 @@ jobs:
           number: ${{ inputs.number || github.event.issue.number }}
           # Manual runs default to preview; both modes incur API usage.
           dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+
+  investigate:
+    name: Investigate issue
+    needs: [triage]
+    if: >-
+      always()
+      && !cancelled()
+      && (needs.triage.result == 'success' || needs.triage.result == 'skipped')
+      && github.event.sender.type != 'Bot'
+      && !github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      should_publish: ${{ steps.run.outputs.should_publish }}
+      issue_number: ${{ steps.meta.outputs.issue_number }}
+    steps:
+      - name: Checkout trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve issue metadata
+        id: meta
+        env:
+          ISSUE_NUMBER: ${{ inputs.number || github.event.issue.number }}
+          COMMENT_ID: ${{ github.event.comment.id || '' }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          if [[ ! "$ISSUE_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid issue number: $ISSUE_NUMBER" >&2
+            exit 1
+          fi
+          {
+            echo "issue_number=$ISSUE_NUMBER"
+            echo "comment_id=$COMMENT_ID"
+            echo "dry_run=$DRY_RUN"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Preflight gate
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ steps.meta.outputs.issue_number }}
+          COMMENT_ID: ${{ steps.meta.outputs.comment_id }}
+        run: |
+          python3 .github/scripts/issue-investigate/preflight.py \
+            --repo "${{ github.repository }}" \
+            --issue-number "$ISSUE_NUMBER" \
+            --event-name "${{ github.event_name }}" \
+            --comment-id "$COMMENT_ID" \
+            --out-dir "$RUNNER_TEMP/investigate"
+
+      - name: Install inspection tools
+        if: steps.preflight.outputs.should_run == 'true' && steps.preflight.outputs.malware_fast_path != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libimage-exiftool-perl libheif-examples ripgrep
+
+      - name: Setup Rust toolchain
+        if: steps.preflight.outputs.should_run == 'true' && steps.preflight.outputs.needs_rust_env == 'true'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      # Restore the Ubuntu `crates` cache read-only so library crate repro
+      # tests stay warm without adding to GitHub's 10 GiB repo cache cap.
+      - name: Restore Rust cache (read-only)
+        if: steps.preflight.outputs.should_run == 'true' && steps.preflight.outputs.needs_rust_env == 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: crates
+          save-if: false
+
+      - name: Prefetch Cargo dependencies for offline sandbox
+        if: steps.preflight.outputs.should_run == 'true' && steps.preflight.outputs.needs_rust_env == 'true'
+        run: cargo fetch --locked
+
+      - name: Prepare unprivileged repro sandbox
+        if: steps.preflight.outputs.should_run == 'true'
+        run: |
+          set -euo pipefail
+          # Keep .git unreadable by `repro` (and blocked in investigate.py).
+          chmod 0700 .git
+          sudo useradd -M -s /bin/bash repro
+          sudo mkdir -p /tmp/repro-home /tmp/repro-tmp /tmp/repro-attachments
+          sudo chown -R repro:repro /tmp/repro-home /tmp/repro-tmp
+          sudo chown "$(id -u):$(id -g)" /tmp/repro-attachments
+          chmod 0755 /tmp/repro-attachments
+          # Keep runner temp, runner internals, and user configs unreadable by `repro`.
+          chmod 0700 "$RUNNER_TEMP"
+          chmod 0700 "$HOME/.ssh" "$HOME/.config" "$HOME/runners" "$HOME/actions-runner" "$HOME/_diag" 2>/dev/null || true
+          chmod 0711 "$HOME"
+          mkdir -p "$GITHUB_WORKSPACE/target"
+          sudo chown -R repro:repro "$GITHUB_WORKSPACE/target"
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          if [ -d "$cargo_home" ]; then
+            sudo chown -R repro:repro "$cargo_home"
+          fi
+          if [ -d "$rustup_home" ]; then
+            chmod -R a+rX "$rustup_home"
+          fi
+
+      - name: Run sandboxed investigation
+        id: run
+        if: steps.preflight.outputs.should_run == 'true'
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          INVESTIGATE_MODEL: ${{ vars.INVESTIGATE_MODEL || 'gpt-6-luna' }}
+          NEEDS_RUST_ENV: ${{ steps.preflight.outputs.needs_rust_env }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          args=(
+            --event-json "$RUNNER_TEMP/investigate/event.json"
+            --comments-json "$RUNNER_TEMP/investigate/thread-comments.json"
+            --repo-root "$GITHUB_WORKSPACE"
+            --attachments-dir /tmp/repro-attachments
+            --out-file "$RUNNER_TEMP/investigate/result.json"
+            --model "$INVESTIGATE_MODEL"
+            --sandbox-user repro
+            --run-url "$RUN_URL"
+          )
+          if [ "$NEEDS_RUST_ENV" = "true" ]; then
+            args+=(--allow-rust-tools)
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python3 .github/scripts/issue-investigate/investigate.py "${args[@]}"
+
+      - name: Upload investigation result
+        if: steps.run.outputs.should_publish == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: issue-investigation-${{ steps.meta.outputs.issue_number }}
+          path: ${{ runner.temp }}/investigate/result.json
+          retention-days: 1
+
+  # Separate job with no LLM or untrusted execution: independently validates
+  # schema, labels, leak_guard, and live issue state before posting.
+  publish:
+    name: Publish investigation
+    needs: [investigate]
+    if: >-
+      needs.investigate.result == 'success'
+      && needs.investigate.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout publisher scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/issue-investigate
+
+      - name: Download investigation result
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: issue-investigation-${{ needs.investigate.outputs.issue_number }}
+          path: ${{ runner.temp }}/investigate
+
+      - name: Authenticate as RAWmakase Sous Chef
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.TRIAGE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-issues: write
+
+      - name: Validate and publish to GitHub
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ needs.investigate.outputs.issue_number }}
+        run: |
+          python3 .github/scripts/issue-investigate/publish.py \
+            --result-json "$RUNNER_TEMP/investigate/result.json" \
+            --repo "${{ github.repository }}" \
+            --expected-issue-number "$ISSUE_NUMBER"

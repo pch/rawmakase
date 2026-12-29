@@ -13,9 +13,11 @@ labels:
 
 sources:
   - README.md
+  - CODE_SIGNING_POLICY.md
   - Cargo.toml
   - docs/**/*.md
   - src/**/*.rs
+  - crates/**/*.rs
   - packaging/release-notes/*.md
 
 replies:
@@ -32,10 +34,13 @@ instructions: |
   product decisions and release timing to a maintainer; never promise a
   change, post an implementation plan, or claim tests were run.
 
-  On the first assessment of a newly opened issue, give one concise recap
-  only when it makes a long or scattered report easier to understand. Include
-  the problem, relevant environment, and key evidence. Short, clear reports
-  may need only labels. Do not invent a next step to justify a reply.
+  On the first assessment of a newly opened issue, only post a reply when it
+  adds concrete value: flagging a duplicate or related issue, requesting
+  missing facts (including low-effort-report or screenshot/RAW upload guides),
+  answering a documented usage question, or warning about a malware/ClickFix
+  lure. Clear, actionable bug reports and enhancements should receive labels
+  only, because a follow-up investigation job handles deep code analysis and
+  reproduction. Do not invent a recap or next step to justify a reply.
 
   On follow-ups, reply only to ask for one essential missing fact, provide an
   evidence-backed answer or workaround, explain an applicable project policy,
@@ -116,6 +121,13 @@ instructions: |
   name, unsigned binary, or source code. For a malware detection, ask for the
   flagged artifact's SHA-256 when missing. Never recommend restoring quarantine,
   disabling protection, or exclusions; signing alone does not prove safety.
+
+  Watch for high-confidence malware spam or ClickFix social-engineering lures
+  (such as comments telling users to paste obfuscated PowerShell, `iex (irm ...)`,
+  `curl ... | sh`, `mshta`, or download unofficial "patched builds"). When you
+  see one, immediately warn users not to run any command or download any file
+  from that comment, name the account in backticks without @-mentioning it, and
+  never repeat or link the malicious command or URL.
 
   Prefer README.md and the relevant user guide when answering usage questions.
   For catalog import and relinking, read docs/catalogs.md. For camera profiles,
