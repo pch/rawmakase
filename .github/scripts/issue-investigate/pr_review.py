@@ -572,14 +572,29 @@ def run_pr_review(
 
     for turn in range(1, MAX_TURNS + 1):
         turns = turn
+        is_final_turn = turn == MAX_TURNS
+        if is_final_turn:
+            final_note = {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "Final turn reached. Call `finish_review` now with your findings.",
+                    }
+                ],
+            }
+            next_input = [*next_input, final_note] if isinstance(next_input, list) else [final_note]
+
         payload: dict[str, Any] = {
             "model": model,
             "instructions": PR_SYSTEM_PROMPT,
             "input": next_input,
-            "tools": tools,
-            "parallel_tool_calls": True,
+            "tools": [t for t in tools if t["name"] == "finish_review"] if is_final_turn else tools,
+            "parallel_tool_calls": not is_final_turn,
             "max_output_tokens": 24576,
         }
+        if is_final_turn:
+            payload["tool_choice"] = {"type": "function", "name": "finish_review"}
         if reasoning_effort in ("low", "medium", "high", "xhigh"):
             payload["reasoning"] = {"effort": reasoning_effort}
         if previous_response_id:

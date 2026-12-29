@@ -65,7 +65,7 @@ ALLOWED_TEST_CRATES: dict[str, str] = {
 
 MAX_SUMMARY_CHARS = 3500
 MAX_WARNING_CHARS = 2500
-MAX_TURNS = 12
+MAX_TURNS = 16
 MAX_READ_BYTES = 16_000
 MAX_CMD_OUTPUT_BYTES = 16_000
 MAX_REPRO_CODE_BYTES = 32_768
@@ -1095,14 +1095,30 @@ def run_investigation(
 
     for turn in range(1, MAX_TURNS + 1):
         turns = turn
+        is_final_turn = turn == MAX_TURNS
+        if is_final_turn:
+            # Force the final turn to submit finish_run so work is never discarded.
+            final_note = {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": "Final turn reached. Call `finish_run` now with your findings.",
+                    }
+                ],
+            }
+            next_input = [*next_input, final_note] if isinstance(next_input, list) else [final_note]
+
         payload: dict[str, Any] = {
             "model": model,
             "instructions": SYSTEM_PROMPT,
             "input": next_input,
-            "tools": tools,
-            "parallel_tool_calls": True,
+            "tools": [t for t in tools if t["name"] == "finish_run"] if is_final_turn else tools,
+            "parallel_tool_calls": not is_final_turn,
             "max_output_tokens": 24576,
         }
+        if is_final_turn:
+            payload["tool_choice"] = {"type": "function", "name": "finish_run"}
         if effective_effort in ("low", "medium", "high", "xhigh"):
             payload["reasoning"] = {"effort": effective_effort}
         if previous_response_id:
