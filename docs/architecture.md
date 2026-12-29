@@ -545,7 +545,11 @@ textures are described in [`develop::gpu`](../crates/rawmakase-engine/src/develo
 module docs.
 
 There is no separate draft pipeline. Fit renders the current pipeline from the
-smallest pyramid level at or above the physical viewport size on every change. Once
+smallest pyramid level at or above the physical viewport size on every change. By
+default that full render is all an edit shows: the last one stays until it lands, and a
+thin bar over the photo says it is running after 150 ms
+(`Editor::render_progress_ui`). With Preferences > General > Develop > Slow edits on
+(`Session::draft_previews`, a job's `RenderJob::drafts`), once
 two warm full renders take at least 80 ms without an intervening render under 40 ms
 (`develop::draft::Drafts` hysteresis, with cold upload/pan renders never forcing
 drafts on), a reduced render from the pyramid is published first as a draft stage: at 100% the region at half resolution or less, and for the whole photo at an

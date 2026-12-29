@@ -4212,6 +4212,7 @@ impl Editor {
             ai: job.ai,
             hdr: None,
             measure_crop: job.measure_crop,
+            drafts: self.core.session.draft_previews,
             filters,
             sdr_rendition: job.sdr_rendition,
         });

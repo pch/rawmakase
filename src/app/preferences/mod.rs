@@ -616,6 +616,23 @@ impl Editor {
                 "Opening the Crop tool on an uncropped photo crops it to the aspect last picked from its menu. Moving to another photo with the tool open never crops it.",
             );
         });
+        form_row(ui, "Slow edits", |ui| {
+            if ui
+                .checkbox(
+                    &mut self.core.session.draft_previews,
+                    "Show a low-resolution preview first",
+                )
+                .changed()
+            {
+                let _ = self.save_session();
+            }
+        });
+        form_row(ui, "", |ui| {
+            hint(
+                ui,
+                "Keeps sliders responsive on a computer slower than they move. Off, the photo stays at full quality until the next render is ready, and a thin bar above it shows that one is on its way.",
+            );
+        });
         let mut sdr_rendition = self.core.session.sdr_rendition;
         form_row(ui, "SDR rendition", |ui| {
             crate::app::ui::widgets::named_menu(
@@ -2537,6 +2554,29 @@ mod tests {
                     e.view.remember_aspect = true;
                     e.core.session.sdr_rendition = mode;
                     e.preferences.scroll_for_tests = Some(330.);
+                    e.onboarding.visible = false;
+                    e.open_preferences(Tab::General);
+                },
+                |e, ctx| {
+                    e.preferences_window(ctx);
+                },
+            );
+        }
+    }
+
+    /// Preferences > General > Develop's Slow edits, off as by default and on.
+    #[test]
+    fn shots_of_the_slow_edits_preference() {
+        for (name, on) in [
+            ("preferences-general-slow-edits", false),
+            ("preferences-general-slow-edits-on", true),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 900.),
+                move |e, _| {
+                    e.core.session.draft_previews = on;
+                    e.preferences.scroll_for_tests = Some(480.);
                     e.onboarding.visible = false;
                     e.open_preferences(Tab::General);
                 },

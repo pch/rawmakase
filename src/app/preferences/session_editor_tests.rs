@@ -1290,6 +1290,27 @@ mod compatibility_tests {
         }
     }
 
+    /// General's Slow edits: no reduced previews by default and then not written, kept
+    /// once turned on.
+    #[test]
+    fn the_reduced_previews_preference_persists() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(path.clone()));
+        assert!(!e.core.session.draft_previews);
+        e.save_session()?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(json.get("draft_previews").is_none());
+        e.core.session.draft_previews = true;
+        e.save_session()?;
+        let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(back.draft_previews);
+        let e = Editor::with_context(&ctx, None, back, None);
+        assert!(e.core.session.draft_previews);
+        Ok(())
+    }
+
     /// The SDR rendition preference defaults to `HDR-off` (omitted from `session.json`),
     /// persists `Camera Raw`, tolerates unknown values from later releases, and notifies
     /// the open library so HDR thumbnails invalidate while SDR thumbnails stay cached.

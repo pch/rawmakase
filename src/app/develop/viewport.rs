@@ -1366,7 +1366,40 @@ impl Editor {
         {
             self.schedule_pan();
         }
+        self.render_progress_ui(ui, panes.after.clip);
         response
+    }
+    /// A thin moving bar along the top of the photo's view while a render runs, with
+    /// reduced previews off: the last full render stays until the next is ready, and
+    /// nothing else says that one is coming.
+    fn render_progress_ui(&mut self, ui: &egui::Ui, view: Rect) {
+        if self.core.session.draft_previews || !self.preview.task.is_running() {
+            self.preview.busy_since = None;
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let waited = now - *self.preview.busy_since.get_or_insert(now);
+        if waited < BUSY_DELAY {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(BUSY_DELAY - waited));
+            return;
+        }
+        let track = Rect::from_min_size(view.min, Vec2::new(view.width(), 3.));
+        let length = track.width() * 0.2;
+        let at = ((waited - BUSY_DELAY) / 1.2).fract() as f32;
+        let left = track.left() - length + at * (track.width() + length);
+        let painter = ui.painter().with_clip_rect(track);
+        painter.rect_filled(track, 0., Color32::from_black_alpha(120));
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(left, track.top()),
+                Vec2::new(length, track.height()),
+            ),
+            0.,
+            theme::palette(ui.ctx()).edited_dot(),
+        );
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
     }
     /// The crop guide overlay over the crop at `crop` on screen, when it shows: always;
     /// with the pointer over the photo (`photo`), while something is dragged or just after the
@@ -1744,6 +1777,10 @@ pub(in crate::app) struct GpuHdr {
     /// ([`Editor::hdr_preview_ui`]): then nothing under it shows.
     pub(in crate::app) cpu_master: bool,
 }
+
+/// How long a render runs before the bar that says so shows, in seconds: quicker ones
+/// would only make it flicker.
+const BUSY_DELAY: f64 = 0.15;
 
 /// Why a side shows its SDR rendition when its settings have HDR off.
 pub(in crate::app) const HDR_OFF: &str = "HDR is off";

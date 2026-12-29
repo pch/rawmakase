@@ -664,6 +664,7 @@ impl Editor {
                 marks: None,
             }),
             measure_crop: None,
+            drafts: self.core.session.draft_previews,
             filters,
             sdr_rendition: job.sdr_rendition,
         });

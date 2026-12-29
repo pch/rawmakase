@@ -3505,3 +3505,91 @@ fn the_parked_loupe_enlarges_the_camera_jpeg_while_the_raw_decodes() -> anyhow::
     assert!(in_glass, "the camera JPEG, enlarged in the glass");
     Ok(())
 }
+
+/// The bar that says a render is running shows only while one runs, after a moment, and
+/// only with reduced previews off (Preferences > General > Develop), when nothing else
+/// shows that the edit is on its way.
+#[test]
+fn a_bar_says_a_slow_render_is_running_without_reduced_previews() {
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    let bar = |e: &mut crate::app::Editor, time: f64| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400., 300.),
+            )),
+            time: Some(time),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(input, |ui| {
+            let view = ui.max_rect();
+            e.render_progress_ui(ui, view);
+        });
+        output
+            .shapes
+            .iter()
+            .filter(|s| matches!(s.shape, egui::Shape::Rect(_)))
+            .count()
+    };
+    assert_eq!(bar(&mut e, 1.), 0, "no render runs");
+    e.preview.start(false, Default::default());
+    assert_eq!(bar(&mut e, 2.), 0, "it has only just started");
+    assert_eq!(bar(&mut e, 2.1), 0);
+    assert_eq!(bar(&mut e, 2.3), 2, "the track and its moving part");
+    // The next change's render takes over without a gap: the bar stays.
+    e.preview.start(true, Default::default());
+    assert_eq!(bar(&mut e, 2.4), 2);
+    e.core.session.draft_previews = true;
+    assert_eq!(bar(&mut e, 2.5), 0, "a reduced preview shows instead");
+    e.core.session.draft_previews = false;
+    assert_eq!(bar(&mut e, 2.6), 0, "counted from here again");
+    e.preview.task.invalidate();
+    assert_eq!(bar(&mut e, 3.), 0);
+    assert_eq!(e.preview.busy_since, None);
+
+    // The viewport can be hidden when a render finishes or a photo changes.
+    // No idle frame draws the bar between these jobs.
+    let (id, _) = e.preview.start(false, Default::default());
+    assert_eq!(bar(&mut e, 4.), 0);
+    assert_eq!(bar(&mut e, 4.3), 2);
+    e.preview.task.finish(id);
+    e.preview.start(true, Default::default());
+    assert_eq!(bar(&mut e, 5.), 0, "a fresh edit gets its own delay");
+    assert_eq!(bar(&mut e, 5.3), 2);
+    e.preview.clear_document();
+    e.preview.start(false, Default::default());
+    assert_eq!(bar(&mut e, 6.), 0, "the next photo gets its own delay");
+}
+
+/// The bar over a photo whose next render is under way, for `RAWMAKASE_UI_SHOTS`.
+#[test]
+fn shots_of_the_render_progress_bar() {
+    crate::app::ui::shots::shot(
+        "develop-render-progress",
+        egui::Vec2::new(900., 600.),
+        |e, ctx| {
+            let (width, height) = (720, 480);
+            let pixels = (0..width * height)
+                .flat_map(|i| [(i % width * 255 / width) as u8, 120, 170])
+                .collect::<Vec<_>>();
+            e.core.module = Module::Develop;
+            e.core.document.set_image(crate::app::testing::blue_image());
+            e.set_pixels(
+                ctx,
+                false,
+                [width as u32, height as u32],
+                &pixels,
+                None,
+                None,
+            );
+            e.preview.task.start();
+        },
+        |e, ctx| {
+            crate::app::ui::shots::panel(ctx, 880., |ui| {
+                ui.set_height(580.);
+                e.viewport_ui(ui);
+            });
+        },
+    );
+}

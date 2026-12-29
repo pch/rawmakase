@@ -167,6 +167,9 @@ impl From<egui::TextureHandle> for Picture {
 
 pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
+    /// When the viewport first saw a render running, in the interface's seconds, for the
+    /// bar that says so; None while none runs.
+    pub(in crate::app) busy_since: Option<f64>,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
     /// The threshold view of the HDR master the last frame to land shows
@@ -292,6 +295,7 @@ impl Default for PreviewState {
     fn default() -> Self {
         Self {
             task: Default::default(),
+            busy_since: None,
             texture: None,
             texture_alt_view: false,
             texture_clipping: crate::rendered::ClipOverlay::NONE,
@@ -650,7 +654,12 @@ impl PreviewState {
         edit: bool,
         pending: Pending,
     ) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
-        if edit && self.task.is_running() {
+        // A hidden viewport can miss the idle frame between renders.
+        let running = self.task.is_running();
+        if !running {
+            self.busy_since = None;
+        }
+        if edit && running {
             let earlier = std::mem::replace(&mut self.pending, pending);
             self.overtaken.push_back((self.task.id(), earlier));
             self.task.supersede()
@@ -725,6 +734,7 @@ impl PreviewState {
     }
     pub(crate) fn clear_document(&mut self) {
         self.task.invalidate();
+        self.busy_since = None;
         self.pending = Pending::default();
         self.overtaken.clear();
         self.texture = None;

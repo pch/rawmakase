@@ -365,6 +365,8 @@ pub struct SessionState {
     /// Preferences > General > Develop: how HDR edits render SDR outputs and previews.
     pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
     pub auto_advance: bool,
+    /// Preferences > General > Develop: a reduced preview before a slow render.
+    pub draft_previews: bool,
     pub checksums_paused: bool,
     /// The groups Copy Settings and Synchronize start from.
     pub copy_groups: crate::model::settings_groups::GroupSelection,
@@ -418,6 +420,7 @@ impl SessionState {
             demosaic: session.demosaic,
             sdr_rendition: session.sdr_rendition,
             auto_advance: session.auto_advance,
+            draft_previews: session.draft_previews,
             checksums_paused: session.pause_checksums,
             // A session from before Sync had a scope of its own synced Copy's
             // groups: with Auto Sync on, it keeps doing so until the user
@@ -490,6 +493,7 @@ impl SessionState {
             demosaic: self.demosaic,
             sdr_rendition: self.sdr_rendition,
             auto_advance: self.auto_advance,
+            draft_previews: self.draft_previews,
             no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
             pause_checksums: self.checksums_paused,
             library_layout: self.layout.clone(),
