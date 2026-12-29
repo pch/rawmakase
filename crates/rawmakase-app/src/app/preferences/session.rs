@@ -364,6 +364,8 @@ pub struct SessionState {
     pub demosaic: crate::camera_data::Demosaic,
     /// Preferences > General > Develop: how HDR edits render SDR outputs and previews.
     pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    /// Preferences > General > Develop: HDR previews are held to the display's peak.
+    pub hdr_limit_to_display: bool,
     pub auto_advance: bool,
     pub checksums_paused: bool,
     /// The groups Copy Settings and Synchronize start from.
@@ -417,6 +419,7 @@ impl SessionState {
             onboarding_done,
             demosaic: session.demosaic,
             sdr_rendition: session.sdr_rendition,
+            hdr_limit_to_display: session.hdr_limit_to_display,
             auto_advance: session.auto_advance,
             checksums_paused: session.pause_checksums,
             // A session from before Sync had a scope of its own synced Copy's
@@ -489,6 +492,7 @@ impl SessionState {
             develop: self.place.module == crate::session::Module::Develop,
             demosaic: self.demosaic,
             sdr_rendition: self.sdr_rendition,
+            hdr_limit_to_display: self.hdr_limit_to_display,
             auto_advance: self.auto_advance,
             no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
             pause_checksums: self.checksums_paused,

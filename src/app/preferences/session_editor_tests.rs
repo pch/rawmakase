@@ -1388,4 +1388,25 @@ mod compatibility_tests {
         );
         Ok(())
     }
+
+    /// General's HDR highlights: not held to the display's peak by default and then not
+    /// written, kept once chosen.
+    #[test]
+    fn the_hdr_display_limit_preference_persists() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(path.clone()));
+        assert!(!e.core.session.hdr_limit_to_display);
+        e.save_session()?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(json.get("hdr_limit_to_display").is_none());
+        e.core.session.hdr_limit_to_display = true;
+        e.save_session()?;
+        let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(back.hdr_limit_to_display);
+        let e = Editor::with_context(&ctx, None, back, None);
+        assert!(e.core.session.hdr_limit_to_display);
+        Ok(())
+    }
 }

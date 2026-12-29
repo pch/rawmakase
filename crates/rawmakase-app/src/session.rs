@@ -531,6 +531,14 @@ pub struct Session {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub monitor_srgb: bool,
+    /// Preferences > General > Develop (Windows): the user chose to hold HDR previews to
+    /// the peak the display reports, rather than send highlights past it.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub hdr_limit_to_display: bool,
     /// The window was maximized when last seen; it opens maximized again.
     #[serde(
         default,

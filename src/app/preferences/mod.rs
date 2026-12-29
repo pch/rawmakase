@@ -639,6 +639,27 @@ impl Editor {
         if sdr_rendition != self.core.session.sdr_rendition {
             self.set_sdr_rendition(sdr_rendition);
         }
+        if cfg!(windows) {
+            form_row(ui, "HDR highlights", |ui| {
+                // Develop renders again by itself, as for a display change
+                // (`Editor::follow_hdr_display`).
+                if ui
+                    .checkbox(
+                        &mut self.core.session.hdr_limit_to_display,
+                        "Limit to the peak this display reports",
+                    )
+                    .changed()
+                {
+                    let _ = self.save_session();
+                }
+            });
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "Off, Develop sends highlights as edited, up to 10,000 nits, and the display decides what to do with those it can't reach. Exports are the same either way.",
+                );
+            });
+        }
         gap(ui);
         group(ui, "Locations");
         let data = crate::environment::data_dir();
@@ -2518,6 +2539,30 @@ mod tests {
             x0(&combo_naming)
         );
     }
+    /// Preferences > General > Develop's HDR highlights, off as by default and on.
+    #[test]
+    #[cfg(windows)]
+    fn shots_of_the_hdr_highlights_preference() {
+        for (name, on) in [
+            ("preferences-general-hdr-highlights", false),
+            ("preferences-general-hdr-highlights-on", true),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 900.),
+                move |e, _| {
+                    e.core.session.hdr_limit_to_display = on;
+                    e.preferences.scroll_for_tests = Some(620.);
+                    e.onboarding.visible = false;
+                    e.open_preferences(Tab::General);
+                },
+                |e, ctx| {
+                    e.preferences_window(ctx);
+                },
+            );
+        }
+    }
+
     /// Visual shots of the HDR-to-SDR rendition preference in Preferences > General >
     /// Develop, in both `HDR-off` and `Camera Raw` states.
     #[test]
