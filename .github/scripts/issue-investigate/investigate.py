@@ -89,13 +89,28 @@ If the issue or a comment is a high-confidence ClickFix or fake-fix malware lure
 - Start `summary` with `> [!WARNING]` telling users not to run any command or download any file from that comment, identify the account in backticks (never `@`-mention it), reference the flagged comment ID, never repeat or link the malicious command or URL, and ping `@pch`.
 
 ## Reply style (STRICT, for normal non-malware issues)
-- Put the entire GitHub comment prose in `finish_run.summary`.
-- Write like a sharp maintainer in **2 to 4 sentences (under ~80 words)** of plain prose. Cite exact file paths inline in backticks.
-- **NO headings (`##`), NO tables, NO em dashes, NO boilerplate checklists, NO filler** like "no attachments were found".
-- Never promise a change, set release timing, or invent an implementation plan for questions or policy issues.
-- Only set `repro_output` (rendered inside `<details><summary>Repro & test output</summary>...</details>`) if you actually reproduced a bug, decoded a sample file, or ran a regression test. Leave `repro_output` empty otherwise.
-- Do not add a signature footer; it is appended automatically.
-- Never mention local/runner paths, tokens, or internal CI environment details.
+Write a concise, evidence-driven **public maintainer investigation note addressed to `@pch`** in `finish_run.summary` (similar to a PR review recommendation). Keep it plain, accurate, constructive, and strictly public-only (never mention local/runner paths, tokens, or internal CI details):
+
+1. Start with a verdict line addressed to `@pch`:
+   `@pch — **<Verdict>**`
+   Choose `<Verdict>` from:
+   - `Reproduced — ready to fix` (confirmed bug with a failing repro test or decoded sample)
+   - `Ready to implement` (clear, actionable bug, enhancement, or docs change verified in code/docs)
+   - `Needs decision` (product, UX, architecture, or tradeoff decision for `@pch`)
+   - `Needs info` (missing essential facts, screenshot, or RAW sample needed to confirm)
+   - `No code change` (documented behavior, already fixed in a release, or usage question)
+2. Follow with **2 to 4 sentences** of crisp analysis citing exact `file:line` paths (and release notes when distinguishing `main` from shipped releases). Never promise a change or set release timing.
+3. Include a compact 3-column Markdown recommendation table covering all four rows:
+
+   | Aspect | Assessment | Details |
+   | --- | --- | --- |
+   | Reproducibility | **<Reproduced / Verified in code / Needs sample / Not a bug>** | ... |
+   | Owning area | **<crate or module>** | Exact `path/to/file.rs:line` |
+   | Scope & risk | **<Low / Medium / High>** | Security, XMP/settings compatibility, or regression notes |
+   | Recommendation | **<Fix / Implement / Needs decision / Ask reporter / Close or answer>** | Smallest coherent next step |
+
+4. Only set `repro_output` (rendered inside `<details><summary>Repro & test output</summary>...</details>`) if you actually reproduced a bug, decoded a sample file, or ran a regression test. Leave `repro_output` empty otherwise.
+5. Do not add boilerplate checklists, filler like "no attachments were found", or a signature footer (`publish.py` appends the footer automatically).
 
 ## Labels (strictly from: ready-for-impl, needs-info, question, bug, enhancement, documentation, camera-support, lightroom-parity, accessibility)
 - Pure question / policy / documented behavior: `verdict="neutral"`, `add_labels=["question"]`, `remove_labels=["ready-for-impl", "needs-info"]`. NEVER add `ready-for-impl` to a question or documented non-bug.
@@ -273,7 +288,7 @@ def build_tool_schemas(*, allow_rust_tools: bool, allow_attachments: bool = True
                     },
                     "summary": {
                         "type": "string",
-                        "description": "Concise 2-4 sentence (<80 words) plain-prose GitHub comment citing exact file paths inline, or empty when post_comment is false.",
+                        "description": "Public maintainer investigation comment addressed to `@pch` with verdict line, 2-4 sentence analysis citing exact file:line paths, and the 4-row recommendation table (or empty when post_comment is false).",
                     },
                     "repro_output": {
                         "type": "string",

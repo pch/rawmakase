@@ -628,7 +628,16 @@ class PublishTests(unittest.TestCase):
 
     def test_render_comment_validates_leaks_and_malware_urls(self) -> None:
         good_payload = {
-            "summary": "Confirmed in `crates/rawmakase-raw/src/dng.rs`: odd tile widths fail.",
+            "summary": (
+                "@pch — **Reproduced — ready to fix**\n\n"
+                "Confirmed in `crates/rawmakase-raw/src/dng.rs:142`: odd tile widths fail.\n\n"
+                "| Aspect | Assessment | Details |\n"
+                "| --- | --- | --- |\n"
+                "| Reproducibility | **Reproduced** | Failing unit test in `rawmakase-raw` |\n"
+                "| Owning area | **rawmakase-raw** | `crates/rawmakase-raw/src/dng.rs:142` |\n"
+                "| Scope & risk | **Low** | Bounds check on tile width |\n"
+                "| Recommendation | **Fix** | Handle odd tile widths with a regression test |"
+            ),
             "repro_output": "test repro ... FAILED",
             "malware_warning": False,
             "model": "gpt-6-luna",
