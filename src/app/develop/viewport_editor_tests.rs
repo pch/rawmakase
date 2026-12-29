@@ -3558,8 +3558,34 @@ fn a_bar_says_a_slow_render_is_running_without_reduced_previews() {
     assert_eq!(bar(&mut e, 5.), 0, "a fresh edit gets its own delay");
     assert_eq!(bar(&mut e, 5.3), 2);
     e.preview.clear_document();
-    e.preview.start(false, Default::default());
+    let (id, _) = e.preview.start(false, Default::default());
     assert_eq!(bar(&mut e, 6.), 0, "the next photo gets its own delay");
+    e.preview.task.finish(id);
+
+    // What shows with the edit renders after it, and can be slow where the edit isn't.
+    let mut time = 10.;
+    for pane in 0..4 {
+        fn task(e: &mut crate::app::Editor, pane: usize) -> &mut crate::app::task::Task {
+            match pane {
+                0 => &mut e.preview.before.task,
+                1 => &mut e.preview.reference.task,
+                2 => &mut e.preview.magnifier.task,
+                _ => &mut e.preview.before_magnifier.task,
+            }
+        }
+        e.preview.note_start();
+        let (id, _) = task(&mut e, pane).start();
+        assert_eq!(bar(&mut e, time), 0, "pane {pane}");
+        assert_eq!(bar(&mut e, time + 0.3), 2, "pane {pane}");
+        // Quick renders one after another, as a moving lens asks for, are no wait.
+        task(&mut e, pane).finish(id);
+        e.preview.note_start();
+        let (id, _) = task(&mut e, pane).start();
+        assert_eq!(bar(&mut e, time + 0.6), 0, "pane {pane}");
+        task(&mut e, pane).finish(id);
+        assert_eq!(bar(&mut e, time + 0.9), 0, "pane {pane}");
+        time += 1.;
+    }
 }
 
 /// The bar over a photo whose next render is under way, for `RAWMAKASE_UI_SHOTS`.

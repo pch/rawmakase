@@ -518,6 +518,7 @@ impl Editor {
             if self.two_up() {
                 self.schedule_sides();
             }
+            self.render_progress_ui(ui, whole);
             return response;
         }
         // The edit's side of the viewport; all of it unless Before shows beside it.
@@ -1369,11 +1370,12 @@ impl Editor {
         self.render_progress_ui(ui, panes.after.clip);
         response
     }
-    /// A thin moving bar along the top of the photo's view while a render runs, with
+    /// A thin moving bar along the top of the photo's view while a render runs, of the
+    /// edit or of what shows with it (Before, the reference photo, the magnifier), with
     /// reduced previews off: the last full render stays until the next is ready, and
     /// nothing else says that one is coming.
     fn render_progress_ui(&mut self, ui: &egui::Ui, view: Rect) {
-        if self.core.session.draft_previews || !self.preview.task.is_running() {
+        if self.core.session.draft_previews || !self.preview.rendering() {
             self.preview.busy_since = None;
             return;
         }

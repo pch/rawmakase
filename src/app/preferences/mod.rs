@@ -571,6 +571,15 @@ impl Editor {
         }
         self.schedule();
     }
+    /// Turns the reduced previews before slow renders on or off and saves the session.
+    pub(in crate::app) fn set_draft_previews(&mut self, on: bool) {
+        self.core.session.draft_previews = on;
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("Slow edits not saved: {e:#}"));
+        }
+    }
     fn general_page(&mut self, ui: &mut egui::Ui) {
         group(ui, "About");
         form_row(ui, "RAWmakase", |ui| {
@@ -617,14 +626,12 @@ impl Editor {
             );
         });
         form_row(ui, "Slow edits", |ui| {
+            let mut on = self.core.session.draft_previews;
             if ui
-                .checkbox(
-                    &mut self.core.session.draft_previews,
-                    "Show a low-resolution preview first",
-                )
+                .checkbox(&mut on, "Show a low-resolution preview first")
                 .changed()
             {
-                let _ = self.save_session();
+                self.set_draft_previews(on);
             }
         });
         form_row(ui, "", |ui| {

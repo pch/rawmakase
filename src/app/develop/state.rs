@@ -167,8 +167,8 @@ impl From<egui::TextureHandle> for Picture {
 
 pub(in crate::app) struct PreviewState {
     pub(in crate::app) task: crate::app::task::Task,
-    /// When the viewport first saw a render running, in the interface's seconds, for the
-    /// bar that says so; None while none runs.
+    /// When the viewport first saw a render running ([`Self::rendering`]), in the
+    /// interface's seconds, for the bar that says so; None while none runs.
     pub(in crate::app) busy_since: Option<f64>,
     /// The last whole-photo render, always drawn so zooming never shows a gap.
     pub(in crate::app) texture: Option<Picture>,
@@ -647,6 +647,27 @@ impl Default for ViewState {
 pub(in crate::app) use crate::app::presets::data::PresetBrowser;
 
 impl PreviewState {
+    /// Whether a render of anything Develop shows runs: the edit's, Before's, the
+    /// reference photo's or a magnifier's.
+    pub(in crate::app) fn rendering(&self) -> bool {
+        [
+            &self.task,
+            &self.before.task,
+            &self.reference.task,
+            &self.magnifier.task,
+            &self.before_magnifier.task,
+        ]
+        .into_iter()
+        .any(crate::app::task::Task::is_running)
+    }
+    /// Called before any of those renders starts: with none running, the wait the bar
+    /// shows begins anew. The viewport can't tell on its own, as renders can end and
+    /// start again between two of its frames, or while it is hidden.
+    pub(in crate::app) fn note_start(&mut self) {
+        if !self.rendering() {
+            self.busy_since = None;
+        }
+    }
     /// Starts the render of a change, cancelling the running one; with `edit`, an
     /// edit of the same view, lets it finish and show on the way.
     pub(in crate::app) fn start(
@@ -654,12 +675,8 @@ impl PreviewState {
         edit: bool,
         pending: Pending,
     ) -> (u64, Arc<std::sync::atomic::AtomicBool>) {
-        // A hidden viewport can miss the idle frame between renders.
-        let running = self.task.is_running();
-        if !running {
-            self.busy_since = None;
-        }
-        if edit && running {
+        self.note_start();
+        if edit && self.task.is_running() {
             let earlier = std::mem::replace(&mut self.pending, pending);
             self.overtaken.push_back((self.task.id(), earlier));
             self.task.supersede()

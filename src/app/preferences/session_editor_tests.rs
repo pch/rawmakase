@@ -1302,12 +1302,21 @@ mod compatibility_tests {
         e.save_session()?;
         let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         assert!(json.get("draft_previews").is_none());
-        e.core.session.draft_previews = true;
-        e.save_session()?;
+        e.set_draft_previews(true);
+        assert!(!e.core.messages.has_entry_with("Slow edits not saved"));
         let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
         assert!(back.draft_previews);
         let e = Editor::with_context(&ctx, None, back, None);
         assert!(e.core.session.draft_previews);
+
+        // A file where the session's folder would be: the choice holds for now, and the
+        // failure to save it is said.
+        std::fs::write(dir.path().join("blocked"), b"")?;
+        let blocked = dir.path().join("blocked/session.json");
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(blocked));
+        e.set_draft_previews(true);
+        assert!(e.core.session.draft_previews);
+        assert!(e.core.messages.has_entry_with("Slow edits not saved: "));
         Ok(())
     }
 
