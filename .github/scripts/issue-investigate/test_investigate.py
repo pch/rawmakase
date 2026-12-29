@@ -199,6 +199,19 @@ class AttachmentsTests(unittest.TestCase):
                 with self.assertRaises(attachments.AttachmentError):
                     attachments.safe_extract_zip(enc_zip, tmp / "out6")
 
+            # 7. Corrupt DEFLATE stream raises AttachmentError instead of escaping zlib.error
+            corrupt_zip = tmp / "corrupt.zip"
+            with zipfile.ZipFile(corrupt_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("bad.dng", b"RAWDATA" * 200)
+            raw_bytes = bytearray(corrupt_zip.read_bytes())
+            # Flip bytes inside the compressed payload right after the local file header.
+            hdr_end = 30 + len("bad.dng")
+            for pos in range(hdr_end, min(hdr_end + 16, len(raw_bytes))):
+                raw_bytes[pos] ^= 0xFF
+            corrupt_zip.write_bytes(bytes(raw_bytes))
+            with self.assertRaises(attachments.AttachmentError):
+                attachments.safe_extract_zip(corrupt_zip, tmp / "out7")
+
 
 class PreflightTests(unittest.TestCase):
     def _base_issue(self, *, labels: list[str] | None = None, state: str = "open") -> dict:

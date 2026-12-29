@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import lzma
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -285,7 +287,7 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> list[dict[str, Any]]:
                                 f"archive exceeds {MAX_ZIP_TOTAL_BYTES // (1024 * 1024)} MiB uncompressed limit"
                             )
                         dst.write(chunk)
-            except (RuntimeError, NotImplementedError, zipfile.BadZipFile) as exc:
+            except (RuntimeError, NotImplementedError, zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError) as exc:
                 if target.exists():
                     target.unlink()
                 raise AttachmentError(f"archive member {safe_name} could not be decoded: {exc}") from exc
