@@ -112,6 +112,8 @@ def render_comment(payload: dict[str, Any], *, repo: str) -> str:
     else:
         if len(summary) > MAX_SUMMARY_CHARS:
             raise PublishValidationError(f"comment summary exceeds {MAX_SUMMARY_CHARS} chars ({len(summary)})")
+        # Ensure a blank line after the `@pch — **<Verdict>**` header line.
+        summary = re.sub(r"^(@pch\s+[—-]\s+\*\*[^\n]+\*\*)\n(?!\n)", r"\1\n\n", summary)
         if len(repro_output) > MAX_REPRO_CHARS:
             repro_output = repro_output[:MAX_REPRO_CHARS] + "\n... [truncated]"
 

@@ -841,14 +841,11 @@ class PublishTests(unittest.TestCase):
     def test_render_comment_validates_leaks_and_malware_urls(self) -> None:
         good_payload = {
             "summary": (
-                "@pch — **Reproduced — ready to fix**\n\n"
-                "Confirmed in `crates/rawmakase-raw/src/dng.rs:142`: odd tile widths fail.\n\n"
-                "| Aspect | Assessment | Details |\n"
-                "| --- | --- | --- |\n"
-                "| Reproducibility | **Reproduced** | Failing unit test in `rawmakase-raw` |\n"
-                "| Owning area | **rawmakase-raw** | `crates/rawmakase-raw/src/dng.rs:142` |\n"
-                "| Scope & risk | **Low** | Bounds check on tile width |\n"
-                "| Recommendation | **Fix** | Handle odd tile widths with a regression test |"
+                "@pch — **Reproduced — ready to fix**\n"
+                "Odd tile widths panic in `decode_dng_tiles` on 14-bit lossless JPEG strips.\n\n"
+                "- **Entry points:** `crates/rawmakase-raw/src/dng.rs:142` (`decode_dng_tiles`)\n"
+                "- **Constraints:** Preserve even-width fast path.\n"
+                "- **Recommendation:** Relax the odd-width alignment check and add a regression test."
             ),
             "repro_output": "test repro ... FAILED",
             "malware_warning": False,
@@ -860,6 +857,7 @@ class PublishTests(unittest.TestCase):
         }
         rendered = publish.render_comment(good_payload, repo="pch/rawmakase")
         self.assertIn(publish.COMMENT_MARKER, rendered)
+        self.assertIn("@pch — **Reproduced — ready to fix**\n\nOdd tile widths", rendered)
         self.assertIn("<details><summary>Repro & test output</summary>", rendered)
         self.assertIn("view run", rendered)
 
