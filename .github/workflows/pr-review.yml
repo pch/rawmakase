@@ -47,6 +47,7 @@ jobs:
             github.event.comment.body == '/review'
             || startsWith(github.event.comment.body, '/review ')
             || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\n"')))
+            || startsWith(github.event.comment.body, format('/review{0}', fromJSON('"\r\n"')))
           )
         )
       )
