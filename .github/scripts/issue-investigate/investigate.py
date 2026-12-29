@@ -20,6 +20,7 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -490,12 +491,14 @@ class SandboxRunner:
         full_cmd = self.build_command(cmd, timeout=timeout, extra_env=extra_env)
         # Keep Python's timeout as a backstop (only reached if non-sandboxed or sudo itself hangs).
         outer_timeout = (timeout + 20) if self.sandbox_user else timeout
+        deadline = time.monotonic() + outer_timeout
         proc = subprocess.Popen(
             full_cmd,
             cwd=str(self.repo_root),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            start_new_session=not self.sandbox_user,
         )
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
@@ -514,23 +517,36 @@ class SandboxRunner:
         t_out.start()
         t_err.start()
 
-        outer_timed_out = False
-        try:
-            rc = proc.wait(timeout=outer_timeout)
-        except subprocess.TimeoutExpired:
-            outer_timed_out = True
+        def _terminate_tree() -> None:
+            if not self.sandbox_user:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
             try:
                 proc.kill()
-            except PermissionError:
+            except OSError:
                 pass
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 pass
+
+        outer_timed_out = False
+        try:
+            rc = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            outer_timed_out = True
+            _terminate_tree()
             rc = -1
 
-        t_out.join(timeout=5)
-        t_err.join(timeout=5)
+        t_out.join(timeout=max(0.0, deadline - time.monotonic()))
+        t_err.join(timeout=max(0.0, deadline - time.monotonic()))
+        if t_out.is_alive() or t_err.is_alive():
+            outer_timed_out = True
+            _terminate_tree()
+            t_out.join(timeout=2)
+            t_err.join(timeout=2)
 
         stdout_text = b"".join(stdout_chunks).decode("utf-8", errors="replace")
         stderr_text = b"".join(stderr_chunks).decode("utf-8", errors="replace")

@@ -48,10 +48,11 @@ class LeakGuardTests(unittest.TestCase):
             with self.subTest(sample=sample[:24]):
                 self.assertTrue(leak_guard.find_leaks(sample))
 
-        # Verify all 3 base64 alignments (0, 1, 2 leading bytes) are caught.
+        # Verify all 3 base64 alignments (0, 1, 2 leading bytes) are caught, including non-runner /home/.
         for secret in (
             b"-----BEGIN PRIVATE KEY-----",
             b"/home/runner/work/rawmakase",
+            b"/home/alice/private/sample.dng",
             b"/Users/alice/Desktop",
             b"github_pat_" + b"X" * 24,
             b"sk-ant-" + b"Y" * 24,
@@ -537,6 +538,14 @@ class InvestigatorSecurityTests(unittest.TestCase):
             self.assertEqual(big_res["exit_code"], 0)
             self.assertIn("[output truncated]", big_res["stdout"])
             self.assertLess(len(big_res["stdout"]), investigate.MAX_CMD_OUTPUT_BYTES + 100)
+
+            # Descendant keeping stdout open past timeout triggers timeout and cleanup
+            orphan_res = sandbox.run(
+                [sys.executable, "-c", "import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(5)'])"],
+                timeout=1,
+            )
+            self.assertTrue(orphan_res["timed_out"])
+            self.assertEqual(orphan_res["exit_code"], -1)
 
             # Allowed crate writes temp test and deletes it in finally even if sandbox fails
             with mock.patch.object(
@@ -1115,7 +1124,7 @@ class PrReviewTests(unittest.TestCase):
             "run_url": "https://github.com/pch/rawmakase/actions/runs/1",
         }
         rendered = pr_publish.render_pr_review(good, repo="pch/rawmakase")
-        self.assertIn(f"<!-- rawmakase-pr-review: {sha} -->", rendered)
+        self.assertIn(f"<!-- rawmakase-pr-review: {sha} run=1 -->", rendered)
         self.assertIn("`xhigh`", rendered)
 
         leaked = {**good, "body_markdown": "Found /home/runner/secret"}
@@ -1304,6 +1313,8 @@ class PrReviewTests(unittest.TestCase):
                         "repo": "pch/rawmakase",
                         "pr_number": 9,
                         "head_sha": sha,
+                        "force": True,
+                        "run_url": "https://github.com/pch/rawmakase/actions/runs/500",
                         "verdict": "take",
                         "score": 9,
                         "body_markdown": "Looks good.",
@@ -1318,7 +1329,7 @@ class PrReviewTests(unittest.TestCase):
                 "labels": [{"name": "sous-chef: needs-fixes"}],
             }
             fake_comments = [
-                {"id": 1, "user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} -->\nLooks good."}
+                {"id": 1, "user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} run=500 -->\nLooks good."}
             ]
             fake_repo_labels = [{"name": "sous-chef: ready"}, {"name": "sous-chef: needs-fixes"}]
             calls: list[list[str]] = []
@@ -1343,10 +1354,39 @@ class PrReviewTests(unittest.TestCase):
             ):
                 rc = pr_publish.main()
             self.assertEqual(rc, 0)
-            # No duplicate `pr comment`, but labels ARE reconciled.
+            # Even when force=True, retrying the same run skips duplicate comment and repairs labels.
             self.assertFalse(any(c[:2] == ["pr", "comment"] for c in calls))
             self.assertTrue(any("--add-label" in c and "sous-chef: ready" in c for c in calls))
             self.assertTrue(any("--remove-label" in c and "sous-chef: needs-fixes" in c for c in calls))
+
+            # If a newer run (run=600) superseded run=500, retrying run=500 must NOT overwrite run=600's labels.
+            superseded_comments = [
+                {"id": 1, "user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} run=500 -->\nOld."},
+                {"id": 2, "user": {"type": "Bot"}, "body": f"<!-- rawmakase-pr-review: {sha} run=600 -->\nNewer."},
+            ]
+            calls2: list[list[str]] = []
+            with (
+                mock.patch.object(pr_publish, "_gh_api_json", side_effect=[fake_pr, superseded_comments]),
+                mock.patch.object(pr_publish, "_gh", side_effect=lambda a: (calls2.append(a) or "")),
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "pr_publish.py",
+                        "--result-json",
+                        str(res_file),
+                        "--repo",
+                        "pch/rawmakase",
+                        "--expected-pr-number",
+                        "9",
+                        "--expected-head-sha",
+                        sha,
+                    ],
+                ),
+            ):
+                rc2 = pr_publish.main()
+            self.assertEqual(rc2, 0)
+            self.assertEqual(calls2, [])
 
 
 if __name__ == "__main__":

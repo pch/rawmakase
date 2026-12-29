@@ -32,7 +32,10 @@ from investigate import (  # noqa: E402
 )
 from leak_guard import find_leaks  # noqa: E402
 
-REVIEW_MARKER_RE = re.compile(r"<!--\s*rawmakase-pr-review:\s*([0-9a-f]{40})\s*-->", re.IGNORECASE)
+REVIEW_MARKER_RE = re.compile(
+    r"<!--\s*rawmakase-pr-review:\s*([0-9a-f]{40})(?:\s+run=([A-Za-z0-9._-]+))?\s*-->",
+    re.IGNORECASE,
+)
 VALID_VERDICTS = ("take", "take-after-fixes", "rethink", "decline")
 VERDICT_TITLES = {
     "take": "Take",

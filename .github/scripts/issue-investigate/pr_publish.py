@@ -16,7 +16,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from leak_guard import find_leaks  # noqa: E402
-from pr_review import VALID_VERDICTS, find_last_reviewed_sha  # noqa: E402
+from pr_review import REVIEW_MARKER_RE, VALID_VERDICTS, find_last_reviewed_sha  # noqa: E402
 
 VERDICT_TO_LABEL = {
     "take": "sous-chef: ready",
@@ -61,6 +61,29 @@ def compute_pr_label_delta(
     return (to_add, to_remove)
 
 
+def extract_run_id(payload: dict[str, Any]) -> str:
+    """Derive a stable run identifier from run_url (e.g. GitHub Actions run ID)."""
+    run_url = str(payload.get("run_url") or "").strip()
+    m = re.search(r"/actions/runs/([0-9]+)", run_url)
+    if m:
+        return m.group(1)
+    explicit = str(payload.get("run_id") or "").strip()
+    return explicit if re.fullmatch(r"[A-Za-z0-9._-]+", explicit) else ""
+
+
+def find_review_markers(comments: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """Return [(sha, run_id), ...] for all Bot PR review comments in chronological order."""
+    found: list[tuple[str, str]] = []
+    for c in comments:
+        user = c.get("user") or {}
+        if (user.get("type") or "") != "Bot":
+            continue
+        m = REVIEW_MARKER_RE.search(c.get("body") or "")
+        if m:
+            found.append((m.group(1).lower(), (m.group(2) or "").strip()))
+    return found
+
+
 def render_pr_review(payload: dict[str, Any], *, repo: str) -> str:
     verdict = str(payload.get("verdict") or "")
     if verdict not in VALID_VERDICTS:
@@ -88,7 +111,9 @@ def render_pr_review(payload: dict[str, Any], *, repo: str) -> str:
         footer += f" · [view run]({run_url})"
     footer += "._"
 
-    rendered = f"<!-- rawmakase-pr-review: {head_sha} -->\n{body}\n\n{footer}"
+    run_id = extract_run_id(payload)
+    marker = f"<!-- rawmakase-pr-review: {head_sha} run={run_id} -->" if run_id else f"<!-- rawmakase-pr-review: {head_sha} -->"
+    rendered = f"{marker}\n{body}\n\n{footer}"
     leaks = find_leaks(rendered)
     if leaks:
         raise PrPublishValidationError("refused to publish PR review due to leak_guard: " + ", ".join(leaks))
@@ -145,7 +170,25 @@ def main() -> int:
         return 0
 
     comments = _gh_api_json(f"repos/{args.repo}/issues/{args.expected_pr_number}/comments", paginate=True)
-    already_commented = bool(not payload.get("force") and find_last_reviewed_sha(comments) == live_head)
+    run_id = extract_run_id(payload)
+    markers = find_review_markers(comments)
+    latest_marker = markers[-1] if markers else ("", "")
+    this_run_posted = bool(run_id and any(sha == live_head and rid == run_id for sha, rid in markers))
+    other_run_posted_sha = any(sha == live_head and (not run_id or rid != run_id) for sha, rid in markers)
+
+    if this_run_posted:
+        # Retry of this exact run (forced or not): skip duplicate comment, and only
+        # recover labels if this run is still the latest review for the PR.
+        if latest_marker != (live_head, run_id):
+            print(json.dumps({"published": False, "reason": "superseded_by_newer_review"}))
+            return 0
+        already_commented = True
+    elif not payload.get("force") and other_run_posted_sha:
+        # A different run already reviewed this head SHA; do not overwrite its verdict labels.
+        print(json.dumps({"published": False, "reason": "already_reviewed_head_sha"}))
+        return 0
+    else:
+        already_commented = False
 
     comment_url = ""
     if not already_commented:
