@@ -557,6 +557,15 @@ impl Editor {
         }
     }
 
+    /// Holds HDR previews to the display's peak or not and saves the session.
+    pub(in crate::app) fn set_hdr_limit_to_display(&mut self, on: bool) {
+        self.core.session.hdr_limit_to_display = on;
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("HDR highlights not saved: {e:#}"));
+        }
+    }
     /// Updates the HDR-to-SDR rendition preference, saves the session,
     /// invalidates HDR previews in the Library, and schedules a Develop refresh.
     pub(in crate::app) fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
@@ -643,14 +652,12 @@ impl Editor {
             form_row(ui, "HDR highlights", |ui| {
                 // Develop renders again by itself, as for a display change
                 // (`Editor::follow_hdr_display`).
+                let mut on = self.core.session.hdr_limit_to_display;
                 if ui
-                    .checkbox(
-                        &mut self.core.session.hdr_limit_to_display,
-                        "Limit to the peak this display reports",
-                    )
+                    .checkbox(&mut on, "Limit to the peak this display reports")
                     .changed()
                 {
-                    let _ = self.save_session();
+                    self.set_hdr_limit_to_display(on);
                 }
             });
             form_row(ui, "", |ui| {
