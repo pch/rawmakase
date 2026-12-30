@@ -3506,6 +3506,37 @@ fn the_parked_loupe_enlarges_the_camera_jpeg_while_the_raw_decodes() -> anyhow::
     Ok(())
 }
 
+/// The bar shows for a slow render beside a photo that has no picture yet, too.
+#[test]
+fn the_bar_shows_before_the_photo_has_a_picture() {
+    let ctx = egui::Context::default();
+    // Not decoded yet, so that no render of its own starts and stops the reference's.
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), false);
+    assert!(e.preview.texture.is_none());
+    e.preview.note_start();
+    e.preview.reference.task.start();
+    let accent = crate::app::ui::theme::palette(&ctx).edited_dot();
+    let bars = |e: &mut crate::app::Editor, time: f64| {
+        let size = egui::vec2(400., 300.);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            time: Some(time),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            e.viewport_ui(ui);
+        });
+        output.textures_delta.clear();
+        let shapes = output.shapes.iter();
+        shapes
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == accent))
+            .count()
+    };
+    assert_eq!(bars(&mut e, 1.), 0, "it has only just started");
+    assert_eq!(bars(&mut e, 1.3), 1);
+    assert!(e.preview.reference.task.is_running() && !e.preview.task.is_running());
+}
+
 /// The bar that says a render is running shows only while one runs, after a moment, and
 /// only with reduced previews off (Preferences > General > Develop), when nothing else
 /// shows that the edit is on its way.

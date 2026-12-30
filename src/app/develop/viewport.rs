@@ -593,6 +593,8 @@ impl Editor {
                 let failed = self.placeholder_failure().is_some();
                 self.magnifier_waiting_ui(ui, whole, failed, stand_in);
             }
+            // What shows beside the photo can render before it has a picture.
+            self.render_progress_ui(ui, panes.after.clip);
             return response;
         };
         // The edit as shown this frame, read once: it copies the whole recipe.
