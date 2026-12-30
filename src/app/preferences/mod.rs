@@ -2138,9 +2138,11 @@ mod tests {
             None,
         );
         e.core.session.set_file(Some(path.clone()));
-        // Set, not relocated: relocating would purge the user's real cache.
+        // Set, not relocated: relocating would purge the user's real caches.
         let old = dir.path().join("old");
         e.core.libraries.decoded.set_folder(Some(&old));
+        e.ai_denoise_cache().set_folder(Some(&old));
+        e.ai_upscale_cache().set_folder(Some(&old));
         std::fs::create_dir(&old).unwrap();
         std::fs::create_dir(e.core.libraries.decoded.dir()).unwrap();
         let entry = e
@@ -2190,6 +2192,8 @@ mod tests {
         let current = dir.path().join("current");
         std::fs::create_dir(&current).unwrap();
         e.core.libraries.decoded.set_folder(Some(&current));
+        e.ai_denoise_cache().set_folder(Some(&current));
+        e.ai_upscale_cache().set_folder(Some(&current));
         e.move_decode_cache(Some(dir.path().join("missing")));
         assert_eq!(e.core.libraries.decoded.folder(), Some(current.clone()));
         assert!(
