@@ -763,6 +763,10 @@ change to the listing comes with a line here.
   and `DefaultChoice::profile(&Profile) -> Option<Self>` (refusing
   `Camera Look (fitted)`), `StyleDefault`, `RawDefaults::styles`, and
   `Metadata::camera_look`.
+- **Optical raw defaults** (#1820): `RawDefaults::lens_profile_corrections`
+  and `RawDefaults::remove_chromatic_aberration`, independent opt-in booleans
+  layered after Master / camera / Picture Style resolution for unedited RAWs
+  without replacing the selected color profile.
 - **A Guided Upright says why**: `Applied::upright`, a `GuidedUpright`
   (`Partial` or `NotApplied`) with its `UprightIssue`, for guides that
   can't be solved as drawn when `apply_preset` or `apply_settings` measures

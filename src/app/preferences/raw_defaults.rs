@@ -509,6 +509,36 @@ impl Editor {
                 );
             });
         });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = space::XS;
+            form_row(ui, "Lens corrections", |ui| {
+                ui.checkbox(
+                    &mut settings.lens_profile_corrections,
+                    "Enable Profile Corrections",
+                )
+                .on_hover_text(
+                    "Enable profile distortion and vignetting corrections by default, using an imported Adobe lens profile or the camera’s optional stored lens data.",
+                );
+            });
+            form_row(ui, "", |ui| {
+                ui.checkbox(
+                    &mut settings.remove_chromatic_aberration,
+                    "Remove Chromatic Aberration",
+                )
+                .on_hover_text(
+                    "Measure and remove lateral chromatic aberration automatically from each RAW photo by default.",
+                );
+            });
+        });
+        let (sep_rect, _) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), space::XS),
+            egui::Sense::hover(),
+        );
+        ui.painter().hline(
+            sep_rect.x_range(),
+            sep_rect.center().y,
+            egui::Stroke::new(1., palette.tone(Tone::RAISED)),
+        );
         form_row(ui, "", |ui| {
             ui.checkbox(
                 &mut settings.camera_overrides,
@@ -626,7 +656,7 @@ impl Editor {
         form_row(ui, "", |ui| {
             hint(
                 ui,
-                "Photos without an edit start from these, and Reset returns to them. Saved edits and Lightroom edits are kept.",
+                "Photos without an edit start from these, and Reset returns to them; saved edits and Lightroom edits are kept. Lens corrections apply after camera and Picture Style rules without changing the color profile, using an imported lens profile or optional camera-stored data.",
             );
         });
 
@@ -2108,6 +2138,150 @@ mod tests {
             "dropdown grew past 240: {:?}",
             bounds(&style_default)
         );
+        // Optical default checkboxes exist and left-align with the form controls column.
+        let lens_profile_cb = node("Enable Profile Corrections");
+        let lens_ca_cb = node("Remove Chromatic Aberration");
+        assert!(
+            (bounds(&lens_profile_cb).x0 - bounds(&style_cam).x0).abs() < 2.,
+            "profile corrections checkbox x0={} vs camera x0={}",
+            bounds(&lens_profile_cb).x0,
+            bounds(&style_cam).x0
+        );
+        assert!(
+            (bounds(&lens_ca_cb).x0 - bounds(&lens_profile_cb).x0).abs() < 1.,
+            "CA checkbox x0={} vs profile corrections checkbox x0={}",
+            bounds(&lens_ca_cb).x0,
+            bounds(&lens_profile_cb).x0
+        );
+        assert!(
+            bounds(&lens_ca_cb).y0 > bounds(&lens_profile_cb).y0,
+            "Remove Chromatic Aberration sits below Enable Profile Corrections"
+        );
+    }
+
+    #[test]
+    fn optical_defaults_update_unedited_photo_reset_and_keep_saved_edits() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let raw = dir.path().join("photo.ARW");
+        std::fs::write(&raw, b"sony-optical-defaults-fixture")?;
+        let path = dir.path().join("photos.rawmakase");
+        let mut catalog = crate::catalog::Catalog::create(&path)?;
+        catalog.add_folder(dir.path())?;
+        let id = catalog.photos()?[0].id;
+        drop(catalog);
+
+        let ctx = egui::Context::default();
+        let mut m = Metadata {
+            make: "Sony".into(),
+            model: "ILCE-7M5".into(),
+            camera_look: Some("FL".into()),
+            lens_stand_in: Some(crate::optics::LensCorrection {
+                source: "Sony built-in".into(),
+                default_on: false,
+                distortion: crate::optics::Radial::new(vec![0., 1.], vec![1., 1.03]),
+                ..Default::default()
+            }),
+            ..x100f()
+        };
+        m.lens = None;
+        let ps = profiles(&m);
+        let adobe = Recipe::with_profiles(&m, &ps);
+
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        editor.set_library(crate::app::library::Library::load(&path, ctx.clone())?);
+        editor.core.document.reset(Some(id));
+        let (generation, _) = editor.core.document.start_load();
+        for event in [
+            Event::Header(Box::new(LoadedHeader {
+                from: Default::default(),
+                id: generation,
+                file: crate::storage::Identity::read(&raw).ok(),
+                path: raw.clone(),
+                metadata: m.clone(),
+                recipe: adobe,
+                export: Default::default(),
+                status: "Original".into(),
+            })),
+            Event::Profiles {
+                id: generation,
+                profiles: ps,
+                errors: Vec::new(),
+                groups: Default::default(),
+                imported: false,
+            },
+        ] {
+            editor.core.tx.send(event).unwrap();
+        }
+        editor.events(&ctx);
+
+        // Configure a Picture Style rule + both optical defaults.
+        let mut settings = RawDefaults {
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        };
+        settings.set_style(
+            "Sony ILCE-7M5",
+            "FL",
+            DefaultChoice::Profile {
+                name: open::STANDARD.into(),
+                uuid: None,
+            },
+        );
+        editor.set_raw_defaults(settings.clone()).unwrap();
+
+        // Unedited photo updates live without saving or adding History, keeping the Picture Style profile.
+        let live = editor.core.document.edit.recipe();
+        assert_eq!(live.profile.as_ref().unwrap().name, open::STANDARD);
+        assert!(live.lens_profile);
+        assert!(live.lens_ca);
+        assert_eq!(
+            live.builtin_correction(&m).map(|l| l.source.as_str()),
+            Some("Sony built-in")
+        );
+        assert!(!editor.core.document.edit.save_state().needs_save());
+        assert!(editor.core.document.edit.history().steps().0.is_empty());
+
+        // Per-photo controls still work: turn off both switches and save.
+        let before = editor.core.document.edit.recipe().clone();
+        editor
+            .core
+            .document
+            .edit
+            .setup_mut()
+            .set_profile_corrections(&m, crate::model::recipe::ProfileCorrections::Off);
+        editor.core.document.edit.setup_mut().lens_ca = false;
+        editor.commit_edit(before, None);
+        assert!(editor.flush());
+        assert!(!editor.core.document.edit.recipe().lens_profile);
+        assert!(!editor.core.document.edit.recipe().lens_ca);
+
+        // Changing optical defaults leaves the saved edit untouched.
+        let saved_recipe = editor.core.document.edit.recipe().clone();
+        editor
+            .set_raw_defaults(RawDefaults {
+                lens_profile_corrections: false,
+                remove_chromatic_aberration: false,
+                ..settings.clone()
+            })
+            .unwrap();
+        assert_eq!(*editor.core.document.edit.recipe(), saved_recipe);
+        editor.set_raw_defaults(settings).unwrap();
+        assert_eq!(*editor.core.document.edit.recipe(), saved_recipe);
+
+        // Reset restores the Picture Style profile AND both optical defaults.
+        editor.reset_settings();
+        let after_reset = editor.core.document.edit.recipe();
+        assert_eq!(after_reset.profile.as_ref().unwrap().name, open::STANDARD);
+        assert!(after_reset.lens_profile);
+        assert!(after_reset.lens_ca);
+        assert_eq!(
+            after_reset
+                .builtin_correction(&m)
+                .map(|l| l.source.as_str()),
+            Some("Sony built-in")
+        );
+        Ok(())
     }
 
     /// Raw Defaults & Picture Style Preferences states, for `RAWMAKASE_UI_SHOTS`
@@ -2186,6 +2360,8 @@ mod tests {
                                     },
                                 },
                             ],
+                            lens_profile_corrections: true,
+                            remove_chromatic_aberration: true,
                         },
                         |_| None,
                     )));
@@ -2232,6 +2408,7 @@ mod tests {
                                     uuid: Some("UUID-MISSING-2".into()),
                                 },
                             }],
+                            ..Default::default()
                         },
                         |_| None,
                     )));
@@ -2270,6 +2447,7 @@ mod tests {
                                     uuid: Some("UUID-GONE".into()),
                                 },
                             }],
+                            ..Default::default()
                         },
                         |_| None,
                     )));
@@ -2294,7 +2472,7 @@ mod tests {
         //    (showing all Picture Style rule rows, detected open-photo hint, and `(missing)` marker).
         crate::app::ui::shots::shot(
             "raw-defaults-full-cards",
-            egui::vec2(660., 760.),
+            egui::vec2(660., 840.),
             move |e, _| {
                 let mut m = x100f();
                 m.camera_look = Some("Classic Chrome".into());
@@ -2336,6 +2514,8 @@ mod tests {
                                     },
                                 },
                             ],
+                            lens_profile_corrections: true,
+                            remove_chromatic_aberration: true,
                         },
                         |_| None,
                     )));

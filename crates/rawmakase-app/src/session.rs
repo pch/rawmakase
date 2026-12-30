@@ -1565,6 +1565,8 @@ mod raw_defaults_tests {
         let mut raw_defaults = RawDefaults {
             master: DefaultChoice::Rawmakase,
             camera_overrides: true,
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
             ..Default::default()
         };
         raw_defaults.set_camera("Canon EOS R5", DefaultChoice::Adobe);
