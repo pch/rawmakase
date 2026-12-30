@@ -698,7 +698,9 @@ impl FileWarp {
                 radial.copy_from_slice(&k[..15]);
                 ([k[15], k[16]], [k[17], k[18]])
             };
-            if !(0. <= valid[0] && valid[0] < valid[1] && valid[1] <= 1.) {
+            // Over half the radius a polynomial of degree 14 is compared at more points than
+            // it can bend between ([`one_correction`]). Files have it valid all over.
+            if !(0. <= valid[0] && valid[0] + 0.5 <= valid[1] && valid[1] <= 1.) {
                 return None;
             }
             read.push((radial, valid, tangential));
@@ -1248,6 +1250,8 @@ mod tests {
         for (term, value) in [(17, 1.), (17, -0.1), (18, 0.), (18, 1.1), (0, f64::NAN)] {
             is(with(term, value), 0.8, "an invalid range or term");
         }
+        is(with(18, 0.6), 0.9, "a range over most of the radius");
+        is(with(18, 0.4), 0.8, "a narrow one");
         // Earlier warps about a point 400 px away: weak ones are taken about the other's.
         let about = |ks: &[f64]| {
             let first = ks.iter().map(|k| (14, 1, warp2(&[&[*k]], [0.6, 0.5])));
