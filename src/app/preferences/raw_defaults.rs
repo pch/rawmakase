@@ -4,7 +4,7 @@ use crate::app::Editor;
 use crate::app::develop::state::EditOrigin;
 use crate::app::preferences::{gap, group, hint};
 use crate::app::task::Task;
-use crate::app::ui::design::{Tone, radius, space, text};
+use crate::app::ui::design::{Tone, radius, size, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{self, DROPDOWN_HEIGHT, dropdown_row, dropdown_text_edit, form_row};
 use crate::app::worker::Event;
@@ -495,6 +495,8 @@ impl Editor {
         let open_meta = self.core.document.metadata.clone();
         let form = &mut self.preferences.raw_defaults;
         let palette = theme::palette(ui.ctx());
+        let field_w = (ui.available_width() - LABEL_COL_W - space::M).max(200.);
+        let primary_w = (field_w - ACTION_BTN_W - space::M).max(160.);
 
         group(ui, "Raw Defaults");
         form_row(ui, "Master", |ui| {
@@ -503,6 +505,7 @@ impl Editor {
                     ui,
                     "raw-default-master",
                     "Master",
+                    primary_w,
                     &mut settings.master,
                     presets,
                     None,
@@ -556,11 +559,11 @@ impl Editor {
                 };
                 let before = form.camera.clone();
                 dropdown_row(ui, |ui| {
-                    fixed_width_slot(ui, 240., |ui| {
+                    fixed_width_slot(ui, primary_w, |ui| {
                         widgets::keep_style(ui, |ui| {
                             widgets::named_menu(
                                 widgets::dropdown(ui, "raw-default-camera")
-                                    .width(240.)
+                                    .width(primary_w)
                                     .truncate()
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
@@ -573,7 +576,6 @@ impl Editor {
                         });
                     });
                 });
-                // Picking a camera shows its own choice, or resets a previous camera's profile.
                 if form.camera != before {
                     choice_for_camera(&mut form.choice, settings.camera_choice(&form.camera));
                 }
@@ -581,84 +583,100 @@ impl Editor {
         });
         let camera_profiles = form.camera_profiles.loaded_for(&form.camera).cloned();
         let mut create = false;
-        form_row(ui, "Default", |ui| {
-            ui.add_enabled_ui(on && !form.camera.is_empty(), |ui| {
-                dropdown_row(ui, |ui| {
-                    choice_combo(
-                        ui,
-                        "raw-default-camera-choice",
-                        "Default",
-                        &mut form.choice,
-                        presets,
-                        camera_profiles.as_ref(),
-                    );
-                    let label = if existing.is_some() {
-                        "Update Default"
-                    } else {
-                        "Create Default"
-                    };
-                    create = ui
-                        .add_enabled(
-                            choice_ready(&form.choice, camera_profiles.as_ref())
-                                && existing
-                                    .as_ref()
-                                    .is_none_or(|e| !same_choice(e, &form.choice)),
-                            egui::Button::new(label).min_size(egui::vec2(116., DROPDOWN_HEIGHT)),
-                        )
-                        .clicked();
+        let show_camera_status = on
+            && !form.camera.is_empty()
+            && matches!(
+                form.camera_profiles.state,
+                ProfileState::Loading | ProfileState::Ready(None)
+            );
+        ui.scope(|ui| {
+            if show_camera_status {
+                ui.spacing_mut().item_spacing.y = space::XS;
+            }
+            form_row(ui, "Default", |ui| {
+                ui.add_enabled_ui(on && !form.camera.is_empty(), |ui| {
+                    dropdown_row(ui, |ui| {
+                        choice_combo(
+                            ui,
+                            "raw-default-camera-choice",
+                            "Default",
+                            primary_w,
+                            &mut form.choice,
+                            presets,
+                            camera_profiles.as_ref(),
+                        );
+                        let label = if existing.is_some() {
+                            "Update Override"
+                        } else {
+                            "Add Override"
+                        };
+                        let ready = choice_ready(&form.choice, camera_profiles.as_ref());
+                        let enabled = ready
+                            && existing
+                                .as_ref()
+                                .is_none_or(|e| !same_choice(e, &form.choice));
+                        let btn = ui.add_enabled(
+                            enabled,
+                            egui::Button::new(label)
+                                .min_size(egui::vec2(ACTION_BTN_W, DROPDOWN_HEIGHT)),
+                        );
+                        create = btn.clicked();
+                        if on && !form.camera.is_empty() && !enabled && ready && existing.is_some()
+                        {
+                            btn.on_disabled_hover_text(
+                                "Choose a different default to update this camera’s override.",
+                            );
+                        }
+                    });
                 });
             });
-        });
-        if on && !form.camera.is_empty() {
-            match &form.camera_profiles.state {
-                ProfileState::Loading => {
-                    form_row(ui, "", |ui| {
-                        widgets::spinner(ui, 13.);
-                        hint(ui, "Loading camera profiles…");
-                    });
+            if show_camera_status {
+                match &form.camera_profiles.state {
+                    ProfileState::Loading => {
+                        loading_caption_row(ui, field_w, "Loading camera profiles…");
+                    }
+                    ProfileState::Ready(None) => {
+                        caption_row(ui, field_w, NO_ONLINE_RAW_HINT);
+                    }
+                    _ => {}
                 }
-                ProfileState::Ready(None) => {
-                    form_row(ui, "", |ui| hint(ui, NO_ONLINE_RAW_HINT));
-                }
-                _ => {}
             }
-        }
+        });
         if create {
             settings.set_camera(&form.camera, form.choice.clone());
         }
-        let mut remove = None;
-        for c in &settings.cameras {
-            let loaded = form.loaded_profiles_for(&c.camera);
-            form_row(ui, "", |ui| {
-                if remove_button(ui, on, "Remove this camera's default").clicked() {
-                    remove = Some(c.camera.clone());
-                }
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "{}: {}",
-                            c.camera,
-                            choice_text(&c.choice, presets, loaded)
-                        ))
-                        .color(palette.tone(if on {
-                            Tone::TEXT
-                        } else {
-                            Tone::MUTED
-                        })),
-                    )
-                    .truncate(),
-                );
-            });
-        }
-        if let Some(camera) = remove {
-            settings.cameras.retain(|c| c.camera != camera);
-        }
-        form_row(ui, "", |ui| {
-            hint(
+        if !settings.cameras.is_empty() {
+            let entries: Vec<RuleEntry> = settings
+                .cameras
+                .iter()
+                .map(|c| {
+                    let loaded = form.loaded_profiles_for(&c.camera);
+                    let (target, missing) = choice_display(&c.choice, presets, loaded);
+                    RuleEntry {
+                        primary: c.camera.clone(),
+                        secondary: None,
+                        target,
+                        missing,
+                    }
+                })
+                .collect();
+            if let Some(idx) = saved_rule_list(
                 ui,
-                "Photos without an edit start from these, and Reset returns to them; saved edits and Lightroom edits are kept. Lens corrections apply after camera and Picture Style rules without changing the color profile, using an imported lens profile or optional camera-stored data.",
-            );
-        });
+                "Overrides",
+                "camera-override",
+                field_w,
+                &entries,
+                on,
+                "Remove this camera override",
+            ) {
+                settings.cameras.remove(idx);
+            }
+        }
+        caption_row(
+            ui,
+            field_w,
+            "Photos without an edit start from these, and Reset returns to them; saved edits and Lightroom edits are kept. Lens corrections apply after camera and Picture Style rules without changing the color profile, using an imported lens profile or optional camera-stored data.",
+        );
 
         gap(ui);
         group(ui, "Picture Style");
@@ -674,11 +692,11 @@ impl Editor {
                 };
                 let before = form.style_camera.clone();
                 dropdown_row(ui, |ui| {
-                    fixed_width_slot(ui, 240., |ui| {
+                    fixed_width_slot(ui, primary_w, |ui| {
                         widgets::keep_style(ui, |ui| {
                             widgets::named_menu(
                                 widgets::dropdown(ui, "raw-default-style-camera")
-                                    .width(240.)
+                                    .width(primary_w)
                                     .truncate()
                                     .selected_text(shown)
                                     .show_ui(ui, |ui| {
@@ -710,141 +728,167 @@ impl Editor {
             style_profiles.as_ref(),
             open_meta.as_ref(),
         );
-        form_row(ui, "Picture Style", |ui| {
-            ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
-                let before = form.style.clone();
-                dropdown_row(ui, |ui| {
-                    widgets::named(
-                        ui.add(
-                            dropdown_text_edit(&mut form.style)
-                                .desired_width(240.)
-                                .hint_text("e.g. Monochrome"),
-                        ),
-                        "Picture Style",
-                    );
-                    ui.add_enabled_ui(!suggestions.is_empty(), |ui| {
-                        widgets::keep_style(ui, |ui| {
-                            let response = widgets::named_menu(
-                                widgets::dropdown(ui, "raw-default-style-suggestions")
-                                    .width(116.)
-                                    .height(320.)
-                                    .selected_text("Styles")
-                                    .show_ui(ui, |ui| {
-                                        for (value, label) in &suggestions {
-                                            let selected =
-                                                form.style.trim().eq_ignore_ascii_case(value);
-                                            if ui.selectable_label(selected, label).clicked() {
-                                                form.style = value.clone();
-                                            }
-                                        }
-                                    }),
-                                "Known Picture Styles",
-                            );
-                            if suggestions.is_empty() {
-                                response.response.on_disabled_hover_text(
-                                    "No known picture styles for this camera; type the style name as your camera reports it.",
-                                );
-                            }
-                        });
-                    });
-                });
-                if form.style != before
-                    && let Some(own) = settings.style_choice(&form.style_camera, &form.style)
-                {
-                    form.style_choice = own.clone();
-                }
-            });
-        });
-        if let Some(m) = &open_meta
-            && let Some(look) = m
-                .camera_look
+        let open_look_hint = open_meta.as_ref().and_then(|m| {
+            m.camera_look
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-        {
-            form_row(ui, "", |ui| {
-                hint(ui, &format!("Open photo: {} · {look}", camera_name(m)));
-            });
-        }
-        let mut create_style = false;
-        let can_create_style = !form.style_camera.is_empty() && !form.style.trim().is_empty();
-        form_row(ui, "Default", |ui| {
-            ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
-                dropdown_row(ui, |ui| {
-                    choice_combo(
-                        ui,
-                        "raw-default-style-choice",
-                        "Picture Style Default",
-                        &mut form.style_choice,
-                        presets,
-                        style_profiles.as_ref(),
-                    );
-                    let label = if style_existing.is_some() {
-                        "Update Default"
-                    } else {
-                        "Create Default"
-                    };
-                    let enabled = can_create_style
-                        && choice_ready(&form.style_choice, style_profiles.as_ref())
-                        && style_existing
-                            .as_ref()
-                            .is_none_or(|e| !same_choice(e, &form.style_choice));
-                    create_style = ui
-                        .add_enabled(
-                            enabled,
-                            egui::Button::new(label).min_size(egui::vec2(116., DROPDOWN_HEIGHT)),
-                        )
-                        .clicked();
+                .map(|look| format!("Open photo: {} · {look}", camera_name(m)))
+        });
+        ui.scope(|ui| {
+            if open_look_hint.is_some() {
+                ui.spacing_mut().item_spacing.y = space::XS;
+            }
+            form_row(ui, "Picture Style", |ui| {
+                ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
+                    let before = form.style.clone();
+                    dropdown_row(ui, |ui| {
+                        widgets::named(
+                            ui.add(
+                                dropdown_text_edit(&mut form.style)
+                                    .desired_width(primary_w)
+                                    .hint_text("e.g. Monochrome"),
+                            ),
+                            "Picture Style",
+                        );
+                        ui.add_enabled_ui(!suggestions.is_empty(), |ui| {
+                            widgets::keep_style(ui, |ui| {
+                                let response = widgets::named_menu(
+                                    widgets::dropdown(ui, "raw-default-style-suggestions")
+                                        .width(ACTION_BTN_W)
+                                        .height(320.)
+                                        .selected_text("Styles")
+                                        .show_ui(ui, |ui| {
+                                            for (value, label) in &suggestions {
+                                                let selected =
+                                                    form.style.trim().eq_ignore_ascii_case(value);
+                                                if ui.selectable_label(selected, label).clicked() {
+                                                    form.style = value.clone();
+                                                }
+                                            }
+                                        }),
+                                    "Known Picture Styles",
+                                );
+                                if !form.style_camera.is_empty() && suggestions.is_empty() {
+                                    response.response.on_disabled_hover_text(
+                                        "No known picture styles for this camera; type the style name as your camera reports it.",
+                                    );
+                                }
+                            });
+                        });
+                    });
+                    if form.style != before
+                        && let Some(own) = settings.style_choice(&form.style_camera, &form.style)
+                    {
+                        form.style_choice = own.clone();
+                    }
                 });
             });
-        });
-        if !form.style_camera.is_empty() {
-            match &form.style_profiles.state {
-                ProfileState::Loading => {
-                    form_row(ui, "", |ui| {
-                        widgets::spinner(ui, 13.);
-                        hint(ui, "Loading camera profiles…");
-                    });
-                }
-                ProfileState::Ready(None) => {
-                    form_row(ui, "", |ui| hint(ui, NO_ONLINE_RAW_HINT));
-                }
-                _ => {}
+            if let Some(ref line) = open_look_hint {
+                caption_row(ui, field_w, line);
             }
-        }
+        });
+        let mut create_style = false;
+        let can_create_style = !form.style_camera.is_empty() && !form.style.trim().is_empty();
+        let show_style_status = !form.style_camera.is_empty()
+            && matches!(
+                form.style_profiles.state,
+                ProfileState::Loading | ProfileState::Ready(None)
+            );
+        ui.scope(|ui| {
+            if show_style_status {
+                ui.spacing_mut().item_spacing.y = space::XS;
+            }
+            form_row(ui, "Default", |ui| {
+                ui.add_enabled_ui(!form.style_camera.is_empty(), |ui| {
+                    dropdown_row(ui, |ui| {
+                        choice_combo(
+                            ui,
+                            "raw-default-style-choice",
+                            "Picture Style Default",
+                            primary_w,
+                            &mut form.style_choice,
+                            presets,
+                            style_profiles.as_ref(),
+                        );
+                        let label = if style_existing.is_some() {
+                            "Update Rule"
+                        } else {
+                            "Add Rule"
+                        };
+                        let ready = choice_ready(&form.style_choice, style_profiles.as_ref());
+                        let enabled = can_create_style
+                            && ready
+                            && style_existing
+                                .as_ref()
+                                .is_none_or(|e| !same_choice(e, &form.style_choice));
+                        let btn = ui.add_enabled(
+                            enabled,
+                            egui::Button::new(label)
+                                .min_size(egui::vec2(ACTION_BTN_W, DROPDOWN_HEIGHT)),
+                        );
+                        create_style = btn.clicked();
+                        if !form.style_camera.is_empty() && !enabled {
+                            if form.style.trim().is_empty() {
+                                btn.on_disabled_hover_text(
+                                    "Enter or pick a picture style name to add a rule.",
+                                );
+                            } else if ready && style_existing.is_some() {
+                                btn.on_disabled_hover_text(
+                                    "Choose a different default to update this rule.",
+                                );
+                            }
+                        }
+                    });
+                });
+            });
+            if show_style_status {
+                match &form.style_profiles.state {
+                    ProfileState::Loading => {
+                        loading_caption_row(ui, field_w, "Loading camera profiles…");
+                    }
+                    ProfileState::Ready(None) => {
+                        caption_row(ui, field_w, NO_ONLINE_RAW_HINT);
+                    }
+                    _ => {}
+                }
+            }
+        });
         if create_style {
             settings.set_style(&form.style_camera, &form.style, form.style_choice.clone());
         }
-        let mut remove_style: Option<(String, String)> = None;
-        for s in &settings.styles {
-            let loaded = form.loaded_profiles_for(&s.camera);
-            form_row(ui, "", |ui| {
-                if remove_button(ui, true, "Remove this picture style's default").clicked() {
-                    remove_style = Some((s.camera.clone(), s.style.clone()));
-                }
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!(
-                            "{} · {}: {}",
-                            s.camera,
-                            s.style,
-                            choice_text(&s.choice, presets, loaded)
-                        ))
-                        .color(palette.tone(Tone::TEXT)),
-                    )
-                    .truncate(),
-                );
-            });
-        }
-        if let Some((camera, style)) = remove_style {
-            settings.remove_style(&camera, &style);
-        }
-        form_row(ui, "", |ui| {
-            hint(
+        if !settings.styles.is_empty() {
+            let entries: Vec<RuleEntry> = settings
+                .styles
+                .iter()
+                .map(|s| {
+                    let loaded = form.loaded_profiles_for(&s.camera);
+                    let (target, missing) = choice_display(&s.choice, presets, loaded);
+                    RuleEntry {
+                        primary: s.camera.clone(),
+                        secondary: Some(s.style.clone()),
+                        target,
+                        missing,
+                    }
+                })
+                .collect();
+            if let Some(idx) = saved_rule_list(
                 ui,
-                "Applied before camera and master defaults when a RAW photo’s in-camera picture style matches.",
-            );
-        });
+                "Rules",
+                "style-rule",
+                field_w,
+                &entries,
+                true,
+                "Remove this picture style rule",
+            ) {
+                settings.styles.remove(idx);
+            }
+        }
+        caption_row(
+            ui,
+            field_w,
+            "Applied before camera and master defaults when a RAW photo’s in-camera picture style matches.",
+        );
 
         if settings != *self.core.raw_defaults().settings() {
             // Replaces any earlier choice's note.
@@ -1040,6 +1084,35 @@ fn find_loaded_profile<'a>(
     }
 }
 
+/// A choice's display name and whether it is confirmed missing, resolving
+/// renamed looks against `loaded` while keeping unresolved offline profiles
+/// distinct from missing ones.
+fn choice_display(
+    choice: &DefaultChoice,
+    presets: &[Preset],
+    loaded: Option<&CameraProfiles>,
+) -> (String, bool) {
+    match choice {
+        DefaultChoice::Preset { id, .. } => {
+            // Until the preset library has loaded, nothing is known to be missing.
+            let missing = !presets.is_empty() && !presets.iter().any(|p| p.id == *id);
+            if missing {
+                (format!("{} (missing)", choice.label()), true)
+            } else {
+                (choice.label(), false)
+            }
+        }
+        DefaultChoice::Profile { name, uuid } => match loaded {
+            Some(cp) => match find_loaded_profile(name, uuid.as_deref(), cp) {
+                Some(p) => (cp.groups.entry(p).title, false),
+                None => (format!("{name} (missing)"), true),
+            },
+            None => (name.clone(), false),
+        },
+        _ => (choice.label(), false),
+    }
+}
+
 /// A choice's display name, resolving renamed looks against `loaded` and
 /// marking profiles or presets known to be missing.
 fn choice_text(
@@ -1047,54 +1120,214 @@ fn choice_text(
     presets: &[Preset],
     loaded: Option<&CameraProfiles>,
 ) -> String {
-    match choice {
-        DefaultChoice::Preset { id, .. } => {
-            let missing = !presets.iter().any(|p| p.id == *id);
-            // Until the preset library has loaded, nothing is known to be missing.
-            if missing && !presets.is_empty() {
-                format!("{} (missing)", choice.label())
-            } else {
-                choice.label()
-            }
-        }
-        DefaultChoice::Profile { name, uuid } => match loaded {
-            Some(cp) => match find_loaded_profile(name, uuid.as_deref(), cp) {
-                Some(p) => cp.groups.entry(p).title,
-                None => format!("{name} (missing)"),
-            },
-            None => name.clone(),
-        },
-        _ => choice.label(),
-    }
+    choice_display(choice, presets, loaded).0
 }
 
-/// A small ✕ that removes a camera or picture style row.
-fn remove_button(ui: &mut egui::Ui, enabled: bool, tip: &str) -> egui::Response {
-    let palette = theme::palette(ui.ctx());
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(22.), sense);
-    let hovered = enabled && response.hovered();
-    if hovered {
-        ui.painter()
-            .rect_filled(rect, radius::CONTROL, palette.tone(Tone::OUTLINE));
-    }
-    let tint = palette.tone(match (enabled, hovered) {
-        (false, _) => Tone::OUTLINE_STRONG,
-        (true, false) => Tone::SECONDARY,
-        (true, true) => Tone::STRONG,
+/// Matches [`form_row`]'s fixed left label column.
+const LABEL_COL_W: f32 = 150.;
+/// Fixed width of trailing action buttons and the Styles picker so their right edges line up
+/// (sized with cross-platform headroom for "Update Override").
+const ACTION_BTN_W: f32 = 136.;
+/// Fixed width of the `Remove` button inside saved rule rows.
+const REMOVE_BTN_W: f32 = 72.;
+/// Height of one two-line item inside [`saved_rule_list`].
+const RULE_ROW_H: f32 = 46.;
+
+struct RuleEntry {
+    primary: String,
+    secondary: Option<String>,
+    target: String,
+    missing: bool,
+}
+
+/// A subtle wrapped caption aligned to the controls column without `form_row`'s 28 pt vertical padding.
+fn caption_row(ui: &mut egui::Ui, width: f32, line: &str) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_exact_size(egui::vec2(LABEL_COL_W, 0.), egui::Sense::hover());
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, 0.),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| hint(ui, line),
+        );
     });
-    crate::app::ui::icons::paint_at(
-        ui.painter(),
-        crate::app::ui::icons::Icon::Close,
-        rect.center(),
-        13.,
-        tint,
-    );
-    response.on_hover_text(tip)
+}
+
+/// A compact inline spinner + caption aligned to the controls column.
+fn loading_caption_row(ui: &mut egui::Ui, width: f32, line: &str) {
+    ui.horizontal(|ui| {
+        ui.allocate_exact_size(egui::vec2(LABEL_COL_W, size::ROW), egui::Sense::hover());
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, size::ROW),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                widgets::spinner(ui, 13.);
+                hint(ui, line);
+            },
+        );
+    });
+}
+
+/// One framed, hairline-divided list of saved camera overrides or picture-style rules,
+/// aligned left and right with the form controls above it. Returns the removed entry index.
+fn saved_rule_list(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &str,
+    width: f32,
+    entries: &[RuleEntry],
+    enabled: bool,
+    remove_tip: &str,
+) -> Option<usize> {
+    let palette = theme::palette(ui.ctx());
+    let mut removed = None;
+    ui.horizontal_top(|ui| {
+        let (label_rect, _) =
+            ui.allocate_exact_size(egui::vec2(LABEL_COL_W, RULE_ROW_H), egui::Sense::hover());
+        ui.painter().text(
+            label_rect.right_center() - egui::vec2(12., 0.),
+            egui::Align2::RIGHT_CENTER,
+            label,
+            egui::FontId::proportional(text::BODY),
+            palette.tone(Tone::SECONDARY),
+        );
+        let border = palette.tone(if enabled { Tone::OUTLINE } else { Tone::RAISED });
+        let inner_w = (width - 2.).max(0.);
+        egui::Frame::new()
+            .fill(palette.tone(Tone::BAR))
+            .stroke(egui::Stroke::new(1., border))
+            .corner_radius(radius::CONTROL)
+            .inner_margin(egui::Margin::ZERO)
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 0.;
+                    let text_w = (inner_w - space::L - space::M - REMOVE_BTN_W - space::M).max(0.);
+                    for (i, entry) in entries.iter().enumerate() {
+                        if i > 0 {
+                            let (div_rect, _) = ui.allocate_exact_size(
+                                egui::vec2(inner_w, space::HAIR),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().hline(
+                                div_rect.x_range(),
+                                div_rect.center().y,
+                                egui::Stroke::new(1., palette.tone(Tone::RAISED)),
+                            );
+                        }
+                        ui.push_id((id, i), |ui| {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin {
+                                    left: space::L as i8,
+                                    right: space::M as i8,
+                                    top: space::M as i8,
+                                    bottom: space::M as i8,
+                                })
+                                .show(ui, |ui| {
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = space::M;
+                                        let full_tip = match &entry.secondary {
+                                            Some(style) => format!(
+                                                "{} · {} → {}",
+                                                entry.primary, style, entry.target
+                                            ),
+                                            None => {
+                                                format!("{} → {}", entry.primary, entry.target)
+                                            }
+                                        };
+                                        let left = ui.allocate_ui_with_layout(
+                                            egui::vec2(text_w, 0.),
+                                            egui::Layout::top_down(egui::Align::LEFT),
+                                            |ui| {
+                                                ui.set_width(text_w);
+                                                ui.spacing_mut().item_spacing.y = space::XXS;
+                                                let mut head = egui::text::LayoutJob::default();
+                                                let head_font =
+                                                    egui::FontId::proportional(text::LABEL);
+                                                let head_color = palette.tone(if enabled {
+                                                    Tone::TEXT
+                                                } else {
+                                                    Tone::MUTED
+                                                });
+                                                head.append(
+                                                    &entry.primary,
+                                                    0.,
+                                                    egui::TextFormat::simple(
+                                                        head_font.clone(),
+                                                        head_color,
+                                                    ),
+                                                );
+                                                if let Some(style) = &entry.secondary {
+                                                    head.append(
+                                                        "  ·  ",
+                                                        0.,
+                                                        egui::TextFormat::simple(
+                                                            head_font.clone(),
+                                                            palette.tone(Tone::FAINT),
+                                                        ),
+                                                    );
+                                                    head.append(
+                                                        style,
+                                                        0.,
+                                                        egui::TextFormat::simple(
+                                                            head_font, head_color,
+                                                        ),
+                                                    );
+                                                }
+                                                ui.add(
+                                                    egui::Label::new(head)
+                                                        .truncate()
+                                                        .show_tooltip_when_elided(false),
+                                                )
+                                                .on_hover_text(&full_tip);
+
+                                                let target_color = if !enabled {
+                                                    palette.tone(Tone::DISABLED)
+                                                } else if entry.missing {
+                                                    palette.warning()
+                                                } else {
+                                                    palette.tone(Tone::SECONDARY)
+                                                };
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(&entry.target)
+                                                            .size(text::SMALL)
+                                                            .color(target_color),
+                                                    )
+                                                    .truncate()
+                                                    .show_tooltip_when_elided(false),
+                                                )
+                                                .on_hover_text(&full_tip);
+                                            },
+                                        );
+                                        let row_h = left.response.rect.height().max(size::CONTROL);
+                                        ui.allocate_ui_with_layout(
+                                            egui::vec2(REMOVE_BTN_W, row_h),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                ui.spacing_mut().button_padding =
+                                                    egui::vec2(space::M, space::XXS);
+                                                if ui
+                                                    .add_enabled(
+                                                        enabled,
+                                                        egui::Button::new("Remove").min_size(
+                                                            egui::vec2(REMOVE_BTN_W, size::CONTROL),
+                                                        ),
+                                                    )
+                                                    .on_hover_text(remove_tip)
+                                                    .clicked()
+                                                {
+                                                    removed = Some(i);
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                        });
+                    }
+                });
+            });
+    });
+    removed
 }
 
 /// Allocates a fixed-width slot inside a horizontal row so a truncating
@@ -1115,16 +1348,17 @@ fn choice_combo(
     ui: &mut egui::Ui,
     id: &str,
     name: &str,
+    width: f32,
     choice: &mut DefaultChoice,
     presets: &[Preset],
     profiles: Option<&CameraProfiles>,
 ) {
     let selected_label = choice_text(choice, presets, profiles);
-    fixed_width_slot(ui, 240., |ui| {
+    fixed_width_slot(ui, width, |ui| {
         widgets::keep_style(ui, |ui| {
             widgets::named_menu(
                 widgets::dropdown(ui, id)
-                    .width(240.)
+                    .width(width)
                     .truncate()
                     .height(360.)
                     .selected_text(selected_label)
@@ -1940,8 +2174,26 @@ mod tests {
             uuid: Some("UUID-GONE".into()),
         };
         assert_eq!(
-            choice_text(&gone, &[], Some(&loaded)),
-            "Deleted Look (missing)"
+            choice_display(&gone, &[], Some(&loaded)),
+            ("Deleted Look (missing)".into(), true)
+        );
+        // Offline (unloaded) profiles are unresolved, not confirmed missing.
+        assert_eq!(
+            choice_display(&gone, &[], None),
+            ("Deleted Look".into(), false)
+        );
+        // A valid preset whose name literally ends in "(missing)" is not flagged missing.
+        let mut preset = crate::presets::builtin::presets()
+            .0
+            .into_iter()
+            .next()
+            .unwrap();
+        preset.id = "user:studio".into();
+        preset.name = "Studio (missing)".into();
+        let valid_preset = DefaultChoice::preset(&preset);
+        assert_eq!(
+            choice_display(&valid_preset, &[preset], None),
+            ("Studio (missing)".into(), false)
         );
     }
 
@@ -2108,13 +2360,18 @@ mod tests {
             h(&style_input),
             h(&style_suggestions)
         );
-        // Trailing controls (Styles dropdown and Create/Update Default buttons) share right edges
+        // Trailing controls (Styles dropdown and Add/Update buttons) share right edges
         // and sit on the middle of their row's control.
         let mut create_btns: Vec<_> = tree
             .nodes
             .iter()
             .map(|(_, n)| n)
-            .filter(|n| n.label() == Some("Create Default") || n.label() == Some("Update Default"))
+            .filter(|n| {
+                matches!(
+                    n.label(),
+                    Some("Add Override" | "Update Override" | "Add Rule" | "Update Rule")
+                )
+            })
             .cloned()
             .collect();
         create_btns.sort_by(|a, b| centre(a).y.total_cmp(&centre(b).y));
@@ -2132,11 +2389,20 @@ mod tests {
             centre(&style_default).y,
             centre(style_create_btn).y
         );
-        // Dropdown width stays bounded at 240 pt even for long profile names.
+        // Primary dropdowns and text inputs share one consistent width and stay
+        // bounded to the primary column so trailing buttons stay aligned.
+        let primary_w = bounds(&style_cam).x1 - bounds(&style_cam).x0;
         assert!(
-            bounds(&style_default).x1 - bounds(&style_default).x0 <= 242.,
-            "dropdown grew past 240: {:?}",
-            bounds(&style_default)
+            ((bounds(&style_default).x1 - bounds(&style_default).x0) - primary_w).abs() < 1.,
+            "default width={} vs camera width={}",
+            bounds(&style_default).x1 - bounds(&style_default).x0,
+            primary_w
+        );
+        assert!(
+            (bounds(&create_btns[0]).x1 - bounds(style_create_btn).x1).abs() < 1.,
+            "override button x1={} vs rule button x1={}",
+            bounds(&create_btns[0]).x1,
+            bounds(style_create_btn).x1
         );
         // Optical default checkboxes exist and left-align with the form controls column.
         let lens_profile_cb = node("Enable Profile Corrections");
@@ -2282,6 +2548,152 @@ mod tests {
             Some("Sony built-in")
         );
         Ok(())
+    }
+
+    #[test]
+    fn saved_rule_rows_delete_on_remove() {
+        use crate::app::testing::centre;
+        use crate::raw_defaults::{CameraDefault, StyleDefault};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.all_styles_mut(|s| s.animation_time = 0.);
+        let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+        let mut m = x100f();
+        m.camera_look = Some("Classic Chrome".into());
+        let ps = profiles(&m);
+        editor.core.document.metadata = Some(m);
+        editor.core.document.profiles = ps.clone();
+        editor
+            .core
+            .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                RawDefaults {
+                    camera_overrides: true,
+                    cameras: vec![CameraDefault {
+                        camera: "Fujifilm X100F".into(),
+                        choice: DefaultChoice::Rawmakase,
+                    }],
+                    styles: vec![
+                        StyleDefault {
+                            camera: "Fujifilm X100F".into(),
+                            style: "Classic Chrome".into(),
+                            choice: DefaultChoice::Rawmakase,
+                        },
+                        StyleDefault {
+                            camera: "NIKON Z f".into(),
+                            style: "Monochrome".into(),
+                            choice: DefaultChoice::CameraSettings,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |_| None,
+            )));
+        editor.measure_raw_defaults();
+        let fp = editor.core.profile_library().to_owned();
+        for kind in [
+            ProfileSlotKind::CameraOverride,
+            ProfileSlotKind::PictureStyle,
+        ] {
+            let slot = editor.preferences.raw_defaults.slot_mut(kind);
+            slot.camera = "Fujifilm X100F".into();
+            slot.fingerprint = fp.clone();
+            slot.open_path = Some(PathBuf::new());
+            slot.state = ProfileState::Ready(Some(CameraProfiles {
+                make: "Fujifilm".into(),
+                profiles: ps.clone(),
+                groups: Default::default(),
+            }));
+        }
+
+        let run_panel = |editor: &mut Editor, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(660., 940.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        crate::app::preferences::cards(ui, |ui| editor.raw_defaults_block(ui));
+                    });
+                },
+            );
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("accesskit on")
+        };
+        let click_at = |editor: &mut Editor, pos: egui::Pos2| {
+            let press = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let release = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let _ = run_panel(editor, press);
+            run_panel(editor, release)
+        };
+
+        let _ = run_panel(&mut editor, vec![]);
+        let tree = run_panel(&mut editor, vec![]);
+        let bounds = |n: &egui::accesskit::Node| n.bounds().expect("node bounds");
+        let update_override = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Update Override"))
+            .expect("Update Override button");
+        let update_rule = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Update Rule"))
+            .expect("Update Rule button");
+        assert!(
+            (bounds(update_override).x1 - bounds(update_rule).x1).abs() < 1.,
+            "Update Override x1={} vs Update Rule x1={}",
+            bounds(update_override).x1,
+            bounds(update_rule).x1
+        );
+
+        let mut remove_btns: Vec<_> = tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .filter(|n| n.label() == Some("Remove"))
+            .cloned()
+            .collect();
+        remove_btns.sort_by(|a, b| centre(a).y.total_cmp(&centre(b).y));
+        assert_eq!(remove_btns.len(), 3, "1 camera override + 2 style rules");
+        for btn in &remove_btns[1..] {
+            assert!(
+                (bounds(&remove_btns[0]).x1 - bounds(btn).x1).abs() < 1.,
+                "Remove buttons should share right edge"
+            );
+        }
+        // Clicking the third Remove button deletes the NIKON Z f picture style rule.
+        let _ = click_at(&mut editor, centre(&remove_btns[2]));
+        let styles = &editor.core.raw_defaults().settings().styles;
+        assert_eq!(styles.len(), 1);
+        assert_eq!(styles[0].camera, "Fujifilm X100F");
+
+        // Clicking the first Remove button deletes the Fujifilm X100F camera override.
+        let _ = click_at(&mut editor, centre(&remove_btns[0]));
+        assert!(editor.core.raw_defaults().settings().cameras.is_empty());
     }
 
     /// Raw Defaults & Picture Style Preferences states, for `RAWMAKASE_UI_SHOTS`
@@ -2468,11 +2880,10 @@ mod tests {
             |e, ctx| e.preferences_window(ctx),
         );
 
-        // 5. Full unclipped panel shot of both Raw Defaults and Picture Style cards
-        //    (showing all Picture Style rule rows, detected open-photo hint, and `(missing)` marker).
+        // 5. Full unclipped panel shot of both Raw Defaults and Picture Style cards.
         crate::app::ui::shots::shot(
             "raw-defaults-full-cards",
-            egui::vec2(660., 840.),
+            egui::vec2(660., 940.),
             move |e, _| {
                 let mut m = x100f();
                 m.camera_look = Some("Classic Chrome".into());
