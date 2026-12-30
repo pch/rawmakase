@@ -288,7 +288,7 @@ pub fn copy_times(from: &Path, to: &Path, into: Option<&File>) -> Result<(), FsE
         // given them, before the call returns.
         if !source.is_dir() && super::os::kind(to)? == super::VolumeKind::Smb {
             #[cfg(target_vendor = "apple")]
-            return rustix::fs::fsync(file).map_err(|e| std::io::Error::from(e).into());
+            return Ok(plain_fsync(file)?);
             #[cfg(not(target_vendor = "apple"))]
             return Ok(());
         }

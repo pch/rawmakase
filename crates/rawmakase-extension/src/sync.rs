@@ -45,31 +45,54 @@ fn plain_fsync(file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
     use std::io::Write as _;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     struct TempFile {
-        path: PathBuf,
+        // Declared before `_dir` so the file handle closes before the directory is removed on Windows.
         file: File,
+        _dir: TempDir,
     }
 
     impl TempFile {
         fn new(tag: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "rawmakase-extension-sync-{tag}-{}-{n}.tmp",
-                std::process::id()
-            ));
-            let file = File::create(&path).unwrap();
-            Self { path, file }
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.path);
+            let pid = std::process::id();
+            let base = std::env::temp_dir();
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            for _ in 0..100 {
+                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+                let dir = base.join(format!("rawmakase-extension-sync-{tag}-{pid}-{nanos}-{n}"));
+                match std::fs::create_dir(&dir) {
+                    Ok(()) => {
+                        let guard = TempDir(dir);
+                        let path = guard.0.join("settings.tmp");
+                        let file = OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&path)
+                            .unwrap();
+                        return Self { file, _dir: guard };
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(err) => panic!("failed to create test temp dir {}: {err}", dir.display()),
+                }
+            }
+            panic!("failed to allocate unique test temp dir for {tag}");
         }
     }
 
