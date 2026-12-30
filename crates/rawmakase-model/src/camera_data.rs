@@ -150,6 +150,13 @@ pub struct Metadata {
     /// crop, it is the crop a photo's settings start from, not part of the frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_crop: Option<[f32; 4]>,
+    /// The viewfinder aspect-ratio framing guide recorded by the camera (Sony
+    /// MakerNote tag `0x2049`, Aspect Marker), as width over height in sensor
+    /// orientation (for example `2.35` for 2.35:1, `1.0` for 1:1). Unlike
+    /// [`camera_crop`](Self::camera_crop), this is a composition guide rather
+    /// than an in-camera crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_marker: Option<f32>,
     pub flip: i32,
     /// EXIF orientation already applied to a rendered file's pixels. Unlike
     /// a RAW's `flip`, this must not turn the pixels again.
@@ -394,6 +401,85 @@ impl Metadata {
             self.crop_width = width;
             self.crop_height = height;
         }
+    }
+
+    /// The centred crop rectangle `[left, top, right, bottom]` matching
+    /// [`aspect_marker`](Self::aspect_marker) in the camera-oriented displayed
+    /// frame (before user `Recipe::rotation`), or `None` when no marker is
+    /// recorded, the marker already matches the sensor's native ratio, or the
+    /// resulting crop would be narrower than [`Recipe::MIN_CROP_SIZE`].
+    ///
+    /// [`Recipe::MIN_CROP_SIZE`]: crate::model::recipe::Recipe::MIN_CROP_SIZE
+    pub fn aspect_marker_crop(&self) -> Option<[f32; 4]> {
+        let ratio = f64::from(self.aspect_marker?);
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return None;
+        }
+        let w = if self.crop_width > 0 {
+            self.crop_width
+        } else {
+            self.width
+        };
+        let h = if self.crop_height > 0 {
+            self.crop_height
+        } else {
+            self.height
+        };
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let long = f64::from(w.max(h));
+        let short = f64::from(w.min(h));
+        let sensor_aspect = long / short;
+        if (ratio - sensor_aspect).abs() < 0.01 {
+            return None;
+        }
+        let landscape = if ratio > sensor_aspect {
+            let margin = ((1.0 - sensor_aspect / ratio) / 2.0) as f32;
+            [0.0, margin, 1.0, 1.0 - margin]
+        } else {
+            let margin = ((1.0 - ratio / sensor_aspect) / 2.0) as f32;
+            [margin, 0.0, 1.0 - margin, 1.0]
+        };
+        if landscape[2] - landscape[0] < crate::model::recipe::Recipe::MIN_CROP_SIZE
+            || landscape[3] - landscape[1] < crate::model::recipe::Recipe::MIN_CROP_SIZE
+        {
+            return None;
+        }
+        let stored = if w < h {
+            [landscape[1], landscape[0], landscape[3], landscape[2]]
+        } else {
+            landscape
+        };
+        Some(if self.is_rendered() {
+            stored
+        } else {
+            crate::model::image_frame::ImageFrame::for_metadata(self).rect_from_unrotated(stored)
+        })
+    }
+
+    /// A readable label for [`aspect_marker`](Self::aspect_marker), such as
+    /// `"2.35:1"`, `"16:9"`, or `"1:1"`.
+    pub fn aspect_marker_label(&self) -> Option<String> {
+        let ratio = self.aspect_marker?;
+        if !ratio.is_finite() || ratio <= 0.0 {
+            return None;
+        }
+        const KNOWN: &[(f32, &str)] = &[
+            (1.0, "1:1"),
+            (5.0 / 4.0, "5:4"),
+            (4.0 / 3.0, "4:3"),
+            (3.0 / 2.0, "3:2"),
+            (16.0 / 9.0, "16:9"),
+            (1.91, "1.91:1"),
+            (2.35, "2.35:1"),
+        ];
+        if let Some(&(_, label)) = KNOWN.iter().find(|&&(r, _)| (ratio - r).abs() < 0.005) {
+            return Some(label.to_owned());
+        }
+        let s = format!("{ratio:.2}");
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        Some(format!("{trimmed}:1"))
     }
 }
 fn is_zero(v: &u32) -> bool {
@@ -773,5 +859,73 @@ mod source_tests {
             (20, 40, 5960, 3920)
         );
         assert!(std::sync::Arc::ptr_eq(&m.lateral_ca, &s.lateral_ca));
+    }
+
+    #[test]
+    fn aspect_marker_crop_and_label_cover_landscape_portrait_and_rendered() {
+        let landscape_raw = Metadata {
+            width: 7040,
+            height: 4688,
+            crop_width: 7008,
+            crop_height: 4672,
+            flip: 0,
+            aspect_marker: Some(2.35),
+            ..Default::default()
+        };
+        let crop = landscape_raw.aspect_marker_crop().unwrap();
+        let m = (1.0 - 1.5 / 2.35) / 2.0;
+        assert!((crop[0] - 0.0).abs() < 1e-6);
+        assert!((crop[1] - m as f32).abs() < 1e-6);
+        assert!((crop[2] - 1.0).abs() < 1e-6);
+        assert!((crop[3] - (1.0 - m) as f32).abs() < 1e-6);
+        assert_eq!(
+            landscape_raw.aspect_marker_label().as_deref(),
+            Some("2.35:1")
+        );
+
+        // Portrait RAW (90° CW): crop rotates with camera orientation.
+        let portrait_raw = Metadata {
+            flip: 6,
+            ..landscape_raw.clone()
+        };
+        let pcrop = portrait_raw.aspect_marker_crop().unwrap();
+        assert!((pcrop[0] - m as f32).abs() < 1e-6);
+        assert!((pcrop[1] - 0.0).abs() < 1e-6);
+        assert!((pcrop[2] - (1.0 - m) as f32).abs() < 1e-6);
+        assert!((pcrop[3] - 1.0).abs() < 1e-6);
+
+        // Portrait rendered JPEG (already upright: width < height, flip = 0).
+        let portrait_jpeg = Metadata {
+            width: 4672,
+            height: 7008,
+            source: Source::Rendered,
+            aspect_marker: Some(2.35),
+            ..Default::default()
+        };
+        let jcrop = portrait_jpeg.aspect_marker_crop().unwrap();
+        assert!((jcrop[0] - m as f32).abs() < 1e-6);
+        assert!((jcrop[1] - 0.0).abs() < 1e-6);
+        assert!((jcrop[2] - (1.0 - m) as f32).abs() < 1e-6);
+        assert!((jcrop[3] - 1.0).abs() < 1e-6);
+
+        // Narrower marker (1:1 on 3:2) trims left and right on landscape.
+        let square = Metadata {
+            aspect_marker: Some(1.0),
+            ..landscape_raw.clone()
+        };
+        let scrop = square.aspect_marker_crop().unwrap();
+        assert!((scrop[0] - 1.0 / 6.0).abs() < 1e-5);
+        assert!((scrop[1] - 0.0).abs() < 1e-6);
+        assert!((scrop[2] - 5.0 / 6.0).abs() < 1e-5);
+        assert!((scrop[3] - 1.0).abs() < 1e-6);
+        assert_eq!(square.aspect_marker_label().as_deref(), Some("1:1"));
+
+        // Native 3:2 or absent marker produces no crop.
+        let native = Metadata {
+            aspect_marker: Some(1.5),
+            ..landscape_raw
+        };
+        assert_eq!(native.aspect_marker_crop(), None);
+        assert_eq!(Metadata::default().aspect_marker_crop(), None);
     }
 }

@@ -180,6 +180,7 @@ impl Editor {
                     && self.core.module == Module::Library
                     && self.core.library.as_ref().is_some_and(|l| l.shows_stacks())
             }
+            Action::ApplyAspectMarker => photos && self.batch_target_count() > 0,
             Action::Library
             | Action::Sidebar
             | Action::Inspector
@@ -387,6 +388,9 @@ impl Editor {
                 if let Some(library) = &mut self.core.library {
                     library.stack_action(crate::app::library::StackAction::AutoStack, Vec::new());
                 }
+            }
+            Action::ApplyAspectMarker => {
+                self.start_batch(crate::app::library::sync::BatchChange::ApplyAspectMarker);
             }
             Action::Develop => {
                 if let Some(id) = self.core.library.as_ref().and_then(|l| l.selected()) {

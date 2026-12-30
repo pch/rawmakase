@@ -2827,3 +2827,22 @@ fn side_panel_resize_edges_stay_clean_while_crop_is_open() {
         "drag starting in toolbar padding must not turn the photo"
     );
 }
+
+#[test]
+fn choose_aspect_marker_fits_crop_without_polluting_chosen_aspect() {
+    let ctx = egui::Context::default();
+    let mut editor = editor_for_crop_drags(&ctx, "original");
+    editor.choose_aspect_marker(2.35);
+    let c = editor.core.document.edit.recipe().crop;
+    // `editor_for_crop_drags` creates a 3:2 photo (300x200).
+    let ratio = (c[2] - c[0]) * 300. / ((c[3] - c[1]) * 200.);
+    assert!((ratio - 2.35).abs() < 1e-3, "expected 2.35:1 crop: {c:?}");
+    assert_eq!(
+        editor.view.chosen_aspect,
+        crate::edit_session::crop::ORIGINAL,
+        "custom marker ratio must not overwrite persisted chosen_aspect"
+    );
+    // Standard preset marker (16:9) updates chosen_aspect normally.
+    editor.choose_aspect_marker(16. / 9.);
+    assert_eq!(editor.view.chosen_aspect, 16. / 9.);
+}

@@ -833,3 +833,9 @@ change to the listing comes with a line here.
   1×), and `Image::can_export` refuses reduced previews when
   `Recipe::uses_ai_upscale()` is true. Interactive `Renderer` frames do not run
   AI Upscale.
+- **Camera aspect markers**: `Metadata::aspect_marker` (and
+  `Metadata::{aspect_marker_crop, aspect_marker_label}`) parses Sony viewfinder
+  Aspect Marker metadata (MakerNote tag `0x2049`) separately from
+  `camera_crop`, and `RawDefaults::apply_aspect_marker` (default `false`) opts
+  unedited RAW photos into starting with that centered marker crop when no
+  in-camera aspect-ratio crop is already present.

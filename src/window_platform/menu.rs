@@ -142,6 +142,7 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
             command("paste_previous", "Paste Settings from Previous"),
             command("sync", "Sync Settings…"),
             command("match_exposures", "Match Total Exposures"),
+            (Action::ApplyAspectMarker, "Apply Camera Aspect Marker"),
             command("toggle:bw", "Convert to Black & White"),
         ],
     ),

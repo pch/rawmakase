@@ -49,6 +49,16 @@ Lightroom's `CropLeft` to `CropBottom` are on that unrotated frame too, so they 
 
 Adobe does not treat every camera this way: DNG Converter 18 hard-crops the PowerShot G12 (2010) to its 3:2 setting as the DefaultCrop, while the S120 (2013) and later get a DefaultUserCrop. RAWmakase uses the starting crop for all of them, so a Lightroom crop of a G12 photo shot at 3:2 is read against the 4:3 frame.
 
+### Camera aspect markers
+
+Recent Sony bodies (A7C II, A7CR, A7V, A1 II, ZV-E1 and others with *Shooting > Marker Display > Aspect Marker*) record their viewfinder framing guide (for example 2.35:1, 1.91:1, 16:9, 4:3, 5:4 or 1:1) in Sony MakerNote tag `0x2049` (two unsigned rationals, or `0/0 0/0` when off) while saving the full uncropped 3:2 frame in both ARW and JPEG files. RAWmakase reads this into `Metadata::aspect_marker` (`rawmakase-raw` for ARWs, `rawmakase-interop::exif::sony_aspect_marker` for Sony JPEGs/TIFFs/HEIFs) and derives the centred crop rectangle (`Metadata::aspect_marker_crop`, rotated with the camera's orientation).
+
+Because Lightroom and Camera Raw leave aspect-marked photos uncropped by default, RAWmakase keeps them uncropped unless the user opts in:
+
+- **Preferences > Raw Defaults**: **Apply camera aspect marker crop to unedited RAW photos** (off by default) applies `Metadata::aspect_marker_crop` as the starting crop of unedited RAWs that have no `camera_crop` and no explicit crop from a default preset.
+- **Apply Camera Aspect Marker** (Library Quick Develop, Develop toolbar menu, and *Photo > Develop Settings*): runs as a background batch (`BatchChange::ApplyAspectMarker`) over the selected photos in one catalog transaction and one Undo step, cropping marked photos that do not already have a manual crop or straighten angle while leaving existing edits intact.
+- **Crop tool**: when the open photo records an aspect marker, **Camera Marker (`<ratio>`)** appears at the top of the Aspect dropdown.
+
 ## Constrain Crop
 
 Lightroom's Constrain Crop (`crs:CropConstrainToWarp` 1; the Transform panel's checkbox, `Recipe::constrain_crop`) keeps the white areas that Upright, the Transform sliders and manual Distortion uncover out of the crop. It is not `CropConstrainToUnitSquare`, which only limits Lightroom's crop tool.

@@ -471,6 +471,13 @@ impl Editor {
         };
         let mut action = None;
         let mut chosen = None;
+        let mut chosen_marker = None;
+        let marker_aspect = self
+            .core
+            .document
+            .metadata
+            .as_ref()
+            .and_then(|m| Some((m.aspect_marker?, m.aspect_marker_label()?)));
         let mut guides = self.view.crop_guides;
         let analysing = self.core.document.straighten.is_running();
         let mut draft = self.begin_draft();
@@ -490,6 +497,18 @@ impl Editor {
             );
             let aspect_controls = |ui: &mut egui::Ui| {
                 let w = (ui.available_width() - 2. * (CROP_CONTROL + space::XS)).max(0.);
+                let near_marker = |a: f32, r: f32| {
+                    a > 0. && ((a / r - 1.).abs() < 0.005 || ((1. / a) / r - 1.).abs() < 0.005)
+                };
+                let selected_label = match &marker_aspect {
+                    Some((ratio, label))
+                        if crate::edit_session::crop::aspect_name(shown) == "Custom"
+                            && near_marker(shown, *ratio) =>
+                    {
+                        format!("Camera Marker ({label})")
+                    }
+                    _ => crate::edit_session::crop::aspect_name(shown).to_owned(),
+                };
                 ui.allocate_ui(Vec2::new(w, CROP_CONTROL), |ui| {
                     crate::app::ui::widgets::keep_style(ui, |ui| {
                         crate::app::ui::widgets::named_menu(
@@ -499,8 +518,21 @@ impl Editor {
                                 CROP_CONTROL,
                             )
                             .width(w)
-                            .selected_text(crate::edit_session::crop::aspect_name(shown))
+                            .selected_text(selected_label)
                             .show_ui(ui, |ui| {
+                                if let Some((ratio, label)) = &marker_aspect {
+                                    let text = format!("Camera Marker ({label})");
+                                    if ui
+                                        .selectable_label(
+                                            near_marker(self.view.aspect, *ratio),
+                                            text,
+                                        )
+                                        .clicked()
+                                    {
+                                        chosen_marker = Some(*ratio);
+                                    }
+                                    ui.separator();
+                                }
                                 for (aspect, name, _) in crate::edit_session::crop::ASPECTS {
                                     if ui
                                         .selectable_label(self.view.aspect == aspect, name)
@@ -689,6 +721,8 @@ impl Editor {
         self.set_crop_guides(guides);
         if let Some(aspect) = chosen {
             self.choose_aspect(aspect);
+        } else if let Some(ratio) = chosen_marker {
+            self.choose_aspect_marker(ratio);
         }
         match action {
             Some(CropAction::Swap) => self.swap_crop_orientation(),

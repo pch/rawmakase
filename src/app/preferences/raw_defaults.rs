@@ -533,6 +533,15 @@ impl Editor {
                 );
             });
         });
+        form_row(ui, "Aspect marker", |ui| {
+            ui.checkbox(
+                &mut settings.apply_aspect_marker,
+                "Apply camera aspect marker crop",
+            )
+            .on_hover_text(
+                "Apply the camera’s recorded viewfinder Aspect Marker (for example Sony’s 2.35:1 framing guide) as the starting crop on unedited RAW photos that have no in-camera aspect-ratio crop.",
+            );
+        });
         let (sep_rect, _) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), space::XS),
             egui::Sense::hover(),
@@ -2819,6 +2828,7 @@ mod tests {
                             ],
                             lens_profile_corrections: true,
                             remove_chromatic_aberration: true,
+                            ..Default::default()
                         },
                         |_| None,
                     )));
@@ -2972,6 +2982,7 @@ mod tests {
                             ],
                             lens_profile_corrections: true,
                             remove_chromatic_aberration: true,
+                            ..Default::default()
                         },
                         |_| None,
                     )));

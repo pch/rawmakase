@@ -67,6 +67,8 @@ pub struct Record {
     /// a decoder writes for none.
     pub crop: [u32; 4],
     pub camera_crop: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_marker: Option<f32>,
     pub make: String,
     pub model: String,
     pub exif_make: String,
@@ -325,6 +327,7 @@ impl Record {
             crop_left,
             crop_top,
             camera_crop: self.camera_crop,
+            aspect_marker: self.aspect_marker,
             flip: self.flip,
             rendered_orientation: 0,
             xtrans: self.xtrans,

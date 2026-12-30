@@ -93,6 +93,65 @@ pub fn sequence(path: &Path) -> Option<Sequence> {
     }
 }
 
+/// The still-image Aspect Marker (`0x2049`, two unsigned rationals) from a
+/// Sony photo's EXIF maker note (JPEG, TIFF, HEIF or ARW; does not unpack
+/// Adobe DNG `DNGPrivateData`), as width over height in sensor orientation
+/// (for example `2.35` for 2.35:1, `1.0` for 1:1). `None` when the file is not
+/// a Sony photo, has no marker tag, or the marker was off (`0/0 0/0`).
+pub fn sony_aspect_marker(path: &Path) -> Option<f32> {
+    match open_tiff(path)? {
+        Source::File(t) => sony_aspect_marker_of(t),
+        Source::Memory(t) => sony_aspect_marker_of(t),
+    }
+}
+
+fn sony_aspect_marker_of<R: Read + Seek>(mut t: Tiff<R>) -> Option<f32> {
+    let main = t.ifd(t.first)?;
+    let make = main
+        .get(&MAKE)
+        .filter(|e| e.kind == ASCII)
+        .and_then(|e| t.raw(e))
+        .map(|b| text(&b).trim().to_ascii_uppercase())?;
+    if !make.starts_with("SONY") {
+        return None;
+    }
+    let exif = main
+        .get(&EXIF_IFD)
+        .and_then(|e| t.offset(e))
+        .and_then(|at| t.ifd(at))?;
+    let e = exif.get(&MAKER_NOTE)?;
+    let len = (e.count as u64).checked_mul(e.type_size()? as u64)?;
+    if len <= 4 {
+        return None;
+    }
+    let at = t.u32(&e.value) as u64;
+    let mut note = Note {
+        tiff: t.part(0, None, t.little)?,
+        start: at,
+        len,
+        origin: at,
+    };
+    let head = note.head(12)?;
+    let dir_at = if head.starts_with(b"SONY DSC \0\0\0") || head.starts_with(b"SONY CAM \0\0\0") {
+        12
+    } else if head.starts_with(b"SONY") {
+        return None;
+    } else {
+        0
+    };
+    let d = note.directory(dir_at, None, note.tiff_shift()?)?;
+    let r = note.rationals(&d, 0x2049, 2)?;
+    if r.len() != 2 {
+        return None;
+    }
+    let [(n1, d1), (n2, d2)] = [r[0], r[1]];
+    if n1 == 0 || d1 == 0 || n2 == 0 || d2 == 0 {
+        return None;
+    }
+    let ratio = (f64::from(n1) / f64::from(d1)) / (f64::from(n2) / f64::from(d2));
+    (ratio.is_finite() && (0.1..=10.0).contains(&ratio)).then_some(ratio as f32)
+}
+
 /// The two values of an iPhone photo's maker note that its HDR gain map's headroom
 /// is computed from: tags 33 (0x0021) and 48 (0x0030), as Apple's "Applying Apple HDR
 /// effect to your photos" names them, in that order, from `item`, a HEIF's Exif item
@@ -535,6 +594,27 @@ impl<R: Read + Seek> Note<'_, R> {
             _ => f64::from(self.int(d, tag)?),
         };
         v.is_finite().then_some(v)
+    }
+
+    /// Up to `max` unsigned `(numerator, denominator)` pairs from RATIONAL
+    /// entry `tag` of `d`.
+    fn rationals(&mut self, d: &Directory, tag: u16, max: usize) -> Option<Vec<(u32, u32)>> {
+        let e = d.entries.get(&tag).filter(|e| e.kind == RATIONAL)?;
+        let count = usize::try_from(e.count).ok()?;
+        if count == 0 || count > max {
+            return None;
+        }
+        self.tiff.little = d.little;
+        let at = Self::at(d, self.tiff.u32(&e.value))?;
+        let b = self.tiff.bytes(at, count.checked_mul(8)?)?;
+        let t = &self.tiff;
+        Some(
+            b.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| (t.u32(&c[..4]), t.u32(&c[4..])))
+                .collect(),
+        )
     }
 
     /// The first value of BYTE, SHORT, SSHORT or LONG entry `tag` of `d`.
@@ -1619,5 +1699,68 @@ mod tests {
             mark: Mark::Single,
         };
         assert_eq!(partial.camera_parts(), (Some("SONY"), None, Some("99999")));
+    }
+
+    #[test]
+    fn sony_aspect_marker_reads_jpeg_and_tiff_and_ignores_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_sony_marker_tiff = |make: &str, with_header: bool, vals: [(u32, u32); 2]| {
+            let rat: Vec<u8> = vals
+                .iter()
+                .flat_map(|&(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+                .collect();
+            let note = move |at: u32| {
+                let mut note = if with_header {
+                    b"SONY DSC \0\0\0".to_vec()
+                } else {
+                    Vec::new()
+                };
+                let dir_at = at + note.len() as u32;
+                let data_at = dir_at + 2 + 12 + 4;
+                note.extend(note_ifd(
+                    true,
+                    &[(0x2049, super::RATIONAL, 2, data_at)],
+                    &rat,
+                ));
+                note
+            };
+            let len = note(0).len() as u32;
+            file(
+                true,
+                vec![ascii(0x010f, make), ascii(0x0110, "ILCE-7M5")],
+                vec![entry(0x927c, 7, len, note)],
+            )
+        };
+
+        let arw = dir.path().join("marked.arw");
+        std::fs::write(
+            &arw,
+            make_sony_marker_tiff("SONY", false, [(235, 100), (1, 1)]),
+        )
+        .unwrap();
+        assert!((super::sony_aspect_marker(&arw).unwrap() - 2.35).abs() < 1e-5);
+
+        let jpg = dir.path().join("marked.jpg");
+        let jpg_tiff = make_sony_marker_tiff("SONY", true, [(16, 1), (9, 1)]);
+        let mut jpeg = vec![0xff, 0xd8, 0xff, 0xe1];
+        let seg_len = (2 + 6 + jpg_tiff.len()) as u16;
+        jpeg.extend(seg_len.to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(&jpg_tiff);
+        jpeg.extend([0xff, 0xd9]);
+        std::fs::write(&jpg, &jpeg).unwrap();
+        assert!((super::sony_aspect_marker(&jpg).unwrap() - 16.0 / 9.0).abs() < 1e-5);
+
+        let off = dir.path().join("off.arw");
+        std::fs::write(&off, make_sony_marker_tiff("SONY", false, [(0, 0), (0, 0)])).unwrap();
+        assert_eq!(super::sony_aspect_marker(&off), None);
+
+        let other = dir.path().join("canon.tif");
+        std::fs::write(
+            &other,
+            make_sony_marker_tiff("Canon", false, [(235, 100), (1, 1)]),
+        )
+        .unwrap();
+        assert_eq!(super::sony_aspect_marker(&other), None);
     }
 }

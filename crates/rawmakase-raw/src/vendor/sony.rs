@@ -186,12 +186,16 @@ const PRESET_D65: u16 = 0x7827;
 const PRESET_DAYLIGHT_OLD: u16 = 0x7480;
 /// The maker note's FullImageSize: height, width.
 const FULL_IMAGE_SIZE: u16 = 0xb02b;
+/// The maker note's Aspect Marker: two unsigned rationals (width, height),
+/// e.g. `235/100 1/1` for 2.35:1, or `0/0 0/0` when off.
+const ASPECT_MARKER: u16 = 0x2049;
 
 /// Reads the facts Sony keeps in its private directories into `info`: white
 /// balance and presets, the default crop; returns the levels.
 pub(crate) fn read(t: &TiffFile, raw: &Ifd, info: &mut RawInfo) -> Levels {
     // A style's name is short whatever length the file gives the record.
     info.camera_look = camera_look(t);
+    info.aspect_marker = aspect_marker(t);
     let sr2 = Sr2::read(t);
     // One value more than any record read, so that a longer one still
     // fails its length check.
@@ -404,6 +408,25 @@ pub(crate) fn camera_look(t: &TiffFile) -> Option<String> {
         .or_else(|| t.int(&mn, 0xb029).and_then(color_mode).map(str::to_owned))
 }
 
+/// Still-image Aspect Marker (`0x2049`, two unsigned rationals) written by
+/// recent Sony bodies (A7C II, A7CR, A7V, A1 II, ZV-E1…) when Marker Display's
+/// Aspect Marker is enabled (for example `235/100 1/1` for 2.35:1, or
+/// `0/0 0/0` when off). Returns the ratio as width over height in sensor
+/// orientation.
+pub(crate) fn aspect_marker(t: &TiffFile) -> Option<f32> {
+    let mn = maker_note(t)?;
+    let r = t.rationals(&mn, ASPECT_MARKER, 2)?;
+    if r.len() != 2 {
+        return None;
+    }
+    let [(n1, d1), (n2, d2)] = [r[0], r[1]];
+    if n1 == 0 || d1 == 0 || n2 == 0 || d2 == 0 {
+        return None;
+    }
+    let ratio = (f64::from(n1) / f64::from(d1)) / (f64::from(n2) / f64::from(d2));
+    (ratio.is_finite() && (0.1..=10.0).contains(&ratio)).then_some(ratio as f32)
+}
+
 /// CreativeStyle (0xB020), by the name the camera gives it, its short names in
 /// full (ExifTool's Sony tag documentation).
 fn creative_style(bytes: &[u8]) -> Option<String> {
@@ -453,15 +476,20 @@ fn color_mode(code: u32) -> Option<&'static str> {
 }
 
 /// Where a Sony maker note keeps its directory and the out-of-line values
-/// [`read`] dereferences (file-absolute offsets in CreativeStyle, ColorMode and
-/// FullImageSize), for partial header reads.
+/// [`read`] dereferences (file-absolute offsets in CreativeStyle, ColorMode,
+/// FullImageSize and AspectMarker), for partial header reads.
 pub(crate) fn header_parts(t: &TiffFile) -> Vec<(u64, u64)> {
     let mut parts = Vec::new();
     let Some(e) = t.exif.as_ref().and_then(|exif| exif.entries.get(&0x927c)) else {
         return parts;
     };
     if let Some(mn) = maker_note(t) {
-        for (tag, max) in [(0xb020, 64), (0xb029, 4), (FULL_IMAGE_SIZE, 8)] {
+        for (tag, max) in [
+            (0xb020, 64),
+            (0xb029, 4),
+            (FULL_IMAGE_SIZE, 8),
+            (ASPECT_MARKER, 16),
+        ] {
             if let Some(entry) = mn.entries.get(&tag)
                 && let Some(range) = t.entry_range_upto(entry, max)
             {
@@ -643,5 +671,68 @@ mod tests {
         assert_eq!(block[20..], plain[20..]);
         decrypt(&mut block, 7);
         assert_eq!(block, plain);
+    }
+
+    #[test]
+    fn aspect_marker_parses_ratios_and_ignores_off_or_malformed() {
+        use crate::container::test_tiff::{E, ascii, dir, offsets, point, tiff};
+        use crate::io::Order;
+
+        let rational_bytes = |vals: &[(u32, u32)]| -> Vec<u8> {
+            vals.iter()
+                .flat_map(|&(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+                .collect()
+        };
+        let make_tiff = |mn_entries: Vec<E>| {
+            let mut note = b"SONY DSC \0\0\0".to_vec();
+            let mn_at = 8u32;
+            note.extend(dir(&mn_entries, mn_at + 12, Order::Little));
+            let at = offsets(&[&note]);
+            let mut file = tiff(
+                b"II*\0",
+                Order::Little,
+                vec![ascii(271, "SONY"), ascii(272, "ILCE-7M5")],
+                vec![E(0x927c, 7, vec![0; note.len()])],
+                &[&note],
+            );
+            point(&mut file, Order::Little, 0x927c, note.len(), at[0]);
+            file
+        };
+
+        let f_235 = make_tiff(vec![E(
+            ASPECT_MARKER,
+            5,
+            rational_bytes(&[(235, 100), (1, 1)]),
+        )]);
+        let t = TiffFile::parse(&f_235, 0).unwrap();
+        assert!((aspect_marker(&t).unwrap() - 2.35).abs() < 1e-5);
+        assert!(
+            !header_parts(&t).is_empty(),
+            "header_parts should include out-of-line 0x2049"
+        );
+
+        let f_16_9 = make_tiff(vec![E(
+            ASPECT_MARKER,
+            5,
+            rational_bytes(&[(16, 1), (9, 1)]),
+        )]);
+        let t = TiffFile::parse(&f_16_9, 0).unwrap();
+        assert!((aspect_marker(&t).unwrap() - 16.0 / 9.0).abs() < 1e-5);
+
+        let f_off = make_tiff(vec![E(ASPECT_MARKER, 5, rational_bytes(&[(0, 0), (0, 0)]))]);
+        let t = TiffFile::parse(&f_off, 0).unwrap();
+        assert_eq!(aspect_marker(&t), None);
+
+        let f_zero_den = make_tiff(vec![E(
+            ASPECT_MARKER,
+            5,
+            rational_bytes(&[(235, 0), (1, 1)]),
+        )]);
+        let t = TiffFile::parse(&f_zero_den, 0).unwrap();
+        assert_eq!(aspect_marker(&t), None);
+
+        let f_absent = make_tiff(vec![]);
+        let t = TiffFile::parse(&f_absent, 0).unwrap();
+        assert_eq!(aspect_marker(&t), None);
     }
 }

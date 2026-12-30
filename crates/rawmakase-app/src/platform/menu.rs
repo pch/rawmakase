@@ -26,6 +26,8 @@ pub enum Action {
     MergePano,
     /// Photo › Stacking › Auto-Stack by Capture Time…
     AutoStack,
+    /// Photo › Develop Settings › Apply Camera Aspect Marker
+    ApplyAspectMarker,
     Library,
     Develop,
     Sidebar,
@@ -61,7 +63,7 @@ pub struct KeyEquivalent {
 
 impl Action {
     /// Every item, in the menus' order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::Preferences,
         Self::NewCatalog,
         Self::OpenCatalog,
@@ -80,6 +82,7 @@ impl Action {
         Self::MergeHdr,
         Self::MergePano,
         Self::AutoStack,
+        Self::ApplyAspectMarker,
         Self::Library,
         Self::Develop,
         Self::Sidebar,
@@ -156,6 +159,7 @@ impl Action {
                 | Self::MergeHdr
                 | Self::MergePano
                 | Self::AutoStack
+                | Self::ApplyAspectMarker
                 | Self::BeforeMatchLensProfile
                 | Self::Fullscreen
                 | Self::ReportIssue

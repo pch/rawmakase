@@ -402,6 +402,10 @@ pub enum BatchChange {
     /// Lightroom's Rotate Left or Rotate Right, as the Crop panel's buttons turn
     /// the open photo.
     Turn(crate::model::orientation::QuarterTurn),
+    /// Apply each photo's camera viewfinder Aspect Marker (for example Sony's
+    /// `0x2049`) as its crop, leaving photos without a marker or with an
+    /// existing crop or straighten angle unchanged.
+    ApplyAspectMarker,
 }
 
 /// What Auto Sync takes from steps of the open photo to each other photo.
@@ -458,6 +462,7 @@ impl BatchChange {
             BatchChange::Turn(crate::model::orientation::QuarterTurn::Right) => {
                 "Rotate Right".into()
             }
+            BatchChange::ApplyAspectMarker => "Apply Camera Aspect Marker".into(),
         }
     }
     /// Each photo's History step, named as Develop names the same change.
@@ -474,6 +479,7 @@ impl BatchChange {
             }
             // Develop names a turn by its panel.
             BatchChange::Turn(_) => Step::new("Crop", ""),
+            BatchChange::ApplyAspectMarker => Step::new("Crop", "Camera Aspect Marker"),
             _ => Step::new(self.name(), ""),
         }
     }

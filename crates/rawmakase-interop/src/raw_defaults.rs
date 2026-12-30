@@ -48,13 +48,22 @@ pub struct RawDefaults {
         deserialize_with = "lenient"
     )]
     pub remove_chromatic_aberration: bool,
+    /// Apply the camera's viewfinder Aspect Marker (for example Sony's
+    /// `0x2049`) as the starting crop on unedited RAW photos. Off by default to
+    /// match Lightroom and Camera Raw.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "lenient"
+    )]
+    pub apply_aspect_marker: bool,
 }
 fn is_false(v: &bool) -> bool {
     !*v
 }
-/// Omits `styles` when empty and the optical defaults when off so
+/// Omits `styles` when empty and the opt-in defaults when off so
 /// `format!("{defaults:?}")` — which keys the Library's unedited preview cache
-/// — stays byte-for-byte identical on upgrade until a rule or optical default
+/// — stays byte-for-byte identical on upgrade until a rule or opt-in default
 /// is enabled.
 impl std::fmt::Debug for RawDefaults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,6 +79,9 @@ impl std::fmt::Debug for RawDefaults {
         }
         if self.remove_chromatic_aberration {
             s.field("remove_chromatic_aberration", &true);
+        }
+        if self.apply_aspect_marker {
+            s.field("apply_aspect_marker", &true);
         }
         s.finish()
     }
@@ -469,6 +481,19 @@ impl DevelopDefaults {
     /// Raw Defaults are for raw files: a JPEG, PNG or TIFF starts from
     /// [`Recipe::for_new_rendered`] whatever they say.
     pub fn resolve(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Resolved {
+        let mut resolved = self.resolve_base(m, profiles);
+        if !m.is_rendered()
+            && self.settings.apply_aspect_marker
+            && m.camera_crop.is_none()
+            && resolved.recipe.crop == [0., 0., 1., 1.]
+            && let Some(crop) = m.aspect_marker_crop()
+        {
+            resolved.recipe.crop = crop;
+        }
+        resolved
+    }
+
+    fn resolve_base(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Resolved {
         if m.is_rendered() {
             return Resolved {
                 recipe: Recipe::for_new_rendered(m),
@@ -1824,5 +1849,74 @@ mod tests {
         assert!(roundtripped.lens_profile);
         assert!(roundtripped.lens_builtin);
         assert!(roundtripped.lens_ca);
+    }
+
+    #[test]
+    fn apply_aspect_marker_default_is_opt_in_and_preserves_cache_key_when_off() {
+        let off = RawDefaults::default();
+        assert!(!off.apply_aspect_marker);
+        assert!(
+            !format!("{off:?}").contains("apply_aspect_marker"),
+            "Debug format must omit apply_aspect_marker when off"
+        );
+        assert!(
+            !serde_json::to_string(&off)
+                .unwrap()
+                .contains("apply_aspect_marker")
+        );
+
+        let m = Metadata {
+            make: "Sony".into(),
+            model: "ILCE-7M5".into(),
+            width: 7040,
+            height: 4688,
+            crop_width: 7008,
+            crop_height: 4672,
+            aspect_marker: Some(2.35),
+            ..x100f()
+        };
+        assert_eq!(
+            load(off.clone()).resolve(&m, &profiles(&m)).recipe.crop,
+            [0., 0., 1., 1.]
+        );
+
+        let on = RawDefaults {
+            apply_aspect_marker: true,
+            ..off
+        };
+        assert!(format!("{on:?}").contains("apply_aspect_marker: true"));
+        let expected = m.aspect_marker_crop().unwrap();
+        assert_eq!(
+            load(on.clone()).resolve(&m, &profiles(&m)).recipe.crop,
+            expected
+        );
+
+        // Raw Defaults are for RAWs only: a rendered JPEG keeps its default full frame.
+        let rendered = Metadata {
+            source: crate::camera_data::Source::Rendered,
+            width: 7008,
+            height: 4672,
+            crop_width: 0,
+            crop_height: 0,
+            aspect_marker: Some(2.35),
+            ..Metadata::default()
+        };
+        assert_eq!(
+            load(on.clone()).resolve(&rendered, &[]).recipe.crop,
+            [0., 0., 1., 1.]
+        );
+
+        // An explicit camera_crop is never overwritten by the aspect marker.
+        let with_camera_crop = Metadata {
+            camera_crop: Some([0., 0.1, 1., 0.9]),
+            ..m
+        };
+        assert_eq!(
+            load(on)
+                .resolve(&with_camera_crop, &profiles(&with_camera_crop))
+                .recipe
+                .crop,
+            [0., 0.1, 1., 0.9]
+        );
     }
 }

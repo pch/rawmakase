@@ -1247,6 +1247,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
         styles: vec![],
         lens_profile_corrections: false,
         remove_chromatic_aberration: false,
+        apply_aspect_marker: false,
     };
     desktop.set_style(
         "Fujifilm X-T5",

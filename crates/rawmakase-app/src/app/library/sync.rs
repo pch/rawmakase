@@ -804,7 +804,12 @@ fn prepare_record(
             | BatchChange::ConvertNegative(_)
             | BatchChange::Turn(_),
         ) => (false, false),
-        (Some(_), BatchChange::MatchTotalExposures | BatchChange::Proposed(_)) => (true, false),
+        (
+            Some(_),
+            BatchChange::MatchTotalExposures
+            | BatchChange::Proposed(_)
+            | BatchChange::ApplyAspectMarker,
+        ) => (true, false),
         (Some(_), BatchChange::Preset(_)) => (true, true),
     };
     // A proposal, a Sync, Match Total Exposures or a turn sets settings and
@@ -815,7 +820,8 @@ fn prepare_record(
         | BatchChange::Settings(_)
         | BatchChange::Paste(_)
         | BatchChange::Turn(_)
-        | BatchChange::MatchTotalExposures => true,
+        | BatchChange::MatchTotalExposures
+        | BatchChange::ApplyAspectMarker => true,
         BatchChange::AutoSync(c) => c.measure.is_none(),
         _ => false,
     };
@@ -852,6 +858,15 @@ fn prepare_record(
         opened,
         image: None,
     };
+    // Skip unmarked photos before loading camera profiles, fitting a Camera
+    // Look, or resolving Lightroom edits.
+    if *change == BatchChange::ApplyAspectMarker && metadata.aspect_marker_crop().is_none() {
+        return Ok(PreparedWithoutHistory {
+            edit: None,
+            notes: Vec::new(),
+            masks: Vec::new(),
+        });
+    }
     let profiles = if needs_profiles {
         let (profiles, _) = decoding.libraries.profiles.installed(&metadata);
         // An uncached Camera Look fit for a camera without a color matrix reads
@@ -916,6 +931,24 @@ fn prepare_record(
             notes: Vec::new(),
             masks: Vec::new(),
         });
+    }
+    // Camera Aspect Marker leaves unmarked photos and any photo that already
+    // carries a manual crop or straighten angle untouched.
+    if *change == BatchChange::ApplyAspectMarker {
+        let cur = before.recipe();
+        let uncropped = (cur.crop[0] - 0.0).abs() <= 1e-3
+            && (cur.crop[1] - 0.0).abs() <= 1e-3
+            && (cur.crop[2] - 1.0).abs() <= 1e-3
+            && (cur.crop[3] - 1.0).abs() <= 1e-3
+            && cur.straighten.abs() <= 1e-3
+            && !cur.straighten_pending();
+        if !uncropped || metadata.aspect_marker_crop().is_none() {
+            return Ok(PreparedWithoutHistory {
+                edit: None,
+                notes: Vec::new(),
+                masks: Vec::new(),
+            });
+        }
     }
     let source = || source.context("there is no photo to take settings from");
     // A change that measures the photo measures it as Develop would: an Upright or
@@ -1153,6 +1186,17 @@ fn prepare_record(
         BatchChange::Turn(turn) => {
             let mut recipe = before.recipe().clone();
             crate::model::orientation::turn(&mut recipe, *turn);
+            settings_groups::Transferred {
+                recipe,
+                notes: Vec::new(),
+                masks: Vec::new(),
+            }
+        }
+        BatchChange::ApplyAspectMarker => {
+            let mut recipe = before.recipe().clone();
+            if let Some(marker_crop) = metadata.aspect_marker_crop() {
+                recipe.crop = crate::model::orientation::turned_crop(marker_crop, recipe.rotation);
+            }
             settings_groups::Transferred {
                 recipe,
                 notes: Vec::new(),
@@ -3637,6 +3681,217 @@ mod tests {
         assert!(
             !mask_assets::is_held(&id),
             "a raster published for a save that failed must be discarded"
+        );
+        Ok(())
+    }
+
+    fn write_sony_jpeg_with_marker(path: &Path, marker: [(u32, u32); 2]) -> Result<()> {
+        let mut raw_jpg = Vec::new();
+        image::RgbImage::from_pixel(96, 64, image::Rgb([120, 140, 160])).write_to(
+            &mut std::io::Cursor::new(&mut raw_jpg),
+            image::ImageFormat::Jpeg,
+        )?;
+        // Build a minimal little-endian TIFF with Make="SONY", ExifIFD -> MakerNote -> 0x2049.
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II*\0");
+        tiff.extend_from_slice(&8u32.to_le_bytes()); // IFD0 at 8
+        let ifd0_entries = 2u16;
+        let ifd0_size = 2 + 12 * usize::from(ifd0_entries) + 4;
+        let make_bytes = b"SONY\0";
+        let make_off = (8 + ifd0_size) as u32;
+        let exif_off = make_off + make_bytes.len() as u32;
+        let exif_size = 2 + 12 + 4;
+        let mn_off = exif_off + exif_size as u32;
+        let mn_header = b"SONY DSC \0\0\0";
+        let mn_dir_off = mn_off + mn_header.len() as u32;
+        let mn_dir_size = 2 + 12 + 4;
+        let rat_off = mn_dir_off + mn_dir_size as u32;
+        let rat_bytes: Vec<u8> = marker
+            .iter()
+            .flat_map(|&(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+            .collect();
+        let mn_len = (mn_header.len() + mn_dir_size + rat_bytes.len()) as u32;
+
+        // IFD0: Make (0x010f) and ExifIFD (0x8769)
+        tiff.extend_from_slice(&ifd0_entries.to_le_bytes());
+        tiff.extend_from_slice(&0x010fu16.to_le_bytes());
+        tiff.extend_from_slice(&2u16.to_le_bytes()); // ASCII
+        tiff.extend_from_slice(&(make_bytes.len() as u32).to_le_bytes());
+        tiff.extend_from_slice(&make_off.to_le_bytes());
+        tiff.extend_from_slice(&0x8769u16.to_le_bytes());
+        tiff.extend_from_slice(&4u16.to_le_bytes()); // LONG
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&exif_off.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(make_bytes);
+        // ExifIFD: MakerNote (0x927c)
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x927cu16.to_le_bytes());
+        tiff.extend_from_slice(&7u16.to_le_bytes()); // UNDEFINED
+        tiff.extend_from_slice(&mn_len.to_le_bytes());
+        tiff.extend_from_slice(&mn_off.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        // MakerNote: header + IFD with 0x2049 (2 RATIONALs)
+        tiff.extend_from_slice(mn_header);
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x2049u16.to_le_bytes());
+        tiff.extend_from_slice(&5u16.to_le_bytes()); // RATIONAL
+        tiff.extend_from_slice(&2u32.to_le_bytes());
+        tiff.extend_from_slice(&rat_off.to_le_bytes());
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.extend_from_slice(&rat_bytes);
+
+        // Insert APP1 Exif right after SOI (0xFF 0xD8).
+        let mut out = Vec::with_capacity(raw_jpg.len() + tiff.len() + 10);
+        out.extend_from_slice(&raw_jpg[..2]);
+        out.extend_from_slice(&[0xff, 0xe1]);
+        let seg_len = (2 + 6 + tiff.len()) as u16;
+        out.extend_from_slice(&seg_len.to_be_bytes());
+        out.extend_from_slice(b"Exif\0\0");
+        out.extend_from_slice(&tiff);
+        out.extend_from_slice(&raw_jpg[2..]);
+        std::fs::write(path, out)?;
+        Ok(())
+    }
+
+    #[test]
+    fn batch_apply_aspect_marker_crops_marked_photos_and_preserves_edits_and_existing_crops()
+    -> Result<()> {
+        let mut f = catalog()?;
+        let folder = f.photos[0].1.parent().unwrap().to_path_buf();
+        let p_marked = folder.join("marked.jpg");
+        let p_edited = folder.join("edited.jpg");
+        let p_rotated = folder.join("rotated.jpg");
+        let p_cropped = folder.join("cropped.jpg");
+        let p_unmarked = folder.join("unmarked.jpg");
+        write_sony_jpeg_with_marker(&p_marked, [(235, 100), (1, 1)])?;
+        write_sony_jpeg_with_marker(&p_edited, [(235, 100), (1, 1)])?;
+        write_sony_jpeg_with_marker(&p_rotated, [(235, 100), (1, 1)])?;
+        write_sony_jpeg_with_marker(&p_cropped, [(235, 100), (1, 1)])?;
+        write_sony_jpeg_with_marker(&p_unmarked, [(0, 0), (0, 0)])?;
+        f.catalog.add_folder(&folder)?;
+        let all = f.catalog.photos()?;
+        let by_name = |name: &str| {
+            let p = all.iter().find(|p| p.filename == name).unwrap();
+            (p.id, p.path.clone())
+        };
+        let (id_marked, _) = by_name("marked.jpg");
+        let (id_edited, _) = by_name("edited.jpg");
+        let (id_rotated, _) = by_name("rotated.jpg");
+        let (id_cropped, _) = by_name("cropped.jpg");
+        let (id_unmarked, _) = by_name("unmarked.jpg");
+
+        // Give `edited.jpg` an exposure adjustment, `rotated.jpg` a 90° user rotation,
+        // and `cropped.jpg` an existing manual crop.
+        let save_recipe =
+            |cat: &mut Catalog, id: PhotoId, path: &Path, recipe: Recipe| -> Result<()> {
+                let id_file = crate::storage::Identity::read(path)?;
+                let edit = EditToSave {
+                    id,
+                    original: path.into(),
+                    source: &id_file,
+                    recipe: &recipe,
+                    export: &ExportOptions::default(),
+                    history: HistoryUpdate::Keep,
+                };
+                cat.save_edits(&[edit])?;
+                Ok(())
+            };
+        save_recipe(
+            &mut f.catalog,
+            id_edited,
+            &p_edited,
+            Recipe {
+                exposure: 1.25,
+                ..Default::default()
+            },
+        )?;
+        save_recipe(
+            &mut f.catalog,
+            id_rotated,
+            &p_rotated,
+            Recipe {
+                rotation: 1,
+                ..Default::default()
+            },
+        )?;
+        save_recipe(
+            &mut f.catalog,
+            id_cropped,
+            &p_cropped,
+            Recipe {
+                crop: [0.1, 0.1, 0.9, 0.9],
+                ..Default::default()
+            },
+        )?;
+
+        let targets = vec![
+            target(id_marked, &p_marked),
+            target(id_edited, &p_edited),
+            target(id_rotated, &p_rotated),
+            target(id_cropped, &p_cropped),
+            target(id_unmarked, &p_unmarked),
+        ];
+        let result = run(
+            &mut f.catalog,
+            &BatchChange::ApplyAspectMarker,
+            &targets,
+            &BatchProgress::new("Apply Camera Aspect Marker", targets.len()),
+        );
+        assert!(result.failed.is_empty(), "{:?}", result.failed);
+        // Only `marked.jpg`, `edited.jpg`, and `rotated.jpg` should be changed.
+        assert_eq!(result.synced.len(), 3);
+        let ids: Vec<PhotoId> = result.synced.iter().map(|s| s.id).collect();
+        assert!(ids.contains(&id_marked));
+        assert!(ids.contains(&id_edited));
+        assert!(ids.contains(&id_rotated));
+
+        let m = ((1.0 - 1.5 / 2.35) / 2.0) as f32;
+        let check_235 = |crop: [f32; 4]| {
+            assert!((crop[0] - 0.0).abs() < 1e-5, "{crop:?}");
+            assert!((crop[1] - m).abs() < 1e-5, "{crop:?}");
+            assert!((crop[2] - 1.0).abs() < 1e-5, "{crop:?}");
+            assert!((crop[3] - (1.0 - m)).abs() < 1e-5, "{crop:?}");
+        };
+        let rec_marked = f
+            .catalog
+            .edit_record(id_marked)?
+            .saved_for(&crate::storage::Identity::read(&p_marked)?)?
+            .unwrap();
+        check_235(rec_marked.recipe.crop);
+
+        let rec_edited = f
+            .catalog
+            .edit_record(id_edited)?
+            .saved_for(&crate::storage::Identity::read(&p_edited)?)?
+            .unwrap();
+        check_235(rec_edited.recipe.crop);
+        assert!((rec_edited.recipe.exposure - 1.25).abs() < 1e-6);
+
+        // User-rotated (90° CW) photo gets the rotated vertical 1:2.35 crop.
+        let rec_rotated = f
+            .catalog
+            .edit_record(id_rotated)?
+            .saved_for(&crate::storage::Identity::read(&p_rotated)?)?
+            .unwrap();
+        assert!((rec_rotated.recipe.crop[0] - m).abs() < 1e-5);
+        assert!((rec_rotated.recipe.crop[1] - 0.0).abs() < 1e-5);
+        assert!((rec_rotated.recipe.crop[2] - (1.0 - m)).abs() < 1e-5);
+        assert!((rec_rotated.recipe.crop[3] - 1.0).abs() < 1e-5);
+
+        let rec_cropped = f
+            .catalog
+            .edit_record(id_cropped)?
+            .saved_for(&crate::storage::Identity::read(&p_cropped)?)?
+            .unwrap();
+        assert_eq!(rec_cropped.recipe.crop, [0.1, 0.1, 0.9, 0.9]);
+
+        assert!(
+            f.catalog
+                .edit_record(id_unmarked)?
+                .saved_for(&crate::storage::Identity::read(&p_unmarked)?)?
+                .is_none(),
+            "unmarked photo must remain unedited"
         );
         Ok(())
     }

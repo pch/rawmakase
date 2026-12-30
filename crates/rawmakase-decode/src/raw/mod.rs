@@ -354,6 +354,7 @@ pub(crate) struct Header {
     pub margins: [u32; 2],
     pub frame: [u32; 4],
     pub aspect: [u32; 4],
+    pub aspect_marker: Option<f32>,
     /// Panasonic's sensor borders, and a RAF header's recommended crop, in raw
     /// coordinates.
     pub sensor_borders: Option<[u32; 4]>,
@@ -442,6 +443,7 @@ impl Raw {
             crop_left,
             crop_top,
             camera_crop,
+            aspect_marker: h.aspect_marker,
             flip: h.flip,
             rendered_orientation: 0,
             xtrans: h.xtrans,

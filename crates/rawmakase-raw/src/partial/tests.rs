@@ -312,7 +312,12 @@ fn facts(info: &crate::RawInfo) -> impl PartialEq + std::fmt::Debug + '_ {
             info.focal_35mm,
         ],
         (info.lens_id, info.lens_info),
-        (info.cam_mul, info.image_size, &info.camera_look),
+        (
+            info.cam_mul,
+            info.image_size,
+            &info.camera_look,
+            info.aspect_marker,
+        ),
     )
 }
 

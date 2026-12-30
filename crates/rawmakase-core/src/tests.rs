@@ -2258,6 +2258,7 @@ fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
             }],
             lens_profile_corrections: false,
             remove_chromatic_aberration: false,
+            apply_aspect_marker: false,
         };
         let loaded = ctx.raw_defaults(&raw_defaults);
         assert_eq!(loaded.choices(), raw_defaults);

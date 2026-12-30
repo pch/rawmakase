@@ -674,6 +674,7 @@ pub fn rawmakase_core::Profile::clone(&self) -> Self
 impl core::fmt::Debug for rawmakase_core::Profile
 pub fn rawmakase_core::Profile::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct rawmakase_core::RawDefaults
+pub rawmakase_core::RawDefaults::apply_aspect_marker: bool
 pub rawmakase_core::RawDefaults::camera_overrides: bool
 pub rawmakase_core::RawDefaults::cameras: alloc::vec::Vec<rawmakase_core::CameraDefault>
 pub rawmakase_core::RawDefaults::lens_profile_corrections: bool

@@ -911,6 +911,9 @@ fn raw_defaults_may_frame(
     camera: Option<&str>,
 ) -> bool {
     let settings = defaults.settings();
+    if settings.apply_aspect_marker {
+        return true;
+    }
     let matches_camera = |rule_camera: &str| match camera.filter(|c| !c.trim().is_empty()) {
         Some(cam) => cameras_may_alias(rule_camera, cam),
         None => true,

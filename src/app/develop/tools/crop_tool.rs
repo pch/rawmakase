@@ -139,6 +139,19 @@ impl crate::app::Editor {
             let _ = self.save_session();
         }
     }
+    /// Fits the open photo's crop to its recorded camera aspect marker (for
+    /// example Sony's 2.35:1 guide). When the marker ratio is not a standard
+    /// preset, `chosen_aspect` stays at `Original` so unrelated photos opened
+    /// with Remember Aspect are not cropped to this photo's marker.
+    pub(in crate::app) fn choose_aspect_marker(&mut self, aspect: f32) {
+        self.view.aspect = aspect;
+        self.fit_aspect();
+        let persisted = crop::chosen_aspect(aspect);
+        if persisted != self.view.chosen_aspect {
+            self.view.chosen_aspect = persisted;
+            let _ = self.save_session();
+        }
+    }
     /// The padlock (A): unlocks the aspect, as choosing Free does, or locks the crop at
     /// the ratio it has now. A ratio the menu has (Original, or a preset either way
     /// round) is then the chosen aspect, as if picked from the menu. A Custom ratio is

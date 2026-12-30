@@ -556,6 +556,7 @@ fn header(i: &RawInfo) -> Header {
         margins: i.margins,
         frame: i.frame,
         aspect: i.aspect,
+        aspect_marker: i.aspect_marker,
         sensor_borders: i.sensor_borders,
         recommended_crop: i.recommended_crop,
         flip: i.flip,
