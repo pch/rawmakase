@@ -376,7 +376,7 @@ fn publish(
                 let mut f = std::fs::File::create_new(&path)
                     .with_context(|| format!("Could not write {}", path.display()))?;
                 std::io::Write::write_all(&mut f, bytes)?;
-                f.sync_all()?;
+                rawmakase_model::storage::sync_file(&f)?;
             }
             let _ = rawmakase_model::storage::sync_dir(&staging);
             progress.check()?;
@@ -395,7 +395,7 @@ fn publish(
     let mut staged =
         tempfile::NamedTempFile::new_in(dir).context("Could not record the installed version")?;
     serde_json::to_writer_pretty(&mut staged, manifest)?;
-    staged.as_file().sync_all()?;
+    rawmakase_model::storage::sync_file(staged.as_file())?;
     progress.check()?;
     staged
         .persist(dir.join(MANIFEST))

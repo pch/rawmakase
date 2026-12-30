@@ -2433,7 +2433,7 @@ fn publish_local_file(
         let mut src = std::fs::File::open(&staged)?;
         std::io::copy(&mut src, sibling.as_file_mut())?;
     }
-    sibling.as_file_mut().sync_all()?;
+    rawmakase_model::storage::sync_file(sibling.as_file())?;
     rawmakase_model::storage::persist(sibling, target.path(), replace)
         .with_context(|| format!("publishing output to {:?}", target.path().display()))?;
     Ok(())

@@ -223,17 +223,15 @@ fn publish(
                 }),
         };
         let not_written = || format!("The panorama couldn't be saved in {}", folder.display());
-        let mut staged = crate::storage::staging_file(folder).with_context(not_written)?;
-        {
-            let mut file = std::io::BufWriter::with_capacity(1 << 20, staged.as_file_mut());
+        let staged = stage_and_sync(folder, |file| {
+            let mut file = std::io::BufWriter::with_capacity(1 << 20, file);
             stitched
                 .dng
                 .with(&extras)?
                 .write_to(&mut file)
                 .and_then(|()| file.flush())
-                .with_context(not_written)?;
-        }
-        staged.as_file().sync_all().with_context(not_written)?;
+                .with_context(not_written)
+        })?;
         for input in inputs {
             if crate::storage::Identity::read(&input.path).ok().as_ref() != Some(&input.identity) {
                 bail!(
@@ -265,6 +263,18 @@ fn publish(
         [only] => bail!("{} already exists", only.display()),
         _ => bail!("No free name for the panorama in {}", folder.display()),
     }
+}
+
+/// Stages a panorama DNG in `folder` and syncs it durably before publish.
+fn stage_and_sync(
+    folder: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<tempfile::NamedTempFile> {
+    let not_written = || format!("The panorama couldn't be saved in {}", folder.display());
+    let mut staged = crate::storage::staging_file(folder).with_context(not_written)?;
+    write(staged.as_file_mut())?;
+    crate::storage::sync_file(staged.as_file()).with_context(not_written)?;
+    Ok(staged)
 }
 
 /// The panorama's starting edit: `defaults` (its raw defaults) with the
@@ -341,5 +351,55 @@ mod tests {
         assert!(!edit.lens_profile);
         assert!(!edit.hdr.enabled);
         assert_eq!(edit.temperature, recipe.temperature);
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn panorama_staging_handles_macos_smb_enotsup_and_cleans_up_on_sync_error() {
+        use crate::storage::sync_faults::{SyncFault, with_sync_fault};
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("IMG_1-Pano.dng");
+
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: None,
+            },
+            || -> Result<()> {
+                let staged =
+                    stage_and_sync(dir.path(), |f| Ok(std::io::Write::write_all(f, b"dng")?))?;
+                crate::storage::persist_noclobber(staged, &target)
+                    .map_err(|e| anyhow::Error::from(e.error))?;
+                crate::storage::sync_dir(dir.path())?;
+                Ok(())
+            },
+        );
+        res.unwrap();
+        assert!(calls.full >= 2 && calls.plain == calls.full, "{calls:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"dng");
+        let partials: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .collect();
+        assert!(partials.is_empty(), "{partials:?}");
+
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::EIO),
+                plain_errno: None,
+            },
+            || stage_and_sync(dir.path(), |f| Ok(std::io::Write::write_all(f, b"dng2")?)),
+        );
+        assert!(res.is_err());
+        assert_eq!(calls.full, 1);
+        assert_eq!(calls.plain, 0);
+        let partials: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .collect();
+        assert!(partials.is_empty(), "{partials:?}");
     }
 }

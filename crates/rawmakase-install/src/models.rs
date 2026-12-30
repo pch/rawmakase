@@ -134,7 +134,7 @@ pub fn install(
                             file.name
                         )));
                     }
-                    out.sync_all().map_err(|e| e.to_string())?;
+                    rawmakase_model::storage::sync_file(&out).map_err(|e| e.to_string())?;
                 }
                 // Checked and synced, or kept to be resumed.
                 None => download(&part, progress, file, finished, BODY_BUDGET)?,
@@ -373,9 +373,7 @@ fn download(
         let resumed = partial.len > 0;
         match fetch(&agent, url, &mut partial, progress, file, before) {
             Ok(()) if hex(partial.sha.clone()) == file.sha256 => {
-                return partial
-                    .out
-                    .sync_all()
+                return rawmakase_model::storage::sync_file(&partial.out)
                     .map_err(|e| InstallError::Failed(e.to_string()));
             }
             Ok(()) => {

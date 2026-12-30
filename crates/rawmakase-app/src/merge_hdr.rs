@@ -580,4 +580,44 @@ pub mod tests {
         );
         assert_eq!(names(dir.path()), ["IMG_1.CR3", "IMG_2.CR3", "IMG_3.CR3"]);
     }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn merge_publish_handles_macos_smb_enotsup_and_cleans_up_on_sync_error() {
+        use crate::storage::sync_faults::{SyncFault, with_sync_fault};
+
+        let dir = tempfile::tempdir().unwrap();
+        let merged = merged(dir.path(), None);
+
+        // macOS SMB ENOTSUP (45) succeeds via plain fsync and leaves no .partial files.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: None,
+            },
+            || publish_in(dir.path(), &merged, Cancel::NEVER),
+        );
+        let published = res.unwrap();
+        assert_eq!(published.path, dir.path().join("IMG_1-HDR.dng"));
+        assert!(calls.full >= 2 && calls.plain == calls.full, "{calls:?}");
+        assert_eq!(
+            names(dir.path()),
+            ["IMG_1-HDR.dng", "IMG_1.CR3", "IMG_2.CR3", "IMG_3.CR3"]
+        );
+
+        // Fatal EIO (5) fails without fallback and leaves no .partial files.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::EIO),
+                plain_errno: None,
+            },
+            || publish_in(dir.path(), &merged, Cancel::NEVER),
+        );
+        assert!(res.is_err());
+        assert!(calls.full >= 1 && calls.plain == 0, "{calls:?}");
+        assert_eq!(
+            names(dir.path()),
+            ["IMG_1-HDR.dng", "IMG_1.CR3", "IMG_2.CR3", "IMG_3.CR3"]
+        );
+    }
 }

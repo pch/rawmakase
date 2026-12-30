@@ -31,7 +31,7 @@ pub fn stage(
 ) -> Result<NamedTempFile> {
     let mut file = staging_file(dir)?;
     write(&mut file)?;
-    file.as_file().sync_all()?;
+    sync_file(file.as_file())?;
     Ok(file)
 }
 /// An empty temporary file in `dir`, for a file to be renamed into place there.
@@ -109,7 +109,7 @@ fn claim(from: &Path, to: &Path) -> io::Result<fs::File> {
         .write(true)
         .create_new(true)
         .open(to)?;
-    match io::copy(&mut source, &mut file).and_then(|_| file.sync_all()) {
+    match io::copy(&mut source, &mut file).and_then(|_| sync_file(&file)) {
         Ok(()) => Ok(file),
         Err(e) => {
             remove_if_still(file, to);
@@ -168,11 +168,128 @@ pub fn read_json_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
+/// Makes the contents of `file` durable on disk.
+///
+/// On Apple platforms, [`fs::File::sync_all`] issues `fcntl(F_FULLFSYNC)`,
+/// which macOS's SMB client rejects with `ENOTSUP` (`os error 45`) on shares
+/// that do not support full barrier flushes. For `ENOTSUP` alone, this falls
+/// back to plain `fsync(2)`, which `smbfs` forwards as an SMB flush; every
+/// other error (`EIO`, `ENOSPC`, `EROFS`, `EACCES`, …) is returned unchanged.
+pub fn sync_file(file: &fs::File) -> io::Result<()> {
+    #[cfg(target_vendor = "apple")]
+    return full_or_plain(run_full_sync(file), || run_plain_sync(file));
+    #[cfg(not(target_vendor = "apple"))]
+    run_full_sync(file)
+}
+
+#[cfg(target_vendor = "apple")]
+fn full_or_plain(result: io::Result<()>, plain: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => plain(),
+        synced => synced,
+    }
+}
+
+fn run_full_sync(file: &fs::File) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    return sync_faults::run_full(file);
+    #[cfg(not(any(test, feature = "test-support")))]
+    file.sync_all()
+}
+
+#[cfg(target_vendor = "apple")]
+fn run_plain_sync(file: &fs::File) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    return sync_faults::run_plain(file, plain_fsync);
+    #[cfg(not(any(test, feature = "test-support")))]
+    plain_fsync(file)
+}
+
+#[cfg(target_vendor = "apple")]
+fn plain_fsync(file: &fs::File) -> io::Result<()> {
+    loop {
+        match rustix::fs::fsync(file) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    }
+}
+
+/// Thread-local fault injection for [`sync_file`], for tests verifying
+/// macOS SMB `F_FULLFSYNC` fallback and fatal sync error handling.
+#[cfg(any(test, feature = "test-support"))]
+pub mod sync_faults {
+    use std::cell::{Cell, RefCell};
+    use std::io;
+
+    /// Fault injected into [`super::sync_file`] on the current thread.
+    #[derive(Clone, Copy, Debug)]
+    pub struct SyncFault {
+        /// Raw OS errno returned by the primary `sync_all` step, if any.
+        pub full_errno: Option<i32>,
+        /// Raw OS errno returned by the Apple plain `fsync` fallback, if any.
+        pub plain_errno: Option<i32>,
+    }
+
+    /// Call counts recorded by [`with_sync_fault`] on the current thread.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct SyncCalls {
+        /// Number of times `sync_file` attempted the primary full sync.
+        pub full: usize,
+        /// Number of times `sync_file` invoked the Apple plain `fsync` fallback.
+        pub plain: usize,
+    }
+
+    thread_local! {
+        static FAULT: Cell<Option<SyncFault>> = const { Cell::new(None) };
+        static CALLS: RefCell<SyncCalls> = RefCell::new(SyncCalls::default());
+    }
+
+    /// Runs `f` on the current thread with `fault` injected into
+    /// [`super::sync_file`], returning `f`'s result and the recorded call counts.
+    pub fn with_sync_fault<T>(fault: SyncFault, f: impl FnOnce() -> T) -> (T, SyncCalls) {
+        struct Reset(Option<SyncFault>, SyncCalls);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                FAULT.with(|c| c.set(self.0));
+                CALLS.with(|c| *c.borrow_mut() = self.1);
+            }
+        }
+        let prev_fault = FAULT.with(|c| c.replace(Some(fault)));
+        let prev_calls = CALLS.with(|c| c.replace(SyncCalls::default()));
+        let _guard = Reset(prev_fault, prev_calls);
+        let out = f();
+        let calls = CALLS.with(|c| *c.borrow());
+        (out, calls)
+    }
+
+    pub(super) fn run_full(file: &std::fs::File) -> io::Result<()> {
+        CALLS.with(|c| c.borrow_mut().full += 1);
+        if let Some(errno) = FAULT.with(|c| c.get().and_then(|f| f.full_errno)) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        file.sync_all()
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub(super) fn run_plain(
+        file: &std::fs::File,
+        real: impl FnOnce(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        CALLS.with(|c| c.borrow_mut().plain += 1);
+        if let Some(errno) = FAULT.with(|c| c.get().and_then(|f| f.plain_errno)) {
+            return Err(io::Error::from_raw_os_error(errno));
+        }
+        real(file)
+    }
+}
+
 /// Makes a rename into `dir` durable. Unix only: Windows cannot open a folder
 /// as a file, and NTFS journals the rename itself.
 pub fn sync_dir(dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
+    sync_file(&fs::File::open(dir)?)?;
     #[cfg(not(unix))]
     let _ = dir;
     Ok(())
@@ -458,5 +575,167 @@ mod tests {
                 ext.to_ascii_uppercase()
             ))));
         }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn sync_file_falls_back_to_plain_fsync_only_on_enotsup() {
+        use sync_faults::{SyncFault, with_sync_fault};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.dat");
+        let file = fs::File::create(&path).unwrap();
+
+        // ENOTSUP (os error 45) falls back to plain fsync and succeeds.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: None,
+            },
+            || sync_file(&file),
+        );
+        assert!(res.is_ok(), "{res:?}");
+        assert_eq!(calls.full, 1);
+        assert_eq!(calls.plain, 1);
+
+        // When the plain fsync fallback itself fails, propagate the fallback error.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: Some(libc::EIO),
+            },
+            || sync_file(&file),
+        );
+        assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::EIO));
+        assert_eq!(calls.full, 1);
+        assert_eq!(calls.plain, 1);
+
+        // Non-ENOTSUP errors propagate immediately without invoking fallback.
+        for errno in [
+            libc::EIO,
+            libc::ENOSPC,
+            libc::EROFS,
+            libc::EACCES,
+            libc::EINVAL,
+        ] {
+            let (res, calls) = with_sync_fault(
+                SyncFault {
+                    full_errno: Some(errno),
+                    plain_errno: None,
+                },
+                || sync_file(&file),
+            );
+            assert_eq!(
+                res.unwrap_err().raw_os_error(),
+                Some(errno),
+                "errno {errno}"
+            );
+            assert_eq!(calls.full, 1, "errno {errno}");
+            assert_eq!(calls.plain, 0, "errno {errno} must not invoke fallback");
+        }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn write_atomic_and_sync_dir_handle_enotsup_and_clean_up_on_fatal_errors() {
+        use sync_faults::{SyncFault, with_sync_fault};
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("settings.json");
+
+        // ENOTSUP succeeds via plain fsync for both file and directory sync, leaving no .partial.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: None,
+            },
+            || write_atomic(&target, Replace::Overwrite, |f| Ok(f.write_all(b"v1")?)),
+        );
+        assert!(res.is_ok(), "{res:?}");
+        assert!(calls.full >= 2 && calls.plain == calls.full, "{calls:?}");
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        assert_eq!(names(dir.path()), ["settings.json"]);
+
+        // Non-ENOTSUP error (ENOSPC) fails fatally without fallback, keeps existing file, no .partial.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOSPC),
+                plain_errno: None,
+            },
+            || write_atomic(&target, Replace::Overwrite, |f| Ok(f.write_all(b"v2")?)),
+        );
+        assert!(res.is_err());
+        assert_eq!(calls.plain, 0);
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        assert_eq!(names(dir.path()), ["settings.json"]);
+
+        // Fallback failure (EIO) fails fatally, keeps existing file, leaves no .partial.
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: Some(libc::EIO),
+            },
+            || write_atomic(&target, Replace::Overwrite, |f| Ok(f.write_all(b"v3")?)),
+        );
+        assert!(res.is_err());
+        assert_eq!(calls.plain, 1);
+        assert_eq!(fs::read(&target).unwrap(), b"v1");
+        assert_eq!(names(dir.path()), ["settings.json"]);
+
+        // claim() path (persist_noclobber fallback on SMB/exFAT) also succeeds on ENOTSUP
+        // and cleans up on fatal sync failure.
+        let claimed = dir.path().join("claimed.jpg");
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::ENOTSUP),
+                plain_errno: None,
+            },
+            || or_claim(refused(staged(dir.path(), b"photo")), &claimed),
+        );
+        assert!(res.is_ok(), "{res:?}");
+        assert!(calls.plain >= 2, "{calls:?}");
+        assert_eq!(fs::read(&claimed).unwrap(), b"photo");
+
+        let failed_claim = dir.path().join("failed-claim.jpg");
+        let staged_ok = staged(dir.path(), b"photo");
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(libc::EIO),
+                plain_errno: None,
+            },
+            || or_claim(refused(staged_ok), &failed_claim),
+        );
+        assert_eq!(res.unwrap_err().error.raw_os_error(), Some(libc::EIO));
+        assert_eq!(calls.plain, 0);
+        assert!(!failed_claim.exists());
+        assert_eq!(names(dir.path()), ["claimed.jpg", "settings.json"]);
+    }
+
+    #[test]
+    fn sync_file_and_write_atomic_propagate_fatal_sync_error_and_clean_up() {
+        use sync_faults::{SyncFault, with_sync_fault};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ok.dat");
+        let file = fs::File::create(&path).unwrap();
+        sync_file(&file).unwrap();
+        sync_dir(dir.path()).unwrap();
+
+        let target = dir.path().join("atomic.dat");
+        fs::write(&target, b"before").unwrap();
+        let (res, calls) = with_sync_fault(
+            SyncFault {
+                full_errno: Some(5),
+                plain_errno: None,
+            },
+            || write_atomic(&target, Replace::Overwrite, |f| Ok(f.write_all(b"after")?)),
+        );
+        assert!(res.is_err());
+        assert_eq!(calls.full, 1);
+        assert_eq!(calls.plain, 0);
+        assert_eq!(fs::read(&target).unwrap(), b"before");
+        let partials: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+            .collect();
+        assert!(partials.is_empty(), "{partials:?}");
     }
 }

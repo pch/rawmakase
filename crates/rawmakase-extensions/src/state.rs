@@ -362,7 +362,7 @@ fn write(data_dir: &Path, state: &State) -> Result<()> {
         bytes.push(b'\n');
         let mut file = std::fs::File::create_new(&staged)?;
         std::io::Write::write_all(&mut file, &bytes)?;
-        file.sync_all()?;
+        crate::sync_file(&file)?;
         drop(file);
         std::fs::rename(&staged, &path)
     })();

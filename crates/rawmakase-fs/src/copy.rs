@@ -175,11 +175,20 @@ pub fn copy_into(
 /// still writes once it is given a read-only source's permissions.
 pub fn sync_file(file: &File) -> Result<(), FsError> {
     #[cfg(target_vendor = "apple")]
-    return full_or_plain(file.sync_all(), || {
-        rustix::fs::fsync(file).map_err(std::io::Error::from)
-    });
+    return full_or_plain(file.sync_all(), || plain_fsync(file));
     #[cfg(not(target_vendor = "apple"))]
     Ok(file.sync_all()?)
+}
+
+#[cfg(target_vendor = "apple")]
+fn plain_fsync(file: &File) -> std::io::Result<()> {
+    loop {
+        match rustix::fs::fsync(file) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(e) => return Err(std::io::Error::from(e)),
+        }
+    }
 }
 
 /// What a full sync's `result` (`F_FULLFSYNC`) leaves to do: an SMB share
@@ -222,11 +231,23 @@ mod full_sync_tests {
         assert_eq!(plain.get(), 1);
         // Refused by the plain sync too: its error, not the full one's.
         let eio = Error::from_raw_os_error(rustix::io::Errno::IO.raw_os_error());
-        assert!(full_or_plain(notsup(), || Err(eio)).is_err());
+        let err = full_or_plain(notsup(), || Err(eio)).unwrap_err();
+        assert!(
+            matches!(err, super::FsError::Io(ref io) if io.raw_os_error() == Some(rustix::io::Errno::IO.raw_os_error())),
+            "{err:?}"
+        );
         // Synced, or failed otherwise: no second sync.
         assert!(full_or_plain(Ok(()), count).is_ok());
-        let denied = Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
-        assert!(full_or_plain(Err(denied), count).is_err());
+        for errno in [
+            rustix::io::Errno::ACCESS,
+            rustix::io::Errno::IO,
+            rustix::io::Errno::NOSPC,
+            rustix::io::Errno::ROFS,
+            rustix::io::Errno::INVAL,
+        ] {
+            let err = Error::from_raw_os_error(errno.raw_os_error());
+            assert!(full_or_plain(Err(err), count).is_err(), "{errno:?}");
+        }
         assert_eq!(plain.get(), 1);
     }
 }
@@ -276,7 +297,7 @@ pub fn copy_times(from: &Path, to: &Path, into: Option<&File>) -> Result<(), FsE
     // handle here may only write attributes, and can't flush).
     match source.is_dir() {
         true => Ok(()),
-        false => Ok(file.sync_all()?),
+        false => sync_file(file),
     }
 }
 

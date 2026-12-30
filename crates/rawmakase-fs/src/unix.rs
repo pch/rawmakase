@@ -115,16 +115,7 @@ fn errno(e: rustix::io::Errno) -> FsError {
 
 pub(super) fn sync_dir(dir: &Path) -> Result<(), FsError> {
     let folder = std::fs::File::open(dir)?;
-    match folder.sync_all() {
-        // macOS's SMB shares take no full sync of a folder (measured on
-        // macOS 15), whose names the server made as they were made; there
-        // `fsync(2)` is all there is.
-        #[cfg(target_vendor = "apple")]
-        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::NOTSUP.raw_os_error()) => {
-            rustix::fs::fsync(&folder).map_err(|e| std::io::Error::from(e).into())
-        }
-        synced => Ok(synced?),
-    }
+    crate::sync_file(&folder)
 }
 
 pub(super) fn volume_facts(path: &Path) -> Result<VolumeFacts, FsError> {

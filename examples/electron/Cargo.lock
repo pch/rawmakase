@@ -1507,6 +1507,7 @@ dependencies = [
  "rawmakase-tiff",
  "rayon",
  "roxmltree",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

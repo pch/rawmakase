@@ -70,6 +70,23 @@ impl From<std::io::Error> for Error {
 /// The result of an extension operation.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Syncs `file` durably through `rawmakase-fs`, falling back to plain `fsync`
+/// on Apple `ENOTSUP` while keeping all other I/O errors fatal.
+pub(crate) fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    rawmakase_fs::sync_file(file).map_err(|e| match e {
+        rawmakase_fs::FsError::Io(io) => io,
+        rawmakase_fs::FsError::PermissionDenied => {
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, e)
+        }
+        rawmakase_fs::FsError::NotFound => std::io::Error::new(std::io::ErrorKind::NotFound, e),
+        rawmakase_fs::FsError::NoSpace => std::io::Error::new(std::io::ErrorKind::StorageFull, e),
+        rawmakase_fs::FsError::Unsupported => {
+            std::io::Error::new(std::io::ErrorKind::Unsupported, e)
+        }
+        other => std::io::Error::other(other),
+    })
+}
+
 /// The package target this build runs on, `<os>-<arch>` as release assets
 /// name them: `linux-x86_64`, `macos-aarch64`, `windows-x86_64`, …
 pub fn current_target() -> String {

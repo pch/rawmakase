@@ -1164,3 +1164,74 @@ fn an_export_is_never_staged_as_a_dot_file() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn export_handles_macos_smb_enotsup_and_cleans_up_on_sync_error() -> Result<()> {
+    use crate::storage::sync_faults::{SyncFault, with_sync_fault};
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.ARW");
+    fs::write(&source, b"source")?;
+    let image = Rendered {
+        width: 4,
+        height: 4,
+        pixels: vec![[0.5; 3]; 16],
+    };
+    let m = Metadata::default();
+    let jpg = dir.path().join("out.jpg");
+
+    // macOS SMB ENOTSUP (45) succeeds via plain fsync and leaves no .partial file.
+    let (res, calls) = with_sync_fault(
+        SyncFault {
+            full_errno: Some(45),
+            plain_errno: None,
+        },
+        || {
+            export(
+                &jpg,
+                &source,
+                &image,
+                &m,
+                &ExportOptions::default(),
+                Replace::NoClobber,
+            )
+        },
+    );
+    res?;
+    assert!(calls.full >= 2 && calls.plain == calls.full, "{calls:?}");
+    assert!(jpg.is_file());
+    let partials: Vec<_> = fs::read_dir(dir.path())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+        .collect();
+    assert!(partials.is_empty(), "{partials:?}");
+
+    // Non-ENOTSUP error (EIO = 5) fails without invoking fallback and leaves no .partial file.
+    let jpg2 = dir.path().join("out2.jpg");
+    let (res, calls) = with_sync_fault(
+        SyncFault {
+            full_errno: Some(5),
+            plain_errno: None,
+        },
+        || {
+            export(
+                &jpg2,
+                &source,
+                &image,
+                &m,
+                &ExportOptions::default(),
+                Replace::NoClobber,
+            )
+        },
+    );
+    assert!(res.is_err());
+    assert!(calls.full >= 1 && calls.plain == 0, "{calls:?}");
+    assert!(!jpg2.exists());
+    let partials: Vec<_> = fs::read_dir(dir.path())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+        .collect();
+    assert!(partials.is_empty(), "{partials:?}");
+    Ok(())
+}
