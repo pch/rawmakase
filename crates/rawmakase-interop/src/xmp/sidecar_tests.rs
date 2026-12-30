@@ -1847,6 +1847,39 @@ fn xmp_dm_pick_merge_updates_both_representations_and_resolves_conflicts() {
     assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
     assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
 
+    // 4d. FLAG merge with flag=0 on a negative-rating sidecar that already has
+    // digiKam:PickLabel="0" or "2" (and no xmpDM:pick) rewrites xmp:Rating="0"
+    // without introducing xmpDM:pick="0" and preserves Pending ("2").
+    for pick_label in ["0", "2"] {
+        let neg_with_dk_unflagged = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmp:Rating="-1"
+    digiKam:PickLabel="{pick_label}"/>
+ </rdf:RDF>
+</x:xmpmeta>"#
+        );
+        let MergeOutcome::Written(xml) =
+            merge(&neg_with_dk_unflagged, &unflagged, SidecarFields::FLAG).unwrap()
+        else {
+            panic!("expected negative rating rewrite for PickLabel={pick_label}");
+        };
+        assert!(xml.contains("xmp:Rating=\"0\""), "{xml}");
+        assert!(
+            xml.contains(&format!("digiKam:PickLabel=\"{pick_label}\"")),
+            "{xml}"
+        );
+        assert!(!xml.contains("xmpDM:pick"), "{xml}");
+        assert_eq!(descriptive::read(&xml).unwrap().flag, Some(0));
+        assert_eq!(
+            merge(&xml, &unflagged, SidecarFields::FLAG).unwrap(),
+            MergeOutcome::Unchanged
+        );
+    }
+
     let malformed_dk = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""

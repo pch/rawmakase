@@ -529,8 +529,10 @@ pub fn merge(
             new_attrs.push((XMP, "Rating".into(), rating_val.to_string()));
             wrote_rating = true;
 
-            let explicit_flag = xmp_dm_flag.is_some() || digikam_flag.is_some();
-            if fields.contains(SidecarFields::FLAG) || !explicit_flag {
+            // Only materialize the flag here when the negative rating was the
+            // sole valid flag encoding; otherwise let the FLAG branch below
+            // handle explicit xmpDM:pick / digiKam:PickLabel values consistently.
+            if xmp_dm_flag.is_none() && digikam_flag.is_none() {
                 emit_flag(flag_val, true, true, &mut strip_props, &mut new_attrs);
                 wrote_flag = true;
             }
