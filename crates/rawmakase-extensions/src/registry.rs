@@ -397,7 +397,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let written = (|| -> std::io::Result<()> {
         let mut file = std::fs::File::create_new(&staged)?;
         std::io::Write::write_all(&mut file, bytes)?;
-        file.sync_all()?;
+        crate::sync_file(&file)?;
         drop(file);
         std::fs::rename(&staged, dir.join(name))
     })();

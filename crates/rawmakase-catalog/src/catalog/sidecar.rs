@@ -1391,7 +1391,7 @@ pub fn write_file(
         // Best-effort: volumes without xattrs (FAT/exFAT/tmpfs) still succeed.
         let _ = crate::fsops::copy_extras(&target.path, &staged_path, Some(&file));
     }
-    file.sync_all()
+    crate::storage::sync_file(&file)
         .with_context(|| format!("could not sync {}", staged_path.display()))?;
     drop(file);
 

@@ -38,6 +38,8 @@ pub mod mock;
 mod run;
 #[cfg(not(target_arch = "wasm32"))]
 mod shm;
+#[cfg(not(target_arch = "wasm32"))]
+mod sync;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::Host;
@@ -49,6 +51,8 @@ pub use rawmakase_extension_protocol::{ErrorCode, RemoteError};
 pub use run::{Context, Extension, ServeOptions};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shm::mapped_buffers;
+#[cfg(not(target_arch = "wasm32"))]
+pub use sync::sync_file;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod handlers {

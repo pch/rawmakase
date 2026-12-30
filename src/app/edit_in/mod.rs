@@ -1177,7 +1177,7 @@ fn import(
             .with_context(|| format!("a copy could not be made in {}", folder.display()))?;
         std::io::copy(&mut std::fs::File::open(path)?, staged.as_file_mut())
             .with_context(|| format!("{} could not be copied", path.display()))?;
-        staged.as_file().sync_all()?;
+        crate::storage::sync_file(staged.as_file())?;
         // Names found taken on publishing or already claimed by the catalog
         // (including paired sidecars, offline or not): each is passed over.
         let mut taken = Vec::new();

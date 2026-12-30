@@ -270,13 +270,16 @@ impl LaunchGuard {
                 .seek(SeekFrom::Start(0))
                 .and_then(|_| file.set_len(0))
                 .and_then(|_| file.write_all(ACTIVE_MARKER))
-                .and_then(|_| file.sync_data());
+                .and_then(|_| crate::storage::sync_file(&file));
         }
         (Some(Self { file }), previous_unclean)
     }
     /// Clears the active marker and releases the lock on a clean shutdown.
     pub fn mark_clean(self) {
-        let _ = self.file.set_len(0).and_then(|_| self.file.sync_data());
+        let _ = self
+            .file
+            .set_len(0)
+            .and_then(|_| crate::storage::sync_file(&self.file));
     }
 }
 
