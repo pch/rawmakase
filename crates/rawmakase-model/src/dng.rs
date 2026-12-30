@@ -768,9 +768,9 @@ fn warps_2(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
         .filter(|at| matches!(ops[*at].id, 1 | 2 | 14) && !for_older(*at))
         .collect();
     let (&first, &last) = (applied.first()?, applied.last()?);
-    // The renderer has a vignette before the warp and a gain map before or after it, neither
-    // within.
-    if applied.len() > 2 || (ops[first..last].iter()).any(|op| matches!(op.id, 3 | 9)) {
+    // Two at most, with nothing between them: the renderer has no gain map or vignette there,
+    // and opcodes this reader doesn't know could move the image too.
+    if last > first + 1 {
         return None;
     }
     let mut warps = (applied.iter())
@@ -1168,7 +1168,16 @@ mod tests {
             ),
             (vec![(14, 1, ca(0.899, 0.9)), old()], [0.8; 2]),
             (vec![(14, 1, reciprocal), old()], [0.8; 2]),
-            // The renderer has no gain map or vignette between the two.
+            // A gain map, a vignette or an opcode not read here (TrimBounds) between the two.
+            (
+                vec![
+                    (14, 1, ca(0.999, 1.)),
+                    (6, 1, vec![0; 16]),
+                    (14, 1, new(0.9)),
+                    old(),
+                ],
+                [0.8; 2],
+            ),
             (
                 vec![
                     (14, 1, ca(0.999, 1.)),
