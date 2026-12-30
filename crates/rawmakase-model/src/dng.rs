@@ -643,7 +643,7 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
     ))
 }
 
-/// How far, in pixels, what a correction leaves out of a file's warps may move the image.
+/// How far, in pixels, all that a correction leaves out of a file's warps may move the image.
 const WARP_LEFT_OUT: f64 = 0.5;
 /// The spans of a table for warps read together: degree 14 bends more than the 32 of a
 /// WarpRectilinear's follow.
@@ -658,11 +658,13 @@ struct RadialWarp {
     /// From our radius to the opcode's.
     to_opcode: f64,
     reach: f32,
+    /// How far its tangential terms, which aren't rendered, move a corner at most, in
+    /// opcode radii.
+    sideways: f64,
 }
 impl RadialWarp {
-    /// `None` for one that is broken, or whose tangential terms move the image by more than
-    /// [`WARP_LEFT_OUT`].
-    fn read(op: &Opcode, frame: Option<[f32; 2]>) -> Option<Self> {
+    /// `None` for one that is broken.
+    fn read(op: &Opcode, frame: [f32; 2]) -> Option<Self> {
         let long = |b: Option<&[u8; 4]>| b.map(|b| u32::from_be_bytes(*b));
         let planes = long(op.params.first_chunk())? as usize;
         // Per plane 4 radial and 2 tangential terms, or 15 and 2 and the valid range; then
@@ -683,9 +685,8 @@ impl RadialWarp {
             return None;
         }
         let (centre, to_opcode, knots) =
-            opcode_frame(v[planes * terms], v[planes * terms + 1], frame)?;
-        let reach = *knots.last()?;
-        let corner = frame.map_or(f64::INFINITY, |[w, h]| f64::from(w.hypot(h) * 0.5 * reach));
+            opcode_frame(v[planes * terms], v[planes * terms + 1], Some(frame))?;
+        let mut sideways: f64 = 0.;
         let mut read = Vec::new();
         for k in v.chunks_exact(terms).take(planes) {
             let mut radial = [0.; 15];
@@ -698,12 +699,10 @@ impl RadialWarp {
                 radial.copy_from_slice(&k[..15]);
                 (&k[15..17], [k[17], k[18]])
             };
-            let sideways = 3. * tangential[0].hypot(tangential[1]);
-            if !(0. <= valid[0] && valid[0] < valid[1] && valid[1] <= 1.)
-                || (sideways > 0. && sideways * corner > WARP_LEFT_OUT)
-            {
+            if !(0. <= valid[0] && valid[0] < valid[1] && valid[1] <= 1.) {
                 return None;
             }
+            sideways = sideways.max(3. * tangential[0].hypot(tangential[1]));
             read.push((radial, valid));
         }
         Some(Self {
@@ -711,7 +710,8 @@ impl RadialWarp {
             reciprocal,
             centre,
             to_opcode: f64::from(to_opcode),
-            reach,
+            reach: *knots.last()?,
+            sideways,
         })
     }
     /// The source radius over the output radius `r` for a channel (red, green, blue).
@@ -747,7 +747,10 @@ impl RadialWarp {
 /// by its first WarpRectilinear alone.
 fn read_warp(list: &[u8], frame: Option<[f32; 2]>) -> (Option<usize>, Option<Warp>) {
     let (ops, all) = parse(list);
-    if all && let Some((at, warp)) = combined_warp(&ops, frame) {
+    if all
+        && let Some(frame) = frame
+        && let Some((at, warp)) = combined_warp(&ops, frame)
+    {
         return (Some(at), Some(warp));
     }
     let at = ops.iter().position(|op| op.id == 1);
@@ -756,9 +759,9 @@ fn read_warp(list: &[u8], frame: Option<[f32; 2]>) -> (Option<usize>, Option<War
 /// [`read_warp`] for a list with a WarpRectilinear2. Pixel phones write two of them, the
 /// lateral CA and then the distortion: each warps what the ones before it left, so an output
 /// radius goes through the last one first. They are taken about the centre of the strongest,
-/// and not together where that moves the image by more than [`WARP_LEFT_OUT`]: a zoomed
-/// photo's lateral CA names a centre far off the image's.
-fn combined_warp(ops: &[Opcode], frame: Option<[f32; 2]>) -> Option<(usize, Warp)> {
+/// without tangential terms and as tables, and not at all where that moves the image by more
+/// than [`WARP_LEFT_OUT`]: a zoomed photo's lateral CA names a centre far off the image's.
+fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     if !ops.iter().any(|op| op.id == 14) {
         return None;
     }
@@ -769,10 +772,11 @@ fn combined_warp(ops: &[Opcode], frame: Option<[f32; 2]>) -> Option<(usize, Warp
     let applied: Vec<usize> = (0..ops.len())
         .filter(|at| matches!(ops[*at].id, 1 | 2 | 14) && !for_older(*at))
         .collect();
-    // The correction has its gain map before or after the warp, not within it.
+    // The correction has its vignette before the warp and its gain map before or after it,
+    // neither within.
     if ops[*applied.first()?..*applied.last()?]
         .iter()
-        .any(|op| op.id == 9)
+        .any(|op| matches!(op.id, 3 | 9))
     {
         return None;
     }
@@ -780,29 +784,39 @@ fn combined_warp(ops: &[Opcode], frame: Option<[f32; 2]>) -> Option<(usize, Warp
         .map(|at| RadialWarp::read(&ops[*at], frame))
         .collect::<Option<Vec<_>>>()?;
     let main = (warps.iter()).max_by(|a, b| a.strength().total_cmp(&b.strength()))?;
-    let [width, height] = frame.unwrap_or_default();
+    let [width, height] = frame.map(f64::from);
+    let half = width.hypot(height) * 0.5;
     let apart = |w: &RadialWarp| {
         let [x, y] = [0, 1].map(|i| f64::from(w.centre[i] - main.centre[i]));
-        (x * f64::from(width)).hypot(y * f64::from(height))
+        (x * width).hypot(y * height)
     };
-    if (warps.iter()).any(|w| apart(w) * w.strength() > WARP_LEFT_OUT) {
-        return None;
-    }
+    let mut left_out: f64 = (warps.iter())
+        .map(|w| w.sideways * half * f64::from(w.reach) + apart(w) * w.strength())
+        .sum();
     let ratio = |channel: usize, r: f32| {
         let r = f64::from(r);
         (warps.iter().rev()).fold(1., |ratio, w| ratio * w.ratio(channel, r * ratio))
     };
-    let curve = |f: &dyn Fn(f32) -> f64| {
-        let knots: Vec<f32> = (0..=COMBINED_SPANS)
-            .map(|i| i as f32 / COMBINED_SPANS as f32 * main.reach)
-            .collect();
+    // A table of `f`, and how far it is off between its knots.
+    let mut curve = |f: &dyn Fn(f32) -> f64| {
+        let radius = |span: f32| span / COMBINED_SPANS as f32 * main.reach;
+        let knots: Vec<f32> = (0..=COMBINED_SPANS).map(|i| radius(i as f32)).collect();
         let values = knots.iter().map(|r| f(*r) as f32).collect();
-        Radial::new(knots, values)
+        let table = Radial::new(knots, values)?;
+        let off = (0..4 * COMBINED_SPANS).map(|i| {
+            let r = radius(i as f32 * 0.25);
+            (f64::from(table.eval(r)) - f(r)).abs() * f64::from(r) * half
+        });
+        left_out += off.fold(0., f64::max);
+        Some(table)
     };
     let changes = |r: &Radial| r.values.iter().any(|v| (v - 1.).abs() > 1e-6);
     let distortion = curve(&|r| ratio(1, r))?;
     let red = curve(&|r| ratio(0, r) / ratio(1, r))?;
     let blue = curve(&|r| ratio(2, r) / ratio(1, r))?;
+    if left_out > WARP_LEFT_OUT {
+        return None;
+    }
     let warp = (
         Some(distortion).filter(changes),
         (changes(&red) || changes(&blue)).then_some([red, blue]),
@@ -1195,30 +1209,45 @@ mod tests {
         for (term, value) in [(17, 1.), (17, -0.1), (18, 0.), (18, 1.1), (0, f64::NAN)] {
             is(with(term, value), 0.8, "an invalid range or term");
         }
-        // An earlier warp about a point 400 px away: a weak one is taken about the other's.
-        let about = |k: f64| {
-            let first = warp2(&[&[k]], [0.6, 0.5]);
-            flagged([(14, 1, first), (14, 1, warp2(&[&[0.95]], mid)), old()])
+        // Earlier warps about a point 400 px away: weak ones are taken about the other's.
+        let about = |ks: &[f64]| {
+            let first = ks.iter().map(|k| (14, 1, warp2(&[&[*k]], [0.6, 0.5])));
+            flagged(first.chain([(14, 1, warp2(&[&[0.95]], mid)), old()]))
         };
-        is(about(1.0001), 0.9501, "0.04 px");
-        is(about(0.9), 0.8, "40 px");
-        // Its light would be sampled between the two warps.
+        is(about(&[1.0001]), 0.9501, "0.04 px");
+        is(about(&[0.9]), 0.8, "40 px");
+        is(about(&[0.999]), 0.949, "0.4 px");
+        is(about(&[0.999, 0.999]), 0.8, "twice 0.4 px");
+        // 0.9 and a Chebyshev polynomial of degree 14, which bends most near the corner.
+        let bent = |a: f64| {
+            let t = [-1., 98., -1568., 9408., -26880., 39424., -28672., 8192.];
+            let mut k = [0.; 15];
+            for (i, t) in t.iter().enumerate() {
+                k[2 * i] = a * t;
+            }
+            k[0] += 0.9;
+            flagged([(14, 1, warp2(&[&k], mid)), old()])
+        };
+        is(bent(1e-4), 0.9, "a table 0.02 px off between its knots");
+        is(bent(0.01), 0.8, "one 2.4 px off");
+        // A gain map would be sampled between the two warps, and a vignette would be lost.
         let gains = || gain_map([0, 0, 3024, 4032], 0, 3, 1, &[2.; 6]);
+        let vignette = || be(&[0.3, 0.1, 0., 0., 0., 0.5, 0.5]);
         let new = (14, 1, warp2(&[&[0.9]], mid));
-        let within = flagged([new.clone(), (9, 0, gains()), old()]);
-        is(within, 0.8, "a gain map within");
+        for (id, between) in [(9, gains()), (3, vignette())] {
+            let list = flagged([new.clone(), (id, 0, between), old()]);
+            is(list, 0.8, "a gain map or vignette within");
+        }
+        let list = flagged([new.clone(), (3, 0, vignette()), new.clone(), old()]);
+        let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
+        assert!(lens.vignetting.is_some(), "it comes before the older warp");
         let mut cut = flagged([new, old(), old()]);
         cut.truncate(cut.len() - 1);
         is(cut, 0.8, "a list that ends early");
         // The vignette and the gain map lie before the warp that applies.
         let mut broken = warp2(&[&[0.9]], mid);
         broken.truncate(100);
-        let list = flagged([
-            (14, 1, broken),
-            (3, 0, be(&[0.3, 0.1, 0., 0., 0., 0.5, 0.5])),
-            (9, 0, gains()),
-            old(),
-        ]);
+        let list = flagged([(14, 1, broken), (3, 0, vignette()), (9, 0, gains()), old()]);
         let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
         assert!(lens.vignetting.is_some());
         assert!(!lens.gain_map.unwrap().after_warp);
