@@ -11,7 +11,7 @@ use crate::xml::{
     escape_attribute, escape_text,
     ns::{
         ACDSEE, CRS, DC, DIGIKAM, EXIF, LR, MEDIA_PRO, MICROSOFT_PHOTO, PHOTOSHOP, RAWMAKASE, RDF,
-        TIFF, XML, XMP,
+        TIFF, XML, XMP, XMP_DM,
     },
 };
 use crate::xmp::{
@@ -188,6 +188,30 @@ fn pick_label_code(flag: i32) -> &'static str {
         -1 => "1",
         1 => "3",
         _ => "0",
+    }
+}
+
+/// Replaces digiKam's `digiKam:PickLabel` (when `write_digikam` is true) and
+/// Lightroom Classic's `xmpDM:pick` (when `write_xmp_dm` is true) with the
+/// canonical representations of `flag_val`.
+fn emit_flag(
+    flag_val: i32,
+    write_xmp_dm: bool,
+    write_digikam: bool,
+    strip_props: &mut HashSet<(&'static str, &'static str)>,
+    new_attrs: &mut Vec<(&'static str, String, String)>,
+) {
+    if write_xmp_dm {
+        strip_props.insert((XMP_DM, "pick"));
+        new_attrs.push((XMP_DM, "pick".into(), flag_val.to_string()));
+    }
+    if write_digikam {
+        strip_props.insert((DIGIKAM, "PickLabel"));
+        new_attrs.push((
+            DIGIKAM,
+            "PickLabel".into(),
+            pick_label_code(flag_val).into(),
+        ));
     }
 }
 
@@ -483,7 +507,14 @@ pub fn merge(
         .as_deref()
         .and_then(|s| s.parse::<f64>().ok())
         .is_some_and(|v| v.is_finite() && v < 0.0);
-    let has_pick_label = raw_text(&descriptions, DIGIKAM, "PickLabel").is_some();
+    let raw_xmp_dm_pick = raw_text(&descriptions, XMP_DM, "pick");
+    let xmp_dm_flag = raw_xmp_dm_pick
+        .as_deref()
+        .and_then(descriptive::xmp_dm_pick);
+    let raw_pick_label = raw_text(&descriptions, DIGIKAM, "PickLabel");
+    let digikam_flag = raw_pick_label
+        .as_deref()
+        .and_then(descriptive::digikam_pick_label);
 
     let mut wrote_rating = false;
     let mut wrote_flag = false;
@@ -498,24 +529,20 @@ pub fn merge(
             new_attrs.push((XMP, "Rating".into(), rating_val.to_string()));
             wrote_rating = true;
 
-            strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((
-                DIGIKAM,
-                "PickLabel".into(),
-                pick_label_code(flag_val).into(),
-            ));
-            wrote_flag = true;
+            // Only materialize the flag here when the negative rating was the
+            // sole valid flag encoding; otherwise let the FLAG branch below
+            // handle explicit xmpDM:pick / digiKam:PickLabel values consistently.
+            if xmp_dm_flag.is_none() && digikam_flag.is_none() {
+                emit_flag(flag_val, true, true, &mut strip_props, &mut new_attrs);
+                wrote_flag = true;
+            }
         } else if fields.contains(SidecarFields::FLAG)
-            && (!has_pick_label || existing.flag != Some(-1))
+            && (xmp_dm_flag != Some(-1) || digikam_flag != Some(-1))
         {
             // Keep Bridge/darktable's negative rating untouched while setting
-            // digiKam's PickLabel to Rejected when absent or contradicting it.
-            strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((
-                DIGIKAM,
-                "PickLabel".into(),
-                pick_label_code(flag_val).into(),
-            ));
+            // Lightroom's xmpDM:pick and digiKam's PickLabel to Rejected when
+            // either is absent or contradicts it.
+            emit_flag(flag_val, true, true, &mut strip_props, &mut new_attrs);
             wrote_flag = true;
         } else {
             // Negative xmp:Rating stays untouched for rejected unrated photos.
@@ -536,14 +563,28 @@ pub fn merge(
     }
 
     if fields.contains(SidecarFields::FLAG) && !wrote_flag {
-        let unchanged = existing.flag == Some(flag_val) && (flag_val == 0 || has_pick_label);
+        let unchanged = if flag_val == 0 {
+            existing.flag == Some(0)
+                && (raw_xmp_dm_pick.is_none() || xmp_dm_flag == Some(0))
+                && (raw_pick_label.is_none() || digikam_flag == Some(0))
+        } else {
+            xmp_dm_flag == Some(flag_val) && digikam_flag == Some(flag_val)
+        };
         if !unchanged {
-            strip_props.insert((DIGIKAM, "PickLabel"));
-            new_attrs.push((
-                DIGIKAM,
-                "PickLabel".into(),
-                pick_label_code(flag_val).into(),
-            ));
+            // Only emit xmpDM:pick="0" when updating or repairing an existing
+            // xmpDM:pick so fresh/digiKam-only unflagged sidecars do not shadow
+            // later digiKam PickLabel edits, and keep digiKam Pending ("2")
+            // intact when only repairing a malformed xmpDM:pick on flag=0.
+            let write_xmp_dm = flag_val != 0 || raw_xmp_dm_pick.is_some();
+            let preserve_pending =
+                flag_val == 0 && existing.flag == Some(0) && raw_pick_label.as_deref() == Some("2");
+            emit_flag(
+                flag_val,
+                write_xmp_dm,
+                !preserve_pending,
+                &mut strip_props,
+                &mut new_attrs,
+            );
         }
     }
 
@@ -863,6 +904,7 @@ fn has_prop(descriptions: &[Node<'_, '_>], ns: &str, local: &str) -> bool {
 fn canonical_prefix(uri: &str) -> &'static str {
     match uri {
         XMP => "xmp",
+        XMP_DM => "xmpDM",
         DIGIKAM => "digiKam",
         DC => "dc",
         LR => "lr",

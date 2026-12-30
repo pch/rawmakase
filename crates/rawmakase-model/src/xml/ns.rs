@@ -8,6 +8,8 @@ pub const CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 pub const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 pub const XMP_MM: &str = "http://ns.adobe.com/xap/1.0/mm/";
 pub const XMP_NOTE: &str = "http://ns.adobe.com/xmp/note/";
+/// XMP Dynamic Media (`xmpDM:`), of Lightroom Classic's pick/reject flag (`xmpDM:pick`).
+pub const XMP_DM: &str = "http://ns.adobe.com/xmp/1.0/DynamicMedia/";
 pub const DC: &str = "http://purl.org/dc/elements/1.1/";
 pub const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 /// IPTC Core (`Iptc4xmpCore:`), of a photo's sublocation.

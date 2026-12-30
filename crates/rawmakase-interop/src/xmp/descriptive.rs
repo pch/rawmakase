@@ -4,7 +4,7 @@
 //! and digiKam's properties are read as digiKam documents and writes them.
 use crate::metadata::{Capture, LangAlt, Location, Value};
 use crate::model::orientation::Orientation;
-use crate::xml::ns::{DC, DIGIKAM, EXIF, IPTC_CORE, LR, PHOTOSHOP, RDF, TIFF, XML, XMP};
+use crate::xml::ns::{DC, DIGIKAM, EXIF, IPTC_CORE, LR, PHOTOSHOP, RDF, TIFF, XML, XMP, XMP_DM};
 use anyhow::{Result, ensure};
 use roxmltree::Node;
 
@@ -213,12 +213,11 @@ pub fn read(text: &str) -> Result<Read> {
             })
         }),
         flag: p
-            .text(DIGIKAM, "PickLabel")
-            .and_then(|f| match f.as_str() {
-                "1" => Some(-1),
-                "3" => Some(1),
-                "" | "0" | "2" => Some(0),
-                _ => None,
+            .text(XMP_DM, "pick")
+            .and_then(|f| xmp_dm_pick(&f))
+            .or_else(|| {
+                p.text(DIGIKAM, "PickLabel")
+                    .and_then(|f| digikam_pick_label(&f))
             })
             .or_else(|| {
                 // Adobe writes -1 for a rejected photo, in any spelling of
@@ -288,6 +287,30 @@ fn keywords(p: &Packet) -> Option<Vec<Vec<String>>> {
             }
             Some(paths)
         }
+    }
+}
+
+/// Parses Lightroom Classic's `xmpDM:pick` value (`1` picked, `0` or empty
+/// unflagged, `-1` rejected).
+pub(super) fn xmp_dm_pick(text: &str) -> Option<i32> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    match text.parse::<i32>().ok()? {
+        v @ -1..=1 => Some(v),
+        _ => None,
+    }
+}
+
+/// Maps digiKam's `digiKam:PickLabel` code to RAWmakase's flag (`1` picked,
+/// `0` unflagged/pending/empty, `-1` rejected).
+pub(super) fn digikam_pick_label(text: &str) -> Option<i32> {
+    match text.trim() {
+        "1" => Some(-1),
+        "3" => Some(1),
+        "" | "0" | "2" => Some(0),
+        _ => None,
     }
 }
 
