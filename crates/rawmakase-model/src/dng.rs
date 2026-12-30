@@ -782,18 +782,16 @@ fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     let warps = (applied.iter())
         .map(|at| FileWarp::read(&ops[*at], frame))
         .collect::<Option<Vec<_>>>()?;
-    // About the last one's centre if that will do: a file's distortion, whose copy for older
-    // readers and whose vignette have the same.
-    warps.iter().rev().find_map(|about| {
-        let (warp, off) = one_correction(&warps, about, frame.map(f64::from))?;
-        (off <= WARP_OFF).then_some((applied[0], warp))
-    })
+    let (warp, off) = one_correction(&warps, frame.map(f64::from))?;
+    (off <= WARP_OFF).then_some((applied[0], warp))
 }
-/// `warps` as one correction about the centre of one of them, `about`, without tangential
-/// terms, and how far it is off at most, in pixels, from the warps applied one by one. Pixel
-/// phones write two, the lateral CA and then the distortion: each warps what the ones before
-/// it left, so an output position goes through the last one first.
-fn one_correction(warps: &[FileWarp], about: &FileWarp, frame: [f64; 2]) -> Option<(Warp, f64)> {
+/// `warps` as one correction, without tangential terms, and how far it is off at most, in
+/// pixels, from the warps applied one by one. Pixel phones write two, the lateral CA and then
+/// the distortion: each warps what the ones before it left, so an output position goes through
+/// the last one first. The correction is about the last one's centre, as are a file's vignette
+/// and the copy for older readers.
+fn one_correction(warps: &[FileWarp], frame: [f64; 2]) -> Option<(Warp, f64)> {
+    let about = warps.last()?;
     let ratio = |channel: usize, r: f32| {
         let r = f64::from(r);
         (warps.iter().rev()).fold(1., |ratio, w| ratio * w.ratio(channel, r * ratio))
@@ -1287,12 +1285,22 @@ mod tests {
         let list = flagged([new.clone(), (3, 0, vignette()), new.clone(), old()]);
         let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
         assert!(lens.vignetting.is_some(), "it comes before the older warp");
-        // Two weak warps about different centres: about the last one's, the vignette's too.
-        let weak = |x: f64| (14, 1, warp2(&[&[0.999]], [x, 0.5]));
-        let list = flagged([(3, 0, vignette()), weak(0.6), weak(0.5), old()]);
-        let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
-        assert!((lens.distortion.unwrap().eval(0.5) - 0.998).abs() < 1e-4);
-        assert!(lens.vignetting.is_some());
+        // Two weak warps about different centres are read about the last one's, which is the
+        // vignette's, or not at all, even where the first one's would be closer (0.4 px).
+        let weak = |k: f64, x: f64| (14, 1, warp2(&[&[k]], [x, 0.5]));
+        for (first, scale) in [(0.999, 0.998), (0.9987, 0.8)] {
+            let list = [
+                (3, 0, vignette()),
+                weak(first, 0.6),
+                weak(0.999, 0.5),
+                old(),
+            ];
+            let lens = dng_with(4032, 3024, &[(51022, flagged(list))])
+                .lens
+                .unwrap();
+            assert!((lens.distortion.unwrap().eval(0.5) - scale).abs() < 1e-4);
+            assert!(lens.vignetting.is_some(), "{first}");
+        }
         let four = flagged(vec![new.clone(); 4].into_iter().chain([old()]));
         is(four, 0.6561, "four warps");
         let many = flagged(vec![new.clone(); 5].into_iter().chain([old()]));
