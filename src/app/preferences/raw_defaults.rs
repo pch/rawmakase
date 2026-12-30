@@ -495,8 +495,8 @@ impl Editor {
         let open_meta = self.core.document.metadata.clone();
         let form = &mut self.preferences.raw_defaults;
         let palette = theme::palette(ui.ctx());
-        let field_w = (ui.available_width() - LABEL_COL_W - space::M).max(200.);
-        let primary_w = (field_w - ACTION_BTN_W - space::M).max(160.);
+        let field_w = (ui.available_width() - LABEL_COL_W - space::M).max(120.);
+        let primary_w = (field_w - ACTION_BTN_W - space::M).max(120.);
 
         group(ui, "Raw Defaults");
         form_row(ui, "Master", |ui| {
@@ -2694,6 +2694,51 @@ mod tests {
         // Clicking the first Remove button deletes the Fujifilm X100F camera override.
         let _ = click_at(&mut editor, centre(&remove_btns[0]));
         assert!(editor.core.raw_defaults().settings().cameras.is_empty());
+
+        // Even at the narrowest 150%-scaled Preferences viewport (600×433 logical pt),
+        // saved-rule Remove buttons remain inside the page clip (`viewport.x - 28.`).
+        editor
+            .core
+            .set_raw_defaults(Arc::new(DevelopDefaults::with_presets(
+                RawDefaults {
+                    camera_overrides: true,
+                    cameras: vec![CameraDefault {
+                        camera: "Fujifilm X100F".into(),
+                        choice: DefaultChoice::Rawmakase,
+                    }],
+                    ..Default::default()
+                },
+                |_| None,
+            )));
+        editor.onboarding.visible = false;
+        editor.preferences.open = true;
+        editor.preferences.tab = crate::app::preferences::Tab::Profiles;
+        let viewport = egui::vec2(600., 433.);
+        let mut narrow_tree = None;
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, viewport)),
+                    ..Default::default()
+                },
+                |ui| editor.preferences_window(ui.ctx()),
+            );
+            out.textures_delta.clear();
+            narrow_tree = out.platform_output.accesskit_update;
+        }
+        let narrow_tree = narrow_tree.expect("accesskit on");
+        let page_clip_right = f64::from(viewport.x) - 28.;
+        let remove = narrow_tree
+            .nodes
+            .iter()
+            .map(|(_, n)| n)
+            .find(|n| n.label() == Some("Remove"))
+            .expect("Remove button in narrow viewport");
+        let b = bounds(remove);
+        assert!(
+            b.x0 >= 0. && b.x1 <= page_clip_right,
+            "Remove button {b:?} clipped horizontally past {page_clip_right} in {viewport:?}"
+        );
     }
 
     /// Raw Defaults & Picture Style Preferences states, for `RAWMAKASE_UI_SHOTS`
