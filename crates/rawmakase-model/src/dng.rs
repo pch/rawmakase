@@ -803,11 +803,11 @@ fn one_correction(warps: &[FileWarp], about: &FileWarp, frame: [f64; 2]) -> Opti
     let red = table(&|r| ratio(0, r) / ratio(1, r))?;
     let blue = table(&|r| ratio(2, r) / ratio(1, r))?;
     // Compared from the centre to the corners and to points between them, four times between
-    // knots and where a valid range ends.
+    // knots and at both ends and in the middle of each valid range.
     let ends = (warps.iter()).flat_map(|w| {
-        w.planes
-            .iter()
-            .map(move |(_, [_, to], _)| (to / w.to_opcode) as f32)
+        (w.planes.iter())
+            .flat_map(|(_, [from, to], _)| [*from, (from + to) * 0.5, *to])
+            .map(|r| (r / w.to_opcode) as f32)
     });
     let radii: Vec<f32> = (0..=4 * COMBINED_SPANS)
         .map(|i| radius(i as f32 * 0.25))
