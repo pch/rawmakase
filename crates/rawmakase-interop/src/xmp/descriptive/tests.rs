@@ -274,3 +274,100 @@ fn headline_and_place_names_are_read_and_a_sidecar_wins() -> Result<()> {
     assert_eq!(place.headline.as_deref(), Some("Harbour at dawn"));
     Ok(())
 }
+
+#[test]
+fn reads_xmp_dm_pick_in_attribute_and_element_forms() -> Result<()> {
+    let packet = |ns: &str, attrs: &str, elems: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about="" {ns} {attrs}>{elems}</rdf:Description>
+            </rdf:RDF></x:xmpmeta>"#
+        )
+    };
+    let dm = r#"xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/""#;
+
+    for (raw, want) in [
+        ("1", Some(1)),
+        ("0", Some(0)),
+        ("-1", Some(-1)),
+        ("", Some(0)),
+        ("+1", Some(1)),
+        ("2", None),
+        ("-2", None),
+        ("1.5", None),
+        ("picked", None),
+    ] {
+        let attr_xml = packet(dm, &format!(r#"xmpDM:pick="{raw}""#), "");
+        assert_eq!(read(&attr_xml)?.flag, want, "attr xmpDM:pick={raw:?}");
+        let elem_xml = packet(dm, "", &format!("<xmpDM:pick>{raw}</xmpDM:pick>"));
+        assert_eq!(read(&elem_xml)?.flag, want, "elem xmpDM:pick={raw:?}");
+    }
+
+    // Matched by namespace URI, not prefix.
+    let custom_prefix = packet(
+        r#"xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/""#,
+        r#"dm:pick="1""#,
+        "",
+    );
+    assert_eq!(read(&custom_prefix)?.flag, Some(1));
+
+    let wrong_ns = packet(
+        r#"xmlns:xmpDM="http://example.com/other/""#,
+        r#"xmpDM:pick="1""#,
+        "",
+    );
+    assert_eq!(read(&wrong_ns)?.flag, None);
+    Ok(())
+}
+
+#[test]
+fn xmp_dm_pick_precedence_and_fallbacks() -> Result<()> {
+    let packet = |attrs: &str| {
+        format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+            <rdf:Description rdf:about=""
+              xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+              xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+              xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+              {attrs}/>
+            </rdf:RDF></x:xmpmeta>"#
+        )
+    };
+
+    // Valid xmpDM:pick wins over conflicting digiKam:PickLabel and xmp:Rating="-1".
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="1" digiKam:PickLabel="1""#))?.flag,
+        Some(1)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="0" digiKam:PickLabel="3""#))?.flag,
+        Some(0)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="-1" digiKam:PickLabel="3""#))?.flag,
+        Some(-1)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="0" xmp:Rating="-1""#))?.flag,
+        Some(0)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="1" xmp:Rating="-1""#))?.flag,
+        Some(1)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="" digiKam:PickLabel="3""#))?.flag,
+        Some(0)
+    );
+
+    // Invalid xmpDM:pick falls back to digiKam:PickLabel, then xmp:Rating="-1".
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="2" digiKam:PickLabel="3""#))?.flag,
+        Some(1)
+    );
+    assert_eq!(
+        read(&packet(r#"xmpDM:pick="invalid" xmp:Rating="-1""#))?.flag,
+        Some(-1)
+    );
+    Ok(())
+}

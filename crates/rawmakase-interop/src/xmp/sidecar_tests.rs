@@ -238,6 +238,7 @@ fn bridge_negative_rating_rules() {
         panic!("expected rewrite on un-reject");
     };
     assert!(xml.contains("xmp:Rating=\"0\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
     assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
     let read = descriptive::read(&xml).unwrap();
     assert_eq!(read.rating, Some(0));
@@ -255,13 +256,15 @@ fn bridge_negative_rating_rules() {
         panic!("expected rewrite on pick");
     };
     assert!(xml.contains("xmp:Rating=\"0\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
     assert!(xml.contains("digiKam:PickLabel=\"3\""), "{xml}");
     let read = descriptive::read(&xml).unwrap();
     assert_eq!(read.rating, Some(0));
     assert_eq!(read.flag, Some(1));
 
     // 4. Rated 1..=5 while still rejected (mask RATING only): rewrites
-    // xmp:Rating to "4" AND emits digiKam:PickLabel="1" so rejection stays.
+    // xmp:Rating to "4" AND emits xmpDM:pick="-1" and digiKam:PickLabel="1"
+    // so rejection stays in both Lightroom and digiKam.
     let rated_rejected = SidecarMetadata {
         rating: 4,
         flag: -1,
@@ -274,6 +277,7 @@ fn bridge_negative_rating_rules() {
         panic!("expected rewrite on rating rejected photo");
     };
     assert!(xml.contains("xmp:Rating=\"4\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"-1\""), "{xml}");
     assert!(xml.contains("digiKam:PickLabel=\"1\""), "{xml}");
     let read = descriptive::read(&xml).unwrap();
     assert_eq!(read.rating, Some(4));
@@ -581,8 +585,55 @@ fn bridge_negative_rating_with_contradicting_pick_label_updates_on_reject() {
         panic!("expected PickLabel rewrite when existing PickLabel contradicts rejection");
     };
     assert!(xml.contains("xmp:Rating=\"-1\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"-1\""), "{xml}");
     assert!(xml.contains("digiKam:PickLabel=\"1\""), "{xml}");
     assert_eq!(descriptive::read(&xml).unwrap().flag, Some(-1));
+    // Re-merging when both representations already agree is a no-op.
+    assert_eq!(
+        merge(&xml, &reject, SidecarFields::FLAG).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // Bridge negative rating with only digiKam:PickLabel="1" still adds
+    // xmpDM:pick="-1" when FLAG is saved, while preserving xmp:Rating="-1".
+    let digikam_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmp:Rating="-1"
+    digiKam:PickLabel="1"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(upgraded) =
+        merge(digikam_only, &reject, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected xmpDM:pick addition for rejected Bridge/digiKam sidecar");
+    };
+    assert!(upgraded.contains("xmp:Rating=\"-1\""), "{upgraded}");
+    assert!(upgraded.contains("xmpDM:pick=\"-1\""), "{upgraded}");
+    assert!(upgraded.contains("digiKam:PickLabel=\"1\""), "{upgraded}");
+
+    // Bridge negative rating with contradicting xmpDM:pick="0" rewrites both.
+    let lr_contradicting = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmp:Rating="-1"
+    xmpDM:pick="0"
+    digiKam:PickLabel="1"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(fixed) =
+        merge(lr_contradicting, &reject, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected rewrite when xmpDM:pick contradicts rejection");
+    };
+    assert!(fixed.contains("xmp:Rating=\"-1\""), "{fixed}");
+    assert!(fixed.contains("xmpDM:pick=\"-1\""), "{fixed}");
+    assert!(fixed.contains("digiKam:PickLabel=\"1\""), "{fixed}");
 }
 
 #[test]
@@ -1569,4 +1620,282 @@ fn matches_develop_and_is_external_develop_distinguish_echo_vs_external() {
  </rdf:RDF>
 </x:xmpmeta>"#;
     assert!(!is_external_develop(cleared, Some(lr_xmp)));
+}
+
+#[test]
+fn fresh_sidecar_writes_xmp_dm_pick_and_digikam_pick_label_for_all_states() {
+    for (flag, want_dm, want_dk) in [(1, Some("1"), "3"), (0, None, "0"), (-1, Some("-1"), "1")] {
+        let data = SidecarMetadata {
+            creator_tool: "RAWmakase 0.15.0".into(),
+            now: "2026-12-30T12:00:00Z".into(),
+            flag,
+            ..Default::default()
+        };
+        let xml = write_new(&data);
+        match want_dm {
+            Some(v) => {
+                assert!(
+                    xml.contains("xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\""),
+                    "flag={flag}: {xml}"
+                );
+                assert!(
+                    xml.contains(&format!("xmpDM:pick=\"{v}\"")),
+                    "flag={flag}: {xml}"
+                );
+            }
+            None => {
+                assert!(!xml.contains("xmpDM:pick"), "flag={flag}: {xml}");
+            }
+        }
+        assert!(
+            xml.contains(&format!("digiKam:PickLabel=\"{want_dk}\"")),
+            "flag={flag}: {xml}"
+        );
+        assert_eq!(descriptive::read(&xml).unwrap().flag, Some(flag));
+        assert_eq!(
+            merge(&xml, &data, SidecarFields::ALL).unwrap(),
+            MergeOutcome::Unchanged,
+            "flag={flag} re-merge ALL"
+        );
+        assert_eq!(
+            merge(&xml, &data, SidecarFields::FLAG).unwrap(),
+            MergeOutcome::Unchanged,
+            "flag={flag} re-merge FLAG"
+        );
+    }
+
+    // Fresh unflagged sidecar omits xmpDM:pick so a subsequent digiKam pick
+    // edit still reads back as picked, while unflagging a previously picked
+    // sidecar explicitly writes xmpDM:pick="0" for Lightroom Classic.
+    let unflagged = SidecarMetadata {
+        creator_tool: "RAWmakase 0.15.0".into(),
+        now: "2026-12-30T12:00:00Z".into(),
+        rating: 4,
+        flag: 0,
+        ..Default::default()
+    };
+    let fresh_unflagged = write_new(&unflagged);
+    let after_digikam =
+        fresh_unflagged.replace("digiKam:PickLabel=\"0\"", "digiKam:PickLabel=\"3\"");
+    assert_eq!(descriptive::read(&after_digikam).unwrap().flag, Some(1));
+
+    let picked = SidecarMetadata {
+        flag: 1,
+        ..unflagged.clone()
+    };
+    let MergeOutcome::Written(after_pick) =
+        merge(&fresh_unflagged, &picked, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected pick write");
+    };
+    assert!(after_pick.contains("xmpDM:pick=\"1\""), "{after_pick}");
+    assert!(
+        after_pick.contains("digiKam:PickLabel=\"3\""),
+        "{after_pick}"
+    );
+    let MergeOutcome::Written(after_unflag) =
+        merge(&after_pick, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected unflag write");
+    };
+    assert!(after_unflag.contains("xmpDM:pick=\"0\""), "{after_unflag}");
+    assert!(
+        after_unflag.contains("digiKam:PickLabel=\"0\""),
+        "{after_unflag}"
+    );
+    assert_eq!(descriptive::read(&after_unflag).unwrap().flag, Some(0));
+}
+
+#[test]
+fn xmp_dm_pick_merge_updates_both_representations_and_resolves_conflicts() {
+    let now = "2026-12-30T12:00:00Z".to_string();
+
+    // 1. Existing digiKam-only picked sidecar gains xmpDM:pick="1" on FLAG merge.
+    let digikam_picked = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    digiKam:PickLabel="3"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let picked = SidecarMetadata {
+        now: now.clone(),
+        flag: 1,
+        ..Default::default()
+    };
+    let MergeOutcome::Written(xml) = merge(digikam_picked, &picked, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected xmpDM:pick to be added");
+    };
+    assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"3\""), "{xml}");
+    assert_eq!(
+        merge(&xml, &picked, SidecarFields::FLAG).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // 1b. Unflagging a digiKam-only picked sidecar updates digiKam:PickLabel="0"
+    // without introducing xmpDM:pick="0".
+    let unflagged = SidecarMetadata {
+        now: now.clone(),
+        flag: 0,
+        ..Default::default()
+    };
+    let MergeOutcome::Written(xml) =
+        merge(digikam_picked, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected digiKam:PickLabel to clear");
+    };
+    assert!(!xml.contains("xmpDM:pick"), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
+
+    // 2. Existing Lightroom-only picked sidecar gains digiKam:PickLabel="3".
+    let lr_picked = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmpDM:pick="1"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) = merge(lr_picked, &picked, SidecarFields::FLAG).unwrap() else {
+        panic!("expected digiKam:PickLabel to be added");
+    };
+    assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"3\""), "{xml}");
+
+    // 3. Conflicting xmpDM:pick="0" + stale digiKam:PickLabel="3" rewrites both
+    // to unflagged when catalog flag is 0.
+    let stale_digikam = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmpDM:pick="0"
+    digiKam:PickLabel="3"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) = merge(stale_digikam, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected stale digiKam:PickLabel to be cleared");
+    };
+    assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(0));
+
+    // 4. Malformed xmpDM:pick or malformed digiKam:PickLabel is repaired on flag=0.
+    let malformed_dm = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmpDM:pick="garbage"
+    digiKam:PickLabel="0"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) = merge(malformed_dm, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected malformed xmpDM:pick to be repaired");
+    };
+    assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
+
+    let malformed_dk = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmpDM:pick="0"
+    digiKam:PickLabel="99"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) = merge(malformed_dk, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected malformed digiKam:PickLabel to be repaired");
+    };
+    assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
+
+    // 5. Lightroom-only unflagged (xmpDM:pick="0") and xmpDM:pick="0" + digiKam
+    // Pending (PickLabel="2") are Unchanged on flag=0.
+    let lr_unflagged = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmpDM:pick="0"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert_eq!(
+        merge(lr_unflagged, &unflagged, SidecarFields::FLAG).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    let lr_unflagged_pending = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmpDM:pick="0"
+    digiKam:PickLabel="2"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    assert_eq!(
+        merge(lr_unflagged_pending, &unflagged, SidecarFields::FLAG).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // 6. Element-form <xmpDM:pick> is replaced cleanly while sibling xmpDM:*
+    // properties, custom namespace prefixes, and colliding xmpDM prefixes survive.
+    let elem_and_siblings = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    dm:shotName="A001_C002">
+   <dm:pick>-1</dm:pick>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) =
+        merge(elem_and_siblings, &picked, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected element-form dm:pick to update");
+    };
+    assert!(xml.contains("dm:shotName=\"A001_C002\""), "{xml}");
+    assert!(xml.contains("dm:pick=\"1\""), "{xml}");
+    assert!(!xml.contains("<dm:pick>"), "{xml}");
+    assert!(!xml.contains("xmlns:xmpDM="), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
+
+    let colliding_prefix = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://example.com/custom-xmpDM/"
+    xmpDM:custom="keep"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) = merge(colliding_prefix, &picked, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected pick write with prefix collision");
+    };
+    assert!(xml.contains("xmpDM:custom=\"keep\""), "{xml}");
+    assert!(
+        xml.contains("xmlns:ns1=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\""),
+        "{xml}"
+    );
+    assert!(xml.contains("ns1:pick=\"1\""), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
+
+    // 7. Rating-only merge leaves xmpDM:pick untouched.
+    let rated = SidecarMetadata {
+        now,
+        rating: 4,
+        flag: 0,
+        ..Default::default()
+    };
+    let MergeOutcome::Written(xml) = merge(lr_picked, &rated, SidecarFields::RATING).unwrap()
+    else {
+        panic!("expected rating write");
+    };
+    assert!(xml.contains("xmp:Rating=\"4\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
 }
