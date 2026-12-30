@@ -645,6 +645,8 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
 
 /// How far, in pixels, one correction may be off from the warps of a file it stands for.
 const WARP_OFF: f64 = 0.5;
+/// The most warps read as one correction (files have two), as comparing them takes time.
+const MOST_WARPS: usize = 4;
 /// The spans of a table for warps read together: degree 14 bends more than the 32 of a
 /// WarpRectilinear's follow.
 const COMBINED_SPANS: u32 = 128;
@@ -763,6 +765,9 @@ fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     let applied: Vec<usize> = (0..ops.len())
         .filter(|at| matches!(ops[*at].id, 1 | 2 | 14) && !for_older(*at))
         .collect();
+    if applied.len() > MOST_WARPS {
+        return None;
+    }
     // The correction has its vignette before the warp and its gain map before or after it,
     // neither within.
     if ops[*applied.first()?..*applied.last()?]
@@ -1270,6 +1275,10 @@ mod tests {
         let list = flagged([new.clone(), (3, 0, vignette()), new.clone(), old()]);
         let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
         assert!(lens.vignetting.is_some(), "it comes before the older warp");
+        let four = flagged(vec![new.clone(); 4].into_iter().chain([old()]));
+        is(four, 0.6561, "four warps");
+        let many = flagged(vec![new.clone(); 5].into_iter().chain([old()]));
+        is(many, 0.8, "more");
         let mut cut = flagged([new, old(), old()]);
         cut.truncate(cut.len() - 1);
         is(cut, 0.8, "a list that ends early");
