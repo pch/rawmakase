@@ -628,6 +628,30 @@ fn identity_follows_the_edit_the_defaults_and_the_demosaic() {
         identity(&saved, &defaults, "", Demosaic::Rawmakase),
         identity(&saved, &other, "", Demosaic::Rawmakase)
     );
+    // Optical raw defaults also change an unedited photo's preview identity
+    // independently, without affecting saved edits.
+    let with_lens = DevelopDefaults::load(crate::raw_defaults::RawDefaults {
+        lens_profile_corrections: true,
+        ..Default::default()
+    });
+    let with_ca = DevelopDefaults::load(crate::raw_defaults::RawDefaults {
+        remove_chromatic_aberration: true,
+        ..Default::default()
+    });
+    let with_both = DevelopDefaults::load(crate::raw_defaults::RawDefaults {
+        lens_profile_corrections: true,
+        remove_chromatic_aberration: true,
+        ..Default::default()
+    });
+    let ids: std::collections::HashSet<_> = [&defaults, &with_lens, &with_ca, &with_both]
+        .into_iter()
+        .map(|d| identity(&none, d, "", Demosaic::Rawmakase))
+        .collect();
+    assert_eq!(ids.len(), 4);
+    assert_eq!(
+        identity(&saved, &defaults, "", Demosaic::Rawmakase),
+        identity(&saved, &with_both, "", Demosaic::Rawmakase)
+    );
     // Importing or removing any profile (another library fingerprint) changes an
     // unedited photo's preview, never an edited one's.
     assert_ne!(

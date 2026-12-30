@@ -1245,6 +1245,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
         camera_overrides: false,
         cameras: vec![],
         styles: vec![],
+        lens_profile_corrections: false,
+        remove_chromatic_aberration: false,
     };
     desktop.set_style(
         "Fujifilm X-T5",
@@ -1262,8 +1264,12 @@ fn render_applies_a_picture_style_raw_default_rule() {
     assert!(first_run.err.is_empty(), "{}", first_run.err);
     assert!((exposure - 1.25).abs() < 1e-4, "got {exposure}");
 
-    // Also check a DefaultChoice::Profile style rule maps and resolves.
-    let mut profile_desktop = raw_defaults::RawDefaults::default();
+    // Also check a DefaultChoice::Profile style rule plus optical defaults maps and resolves.
+    let mut profile_desktop = raw_defaults::RawDefaults {
+        lens_profile_corrections: true,
+        remove_chromatic_aberration: true,
+        ..Default::default()
+    };
     profile_desktop.set_style(
         "Fujifilm X-T5",
         "Classic Chrome",
@@ -1273,6 +1279,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
         },
     );
     let profile_mapped = library_raw_defaults(&profile_desktop);
+    assert!(profile_mapped.lens_profile_corrections);
+    assert!(profile_mapped.remove_chromatic_aberration);
     let recipe_path = dir.path().join("profile-recipe.json");
     let options = Render {
         input: photo,
@@ -1303,6 +1311,8 @@ fn render_applies_a_picture_style_raw_default_rule() {
         saved.recipe.profile.as_ref().map(|p| p.name.as_str()),
         Some(rawmakase_model::camera_profiles::open::STANDARD)
     );
+    assert!(saved.recipe.lens_profile);
+    assert!(saved.recipe.lens_ca);
 }
 
 /// Without catalog callbacks (as a catalog-free `rawmakase-cli` binary runs),

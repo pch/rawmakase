@@ -2256,6 +2256,8 @@ fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
                 style: "Monochrome".into(),
                 choice,
             }],
+            lens_profile_corrections: false,
+            remove_chromatic_aberration: false,
         };
         let loaded = ctx.raw_defaults(&raw_defaults);
         assert_eq!(loaded.choices(), raw_defaults);
@@ -2267,6 +2269,40 @@ fn profile_and_style_raw_defaults_round_trip_and_match_set_profile() {
         photo.set_profile(&mut via_set, p).unwrap();
         assert_eq!(started.recipe, via_set, "profile {}", p.name());
     }
+}
+
+#[test]
+fn optical_raw_defaults_round_trip_and_apply_to_starting_recipe() {
+    let ctx = context();
+    let photo = ctx.open(chart(), Cancel::NEVER).unwrap();
+    let base = photo.starting_recipe(&adobe()).unwrap().recipe;
+    assert!(!base.0.lens_profile);
+    assert!(!base.0.lens_ca);
+
+    let choices = RawDefaults {
+        master: DefaultChoice::Rawmakase,
+        lens_profile_corrections: true,
+        remove_chromatic_aberration: true,
+        ..Default::default()
+    };
+    let loaded = ctx.raw_defaults(&choices);
+    assert_eq!(loaded.choices(), choices);
+
+    let started = photo.starting_recipe(&loaded).unwrap();
+    assert_eq!(started.note, None);
+    assert!(started.recipe.0.lens_profile);
+    assert!(started.recipe.0.lens_ca);
+    let rawmakase_only = ctx.raw_defaults(&RawDefaults {
+        master: DefaultChoice::Rawmakase,
+        ..Default::default()
+    });
+    let expected_profile = photo
+        .starting_recipe(&rawmakase_only)
+        .unwrap()
+        .recipe
+        .0
+        .profile;
+    assert_eq!(started.recipe.0.profile, expected_profile);
 }
 
 #[test]
