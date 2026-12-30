@@ -1290,6 +1290,36 @@ mod compatibility_tests {
         }
     }
 
+    /// General's Slow edits: no reduced previews by default and then not written, kept
+    /// once turned on.
+    #[test]
+    fn the_reduced_previews_preference_persists() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(path.clone()));
+        assert!(!e.core.session.draft_previews);
+        e.save_session()?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(json.get("draft_previews").is_none());
+        e.set_draft_previews(true);
+        assert!(!e.core.messages.has_entry_with("Slow edits not saved"));
+        let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(back.draft_previews);
+        let e = Editor::with_context(&ctx, None, back, None);
+        assert!(e.core.session.draft_previews);
+
+        // A file where the session's folder would be: the choice holds for now, and the
+        // failure to save it is said.
+        std::fs::write(dir.path().join("blocked"), b"")?;
+        let blocked = dir.path().join("blocked/session.json");
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(blocked));
+        e.set_draft_previews(true);
+        assert!(e.core.session.draft_previews);
+        assert!(e.core.messages.has_entry_with("Slow edits not saved: "));
+        Ok(())
+    }
+
     /// The SDR rendition preference defaults to `HDR-off` (omitted from `session.json`),
     /// persists `Camera Raw`, tolerates unknown values from later releases, and notifies
     /// the open library so HDR thumbnails invalidate while SDR thumbnails stay cached.

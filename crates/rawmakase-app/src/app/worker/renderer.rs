@@ -191,6 +191,9 @@ pub struct RenderJob {
     pub hdr: Option<HdrJob>,
     /// Crop override for negative measurements while the Crop tool renders uncropped.
     pub measure_crop: Option<crate::develop::MeasureCrop>,
+    /// Whether a reduced preview may come before a full render slower than the edits
+    /// ([`Drafts`]). Off, only full renders show, however long they take.
+    pub drafts: bool,
     /// Captured resolved extension filters for this job.
     pub filters: Arc<develop::filters::ResolvedFilters>,
     /// How HDR edits render SDR previews.
@@ -747,7 +750,10 @@ fn render(
     // fine mask edges, so flashing a blurry low-resolution frame only hides the
     // edge and adds extra render work.
     let mask_region = job.region.is_some() && matches!(job.overlay, Overlay::Mask { .. });
-    let drafts = !replaced && !mask_region;
+    // How quick the full renders are is noted either way, so that turning reduced
+    // previews on shows none where they were quick.
+    let measured = !replaced && !mask_region;
+    let drafts = job.drafts && measured;
     let RendererState {
         processor,
         lut,
@@ -1311,7 +1317,7 @@ fn render(
                         )?;
                     }
                     // Only a frame presented on the GPU is finished when it returns.
-                    if drafts {
+                    if measured {
                         let finished = matches!(out, Output::Frame(_));
                         if editing && !ai_changed {
                             region_drafts.rendered(started.elapsed(), finished);
@@ -1459,7 +1465,7 @@ fn render(
                     None,
                 )?;
             }
-            if drafts {
+            if measured {
                 let finished = matches!(out, Output::Frame(_));
                 if editing {
                     fit_drafts.rendered(started.elapsed(), finished);
@@ -1806,6 +1812,7 @@ mod tests {
         ai: Option<develop::AiSource>,
     ) -> Vec<(RenderStage, Vec<[f32; 3]>)> {
         worker.submit(RenderJob {
+            drafts: true,
             id,
             pane,
             image: image.clone(),
@@ -2021,6 +2028,67 @@ mod tests {
         assert_eq!(cropped.len(), 2);
         assert_eq!(cropped[0].0, RenderStage::Draft);
     }
+    /// With reduced previews off (Preferences > General > Develop), an edit shows its
+    /// full render alone, at Fit and at 100%, on a renderer slow enough to want them.
+    #[test]
+    fn a_job_without_drafts_shows_full_renders_alone() {
+        let (worker, rx) = cpu_renderer();
+        let image = image_of(1800, 1200);
+        let stages = |id, exposure, region, drafts| {
+            worker.submit(RenderJob {
+                drafts,
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 1500,
+                cancel: Default::default(),
+                recipe: Recipe {
+                    exposure,
+                    ..Default::default()
+                },
+                region,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay: Overlay::None,
+                ai: None,
+                hdr: None,
+                measure_crop: None,
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
+            });
+            let mut stages = Vec::new();
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                    RenderEvent::Rendered { id: of, stage, .. } if of == id => {
+                        stages.push(stage);
+                        if stage != RenderStage::Draft {
+                            return stages;
+                        }
+                    }
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        assert_eq!(stages(1, 0., None, true), [RenderStage::Fit]);
+        assert_eq!(
+            stages(2, 0.1, None, true),
+            [RenderStage::Draft, RenderStage::Fit],
+            "slow enough for a reduced preview"
+        );
+        assert_eq!(stages(3, 0.2, None, false), [RenderStage::Fit]);
+        let region = Some([100, 100, 800, 600]);
+        assert_eq!(stages(4, 0.2, region, true), [RenderStage::Region]);
+        assert_eq!(
+            stages(5, 0.3, region, true),
+            [RenderStage::Draft, RenderStage::Region]
+        );
+        assert_eq!(stages(6, 0.4, region, false), [RenderStage::Region]);
+    }
     #[test]
     fn before_renders_beside_the_edit_keep_the_edits_views() {
         let (worker, rx) = cpu_renderer();
@@ -2054,6 +2122,7 @@ mod tests {
         let worker = holding(taken, held);
         let image = image();
         let job = |pane, id| RenderJob {
+            drafts: true,
             id,
             pane,
             image: image.clone(),
@@ -2093,6 +2162,7 @@ mod tests {
         let mut broken = (*image()).clone();
         broken.pixels = broken.pixels[..10].to_vec().into();
         worker.submit(RenderJob {
+            drafts: true,
             id: 1,
             pane: Pane::After,
             image: Arc::new(broken),
@@ -2134,6 +2204,7 @@ mod tests {
         // The histogram each job ends with, as the app keeps it.
         let histogram = |id: u64, recipe: &Recipe, region: Option<[u32; 4]>| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -2218,6 +2289,7 @@ mod tests {
         let mut expected = photo.rgb8();
         clipping.paint(&mut expected, &judged);
         worker.submit(RenderJob {
+            drafts: true,
             id: 1,
             pane: Pane::After,
             image,
@@ -2278,6 +2350,7 @@ mod tests {
                         region: Option<[u32; 4]>,
                         clipping: crate::rendered::ClipOverlay| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane,
                 image: image.clone(),
@@ -2340,6 +2413,7 @@ mod tests {
         use crate::rendered::ClipSide;
         let (worker, rx) = cpu_renderer();
         worker.submit(RenderJob {
+            drafts: true,
             id: 1,
             pane: Pane::After,
             image: image(),
@@ -2388,6 +2462,7 @@ mod tests {
         use crate::rendered::{ClipOverlay, ClipSide};
         let shared_image = image();
         let job = |region: Option<[u32; 4]>, overlay: Overlay, clipping: ClipOverlay| RenderJob {
+            drafts: true,
             id: 1,
             pane: Pane::After,
             image: Arc::clone(&shared_image),
@@ -2674,6 +2749,7 @@ mod tests {
         assert_ne!(total(60), total(80));
         let histogram = |id: u64, max_edge: u32, region: Option<[u32; 4]>| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -2742,6 +2818,7 @@ mod tests {
         let mut shown = |overlay: Overlay| {
             id += 1;
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -2821,6 +2898,7 @@ mod tests {
         let mut thumbnail = |overlay: Overlay| {
             id += 1;
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -2874,6 +2952,7 @@ mod tests {
         let mut view = |region: Option<[u32; 4]>| {
             id += 1;
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -2933,6 +3012,7 @@ mod tests {
         let mut shown = |recipe: &Recipe, overlay: Overlay| {
             id += 1;
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3030,6 +3110,7 @@ mod tests {
         recipe.effects.vignette = -0.8;
         let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3133,6 +3214,7 @@ mod tests {
         };
         let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3251,6 +3333,7 @@ mod tests {
         });
         let submit = |id: u64, region: Option<[u32; 4]>, overlay: Overlay| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3347,6 +3430,7 @@ mod tests {
         let mut view = |recipe: &Recipe, preview: SharpeningPreview| {
             id += 1;
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3391,6 +3475,7 @@ mod tests {
         use crate::develop::sharpening::SharpeningPreview;
         let (worker, rx) = cpu_renderer();
         worker.submit(RenderJob {
+            drafts: true,
             id: 1,
             pane: Pane::After,
             image: image(),
@@ -3435,6 +3520,7 @@ mod tests {
         // histogram), the frame's pixels, and the scope's frame.
         let frames = |id: u64, region: Option<[u32; 4]>, scope: bool| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3595,6 +3681,7 @@ mod tests {
 
         let submit_and_wait = |id: u64, region: Option<[u32; 4]>, filters: Arc<ResolvedFilters>| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane: Pane::After,
                 image: image.clone(),
@@ -3711,6 +3798,7 @@ mod tests {
         let (worker, rx) = cpu_renderer();
         let submit = |id: u64, pane: Pane, region: Option<[u32; 4]>, mode: SdrRenditionMode| {
             worker.submit(RenderJob {
+                drafts: true,
                 id,
                 pane,
                 image: image.clone(),

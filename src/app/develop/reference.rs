@@ -2082,6 +2082,11 @@ mod tests {
             e.preview.reference.task.id() > opened,
             "rendered again for its new size"
         );
+        assert_eq!(
+            e.preview.busy_since,
+            Some(0.2),
+            "the bar follows it beside the camera's JPEG too"
+        );
     }
 
     /// The panel, sized small in a large window, keeps the room its header

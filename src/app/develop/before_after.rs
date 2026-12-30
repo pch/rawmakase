@@ -637,6 +637,7 @@ impl Editor {
             return;
         }
         let filters = self.core.extensions.filters.resolve(&job.recipe);
+        self.preview.note_start();
         let shown = self.preview.side_mut(side);
         let (id, cancel) = shown.task.start();
         shown.pending_mode = job.region.map_or(TextureMode::Whole, TextureMode::Region);
@@ -664,6 +665,7 @@ impl Editor {
                 marks: None,
             }),
             measure_crop: None,
+            drafts: self.core.session.draft_previews,
             filters,
             sdr_rendition: job.sdr_rendition,
         });

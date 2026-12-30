@@ -4175,6 +4175,7 @@ impl Editor {
             return;
         }
         let filters = self.core.extensions.filters.resolve(&job.recipe);
+        self.preview.note_start();
         let magnifier = self.magnifier_preview_mut(pane);
         // Switching a lane to another pane, another photo, or a different
         // effective coordinate frame (1× <-> 2× AI Upscale) drops the previous
@@ -4212,6 +4213,7 @@ impl Editor {
             ai: job.ai,
             hdr: None,
             measure_crop: job.measure_crop,
+            drafts: self.core.session.draft_previews,
             filters,
             sdr_rendition: job.sdr_rendition,
         });
