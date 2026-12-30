@@ -55,7 +55,7 @@ Recent Sony bodies (A7C II, A7CR, A7V, A1 II, ZV-E1 and others with *Shooting > 
 
 Because Lightroom and Camera Raw leave aspect-marked photos uncropped by default, RAWmakase keeps them uncropped unless the user opts in:
 
-- **Preferences > Raw Defaults**: **Apply camera aspect marker crop to unedited RAW photos** (off by default) applies `Metadata::aspect_marker_crop` as the starting crop of unedited RAWs that have no `camera_crop` and no explicit crop from a default preset.
+- **Preferences > Raw Defaults**: **Apply camera aspect marker crop to unedited RAW photos** (off by default) applies `Metadata::aspect_marker_crop` as the starting crop of unedited RAWs that have no `camera_crop` and whose resolved default recipe is uncropped (full frame with no straighten angle).
 - **Apply Camera Aspect Marker** (Library Quick Develop, Develop toolbar menu, and *Photo > Develop Settings*): runs as a background batch (`BatchChange::ApplyAspectMarker`) over the selected photos in one catalog transaction and one Undo step, cropping marked photos that do not already have a manual crop or straighten angle while leaving existing edits intact.
 - **Crop tool**: when the open photo records an aspect marker, **Camera Marker (`<ratio>`)** appears at the top of the Aspect dropdown.
 

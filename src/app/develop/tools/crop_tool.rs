@@ -144,7 +144,26 @@ impl crate::app::Editor {
     /// preset, `chosen_aspect` stays at `Original` so unrelated photos opened
     /// with Remember Aspect are not cropped to this photo's marker.
     pub(in crate::app) fn choose_aspect_marker(&mut self, aspect: f32) {
-        self.view.aspect = aspect;
+        let view_aspect = if let Some(photo) = self.crop_frame()
+            && (photo.x - photo.y).abs() < 1e-3
+        {
+            let source = self
+                .core
+                .document
+                .metadata
+                .as_ref()
+                .or_else(|| self.core.document.full().map(|im| &im.metadata))
+                .map(crate::model::orientation::Orientation::source)
+                .unwrap_or_default();
+            if source.with_recipe(self.core.document.edit.recipe()).turns % 2 == 1 {
+                1. / aspect
+            } else {
+                aspect
+            }
+        } else {
+            aspect
+        };
+        self.view.aspect = view_aspect;
         self.fit_aspect();
         let persisted = crop::chosen_aspect(aspect);
         if persisted != self.view.chosen_aspect {

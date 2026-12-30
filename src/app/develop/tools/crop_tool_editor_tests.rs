@@ -2846,3 +2846,59 @@ fn choose_aspect_marker_fits_crop_without_polluting_chosen_aspect() {
     editor.choose_aspect_marker(16. / 9.);
     assert_eq!(editor.view.chosen_aspect, 16. / 9.);
 }
+
+#[test]
+fn choose_aspect_marker_follows_rotation_on_square_photos() {
+    let ctx = egui::Context::default();
+    let square_editor = |rendered_orientation: u8, rotation: u8| {
+        let mut editor = Editor::with_context(
+            &ctx,
+            None,
+            crate::app::preferences::session::Session::default(),
+            None,
+        );
+        let metadata = Metadata {
+            width: 200,
+            height: 200,
+            source: crate::camera_data::Source::Rendered,
+            rendered_orientation,
+            aspect_marker: Some(2.35),
+            ..Default::default()
+        };
+        editor.core.document.metadata = Some(metadata.clone());
+        editor.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 200,
+            height: 200,
+            pixels: vec![[0.1; 3]; 40000].into(),
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        editor.core.document.edit.setup_mut().rotation = rotation;
+        editor
+    };
+
+    // Quarter-turned square photo (recipe.rotation = 1) produces a vertical 1:2.35 crop.
+    let mut turned = square_editor(1, 1);
+    turned.choose_aspect_marker(2.35);
+    let c = turned.core.document.edit.recipe().crop;
+    let ratio = (c[2] - c[0]) / (c[3] - c[1]);
+    assert!(
+        (ratio - 1. / 2.35).abs() < 1e-3,
+        "expected vertical 1:2.35 crop on quarter-turned square photo: {c:?}"
+    );
+
+    // Square rendered photo with EXIF orientation 6 also produces a vertical crop.
+    let mut exif_turned = square_editor(6, 0);
+    exif_turned.choose_aspect_marker(2.35);
+    let c = exif_turned.core.document.edit.recipe().crop;
+    let ratio = (c[2] - c[0]) / (c[3] - c[1]);
+    assert!(
+        (ratio - 1. / 2.35).abs() < 1e-3,
+        "expected vertical 1:2.35 crop on orientation-6 square photo: {c:?}"
+    );
+}

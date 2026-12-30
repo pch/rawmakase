@@ -936,12 +936,8 @@ fn prepare_record(
     // carries a manual crop or straighten angle untouched.
     if *change == BatchChange::ApplyAspectMarker {
         let cur = before.recipe();
-        let uncropped = (cur.crop[0] - 0.0).abs() <= 1e-3
-            && (cur.crop[1] - 0.0).abs() <= 1e-3
-            && (cur.crop[2] - 1.0).abs() <= 1e-3
-            && (cur.crop[3] - 1.0).abs() <= 1e-3
-            && cur.straighten.abs() <= 1e-3
-            && !cur.straighten_pending();
+        let uncropped =
+            cur.crop == [0., 0., 1., 1.] && cur.straighten == 0. && !cur.straighten_pending();
         if !uncropped || metadata.aspect_marker_crop().is_none() {
             return Ok(PreparedWithoutHistory {
                 edit: None,
@@ -3763,11 +3759,13 @@ mod tests {
         let p_edited = folder.join("edited.jpg");
         let p_rotated = folder.join("rotated.jpg");
         let p_cropped = folder.join("cropped.jpg");
+        let p_small_trim = folder.join("small_trim.jpg");
         let p_unmarked = folder.join("unmarked.jpg");
         write_sony_jpeg_with_marker(&p_marked, [(235, 100), (1, 1)])?;
         write_sony_jpeg_with_marker(&p_edited, [(235, 100), (1, 1)])?;
         write_sony_jpeg_with_marker(&p_rotated, [(235, 100), (1, 1)])?;
         write_sony_jpeg_with_marker(&p_cropped, [(235, 100), (1, 1)])?;
+        write_sony_jpeg_with_marker(&p_small_trim, [(235, 100), (1, 1)])?;
         write_sony_jpeg_with_marker(&p_unmarked, [(0, 0), (0, 0)])?;
         f.catalog.add_folder(&folder)?;
         let all = f.catalog.photos()?;
@@ -3779,6 +3777,7 @@ mod tests {
         let (id_edited, _) = by_name("edited.jpg");
         let (id_rotated, _) = by_name("rotated.jpg");
         let (id_cropped, _) = by_name("cropped.jpg");
+        let (id_small_trim, _) = by_name("small_trim.jpg");
         let (id_unmarked, _) = by_name("unmarked.jpg");
 
         // Give `edited.jpg` an exposure adjustment, `rotated.jpg` a 90° user rotation,
@@ -3824,12 +3823,22 @@ mod tests {
                 ..Default::default()
             },
         )?;
+        save_recipe(
+            &mut f.catalog,
+            id_small_trim,
+            &p_small_trim,
+            Recipe {
+                crop: [0.0005, 0., 1., 1.],
+                ..Default::default()
+            },
+        )?;
 
         let targets = vec![
             target(id_marked, &p_marked),
             target(id_edited, &p_edited),
             target(id_rotated, &p_rotated),
             target(id_cropped, &p_cropped),
+            target(id_small_trim, &p_small_trim),
             target(id_unmarked, &p_unmarked),
         ];
         let result = run(
@@ -3885,6 +3894,13 @@ mod tests {
             .saved_for(&crate::storage::Identity::read(&p_cropped)?)?
             .unwrap();
         assert_eq!(rec_cropped.recipe.crop, [0.1, 0.1, 0.9, 0.9]);
+
+        let rec_small_trim = f
+            .catalog
+            .edit_record(id_small_trim)?
+            .saved_for(&crate::storage::Identity::read(&p_small_trim)?)?
+            .unwrap();
+        assert_eq!(rec_small_trim.recipe.crop, [0.0005, 0., 1., 1.]);
 
         assert!(
             f.catalog

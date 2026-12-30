@@ -486,6 +486,8 @@ impl DevelopDefaults {
             && self.settings.apply_aspect_marker
             && m.camera_crop.is_none()
             && resolved.recipe.crop == [0., 0., 1., 1.]
+            && resolved.recipe.straighten == 0.
+            && !resolved.recipe.straighten_pending()
             && let Some(crop) = m.aspect_marker_crop()
         {
             resolved.recipe.crop = crop;

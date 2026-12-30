@@ -446,7 +446,12 @@ impl Metadata {
         {
             return None;
         }
-        let stored = if w < h {
+        let quarter_turned = self.is_rendered()
+            && w == h
+            && crate::model::orientation::Orientation::from_exif(self.rendered_orientation).turns
+                % 2
+                == 1;
+        let stored = if w < h || quarter_turned {
             [landscape[1], landscape[0], landscape[3], landscape[2]]
         } else {
             landscape
@@ -459,7 +464,7 @@ impl Metadata {
     }
 
     /// A readable label for [`aspect_marker`](Self::aspect_marker), such as
-    /// `"2.35:1"`, `"16:9"`, or `"1:1"`.
+    /// `"2.35:1"`, `"16:9"`, `"4:5"`, or `"1:1"`.
     pub fn aspect_marker_label(&self) -> Option<String> {
         let ratio = self.aspect_marker?;
         if !ratio.is_finite() || ratio <= 0.0 {
@@ -468,14 +473,29 @@ impl Metadata {
         const KNOWN: &[(f32, &str)] = &[
             (1.0, "1:1"),
             (5.0 / 4.0, "5:4"),
+            (4.0 / 5.0, "4:5"),
             (4.0 / 3.0, "4:3"),
+            (3.0 / 4.0, "3:4"),
             (3.0 / 2.0, "3:2"),
+            (2.0 / 3.0, "2:3"),
             (16.0 / 9.0, "16:9"),
+            (9.0 / 16.0, "9:16"),
             (1.91, "1.91:1"),
+            (1.0 / 1.91, "1:1.91"),
             (2.35, "2.35:1"),
+            (1.0 / 2.35, "1:2.35"),
         ];
-        if let Some(&(_, label)) = KNOWN.iter().find(|&&(r, _)| (ratio - r).abs() < 0.005) {
+        if let Some(&(_, label)) = KNOWN
+            .iter()
+            .find(|&&(r, _)| ((ratio / r) - 1.0).abs() < 0.005)
+        {
             return Some(label.to_owned());
+        }
+        if ratio < 1.0 {
+            let inv = 1.0 / ratio;
+            let s = format!("{inv:.2}");
+            let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+            return Some(format!("1:{trimmed}"));
         }
         let s = format!("{ratio:.2}");
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
@@ -907,6 +927,37 @@ mod source_tests {
         assert!((jcrop[1] - 0.0).abs() < 1e-6);
         assert!((jcrop[2] - (1.0 - m) as f32).abs() < 1e-6);
         assert!((jcrop[3] - 1.0).abs() < 1e-6);
+
+        // Square rendered JPEG with EXIF orientation 6 (90° CW): dimensions are
+        // equal, so `rendered_orientation` selects the vertical crop axis.
+        let sq_margin = (1.0 - 1.0 / 2.35) / 2.0;
+        let square_portrait_jpeg = Metadata {
+            width: 4000,
+            height: 4000,
+            source: Source::Rendered,
+            rendered_orientation: 6,
+            aspect_marker: Some(2.35),
+            ..Default::default()
+        };
+        let sq_crop = square_portrait_jpeg.aspect_marker_crop().unwrap();
+        assert!((sq_crop[0] - sq_margin as f32).abs() < 1e-6, "{sq_crop:?}");
+        assert!((sq_crop[1] - 0.0).abs() < 1e-6, "{sq_crop:?}");
+        assert!((sq_crop[2] - (1.0 - sq_margin) as f32).abs() < 1e-6);
+        assert!((sq_crop[3] - 1.0).abs() < 1e-6);
+
+        // Portrait/reciprocal ratio labels format naturally instead of `0.8:1`.
+        let label_of = |r: f32| {
+            Metadata {
+                aspect_marker: Some(r),
+                ..Default::default()
+            }
+            .aspect_marker_label()
+        };
+        assert_eq!(label_of(4.0 / 5.0).as_deref(), Some("4:5"));
+        assert_eq!(label_of(5.0 / 4.0).as_deref(), Some("5:4"));
+        assert_eq!(label_of(9.0 / 16.0).as_deref(), Some("9:16"));
+        assert_eq!(label_of(1.0 / 2.35).as_deref(), Some("1:2.35"));
+        assert_eq!(label_of(1.0 / 2.39).as_deref(), Some("1:2.39"));
 
         // Narrower marker (1:1 on 3:2) trims left and right on landscape.
         let square = Metadata {

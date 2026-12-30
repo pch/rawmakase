@@ -306,7 +306,7 @@ fn a_record_names_every_fact_by_its_name() {
     let w = written(CHARTS[0]);
     let record = record::of(&w.original.metadata, [3, 2], None).unwrap();
     let bytes = record::to_bytes(&record).unwrap();
-    assert!(bytes.starts_with(b"RAWmakase\0\0\x02{"));
+    assert!(bytes.starts_with(b"RAWmakase\0\0\x03{"));
     let json: serde_json::Value = serde_json::from_slice(&bytes[12..]).unwrap();
     for name in ["width", "copy_width", "wb", "cam_xyz", "auto_ca"] {
         assert!(json.get(name).is_some(), "{name}");
