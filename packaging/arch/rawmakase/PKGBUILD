@@ -11,7 +11,7 @@ pkgdesc='A fast, non-destructive RAW photo developer'
 arch=('x86_64' 'aarch64')
 url='https://github.com/pch/rawmakase'
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr' 'libglvnd')
+depends=('libgcc' 'libstdc++' 'glibc' 'hicolor-icon-theme' 'libxkbcommon' 'libxkbcommon-x11' 'vulkan-icd-loader' 'wayland' 'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr' 'libglvnd')
 optdepends=('xdg-desktop-portal: native file dialogs'
             'libheif: showing HEIC photos')
 makedepends=('cargo' 'pkgconf')
