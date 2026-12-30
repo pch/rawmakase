@@ -29,7 +29,7 @@ pub struct OpenedCopy {
     /// older copies still open offline but rebuild when online.
     ///
     /// [`record::VERSION`]: crate::editable_preview::record::VERSION
-    pub(crate) current_version: bool,
+    pub current_version: bool,
 }
 
 /// What one build of a copy reads, captured when it was asked for.

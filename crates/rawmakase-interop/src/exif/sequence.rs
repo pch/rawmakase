@@ -109,7 +109,7 @@ fn sony_aspect_marker_of<R: Read + Seek>(mut t: Tiff<R>) -> Option<f32> {
     let main = t.ifd(t.first)?;
     let make = main
         .get(&MAKE)
-        .filter(|e| e.kind == ASCII)
+        .filter(|e| e.kind == ASCII && (e.count as usize) <= super::MAX_VALUE)
         .and_then(|e| t.raw(e))
         .map(|b| text(&b).trim().to_ascii_uppercase())?;
     if !make.starts_with("SONY") {
@@ -1762,5 +1762,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(super::sony_aspect_marker(&other), None);
+
+        // Oversized MAKE count is rejected before reading/allocating.
+        let oversized = dir.path().join("oversized-make.tif");
+        let crafted = file(
+            true,
+            vec![entry(
+                0x010f,
+                super::ASCII,
+                super::super::MAX_VALUE as u32 + 1,
+                |_| b"SONY\0".to_vec(),
+            )],
+            vec![],
+        );
+        std::fs::write(&oversized, crafted).unwrap();
+        assert_eq!(super::sony_aspect_marker(&oversized), None);
     }
 }

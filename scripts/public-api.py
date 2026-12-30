@@ -101,11 +101,12 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # AddMaskComponent, InvertMask, DeleteMask, Selection}`, `Until::Selection`,
 # `ViewCommandState::selection_running`, `State::selection_running`,
 # `MaskState::{invert, components}`, `MaskComponentState`, `SelectionState`,
-# `Outcome::{Mask, Selection}`), and Sony Aspect Marker batch/menu actions
-# (`platform::menu::Action::ApplyAspectMarker`,
-# `app::library::undo_commands::BatchChange::ApplyAspectMarker`), which the
+# `Outcome::{Mask, Selection}`), Sony Aspect Marker batch/menu actions, and
+# editable-preview version flag (`platform::menu::Action::ApplyAspectMarker`,
+# `app::library::undo_commands::BatchChange::ApplyAspectMarker`,
+# `app::worker::editable_preview::OpenedCopy::current_version`), which the
 # app reads across the crate boundary.
-APP_ITEM_BUDGET = 4513
+APP_ITEM_BUDGET = 4514
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (
