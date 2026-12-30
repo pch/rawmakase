@@ -1799,6 +1799,54 @@ fn xmp_dm_pick_merge_updates_both_representations_and_resolves_conflicts() {
     assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
     assert!(xml.contains("digiKam:PickLabel=\"0\""), "{xml}");
 
+    // 4b. Repairing malformed xmpDM:pick on flag=0 preserves digiKam Pending ("2").
+    let malformed_dm_pending = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:digiKam="http://www.digikam.org/ns/1.0/"
+    xmpDM:pick="garbage"
+    digiKam:PickLabel="2"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let MergeOutcome::Written(xml) =
+        merge(malformed_dm_pending, &unflagged, SidecarFields::FLAG).unwrap()
+    else {
+        panic!("expected malformed xmpDM:pick to be repaired while preserving Pending");
+    };
+    assert!(xml.contains("xmpDM:pick=\"0\""), "{xml}");
+    assert!(xml.contains("digiKam:PickLabel=\"2\""), "{xml}");
+    assert_eq!(
+        merge(&xml, &unflagged, SidecarFields::FLAG).unwrap(),
+        MergeOutcome::Unchanged
+    );
+
+    // 4c. Rating-only merge on a negative-rating sidecar that already carries
+    // an explicit xmpDM:pick preserves that xmpDM:pick untouched.
+    let neg_rating_with_pick = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmp:Rating="-1"
+    xmpDM:pick="1"/>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let rating_only = SidecarMetadata {
+        now: now.clone(),
+        rating: 4,
+        flag: 0,
+        ..Default::default()
+    };
+    let MergeOutcome::Written(xml) =
+        merge(neg_rating_with_pick, &rating_only, SidecarFields::RATING).unwrap()
+    else {
+        panic!("expected rating update");
+    };
+    assert!(xml.contains("xmp:Rating=\"4\""), "{xml}");
+    assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
+    assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
+
     let malformed_dk = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
   <rdf:Description rdf:about=""
