@@ -643,26 +643,23 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
     ))
 }
 
-/// How far, in pixels, all that a correction leaves out of a file's warps may move the image.
-const WARP_LEFT_OUT: f64 = 0.5;
+/// How far, in pixels, one correction may be off from the warps of a file it stands for.
+const WARP_OFF: f64 = 0.5;
 /// The spans of a table for warps read together: degree 14 bends more than the 32 of a
 /// WarpRectilinear's follow.
 const COMBINED_SPANS: u32 = 128;
-/// The radial part of a WarpRectilinear (opcode 1) or WarpRectilinear2 (14): per plane, the
+/// A WarpRectilinear (opcode 1) or WarpRectilinear2 (14): per plane, the
 /// source radius over the output radius is a polynomial of the output radius, held outside
-/// the plane's valid range, or that polynomial's reciprocal.
-struct RadialWarp {
-    planes: Vec<([f64; 15], [f64; 2])>,
+/// the plane's valid range, or that polynomial's reciprocal; and its tangential terms.
+struct FileWarp {
+    planes: Vec<([f64; 15], [f64; 2], [f64; 2])>,
     reciprocal: bool,
     centre: [f32; 2],
     /// From our radius to the opcode's.
     to_opcode: f64,
     reach: f32,
-    /// How far its tangential terms, which aren't rendered, move a corner at most, in
-    /// opcode radii.
-    sideways: f64,
 }
-impl RadialWarp {
+impl FileWarp {
     /// `None` for one that is broken.
     fn read(op: &Opcode, frame: [f32; 2]) -> Option<Self> {
         let long = |b: Option<&[u8; 4]>| b.map(|b| u32::from_be_bytes(*b));
@@ -686,7 +683,6 @@ impl RadialWarp {
         }
         let (centre, to_opcode, knots) =
             opcode_frame(v[planes * terms], v[planes * terms + 1], Some(frame))?;
-        let mut sideways: f64 = 0.;
         let mut read = Vec::new();
         for k in v.chunks_exact(terms).take(planes) {
             let mut radial = [0.; 15];
@@ -694,16 +690,15 @@ impl RadialWarp {
                 for (even, k) in k[..4].iter().enumerate() {
                     radial[2 * even] = *k;
                 }
-                (&k[4..6], [0., 1.])
+                ([k[4], k[5]], [0., 1.])
             } else {
                 radial.copy_from_slice(&k[..15]);
-                (&k[15..17], [k[17], k[18]])
+                ([k[15], k[16]], [k[17], k[18]])
             };
             if !(0. <= valid[0] && valid[0] < valid[1] && valid[1] <= 1.) {
                 return None;
             }
-            sideways = sideways.max(3. * tangential[0].hypot(tangential[1]));
-            read.push((radial, valid));
+            read.push((radial, valid, tangential));
         }
         Some(Self {
             planes: read,
@@ -711,32 +706,30 @@ impl RadialWarp {
             centre,
             to_opcode: f64::from(to_opcode),
             reach: *knots.last()?,
-            sideways,
         })
     }
     /// The source radius over the output radius `r` for a channel (red, green, blue).
     fn ratio(&self, channel: usize, r: f64) -> f64 {
-        let (k, [from, to]) = &self.planes[channel.min(self.planes.len() - 1)];
+        let (k, [from, to], _) = &self.planes[channel.min(self.planes.len() - 1)];
         let r = (r * self.to_opcode).clamp(*from, *to);
         let ratio = k.iter().rev().fold(0., |sum, k| sum * r + k);
         if self.reciprocal { 1. / ratio } else { ratio }
     }
-    /// How far a point moves at most for each pixel the centre moves.
-    fn strength(&self) -> f64 {
-        let step = f64::from(self.reach) / f64::from(COMBINED_SPANS);
-        let mut most: f64 = 0.;
-        for channel in 0..self.planes.len() {
-            let moves = |i: u32| {
-                let r = f64::from(i) * step;
-                r * (self.ratio(channel, r) - 1.)
-            };
-            for i in 0..COMBINED_SPANS {
-                let slope = (moves(i + 1) - moves(i)) / step;
-                let ratio = self.ratio(channel, f64::from(i + 1) * step);
-                most = most.max(slope.abs()).max((ratio - 1.).abs());
-            }
-        }
-        most
+    /// Where the opcode takes a channel of the pixel at `at` from, in pixels of the image of
+    /// `frame`.
+    fn source(&self, channel: usize, at: [f64; 2], [w, h]: [f64; 2]) -> [f64; 2] {
+        let half = w.hypot(h) * 0.5;
+        let centre = [f64::from(self.centre[0]) * w, f64::from(self.centre[1]) * h];
+        let [x, y] = [0, 1].map(|i| (at[i] - centre[i]) / half);
+        let ratio = self.ratio(channel, x.hypot(y));
+        let [t0, t1] = self.planes[channel.min(self.planes.len() - 1)].2;
+        let (u, v) = (x * self.to_opcode, y * self.to_opcode);
+        let r2 = u * u + v * v;
+        let sideways = [
+            t0 * 2. * u * v + t1 * (r2 + 2. * u * u),
+            t1 * 2. * u * v + t0 * (r2 + 2. * v * v),
+        ];
+        [0, 1].map(|i| centre[i] + half * ([x, y][i] * ratio + sideways[i] / self.to_opcode))
     }
 }
 /// OpcodeList3's warp as one correction, if it can be read, and where in the list it starts.
@@ -756,11 +749,9 @@ fn read_warp(list: &[u8], frame: Option<[f32; 2]>) -> (Option<usize>, Option<War
     let at = ops.iter().position(|op| op.id == 1);
     (at, at.and_then(|at| warp(ops[at].params, frame)))
 }
-/// [`read_warp`] for a list with a WarpRectilinear2. Pixel phones write two of them, the
-/// lateral CA and then the distortion: each warps what the ones before it left, so an output
-/// radius goes through the last one first. They are taken about the centre of the strongest,
-/// without tangential terms and as tables, and not at all where that moves the image by more
-/// than [`WARP_LEFT_OUT`]: a zoomed photo's lateral CA names a centre far off the image's.
+/// [`read_warp`] for a list with a WarpRectilinear2, if one correction can stand for its warps
+/// ([`one_correction`]). Not for a zoomed Pixel photo, whose lateral CA names a centre far off
+/// the image's.
 fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     if !ops.iter().any(|op| op.id == 14) {
         return None;
@@ -781,48 +772,83 @@ fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
         return None;
     }
     let warps = (applied.iter())
-        .map(|at| RadialWarp::read(&ops[*at], frame))
+        .map(|at| FileWarp::read(&ops[*at], frame))
         .collect::<Option<Vec<_>>>()?;
-    let main = (warps.iter()).max_by(|a, b| a.strength().total_cmp(&b.strength()))?;
-    let [width, height] = frame.map(f64::from);
-    let half = width.hypot(height) * 0.5;
-    let apart = |w: &RadialWarp| {
-        let [x, y] = [0, 1].map(|i| f64::from(w.centre[i] - main.centre[i]));
-        (x * width).hypot(y * height)
-    };
-    let mut left_out: f64 = (warps.iter())
-        .map(|w| w.sideways * half * f64::from(w.reach) + apart(w) * w.strength())
-        .sum();
+    let (warp, off) = (warps.iter())
+        .filter_map(|about| one_correction(&warps, about, frame.map(f64::from)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    (off <= WARP_OFF).then_some((applied[0], warp))
+}
+/// `warps` as one correction about the centre of one of them, `about`, without tangential
+/// terms, and how far it is off at most, in pixels, from the warps applied one by one. Pixel
+/// phones write two, the lateral CA and then the distortion: each warps what the ones before
+/// it left, so an output position goes through the last one first.
+fn one_correction(warps: &[FileWarp], about: &FileWarp, frame: [f64; 2]) -> Option<(Warp, f64)> {
     let ratio = |channel: usize, r: f32| {
         let r = f64::from(r);
         (warps.iter().rev()).fold(1., |ratio, w| ratio * w.ratio(channel, r * ratio))
     };
-    // A table of `f`, and how far it is off between its knots.
-    let mut curve = |f: &dyn Fn(f32) -> f64| {
-        let radius = |span: f32| span / COMBINED_SPANS as f32 * main.reach;
+    let radius = |span: f32| span / COMBINED_SPANS as f32 * about.reach;
+    let table = |f: &dyn Fn(f32) -> f64| {
         let knots: Vec<f32> = (0..=COMBINED_SPANS).map(|i| radius(i as f32)).collect();
         let values = knots.iter().map(|r| f(*r) as f32).collect();
-        let table = Radial::new(knots, values)?;
-        let off = (0..4 * COMBINED_SPANS).map(|i| {
-            let r = radius(i as f32 * 0.25);
-            (f64::from(table.eval(r)) - f(r)).abs() * f64::from(r) * half
-        });
-        left_out += off.fold(0., f64::max);
-        Some(table)
+        Radial::new(knots, values)
     };
-    let changes = |r: &Radial| r.values.iter().any(|v| (v - 1.).abs() > 1e-6);
-    let distortion = curve(&|r| ratio(1, r))?;
-    let red = curve(&|r| ratio(0, r) / ratio(1, r))?;
-    let blue = curve(&|r| ratio(2, r) / ratio(1, r))?;
-    if left_out > WARP_LEFT_OUT {
-        return None;
+    let distortion = table(&|r| ratio(1, r))?;
+    let red = table(&|r| ratio(0, r) / ratio(1, r))?;
+    let blue = table(&|r| ratio(2, r) / ratio(1, r))?;
+    // Compared from the centre to the corners and to points between them, four times between
+    // knots and where a valid range ends.
+    let ends = (warps.iter()).flat_map(|w| {
+        w.planes
+            .iter()
+            .map(move |(_, [_, to], _)| (to / w.to_opcode) as f32)
+    });
+    let radii: Vec<f32> = (0..=4 * COMBINED_SPANS)
+        .map(|i| radius(i as f32 * 0.25))
+        .chain(ends)
+        .collect();
+    let [w, h] = frame;
+    let half = w.hypot(h) * 0.5;
+    let centre = [
+        f64::from(about.centre[0]) * w,
+        f64::from(about.centre[1]) * h,
+    ];
+    let mut off: f64 = 0.;
+    let edge = (0..4).map(|i| f64::from(i) * 0.25);
+    for [x, y] in edge.flat_map(|t| [[t, 0.], [1., t], [1. - t, 1.], [0., 1. - t]]) {
+        let to = [x * w - centre[0], y * h - centre[1]];
+        let far = to[0].hypot(to[1]);
+        for r in radii
+            .iter()
+            .filter(|r| f64::from(**r) * half <= far * (1. + 1e-6))
+        {
+            let out = to.map(|d| d / far.max(1e-9) * f64::from(*r) * half);
+            let at = [centre[0] + out[0], centre[1] + out[1]];
+            let green = f64::from(distortion.eval(*r));
+            for (channel, ratio) in [
+                (0, green * f64::from(red.eval(*r))),
+                (1, green),
+                (2, green * f64::from(blue.eval(*r))),
+            ] {
+                let exact = (warps.iter().rev()).fold(at, |at, w| w.source(channel, at, frame));
+                let ours = [0, 1].map(|i| centre[i] + out[i] * ratio);
+                let apart = (exact[0] - ours[0]).hypot(exact[1] - ours[1]);
+                off = if apart.is_nan() {
+                    f64::INFINITY
+                } else {
+                    off.max(apart)
+                };
+            }
+        }
     }
+    let changes = |r: &Radial| r.values.iter().any(|v| (v - 1.).abs() > 1e-6);
     let warp = (
         Some(distortion).filter(changes),
         (changes(&red) || changes(&blue)).then_some([red, blue]),
-        main.centre,
+        about.centre,
     );
-    Some((applied[0], warp))
+    Some((warp, off))
 }
 
 /// Whether the DNG's embedded XMP packet declares
@@ -1205,7 +1231,7 @@ mod tests {
             flagged([(14, 1, p), old()])
         };
         is(with(15, 1e-6), 0.9, "a tangential term of 0.008 px");
-        is(with(15, 1e-4), 0.8, "one of 0.76 px");
+        is(with(15, 2e-4), 0.8, "one of 1 px");
         for (term, value) in [(17, 1.), (17, -0.1), (18, 0.), (18, 1.1), (0, f64::NAN)] {
             is(with(term, value), 0.8, "an invalid range or term");
         }
@@ -1218,6 +1244,9 @@ mod tests {
         is(about(&[0.9]), 0.8, "40 px");
         is(about(&[0.999]), 0.949, "0.4 px");
         is(about(&[0.999, 0.999]), 0.8, "twice 0.4 px");
+        let strong = (14, 1, warp2(&[&[2.]], mid));
+        let magnified = flagged([strong, (14, 1, warp2(&[&[0.999]], [0.6, 0.5])), old()]);
+        is(magnified, 0.8, "0.4 px, magnified by the warp before it");
         // 0.9 and a Chebyshev polynomial of degree 14, which bends most near the corner.
         let bent = |a: f64| {
             let t = [-1., 98., -1568., 9408., -26880., 39424., -28672., 8192.];
