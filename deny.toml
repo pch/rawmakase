@@ -19,18 +19,7 @@ unmaintained = "workspace"
 # A yanked version is withdrawn after the fact; depending on one is a mistake,
 # not a warning to note and build anyway.
 yanked = "deny"
-# zbus 5.x DoS on unknown D-Bus header fields/flags; fixed only in zbus >= 6.9.0.
-# Blocked upstream on fastframe (`fastframe-desktop` and `fastframe-text` still pin
-# zbus 5.19); `zbus-secret-service-keyring-store` stays on 1.x alongside it to avoid
-# carrying duplicate zbus 5 and 6 graphs. RAWmakase uses zbus only as a Linux desktop
-# client on the user's own session bus (desktop portal settings for font/text scale via
-# `fastframe-text`, titlebar layout and icon theme via `fastframe-titlebar`, and the
-# user's Secret Service keyring), never as a system-bus service facing untrusted peers.
-# Once fastframe moves to zbus >= 6.9, bump `zbus-secret-service-keyring-store` to 2 in
-# Cargo.toml and crates/rawmakase-app/Cargo.toml and remove this ignore.
-ignore = [
-    { id = "RUSTSEC-2026-0724", reason = "zbus >= 6.9.0 fix is blocked upstream on fastframe (zbus 5.19); RAWmakase only connects to the user's Linux session bus as a desktop client" },
-]
+ignore = []
 
 [licenses]
 # Permissive licenses, plus the OFL/Ubuntu font licenses of egui's bundled default fonts
