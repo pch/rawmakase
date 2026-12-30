@@ -164,17 +164,14 @@ fn read_from<R: Read + Seek>(reader: R) -> Option<Dng> {
     // kept with whether OpcodeList3 held it.
     let vignettes: Vec<(Radial, [f32; 2], bool)> = (list2.iter())
         .flat_map(|b| opcodes(b, 3).into_iter().map(|p| (p, false)))
-        .chain(
-            list3
-                .iter()
-                .flat_map(|b| vignettes_before_warp(b).into_iter().map(|p| (p, true))),
-        )
+        .chain(list3.iter().flat_map(|b| {
+            vignettes_before_warp(b, frame)
+                .into_iter()
+                .map(|p| (p, true))
+        }))
         .filter_map(|(p, third)| vignette(&p, frame, vignette_limit).map(|(v, c)| (v, c, third)))
         .collect();
-    let warp = list3
-        .as_deref()
-        .and_then(|b| opcode(b, 1))
-        .and_then(|p| warp(&p, frame));
+    let warp = list3.as_deref().and_then(|b| read_warp(b, frame).1);
     let gain_map = list3
         .as_deref()
         .zip(size)
@@ -319,72 +316,73 @@ fn profile_tags<R: Read + Seek>(
     Ok(Some(out))
 }
 
-/// Parameters of the first opcode with `id` in a big-endian DNG opcode list.
-fn opcode(b: &[u8], id: u32) -> Option<Vec<u8>> {
-    opcodes(b, id).into_iter().next()
+/// An opcode of a DNG opcode list.
+struct Opcode<'a> {
+    id: u32,
+    /// Whether a reader that doesn't know it may leave it out (bit 0 of its flags).
+    optional: bool,
+    params: &'a [u8],
 }
-/// The ids of a big-endian DNG opcode list's opcodes, in order, up to the first that
-/// does not parse.
-fn opcode_ids(b: &[u8]) -> Vec<u32> {
+/// The opcodes of a big-endian DNG opcode list, in order, up to the first that does not
+/// parse, and whether those are all it says it has.
+fn parse(b: &[u8]) -> (Vec<Opcode<'_>>, bool) {
     let be = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?));
-    let mut ids = Vec::new();
-    let mut o = 4;
-    for _ in 0..be(0).unwrap_or(0).min(64) {
-        let Some((code, size)) = be(o).zip(be(o + 12)) else {
-            break;
-        };
-        let end = o.saturating_add(16).saturating_add(size as usize);
-        if b.len() < end {
-            break;
-        }
-        ids.push(code);
-        o = end;
-    }
-    ids
-}
-/// Parameters of every opcode with `id` in a big-endian DNG opcode list, in order, up
-/// to the first that does not parse.
-fn opcodes(b: &[u8], id: u32) -> Vec<Vec<u8>> {
-    let be = |o: usize| Some(u32::from_be_bytes(b.get(o..o + 4)?.try_into().ok()?));
+    let count = be(0).unwrap_or(0);
     let mut found = Vec::new();
     let mut o = 4;
-    for _ in 0..be(0).unwrap_or(0).min(64) {
-        let Some((code, size)) = be(o).zip(be(o + 12)) else {
+    for _ in 0..count.min(64) {
+        let (Some(id), Some(flags), Some(size)) = (be(o), be(o + 8), be(o + 12)) else {
             break;
         };
         let end = o.saturating_add(16).saturating_add(size as usize);
         let Some(params) = b.get(o + 16..end) else {
             break;
         };
-        if code == id {
-            found.push(params.to_vec());
-        }
+        let optional = flags & 1 != 0;
+        found.push(Opcode {
+            id,
+            optional,
+            params,
+        });
         o = end;
     }
-    found
+    let all = found.len() == count as usize;
+    (found, all)
+}
+/// The ids of a big-endian DNG opcode list's opcodes, in order, up to the first that
+/// does not parse.
+fn opcode_ids(b: &[u8]) -> Vec<u32> {
+    parse(b).0.iter().map(|op| op.id).collect()
+}
+/// Parameters of every opcode with `id` in a big-endian DNG opcode list, in order, up
+/// to the first that does not parse.
+fn opcodes(b: &[u8], id: u32) -> Vec<Vec<u8>> {
+    let all = parse(b).0.into_iter();
+    all.filter(|op| op.id == id)
+        .map(|op| op.params.to_vec())
+        .collect()
 }
 /// The parameters of OpcodeList3's FixVignetteRadials (opcode 3) that come before its
-/// warp (opcode 1), in order. Such a vignette applies to the image as decoded, where
+/// warp ([`read_warp`]), in order. Such a vignette applies to the image as decoded, where
 /// the renderer evaluates vignetting. One after the warp would apply to the corrected
 /// image instead (no file seen) and is not read.
-fn vignettes_before_warp(list: &[u8]) -> Vec<Vec<u8>> {
-    let before = opcode_ids(list)
-        .iter()
-        .take_while(|id| **id != 1)
-        .filter(|id| **id == 3)
-        .count();
-    opcodes(list, 3).into_iter().take(before).collect()
+fn vignettes_before_warp(list: &[u8], frame: Option<[f32; 2]>) -> Vec<Vec<u8>> {
+    let warp = read_warp(list, frame).0.unwrap_or(usize::MAX);
+    let before = parse(list).0.into_iter().take(warp);
+    before
+        .filter(|op| op.id == 3)
+        .map(|op| op.params.to_vec())
+        .collect()
 }
 /// OpcodeList3's GainMaps (opcode 9) as one gain per channel, on an image of `size`
 /// [height, width]. Each must cover a rectangle inside the image, every row and column,
 /// with planes among the three channels, each plane at most once; maps for separate
-/// planes must share one grid and area, and a warp (opcode 1) may come before them or
+/// planes must share one grid and area, and a warp ([`read_warp`]) may come before them or
 /// after them, not between.
 /// Anything else is not read, and the photo renders as before.
 fn gain_grid(list: &[u8], [height, width]: [u32; 2]) -> Option<GainGrid> {
-    let after_warp = opcode_ids(list)
-        .iter()
-        .position(|id| *id == 1)
+    let after_warp = read_warp(list, Some([width as f32, height as f32]))
+        .0
         .zip(opcode_ids(list).iter().position(|id| *id == 9))
         .is_some_and(|(warp, gain)| warp < gain);
     if opcode_ids(list)
@@ -645,6 +643,174 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
     ))
 }
 
+/// How far, in pixels, what a correction leaves out of a file's warps may move the image.
+const WARP_LEFT_OUT: f64 = 0.5;
+/// The spans of a table for warps read together: degree 14 bends more than the 32 of a
+/// WarpRectilinear's follow.
+const COMBINED_SPANS: u32 = 128;
+/// The radial part of a WarpRectilinear (opcode 1) or WarpRectilinear2 (14): per plane, the
+/// source radius over the output radius is a polynomial of the output radius, held outside
+/// the plane's valid range, or that polynomial's reciprocal.
+struct RadialWarp {
+    planes: Vec<([f64; 15], [f64; 2])>,
+    reciprocal: bool,
+    centre: [f32; 2],
+    /// From our radius to the opcode's.
+    to_opcode: f64,
+    reach: f32,
+}
+impl RadialWarp {
+    /// `None` for one that is broken, or whose tangential terms move the image by more than
+    /// [`WARP_LEFT_OUT`].
+    fn read(op: &Opcode, frame: Option<[f32; 2]>) -> Option<Self> {
+        let long = |b: Option<&[u8; 4]>| b.map(|b| u32::from_be_bytes(*b));
+        let planes = long(op.params.first_chunk())? as usize;
+        // Per plane 4 radial and 2 tangential terms, or 15 and 2 and the valid range; then
+        // the centre, and whether the polynomial is its reciprocal.
+        let (terms, reciprocal, end) = match op.id {
+            1 => (6, false, op.params.len()),
+            14 => {
+                let flag = long(op.params.last_chunk())?;
+                (19, flag != 0, op.params.len().checked_sub(4)?)
+            }
+            _ => return None,
+        };
+        let v = doubles(op.params.get(4..end)?);
+        if !matches!(planes, 1 | 3)
+            || end != 4 + 8 * (planes * terms + 2)
+            || !v.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let (centre, to_opcode, knots) =
+            opcode_frame(v[planes * terms], v[planes * terms + 1], frame)?;
+        let reach = *knots.last()?;
+        let corner = frame.map_or(f64::INFINITY, |[w, h]| f64::from(w.hypot(h) * 0.5 * reach));
+        let mut read = Vec::new();
+        for k in v.chunks_exact(terms).take(planes) {
+            let mut radial = [0.; 15];
+            let (tangential, valid) = if op.id == 1 {
+                for (even, k) in k[..4].iter().enumerate() {
+                    radial[2 * even] = *k;
+                }
+                (&k[4..6], [0., 1.])
+            } else {
+                radial.copy_from_slice(&k[..15]);
+                (&k[15..17], [k[17], k[18]])
+            };
+            let sideways = 3. * tangential[0].hypot(tangential[1]);
+            if !(0. <= valid[0] && valid[0] < valid[1] && valid[1] <= 1.)
+                || (sideways > 0. && sideways * corner > WARP_LEFT_OUT)
+            {
+                return None;
+            }
+            read.push((radial, valid));
+        }
+        Some(Self {
+            planes: read,
+            reciprocal,
+            centre,
+            to_opcode: f64::from(to_opcode),
+            reach,
+        })
+    }
+    /// The source radius over the output radius `r` for a channel (red, green, blue).
+    fn ratio(&self, channel: usize, r: f64) -> f64 {
+        let (k, [from, to]) = &self.planes[channel.min(self.planes.len() - 1)];
+        let r = (r * self.to_opcode).clamp(*from, *to);
+        let ratio = k.iter().rev().fold(0., |sum, k| sum * r + k);
+        if self.reciprocal { 1. / ratio } else { ratio }
+    }
+    /// How far a point moves at most for each pixel the centre moves.
+    fn strength(&self) -> f64 {
+        let step = f64::from(self.reach) / f64::from(COMBINED_SPANS);
+        let mut most: f64 = 0.;
+        for channel in 0..self.planes.len() {
+            let moves = |i: u32| {
+                let r = f64::from(i) * step;
+                r * (self.ratio(channel, r) - 1.)
+            };
+            for i in 0..COMBINED_SPANS {
+                let slope = (moves(i + 1) - moves(i)) / step;
+                let ratio = self.ratio(channel, f64::from(i + 1) * step);
+                most = most.max(slope.abs()).max((ratio - 1.).abs());
+            }
+        }
+        most
+    }
+}
+/// OpcodeList3's warp as one correction, if it can be read, and where in the list it starts.
+///
+/// In a list with a WarpRectilinear2 every warp applies in order, except a WarpRectilinear
+/// or WarpFisheye right after an optional WarpRectilinear2, which is there for readers older
+/// than DNG 1.6. Any other list, and one whose warps can't be read as one correction, is read
+/// by its first WarpRectilinear alone.
+fn read_warp(list: &[u8], frame: Option<[f32; 2]>) -> (Option<usize>, Option<Warp>) {
+    let (ops, all) = parse(list);
+    if all && let Some((at, warp)) = combined_warp(&ops, frame) {
+        return (Some(at), Some(warp));
+    }
+    let at = ops.iter().position(|op| op.id == 1);
+    (at, at.and_then(|at| warp(ops[at].params, frame)))
+}
+/// [`read_warp`] for a list with a WarpRectilinear2. Pixel phones write two of them, the
+/// lateral CA and then the distortion: each warps what the ones before it left, so an output
+/// radius goes through the last one first. They are taken about the centre of the strongest,
+/// and not together where that moves the image by more than [`WARP_LEFT_OUT`]: a zoomed
+/// photo's lateral CA names a centre far off the image's.
+fn combined_warp(ops: &[Opcode], frame: Option<[f32; 2]>) -> Option<(usize, Warp)> {
+    if !ops.iter().any(|op| op.id == 14) {
+        return None;
+    }
+    let for_older = |at: usize| {
+        let before = at.checked_sub(1).map(|before| &ops[before]);
+        matches!(ops[at].id, 1 | 2) && before.is_some_and(|op| op.id == 14 && op.optional)
+    };
+    let applied: Vec<usize> = (0..ops.len())
+        .filter(|at| matches!(ops[*at].id, 1 | 2 | 14) && !for_older(*at))
+        .collect();
+    // The correction has its gain map before or after the warp, not within it.
+    if ops[*applied.first()?..*applied.last()?]
+        .iter()
+        .any(|op| op.id == 9)
+    {
+        return None;
+    }
+    let warps = (applied.iter())
+        .map(|at| RadialWarp::read(&ops[*at], frame))
+        .collect::<Option<Vec<_>>>()?;
+    let main = (warps.iter()).max_by(|a, b| a.strength().total_cmp(&b.strength()))?;
+    let [width, height] = frame.unwrap_or_default();
+    let apart = |w: &RadialWarp| {
+        let [x, y] = [0, 1].map(|i| f64::from(w.centre[i] - main.centre[i]));
+        (x * f64::from(width)).hypot(y * f64::from(height))
+    };
+    if (warps.iter()).any(|w| apart(w) * w.strength() > WARP_LEFT_OUT) {
+        return None;
+    }
+    let ratio = |channel: usize, r: f32| {
+        let r = f64::from(r);
+        (warps.iter().rev()).fold(1., |ratio, w| ratio * w.ratio(channel, r * ratio))
+    };
+    let curve = |f: &dyn Fn(f32) -> f64| {
+        let knots: Vec<f32> = (0..=COMBINED_SPANS)
+            .map(|i| i as f32 / COMBINED_SPANS as f32 * main.reach)
+            .collect();
+        let values = knots.iter().map(|r| f(*r) as f32).collect();
+        Radial::new(knots, values)
+    };
+    let changes = |r: &Radial| r.values.iter().any(|v| (v - 1.).abs() > 1e-6);
+    let distortion = curve(&|r| ratio(1, r))?;
+    let red = curve(&|r| ratio(0, r) / ratio(1, r))?;
+    let blue = curve(&|r| ratio(2, r) / ratio(1, r))?;
+    let warp = (
+        Some(distortion).filter(changes),
+        (changes(&red) || changes(&blue)).then_some([red, blue]),
+        main.centre,
+    );
+    Some((applied[0], warp))
+}
+
 /// Whether the DNG's embedded XMP packet declares
 /// `aux:DistortionCorrectionAlreadyApplied="True"` on the image's own top-level
 /// `rdf:Description` (as an attribute or a plain-text child element, with child
@@ -814,6 +980,9 @@ mod tests {
     fn be(v: &[f64]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_be_bytes()).collect()
     }
+    fn opcode(b: &[u8], id: u32) -> Option<Vec<u8>> {
+        opcodes(b, id).into_iter().next()
+    }
     #[test]
     fn decodes_vignette_and_warp_opcodes() {
         // DSCF7853's FixVignetteRadial from Lightroom's DNG.
@@ -895,14 +1064,164 @@ mod tests {
         p
     }
     fn lists(ops: &[(u32, Vec<u8>)]) -> Vec<u8> {
+        flagged(ops.iter().map(|(id, params)| (*id, 0, params.clone())))
+    }
+    /// An opcode list of opcodes with these ids, flags (1: optional) and parameters.
+    fn flagged(ops: impl IntoIterator<Item = (u32, u32, Vec<u8>)>) -> Vec<u8> {
+        let ops: Vec<_> = ops.into_iter().collect();
         let mut b = (ops.len() as u32).to_be_bytes().to_vec();
-        for (id, params) in ops {
-            for v in [*id, 0x0103_0000, 0, params.len() as u32] {
+        for (id, flags, params) in ops {
+            let version = if id == 14 { 0x0106_0000 } else { 0x0103_0000 };
+            for v in [id, version, flags, params.len() as u32] {
                 b.extend(v.to_be_bytes());
             }
             b.extend(params);
         }
         b
+    }
+    /// A WarpRectilinear's parameters with these radial terms.
+    fn warp1(k: [f64; 4], centre: [f64; 2]) -> Vec<u8> {
+        let mut p = 1u32.to_be_bytes().to_vec();
+        p.extend(be(&[k[0], k[1], k[2], k[3], 0., 0.]));
+        p.extend(be(&centre));
+        p
+    }
+    /// A WarpRectilinear2's parameters with these radial terms per plane, valid over the
+    /// whole image.
+    fn warp2(planes: &[&[f64]], centre: [f64; 2]) -> Vec<u8> {
+        let mut p = (planes.len() as u32).to_be_bytes().to_vec();
+        for k in planes {
+            let mut v = [0.; 19];
+            v[..k.len()].copy_from_slice(k);
+            v[18] = 1.;
+            p.extend(be(&v));
+        }
+        p.extend(be(&centre));
+        p.extend(0u32.to_be_bytes());
+        p
+    }
+    /// The correction of a DNG with a Pixel 10 Pro XL telephoto's OpcodeList3: the lateral
+    /// CA and then the distortion as optional WarpRectilinear2s, and the distortion again as
+    /// a WarpRectilinear for older readers.
+    #[test]
+    fn reads_warp_rectilinear_2_in_place_of_the_copy_for_older_readers() {
+        let frame = [8028f32, 6044.];
+        let centre = [0.503_586_933, 0.497_169_56];
+        let distort = [0.989_04, 0., 0.003_58, 0., 0.027_15, 0., -0.020_13];
+        let (red, blue) = ([0.9999, -0.0002, 0.0001], [1.0001, 0., 0.0003]);
+        let list = flagged([
+            (14, 1, warp2(&[&red, &[1.], &blue], [0.505_829, 0.4975])),
+            (14, 1, warp2(&[&distort], centre)),
+            (1, 1, warp1([0.9, 0.003_58, 0.027_15, -0.020_13], centre)),
+        ]);
+        let lens = dng_with(8028, 6044, &[(51022, list)]).lens.unwrap();
+        assert!((lens.centre[0] - 0.503_586_93).abs() < 1e-6);
+        assert!((lens.centre[1] - 0.497_169_56).abs() < 1e-6);
+        let (distortion, [r, b]) = (lens.distortion.unwrap(), lens.chromatic.unwrap());
+        let far = f64::from(crate::optics::reach(lens.centre, frame));
+        for px in [0f64, 0.21, 0.5, 0.83, 1.] {
+            let q = px / far;
+            let even = |i: usize| distort[2 * i] * q.powi(2 * i as i32);
+            let g: f64 = (0..4).map(even).sum();
+            let eval = |t: &Radial| f64::from(t.eval(px as f32));
+            let at = |t: &Radial, want: f64| {
+                assert!((eval(t) - want).abs() < 2e-6, "{px}: {}", eval(t));
+            };
+            at(&distortion, g);
+            // The lateral CA is read where the distortion left the radius.
+            let s = q * g;
+            at(&r, red[0] + red[1] * s + red[2] * s * s);
+            at(&b, blue[0] + blue[1] * s + blue[2] * s * s);
+        }
+    }
+    /// Every warp of a list with a WarpRectilinear2 applies in order, except one for older
+    /// readers right after an optional one (DNG 1.6's rule and its examples).
+    #[test]
+    fn applies_every_warp_but_the_one_for_older_readers() {
+        let mid = [0.5, 0.5];
+        let new = |k: f64| warp2(&[&[k]], mid);
+        let old = |k: f64| warp1([k, 0., 0., 0.], mid);
+        let gains = || gain_map([0, 0, 3024, 4032], 0, 3, 1, &[2.; 6]);
+        let lens = |ops: Vec<(u32, u32, Vec<u8>)>| {
+            let dng = dng_with(4032, 3024, &[(51022, flagged(ops))]);
+            dng.lens.expect("a lens correction")
+        };
+        let mut reciprocal = new(1.25);
+        *reciprocal.last_mut().unwrap() = 1;
+        for (ops, scale) in [
+            (vec![(14, 1, new(0.9)), (1, 1, old(0.8))], 0.9),
+            (vec![(14, 0, new(0.9)), (1, 1, old(0.8))], 0.72),
+            (
+                vec![(14, 1, new(0.9)), (1, 1, old(0.8)), (1, 0, old(0.95))],
+                0.855,
+            ),
+            (
+                vec![(14, 1, new(0.9)), (1, 1, old(0.8)), (9, 0, gains())],
+                0.9,
+            ),
+            (vec![(14, 1, new(0.9)), (9, 0, gains())], 0.9),
+            (vec![(1, 0, old(0.95)), (14, 1, new(0.9))], 0.855),
+            (vec![(14, 1, reciprocal)], 0.8),
+        ] {
+            let ids: Vec<_> = ops.iter().map(|(id, flags, _)| (*id, *flags)).collect();
+            let lens = lens(ops);
+            let distortion = lens.distortion.unwrap();
+            assert!((distortion.eval(0.5) - scale).abs() < 1e-6, "{ids:?}");
+            assert_eq!(lens.gain_map.is_some(), ids.contains(&(9, 0)), "{ids:?}");
+        }
+    }
+    /// A list with a WarpRectilinear2 that is broken, or that one correction can't stand
+    /// for, is read as a reader older than DNG 1.6 reads it.
+    #[test]
+    fn reads_the_copy_for_older_readers_where_the_newer_warp_cant_be_read() {
+        let mid = [0.5, 0.5];
+        let old = || (1, 1, warp1([0.8, 0., 0., 0.], mid));
+        let scale = |list: Vec<u8>| {
+            let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
+            lens.distortion.unwrap().eval(0.5)
+        };
+        let is = |list, want: f32, what: &str| {
+            let got = scale(list);
+            assert!((got - want).abs() < 1e-3, "{what}: {got}");
+        };
+        // Its terms 15 and 16 are tangential, 17 and 18 the valid range.
+        let with = |term: usize, value: f64| {
+            let mut p = warp2(&[&[0.9]], mid);
+            p[4 + 8 * term..][..8].copy_from_slice(&value.to_be_bytes());
+            flagged([(14, 1, p), old()])
+        };
+        is(with(15, 1e-6), 0.9, "a tangential term of 0.008 px");
+        is(with(15, 1e-4), 0.8, "one of 0.76 px");
+        for (term, value) in [(17, 1.), (17, -0.1), (18, 0.), (18, 1.1), (0, f64::NAN)] {
+            is(with(term, value), 0.8, "an invalid range or term");
+        }
+        // An earlier warp about a point 400 px away: a weak one is taken about the other's.
+        let about = |k: f64| {
+            let first = warp2(&[&[k]], [0.6, 0.5]);
+            flagged([(14, 1, first), (14, 1, warp2(&[&[0.95]], mid)), old()])
+        };
+        is(about(1.0001), 0.9501, "0.04 px");
+        is(about(0.9), 0.8, "40 px");
+        // Its light would be sampled between the two warps.
+        let gains = || gain_map([0, 0, 3024, 4032], 0, 3, 1, &[2.; 6]);
+        let new = (14, 1, warp2(&[&[0.9]], mid));
+        let within = flagged([new.clone(), (9, 0, gains()), old()]);
+        is(within, 0.8, "a gain map within");
+        let mut cut = flagged([new, old(), old()]);
+        cut.truncate(cut.len() - 1);
+        is(cut, 0.8, "a list that ends early");
+        // The vignette and the gain map lie before the warp that applies.
+        let mut broken = warp2(&[&[0.9]], mid);
+        broken.truncate(100);
+        let list = flagged([
+            (14, 1, broken),
+            (3, 0, be(&[0.3, 0.1, 0., 0., 0., 0.5, 0.5])),
+            (9, 0, gains()),
+            old(),
+        ]);
+        let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
+        assert!(lens.vignetting.is_some());
+        assert!(!lens.gain_map.unwrap().after_warp);
     }
     #[test]
     fn reads_opcode_list3_gain_maps_per_channel() {
