@@ -384,9 +384,9 @@ fn row_kind<'a>(key: &'a str, family: &'a str) -> Row<'a> {
 }
 /// Whether `variant` follows an edit family in a tag some build wrote: none
 /// (Develop's renders before the Library told how they were rendered),
-/// `-fit`, `-fit-noai`, `-fit-ai-<model>` (AI Denoise), or `-fit-ai-upscale-<model>`
-/// (AI Upscale). A file's name has an extension, so a `.` or a path separator never
-/// belongs to one.
+/// `-fit`, `-fit-noai`, `-fit-ai-<model>` or `-fit-ai-<model>-ca<n>` (AI Denoise), or
+/// `-fit-ai-upscale-<model>` (AI Upscale). A file's name has an extension, so a `.` or a
+/// path separator never belongs to one.
 fn legacy_variant(variant: &str) -> bool {
     matches!(variant, "" | "-fit" | "-fit-noai")
         || variant.strip_prefix("-fit-ai-").is_some_and(|model| {

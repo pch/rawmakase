@@ -67,8 +67,10 @@ impl RenderedRecipe for Recipe {
             self.effects.chroma_detail,
             self.effects.chroma_smoothness,
         );
+        // Lateral CA as measured on the image Color noise reduction gets.
+        let measured = im.map(|im| ai.as_ref().map_or(im, |ai| ai.source.image()));
         let chromatic = chroma.and_then(|_| {
-            im.and_then(|im| crate::develop::color_noise::PreDenoiseCa::for_image(im, self))
+            measured.and_then(|im| crate::develop::color_noise::PreDenoiseCa::for_image(im, self))
         });
         let luminance = crate::develop::luminance_noise::LuminanceDenoise::new(
             self.noise_luma,

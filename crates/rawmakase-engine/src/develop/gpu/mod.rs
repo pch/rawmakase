@@ -1388,7 +1388,7 @@ impl Processor {
                 return Err(error);
             }
         };
-        let out = std::sync::Arc::new(camera_image_with_pixels(source, width, height, pixels));
+        let out = std::sync::Arc::new(denoised_readback(source, denoise, width, height, pixels));
         if retain {
             return Ok(Some(out));
         }
@@ -1703,8 +1703,23 @@ impl Processor {
     }
 }
 
-/// Constructs a [`crate::camera_data::CameraImage`] inheriting `meta`'s metadata and decode flags
-/// with `pixels`, without cloning `meta.pixels`.
+/// A later render can enable lateral CA without changing the resident denoise
+/// pixels. Keep the measurement that [`super::ai_denoise::AiBlend`] used.
+fn denoised_readback(
+    source: &crate::camera_data::CameraImage,
+    denoise: &super::recipe::Denoise,
+    width: u32,
+    height: u32,
+    pixels: Vec<[f32; 3]>,
+) -> crate::camera_data::CameraImage {
+    let mut image = camera_image_with_pixels(source, width, height, pixels);
+    if let Some(ai) = &denoise.ai {
+        image.metadata.lateral_ca = ai.source.image().metadata.lateral_ca.clone();
+    }
+    image
+}
+
+/// Inherit the metadata and decode flags without cloning the original pixels.
 fn camera_image_with_pixels(
     meta: &crate::camera_data::CameraImage,
     width: u32,

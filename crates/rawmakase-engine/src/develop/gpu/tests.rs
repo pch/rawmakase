@@ -6913,6 +6913,29 @@ fn an_hdr_threshold_view_presented_on_the_gpu_matches_its_master_judged() -> Res
     Ok(())
 }
 
+#[test]
+fn denoised_readback_keeps_the_ai_sources_ca() -> Result<()> {
+    use crate::develop::recipe::RenderedRecipe;
+    let (plain, mut recipe) = synthetic_hdr_image(8, 8, vec![[0.3; 3]; 64]);
+    let ai = crate::develop::AiSource::recover(plain.clone(), Cancel::NEVER)?;
+    recipe.switch_ai_denoise(true);
+    recipe.noise_chroma = 0.;
+    recipe.noise_luma = 0.3;
+    let denoise = recipe.denoise_for(&plain, Some(&ai)).unwrap();
+    // Turning on CA can reuse the same resident pixels when Color NR is off.
+    recipe.lens_ca = true;
+    assert_eq!(
+        recipe.denoise_for(&plain, Some(&ai)).as_ref(),
+        Some(&denoise)
+    );
+    let out = denoised_readback(&plain, &denoise, 8, 8, vec![[0.3; 3]; 64]);
+    assert!(std::sync::Arc::ptr_eq(
+        &out.metadata.lateral_ca,
+        &ai.image().metadata.lateral_ca,
+    ));
+    Ok(())
+}
+
 /// Synthetic identity-matrix camera image and matching HDR-enabled recipe for GPU
 /// HDR threshold corner tests.
 fn synthetic_hdr_image(

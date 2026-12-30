@@ -241,6 +241,8 @@ Lightroom's Remove Chromatic Aberration (`crs:AutoLateralCA`) needs no lens data
 
 The measurement replaces the lens data's own lateral CA, keeping its distortion and vignetting, and applies alone when there is no lens data (adapted manual lenses). Radii are measured from the optical centre of the camera's own correction (`Metadata::lens`), else from the image centre, and the measurement is evaluated about that centre also when the edit leaves the camera's correction off (`lens::auto_ca::centre`); with a correction applied, it is evaluated about that correction's centre, so an imported profile whose centre differs (by about 1% at most) shares the camera's measurement. It does not change the framing. Previews and exports measure the same decoded image; pyramid levels and reduced copies share the measurement through `Metadata::lateral_ca`, so it never comes from a reduced copy. It takes about 0.1 s on a 24 MP photo.
 
+With AI Denoise on, the measurement is made on its result instead (`develop::AiSource::recover`), once per result, and applies at every Amount: at high ISO the mosaic's noise hides the fringes from a measurement of the plain image, and denoising then shows them. The plain image keeps its own measurement, for renders without the result.
+
 ### Validation — 2026-10-01
 
 Measured on the uncorrected decode and compared with the camera's own CA table, as displacement in pixels on a 6000 px long edge at radius 0.4 / 0.7 / 1.0:
