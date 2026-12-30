@@ -158,24 +158,24 @@ fn read_from<R: Read + Seek>(reader: R) -> Option<Dng> {
     let frame = size.map(|[h, w]| [w as f32, h as f32]);
     let list2 = raw.get(&51009).and_then(|e| t.raw(e));
     let list3 = raw.get(&51022).and_then(|e| t.raw(e));
+    let (warp_at, warp) = (list3.as_deref()).map_or((None, None), |b| read_warp(b, frame));
     // The decoder leaves OpcodeList2's FixVignetteRadials to this correction. Phones
     // and drones write theirs in OpcodeList3 instead (iPhones alone, DJI drones ahead
     // of the warp and the GainMap), which Camera Raw applies just the same. Each is
     // kept with whether OpcodeList3 held it.
     let vignettes: Vec<(Radial, [f32; 2], bool)> = (list2.iter())
         .flat_map(|b| opcodes(b, 3).into_iter().map(|p| (p, false)))
-        .chain(list3.iter().flat_map(|b| {
-            vignettes_before_warp(b, frame)
-                .into_iter()
-                .map(|p| (p, true))
-        }))
+        .chain(
+            list3
+                .iter()
+                .flat_map(|b| vignettes_before(b, warp_at).into_iter().map(|p| (p, true))),
+        )
         .filter_map(|(p, third)| vignette(&p, frame, vignette_limit).map(|(v, c)| (v, c, third)))
         .collect();
-    let warp = list3.as_deref().and_then(|b| read_warp(b, frame).1);
     let gain_map = list3
         .as_deref()
         .zip(size)
-        .and_then(|(b, size)| gain_grid(b, size));
+        .and_then(|(b, size)| gain_grid(b, size, warp_at));
     // One centre for the correction: the warp's, which moves the image. A vignette
     // centred elsewhere (no file seen) is left out rather than moved.
     let centre = match (&warp, vignettes.first()) {
@@ -363,12 +363,14 @@ fn opcodes(b: &[u8], id: u32) -> Vec<Vec<u8>> {
         .collect()
 }
 /// The parameters of OpcodeList3's FixVignetteRadials (opcode 3) that come before its
-/// warp ([`read_warp`]), in order. Such a vignette applies to the image as decoded, where
-/// the renderer evaluates vignetting. One after the warp would apply to the corrected
-/// image instead (no file seen) and is not read.
-fn vignettes_before_warp(list: &[u8], frame: Option<[f32; 2]>) -> Vec<Vec<u8>> {
-    let warp = read_warp(list, frame).0.unwrap_or(usize::MAX);
-    let before = parse(list).0.into_iter().take(warp);
+/// warp, at `warp_at` ([`read_warp`]), in order. Such a vignette applies to the image as
+/// decoded, where the renderer evaluates vignetting. One after the warp would apply to the
+/// corrected image instead (no file seen) and is not read.
+fn vignettes_before(list: &[u8], warp_at: Option<usize>) -> Vec<Vec<u8>> {
+    let before = parse(list)
+        .0
+        .into_iter()
+        .take(warp_at.unwrap_or(usize::MAX));
     before
         .filter(|op| op.id == 3)
         .map(|op| op.params.to_vec())
@@ -377,12 +379,11 @@ fn vignettes_before_warp(list: &[u8], frame: Option<[f32; 2]>) -> Vec<Vec<u8>> {
 /// OpcodeList3's GainMaps (opcode 9) as one gain per channel, on an image of `size`
 /// [height, width]. Each must cover a rectangle inside the image, every row and column,
 /// with planes among the three channels, each plane at most once; maps for separate
-/// planes must share one grid and area, and a warp ([`read_warp`]) may come before them or
-/// after them, not between.
+/// planes must share one grid and area, and the warp, at `warp_at` ([`read_warp`]), may come
+/// before them or after them, not between.
 /// Anything else is not read, and the photo renders as before.
-fn gain_grid(list: &[u8], [height, width]: [u32; 2]) -> Option<GainGrid> {
-    let after_warp = read_warp(list, Some([width as f32, height as f32]))
-        .0
+fn gain_grid(list: &[u8], [height, width]: [u32; 2], warp_at: Option<usize>) -> Option<GainGrid> {
+    let after_warp = warp_at
         .zip(opcode_ids(list).iter().position(|id| *id == 9))
         .is_some_and(|(warp, gain)| warp < gain);
     if opcode_ids(list)
@@ -779,10 +780,12 @@ fn combined_warp(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     let warps = (applied.iter())
         .map(|at| FileWarp::read(&ops[*at], frame))
         .collect::<Option<Vec<_>>>()?;
-    let (warp, off) = (warps.iter())
-        .filter_map(|about| one_correction(&warps, about, frame.map(f64::from)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (off <= WARP_OFF).then_some((applied[0], warp))
+    // About the last one's centre if that will do: a file's distortion, whose copy for older
+    // readers and whose vignette have the same.
+    warps.iter().rev().find_map(|about| {
+        let (warp, off) = one_correction(&warps, about, frame.map(f64::from))?;
+        (off <= WARP_OFF).then_some((applied[0], warp))
+    })
 }
 /// `warps` as one correction about the centre of one of them, `about`, without tangential
 /// terms, and how far it is off at most, in pixels, from the warps applied one by one. Pixel
@@ -1021,6 +1024,11 @@ mod tests {
         }
         b.extend(params);
         b
+    }
+    /// [`gain_grid`] of a list on its own.
+    fn gains_of(list: &[u8], size: [u32; 2]) -> Option<GainGrid> {
+        let frame = [size[1] as f32, size[0] as f32];
+        gain_grid(list, size, read_warp(list, Some(frame)).0)
     }
     fn be(v: &[f64]) -> Vec<u8> {
         v.iter().flat_map(|x| x.to_be_bytes()).collect()
@@ -1275,6 +1283,12 @@ mod tests {
         let list = flagged([new.clone(), (3, 0, vignette()), new.clone(), old()]);
         let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
         assert!(lens.vignetting.is_some(), "it comes before the older warp");
+        // Two weak warps about different centres: about the last one's, the vignette's too.
+        let weak = |x: f64| (14, 1, warp2(&[&[0.999]], [x, 0.5]));
+        let list = flagged([(3, 0, vignette()), weak(0.6), weak(0.5), old()]);
+        let lens = dng_with(4032, 3024, &[(51022, list)]).lens.unwrap();
+        assert!((lens.distortion.unwrap().eval(0.5) - 0.998).abs() < 1e-4);
+        assert!(lens.vignetting.is_some());
         let four = flagged(vec![new.clone(); 4].into_iter().chain([old()]));
         is(four, 0.6561, "four warps");
         let many = flagged(vec![new.clone(); 5].into_iter().chain([old()]));
@@ -1304,7 +1318,7 @@ mod tests {
             w
         };
         let list = lists(&[(9, gain_map(area, 0, 3, 3, &rgb)), (1, warp.clone())]);
-        let grid = gain_grid(&list, [300, 400]).unwrap();
+        let grid = gains_of(&list, [300, 400]).unwrap();
         assert_eq!((grid.points, grid.planes), ([2, 3], 3));
         assert_eq!(grid.gain(0., 0.), [1., 1., 1.5]);
         // Towards the last point, and halfway along the first row: bilinear.
@@ -1320,21 +1334,18 @@ mod tests {
             (9, gain_map(area, 2, 1, 1, &[3.; 6])),
         ]);
         assert_eq!(
-            gain_grid(&list, [300, 400]).unwrap().gain(0.5, 0.5),
+            gains_of(&list, [300, 400]).unwrap().gain(0.5, 0.5),
             [2., 1., 3.]
         );
         // A map of one plane for all three.
         let list = lists(&[(9, gain_map(area, 0, 3, 1, &[2.; 6]))]);
-        assert_eq!(
-            gain_grid(&list, [300, 400]).unwrap().gain(0.5, 0.5),
-            [2.; 3]
-        );
+        assert_eq!(gains_of(&list, [300, 400]).unwrap().gain(0.5, 0.5), [2.; 3]);
         // Planes from 1: each reads the map's plane of its own index, as the DNG SDK
         // does, the map's last for planes beyond it.
         let two: Vec<f32> = (0..6).flat_map(|_| [2., 3.]).collect();
         let list = lists(&[(9, gain_map(area, 1, 2, 2, &two))]);
         assert_eq!(
-            gain_grid(&list, [300, 400]).unwrap().gain(0.5, 0.5),
+            gains_of(&list, [300, 400]).unwrap().gain(0.5, 0.5),
             [1., 3., 3.]
         );
         // A map of part of the image, after the warp (the Sigma fp's): no gain outside
@@ -1343,23 +1354,23 @@ mod tests {
             (1, warp.clone()),
             (9, gain_map([30, 40, 270, 360], 0, 3, 3, &rgb)),
         ]);
-        let grid = gain_grid(&list, [300, 400]).unwrap();
+        let grid = gains_of(&list, [300, 400]).unwrap();
         assert!(grid.after_warp);
         assert_eq!(grid.gain(0.05, 0.5), [1.; 3]);
         // Inside it, the points are over the whole image, as without an area.
         assert_eq!(grid.gain(0.5, 0.5), [1.25, 1., 1.5]);
         assert!(
-            !gain_grid(&lists(&[(9, gain_map(area, 0, 3, 3, &rgb))]), [300, 400])
+            !gains_of(&lists(&[(9, gain_map(area, 0, 3, 3, &rgb))]), [300, 400])
                 .unwrap()
                 .after_warp
         );
         // Grids beyond 256 points a side, however large, are not read.
         let mut huge = gain_map(area, 0, 3, 3, &[2.; 18]);
         huge[32..40].copy_from_slice(&[u32::MAX.to_be_bytes(), u32::MAX.to_be_bytes()].concat());
-        assert!(gain_grid(&lists(&[(9, huge)]), [300, 400]).is_none());
+        assert!(gains_of(&lists(&[(9, huge)]), [300, 400]).is_none());
         // Planes beyond the image's three, however large, are not read.
         assert!(
-            gain_grid(
+            gains_of(
                 &lists(&[(9, gain_map(area, u32::MAX, 2, 1, &[2.; 6]))]),
                 [300, 400]
             )
@@ -1387,7 +1398,7 @@ mod tests {
             ),
             (lists(&[(9, gain_map(area, 0, 3, 1, &[9.; 6]))]), [300, 400]),
         ] {
-            assert!(gain_grid(&list, size).is_none());
+            assert!(gains_of(&list, size).is_none());
         }
     }
     /// A minimal DNG of `width` × `height` with these further IFD0 tags of undefined
