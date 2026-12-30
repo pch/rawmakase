@@ -3522,10 +3522,11 @@ fn a_bar_says_a_slow_render_is_running_without_reduced_previews() {
             time: Some(time),
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             let view = ui.max_rect();
             e.render_progress_ui(ui, view);
         });
+        output.textures_delta.clear();
         output
             .shapes
             .iter()
