@@ -138,7 +138,7 @@ pub fn identity_with_options(
                 && record.lightroom().is_none()
                 && crate::app::library::previews::source::defaults_may_enable_hdr(defaults));
         if is_hdr {
-            ("sdr rendition", sdr_rendition).hash(&mut h);
+            (crate::develop::hdr_rendered(), sdr_rendition).hash(&mut h);
         }
     }
     if let Some(target) = record.orientation.filter(|_| record.recipe.is_none()) {

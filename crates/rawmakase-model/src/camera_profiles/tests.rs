@@ -737,8 +737,7 @@ fn linear_dng_analog_balance_scales_the_camera_neutral() {
 }
 
 /// A look whose curve is the identity applies no curve in HDR, as Camera Raw 18.7
-/// renders a `.cube` look's: light above four stops over white is not held at 16, as
-/// a curve that ends at white holds it.
+/// renders a `.cube` look's: light above four stops over white stays as it is.
 #[test]
 fn an_identity_look_curve_leaves_hdr_light_above_sixteen() {
     let base = CameraProfile::camera_matrix_default(&x100f()).unwrap();

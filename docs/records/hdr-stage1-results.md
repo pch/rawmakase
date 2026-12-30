@@ -580,8 +580,8 @@ curve, HDR limits 2, 4 and 8) and on color patches (12 hues, saturations 0.3 to 
   slope. Sixteen synthetic curves (lines, clips, knees, lifted blacks, S curves)
   and Adobe Color's render within 0.063 stop up to scene 15.5, median 0.006. The
   encoding's constants were fitted on four of them; the rest hold within the same
-  error. Above 16, Camera Raw holds a curve that ends at white near 16, drifting
-  by up to 0.25 stop by scene 32; RAWmakase holds it at 16.
+  error. Above 16, RAWmakase held a curve that ends at white at 16 until 2026-12-30
+  ([Looks above 16 times white](#looks-above-16-times-white)).
 - **Color.** The curve applies RGBTone fashion on encoded values, as in SDR. On the
   color patches the effect of an S curve, a hue-and-saturation table and both
   together match Camera Raw's to a median of 0.009 stop (p95 0.095) and a median
@@ -593,6 +593,36 @@ curve, HDR limits 2, 4 and 8) and on color patches (12 hues, saturations 0.3 to 
   Neutral's curve never lifts: Camera Raw's HDR render departs from its SDR render
   below 0.5 by a median of 0.02–0.24 stop, and RAWmakase's departs by the same
   amount, to 0.004 stop.
+
+<a id="looks-above-16-times-white"></a>
+**Looks above 16 times white (2026-12-30).** Camera Raw 19.1 does not hold a look's
+curve at 16. Measured on a gray ramp (a Sony DSC-RX100M7 mosaic DNG, 192 grays over 13.5
+stops, Exposure +5, HDR limit 8, 16-bit PQ) through Adobe Standard without a look and
+with Adobe Color, Portrait and Neutral and four synthetic curves that end at white, each
+look's output against Adobe Standard's:
+
+- All seven share one shape: the encoded output minus the input, over the curve's largest
+  lift, is the same function of the input to 0.01. It is 1 up to about 9 times white,
+  overshoots to 1.08 near 12, is 0 at exactly 16 and falls along a straight line from
+  there. The overshoot and its echoes are those of a natural cubic spline through evenly
+  spaced knots with the lift added, the last one at (16, 16).
+- The line's slope gives the knots' spacing: 1/29 of the encoding of 16.
+- A lift that would take a knot above 16 stops there, so strong curves flatten.
+
+That rule (`hdr_look::Lifted`) renders all seven curves within 0.002 stop from 0.3 to
+49 times white, PQ's ceiling; the four synthetic ones were rendered after it was fitted.
+
+| Input (Adobe Standard's output) | 11.9 | 15.8 | 22.5 | 33.6 | 44.4 |
+| --- | --- | --- | --- | --- | --- |
+| Adobe Color, Camera Raw 19.1 | 12.96 | 15.88 | 19.36 | 25.02 | 30.55 |
+| Adobe Portrait | 12.18 | 15.79 | 21.59 | 30.99 | 40.19 |
+| Adobe Neutral | 13.78 | 15.96 | 17.14 | 19.07 | 20.95 |
+| RAWmakase before, all three | 12.2–13.6 | 16 | 16 | 16 | 16 |
+
+A lift above about 0.053 (an S curve through (64, 44), (128, 132) and (192, 214) lifts
+0.087) makes the slope negative: Camera Raw renders scene 13.7 through that curve as 16.2
+and scene 44 as 11.9. RAWmakase holds the highest value instead, up to 0.45 stop from
+Camera Raw at 44 times white, so that brighter light never renders darker.
 
 **RGB tables, Profile Amount, B&W and a look's own settings** (2026-11-10). Gray ramps
 (sensor white +4, a linear and the ACR3 profile curve, HDR limit 8, to 48 times white)

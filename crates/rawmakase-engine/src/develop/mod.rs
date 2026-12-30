@@ -68,6 +68,7 @@ mod sdr_rendition_data;
 pub(crate) mod sdr_tonemap;
 mod stage_cache;
 mod threshold;
+pub use sdr_tonemap::hdr_rendered;
 pub use threshold::{HdrMarks, HdrThreshold};
 pub mod thumbnails;
 

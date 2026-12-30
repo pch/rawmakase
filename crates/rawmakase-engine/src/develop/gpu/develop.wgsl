@@ -384,16 +384,39 @@ fn look_decode(e: f32) -> f32 {
     }
     return LOOK_KNEE + LOOK_TOP_SLOPE * (e - LOOK_KNEE_ENCODED);
 }
+// hdr_look::knot: the lifted look's spline at knot `k`.
+fn look_knot(k: f32, lift: f32) -> f32 {
+    let peak = look_encode(LOOK_PEAK);
+    if k >= LOOK_INTERVALS {
+        return peak;
+    }
+    return min(k * peak / LOOK_INTERVALS + lift, peak);
+}
+// Lifted::above: a look curve that ends at white, above where it lifts its input most
+// (its table, `Lifted::gpu`, at `at`).
+fn look_lifted(at: i32, e: f32) -> f32 {
+    if e >= table(at + 1) {
+        return max(table(at + 2), look_encode(LOOK_PEAK) + table(at + 3) * (e - look_encode(LOOK_PEAK)));
+    }
+    let x = clamp(e / look_encode(LOOK_PEAK) * LOOK_INTERVALS, 0.0, LOOK_INTERVALS);
+    let k = min(floor(x), LOOK_INTERVALS - 1.0);
+    let b = x - k;
+    let a = 1.0 - b;
+    let lift = table(at);
+    let bends = at + 4 + i32(k);
+    return a * look_knot(k, lift) + b * look_knot(k + 1.0, lift)
+        + (a * a * a - a) * table(bends) + (b * b * b - b) * table(bends + 1);
+}
 // LookTone::evaluate: a look curve (`evaluate_as_look`) with samples at `curve` and
 // its rule at `tone` (as `P_HDR_LOOK`) on an encoded value, and above where it ends,
-// its lift held or its last slope.
+// its lifted spline or its last slope.
 fn look_tone(curve: i32, tone: u32, e: f32) -> f32 {
     let kind = p(tone);
     if kind == 1.0 {
         if e <= p(tone + 1u) {
             return lut(curve, 4096u, e);
         }
-        return min(e + p(tone + 2u), look_encode(LOOK_PEAK));
+        return look_lifted(offset(tone + 2u), e);
     }
     if e <= 1.0 {
         return lut(curve, 4096u, e);

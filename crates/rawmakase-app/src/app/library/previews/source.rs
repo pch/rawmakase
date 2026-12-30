@@ -249,14 +249,14 @@ impl EditSource {
                 if saved.sdr_rendition != crate::model::hdr::SdrRenditionMode::HdrOff
                     && saved.recipe.as_rendered().hdr.is_active()
                 {
-                    ("sdr rendition", saved.sdr_rendition).hash(&mut h);
+                    (crate::develop::hdr_rendered(), saved.sdr_rendition).hash(&mut h);
                 }
             }
             Self::Unreadable(why) => ("unreadable", why).hash(&mut h),
             Self::Lightroom(text, _, mode) => {
                 ("lightroom", text).hash(&mut h);
                 if *mode != crate::model::hdr::SdrRenditionMode::HdrOff && lightroom_has_hdr(text) {
-                    ("sdr rendition", mode).hash(&mut h);
+                    (crate::develop::hdr_rendered(), mode).hash(&mut h);
                 }
             }
             Self::Defaults(
@@ -271,7 +271,7 @@ impl EditSource {
                 if *sdr_rendition != crate::model::hdr::SdrRenditionMode::HdrOff
                     && defaults_may_enable_hdr(develop)
                 {
-                    ("sdr rendition", sdr_rendition).hash(&mut h);
+                    (crate::develop::hdr_rendered(), sdr_rendition).hash(&mut h);
                 }
             }
         }
