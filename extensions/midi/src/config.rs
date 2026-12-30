@@ -276,6 +276,14 @@ impl Settings {
     /// Writes `dir`'s file whole, so a crash leaves the old one or the new
     /// one, never a part.
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        self.save_with_sync(dir, rawmakase_extension::sync_file)
+    }
+
+    fn save_with_sync(
+        &self,
+        dir: &Path,
+        sync: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let path = dir.join(FILE);
         let text = serde_json::to_vec_pretty(&self.to_json()).expect("settings are JSON");
         let temp = dir.join(format!(".{FILE}.{}.tmp", std::process::id()));
@@ -283,7 +291,7 @@ impl Settings {
             std::fs::create_dir_all(dir)?;
             let mut file = std::fs::File::create(&temp)?;
             std::io::Write::write_all(&mut file, &text)?;
-            file.sync_all()?;
+            sync(&file)?;
             std::fs::rename(&temp, &path)
         })();
         if written.is_err() {
@@ -423,5 +431,28 @@ mod tests {
         assert_eq!(names, [FILE], "no temporary file is left");
         std::fs::write(dir.path().join(FILE), b"{").unwrap();
         assert!(Settings::load(dir.path()).unwrap_err().contains(FILE));
+    }
+
+    #[test]
+    fn save_cleans_up_temp_file_and_preserves_existing_settings_on_sync_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut initial = Settings::default();
+        initial.add(Profile::Loupedeck);
+        initial.save(dir.path()).unwrap();
+
+        let mut updated = initial.clone();
+        updated.add(Profile::Custom);
+        let err = updated
+            .save_with_sync(dir.path(), |_| {
+                Err(std::io::Error::from(std::io::ErrorKind::Other))
+            })
+            .unwrap_err();
+        assert!(err.contains(FILE), "{err}");
+        assert_eq!(Settings::load(dir.path()).unwrap(), initial);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [FILE], "failed sync leaves no temporary file");
     }
 }
