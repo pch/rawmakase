@@ -1497,8 +1497,9 @@ fn lightroom_import_reads_captions_in_bounded_batches() -> Result<()> {
     assert_eq!(copy.caption, Some(Value::Set(LangAlt::new("Copy"))));
     Ok(())
 }
-/// Lightroom's own table says when a photo was taken; its XMP adds to that
-/// only when both say the same second, or the table says nothing.
+/// Lightroom's own table says when a photo was taken, in the catalog and on
+/// export; its XMP adds to that only when both say the same second, or the
+/// table says nothing.
 #[test]
 fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
     let import_xmp = |table: &str, xmp: &str| -> Result<(Option<String>, String)> {
@@ -1526,12 +1527,18 @@ fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
         let capture = Catalog::open(&destination)?
             .descriptive(PhotoId(40))?
             .capture;
-        let captured = Connection::open(&destination)?.query_row(
+        let captured: String = Connection::open(&destination)?.query_row(
             "SELECT captured FROM photos WHERE id=40",
             [],
             |r| r.get(0),
         )?;
-        Ok((capture.and_then(|c| c.offset), captured))
+        // What an export writes says the same as the catalog.
+        let capture = capture.expect("a capture time of the catalog's own");
+        assert!(
+            captured.starts_with(&capture.captured),
+            "{capture:?} {captured}"
+        );
+        Ok((capture.offset, captured))
     };
     let import = |table: &str| import_xmp(table, "2024-05-01T12:30:00.25+02:00");
     let offset = || Some("+02:00".to_string());
@@ -1541,7 +1548,7 @@ fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
     // A time without seconds is on the minute, not anywhere within it.
     assert_eq!(
         import_xmp("2024-05-01T12:30", "2024-05-01T12:30:45+02:00")?,
-        (None, "2024-05-01T12:30".to_string())
+        (None, "2024-05-01T12:30:00.000".to_string())
     );
     assert_eq!(import("")?, (offset(), xmp()));
     // The table's subseconds stay where the XMP has none.
@@ -1551,7 +1558,7 @@ fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
     );
     assert_eq!(
         import("2023-05-01T12:30:00")?,
-        (None, "2023-05-01T12:30:00".to_string())
+        (None, "2023-05-01T12:30:00.000".to_string())
     );
     Ok(())
 }

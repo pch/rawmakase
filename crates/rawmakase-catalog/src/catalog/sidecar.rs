@@ -9,7 +9,7 @@ use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
 use super::value::{TextOrBlob, row};
 use super::{Catalog, FolderId, PhotoId, RootId};
 use crate::jpeg::{APP1, Segments};
-use crate::metadata::{LangAlt, Value};
+use crate::metadata::{Capture, LangAlt, Value};
 use crate::storage::RasterFormat;
 use crate::xml::ns::JPEG_HEADER;
 use crate::xmp::descriptive::{self, Read};
@@ -1013,14 +1013,23 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
             16 => format!("{captured}:00"),
             _ => captured.get(..19).unwrap_or(&captured).to_string(),
         };
-        let mut capture = found
-            .capture
-            .filter(|c| second.is_empty() || c.captured == second);
-        if let Some(c) = &mut capture
-            && c.subsec.is_none()
-        {
-            c.subsec = captured.split_once('.').map(|(_, s)| s.to_string());
-        }
+        let subsec = captured
+            .split_once('.')
+            .map(|(_, s)| s.to_string())
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        let capture = found.capture.and_then(|c| {
+            if second.is_empty() || c.captured == second {
+                let subsec = c.subsec.or(subsec);
+                return Some(Capture { subsec, ..c });
+            }
+            // Kept as the photo's own, or an export would leave the file's.
+            crate::exif::lightroom_time(&second, subsec.as_deref())?;
+            Some(Capture {
+                captured: second,
+                subsec,
+                offset: None,
+            })
+        });
         // Keywords, ratings, labels and flags come from Lightroom's own tables,
         // which its XMP only mirrors; its face regions are not brought, as the
         // faces Lightroom keeps are in tables of its own that no import reads.
@@ -1057,16 +1066,16 @@ pub(super) fn copy_lightroom_captions(lr: &mut LightroomWrite<'_>) -> Result<()>
         }
     }
     let caption = sqlite_sql!(
-        "SELECT rowid, image, caption FROM lr.AgLibraryIPTC
-         WHERE rowid >= ? AND image IN (SELECT id FROM photos)
-           AND octet_length(caption) <= ? AND trim(caption) <> ''
-         ORDER BY rowid LIMIT 16"
+        "SELECT i.rowid, i.image, i.caption FROM lr.AgLibraryIPTC i
+         WHERE i.rowid >= ? AND octet_length(i.caption) <= ? AND trim(i.caption) <> ''
+           AND EXISTS (SELECT 1 FROM photos WHERE id = i.image)
+         ORDER BY i.rowid LIMIT 16"
     );
     let copyright = sqlite_sql!(
-        "SELECT rowid, image, copyright FROM lr.AgLibraryIPTC
-         WHERE rowid >= ? AND image IN (SELECT id FROM photos)
-           AND octet_length(copyright) <= ? AND trim(copyright) <> ''
-         ORDER BY rowid LIMIT 16"
+        "SELECT i.rowid, i.image, i.copyright FROM lr.AgLibraryIPTC i
+         WHERE i.rowid >= ? AND octet_length(i.copyright) <= ? AND trim(i.copyright) <> ''
+           AND EXISTS (SELECT 1 FROM photos WHERE id = i.image)
+         ORDER BY i.rowid LIMIT 16"
     );
     for (column, query) in [("caption", caption), ("copyright", copyright)] {
         if !lr.has_column("AgLibraryIPTC", column)? {
