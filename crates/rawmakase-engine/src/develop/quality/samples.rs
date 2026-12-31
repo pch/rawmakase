@@ -256,7 +256,7 @@ pub fn targeted_sample(
 ) -> Result<develop::targeted::TargetSample> {
     use develop::pipeline::PixelOutput;
     let color = [PixelOutput::MixerInput, PixelOutput::ColorInput];
-    let top = curve_top(im, &r.as_rendered().checked()?);
+    let top = r.curve_top(Some(&im.metadata));
     let (tone, [mixer, color]) = if top > 1. {
         // The curves' own input in HDR; the others are sampled in its SDR rendition.
         let (tone, color) = rayon::join(
@@ -538,7 +538,8 @@ fn curve_input_frame_at(
     recipe_reduced.film_dust.enabled = false;
     let valid_reduced = recipe_reduced.checked()?;
     let global = output == develop::pipeline::PixelOutput::CurveInput;
-    let resolved = if global && curve_top(&reduced, &valid_reduced) > 1. {
+    // An HDR file's light has stages of its own before the curves: its SDR rendition's stand in.
+    let resolved = if global && valid_reduced.curve_top(Some(&im.metadata)) > 1. {
         super::resolve_hdr(&reduced, &valid_reduced)
     } else {
         resolve(&reduced, &valid_reduced)
@@ -557,14 +558,6 @@ fn curve_input_frame_at(
         cancel,
     )
 }
-/// How far the axes of `r`'s tone curves go ([`Recipe::curve_top`]), which are sampled in its
-/// HDR master where they go on above white: one that renders.
-fn curve_top(im: &CameraImage, r: &ValidRecipe) -> f32 {
-    match r.curve_top(&im.metadata) {
-        top if top > 1. && super::check_hdr_master(im, r).is_err() => 1.,
-        top => top,
-    }
-}
 /// The histogram of what the tone curves take in ([`PixelOutput::CurveInput`]), for
 /// the Tone Curve panel, over the curves' axis ([`Recipe::curve_top`]); see
 /// [`curve_input_frame`].
@@ -578,7 +571,7 @@ pub fn curve_input_histogram(
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::Histogram> {
     let frame = curve_input_frame(im, r, ai, max_edge, cancel)?;
-    Ok(frame.histogram_to(r.curve_top(&im.metadata)))
+    Ok(frame.histogram_to(r.curve_top(Some(&im.metadata))))
 }
 /// The mean of 5×5 output pixels around (`u`, `v`) at each of `outputs`' stages, of the
 /// HDR master with `hdr`.

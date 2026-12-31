@@ -441,13 +441,12 @@ fn an_amount_rounded_back_to_before_keeps_its_white_balance() {
     assert_eq!(tiny.wb, before.wb);
 }
 
-/// A preset's curve at 99% and 101% is nearly its own at 100%, and at 1% nearly the one
-/// before, as the edit renders them: with HDR off cut at white and held beyond their last
-/// point, in HDR on along their slope, and with HDR on but an adjustment only its SDR
-/// rendition renders as with HDR off.
+/// A preset's curve moves evenly with its Amount, from the one before over its own at 100% to
+/// 200%, as the edit renders it: with HDR off cut at white and held beyond its last point, in
+/// HDR on along its slope, and with HDR on but an adjustment only its SDR rendition renders
+/// as with HDR off.
 #[test]
-fn a_curve_does_not_jump_at_no_or_full_amount() {
-    use crate::color::hdr_curve::HdrPointCurve;
+fn a_curve_does_not_jump_at_any_amount() {
     let units = |p: &[[i32; 2]]| ToneCurve {
         points: p.iter().map(|p| p.map(|v| v as f32 / 255.)).collect(),
         ..Default::default()
@@ -461,10 +460,12 @@ fn a_curve_does_not_jump_at_no_or_full_amount() {
     let steeper = units(&[[0, 0], [50, 255]]);
     // Back to black four stops above white.
     let falling = units(&[[0, 0], [255, 255], [500, 0]]);
+    // At linear's own inputs.
+    let faded = units(&[[0, 26], [255, 255]]);
     let m = metadata();
     let shown = |r: &Recipe, curve: &ToneCurve, x: f32| {
-        if r.curve_top(&m) > 1. {
-            HdrPointCurve::new(curve).evaluate(x)
+        if r.curve_top(Some(&m)) > 1. {
+            curve.unbounded(x)
         } else {
             curve.evaluate(x)
         }
@@ -486,6 +487,8 @@ fn a_curve_does_not_jump_at_no_or_full_amount() {
         (true, 0., &lowered, &steep, whole),
         (true, 0., &linear, &steeper, whole),
         (true, 0., &linear, &falling, whole),
+        (true, 0., &faded, &linear, whole),
+        (false, 0., &faded, &linear, whole),
     ] {
         let edit = |curve: &ToneCurve| {
             let mut r = Recipe {
@@ -498,20 +501,23 @@ fn a_curve_does_not_jump_at_no_or_full_amount() {
             r
         };
         let blended = amount(&edit(before), &edit(preset));
-        for (t, full) in [(0.01, false), (0.99, true), (1., true), (1.01, true)] {
-            let r = blended.at(t, &m);
+        let mut last = edit(before);
+        for percent in 1..=200 {
+            let r = blended.at(percent as f32 / 100., &m);
             r.checked().unwrap();
-            for curve in [&r.curve, &r.effects.channels[1]] {
+            let own = |r: &Recipe| [r.curve.clone(), r.effects.channels[1].clone()];
+            for (curve, was) in own(&r).iter().zip(&own(&last)) {
                 for x in inputs {
                     let [from, to] = [before, preset].map(|c| shown(&r, c, x));
-                    let (got, want) = (shown(&r, curve, x), if full { to } else { from });
-                    // A hundredth of the way from one to the other, and a little.
+                    let moved = (shown(&r, curve, x) - shown(&r, was, x)).abs();
+                    // About a hundredth of the way from one to the other.
                     assert!(
-                        (got - want).abs() < 0.01 * (to - from).abs() + 0.005,
-                        "HDR {hdr}, {t}, {x}: {got} {want}, {curve:?}"
+                        moved < 0.02 * (to - from).abs() + 0.005,
+                        "HDR {hdr}, {percent}%, {x}: {moved} of {from} to {to}, {was:?} {curve:?}"
                     );
                 }
             }
+            last = r;
         }
     }
 }

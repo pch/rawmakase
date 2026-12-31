@@ -218,7 +218,8 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32, hdr: bool) -> ToneCurv
         Some(&[end, held]) if x > end && end < 1. && !hdr && spline(c) => held,
         _ => c.unbounded(x),
     };
-    let outside = |y: f32| y < -1e-4 || y > top + 1e-4;
+    // But for rounding, as a curve's own points lie at the scale's end, too.
+    let on_scale = |y: f32| (-1e-4..=top + 1e-4).contains(&y);
     let xs_a: Vec<f32> = a.points.iter().map(|p| p[0]).collect();
     let xs_b: Vec<f32> = b.points.iter().map(|p| p[0]).collect();
     let same_shape = xs_a == xs_b && (a.smooth, a.natural) == (b.smooth, b.natural);
@@ -237,23 +238,56 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32, hdr: bool) -> ToneCurv
     if xs.len() > 32 {
         xs = b.points.iter().map(|p| p[0]).collect();
     }
-    let points = xs
-        .into_iter()
-        .filter_map(|x| {
-            let (ya, yb) = if same_shape {
-                let i = b.points.iter().position(|p| p[0] == x).unwrap_or(0);
-                (a.points[i][1], b.points[i][1])
+    // Where one goes on past the scale, the blend can too, but it can have no points there.
+    // Held at the scale's end they would bend it, and without them it would lose its shape.
+    // So it gets more, evenly along it, and ends or comes back where it crosses the end.
+    let blend = |x: f32| at(a, x) + (at(b, x) - at(a, x)) * t;
+    let leaves = top > 1. && !xs.iter().all(|x| on_scale(blend(*x)));
+    if let (true, Some(&from), Some(&to)) = (leaves, xs.first(), xs.last()) {
+        let more = 26usize.saturating_sub(xs.len());
+        xs.extend((1..more).map(|i| from + (to - from) * i as f32 / more as f32));
+        xs.sort_by(f32::total_cmp);
+        xs.dedup_by(|x, kept| *x - *kept < 0.004);
+    }
+    // Where it crosses that between an input where it lies on the scale and one where not.
+    let edge = |mut on: f32, mut off: f32| {
+        for _ in 0..16 {
+            let x = (on + off) / 2.;
+            if (0. ..=top).contains(&blend(x)) {
+                on = x
             } else {
-                (at(a, x), at(b, x))
-            };
-            let y = ya + (yb - ya) * t;
-            // Where the nearer curve leaves the scale itself, between its points or beyond
-            // them, the blend's point is left out: held at the scale's end, it would bend the
-            // blend away from that curve around it.
-            let left_out = outside(y) && outside(if t < 0.5 { ya } else { yb });
-            (!left_out).then(|| [x, y.clamp(0., top)])
-        })
-        .collect();
+                off = x
+            }
+        }
+        [on, blend(on).clamp(0., top)]
+    };
+    let mut points: Vec<[f32; 2]> = Vec::with_capacity(xs.len() + 2);
+    let mut last = None;
+    for x in xs {
+        let own = b.points.iter().position(|p| p[0] == x);
+        let y = match own.filter(|_| same_shape) {
+            Some(i) => a.points[i][1] + (b.points[i][1] - a.points[i][1]) * t,
+            None => blend(x),
+        };
+        let on = !leaves || on_scale(y);
+        if let Some((before, was_on)) = last
+            && was_on != on
+        {
+            let edge = if on { edge(x, before) } else { edge(before, x) };
+            let apart = |p: &[f32; 2]| edge[0] - p[0] >= 0.001;
+            if points.last().is_none_or(apart) && !(on && x - edge[0] < 0.001) {
+                points.push(edge);
+            }
+        }
+        if on {
+            points.push([x, y.clamp(0., top)]);
+        }
+        last = Some((x, on));
+    }
+    // One that leaves the scale right where it starts stays at its end.
+    if let ([start], Some((x, _))) = (points.as_slice(), last) {
+        points.push([x, start[1]]);
+    }
     let blended = ToneCurve {
         points,
         smooth: b.smooth,
@@ -547,7 +581,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         unknown: unknown.clone(),
     };
     // The curves blend as an edit with all that renders them: in HDR they go on above white.
-    let above_white = r.curve_top(m) > 1.;
+    let above_white = r.curve_top(Some(m)) > 1.;
     r.curve = curve(&a.curve, b_curve, t, above_white);
     let channels = a.effects.channels.iter().zip(&b_effects.channels);
     for (out, (a, b)) in r.effects.channels.iter_mut().zip(channels) {

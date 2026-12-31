@@ -874,12 +874,7 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
-            // How far the tone curves go in this photo's edit, and their histogram: as a
-            // raw's while it opens.
-            let curve_top = match metadata {
-                Some(m) => r.curve_top(m),
-                None => r.curve_top(&Default::default()),
-            };
+            let curve_top = r.curve_top(metadata);
             match category {
                 crate::model::panels::EditCategory::Basic => {
                     requests.add(panels::basic::show(ui, step, r, view, &basic_view));

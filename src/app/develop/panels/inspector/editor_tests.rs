@@ -1336,7 +1336,7 @@ fn shots_of_curves_above_white() {
                     .to_vec();
                 recipe.effects.channels[0].points = vec![[0., 0.], [1., 0.93], [1.9, 1.7]];
                 recipe.effects.parametric = [0., 0.2, -0.35, 0.];
-                let top = recipe.curve_top(&Default::default());
+                let top = recipe.curve_top(None);
                 crate::app::ui::shots::panel(ctx, 300., |ui| {
                     super::panels::tone_curve::show(
                         ui,

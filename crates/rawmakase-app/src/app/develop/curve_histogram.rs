@@ -64,13 +64,13 @@ impl Key {
         let recipe = recipe.as_rendered().into_owned();
         Self {
             image: Arc::downgrade(image),
-            top: recipe.curve_top(&image.metadata),
+            top: recipe.curve_top(Some(&image.metadata)),
             recipe,
             ai: ai.cloned(),
             target: Target::Global,
         }
     }
-    /// How far the histogram's axis goes ([`Recipe::curve_top`]).
+    /// How far the histogram's axis goes, and the curve's.
     pub fn top(&self) -> f32 {
         self.top
     }
@@ -474,6 +474,26 @@ mod tests {
         assert!(input.bins.iter().flatten().any(|n| *n > 0));
         assert_eq!(histogram(&dark).bins, input.bins);
         assert_ne!(output(&dark).bins, output(&plain).bins, "the curve renders");
+    }
+
+    /// An HDR edit of a photo without color data has no profile to render its HDR master
+    /// with, only its SDR rendition: the curves' axis, so the histogram's, and a sampled
+    /// pixel's end at white.
+    #[test]
+    fn curves_end_at_white_where_no_hdr_master_renders() {
+        let mut bare = Arc::into_inner(photo()).unwrap();
+        bare.metadata.cam_xyz = [[0.; 3]; 3];
+        let mut r = Recipe {
+            exposure: 2.5,
+            ..Default::default()
+        };
+        r.hdr.enabled = true;
+        for (image, top) in [(photo(), crate::color::curve::TOP), (Arc::new(bare), 1.)] {
+            assert_eq!(Key::new(&image, &r, None).top(), top);
+            let cancel = rawmakase_cancel::Cancel::NEVER;
+            let sample = crate::develop::quality::targeted_sample(&image, &r, 0.5, 0.5, cancel);
+            assert_eq!(sample.unwrap().curve_top, top);
+        }
     }
 
     /// Switching HDR changes the curves' axis: the histogram over the other one doesn't

@@ -845,13 +845,21 @@ impl Recipe {
     pub fn uses_hdr(&self) -> bool {
         self.hdr.is_active() || self.profile.as_ref().is_some_and(|p| p.is_hdr())
     }
-    /// How far the tone curves' axes go for the photo `m` is of: to white, or four stops
-    /// above it ([`crate::color::curve::TOP`]) where the edit renders a raw's HDR master, not
-    /// only its SDR rendition ([`crate::model::hdr::renders`]). An HDR file's master has no
-    /// curves ([`crate::model::hdr::check_hdr_file`]), so there they are the SDR rendition's.
-    pub fn curve_top(&self, m: &Metadata) -> f32 {
-        let raw = m.hdr_source.is_none() && !m.is_rendered();
-        if raw && crate::model::hdr::renders(self) {
+    /// How far the tone curves' axes go for the photo `m` is of, for the editor, its histogram
+    /// and what samples them alike: to white, or four stops above it
+    /// ([`crate::color::curve::TOP`]) where the edit renders a raw's HDR master, not only its
+    /// SDR rendition ([`crate::model::hdr::renders`]), which also takes a profile for the
+    /// camera. An HDR file's master has no curves ([`crate::model::hdr::check_hdr_file`]), so
+    /// there they are the SDR rendition's. Without `m`, while a photo opens, as the edit says.
+    pub fn curve_top(&self, m: Option<&Metadata>) -> f32 {
+        let has_master = |m: &Metadata| {
+            let profile = match &self.profile {
+                Some(profile) => profile.ensure_camera(m).is_ok(),
+                None => crate::camera_profiles::CameraProfile::camera_matrix_default(m).is_some(),
+            };
+            profile && m.hdr_source.is_none() && !m.is_rendered()
+        };
+        if crate::model::hdr::renders(self) && m.is_none_or(has_master) {
             crate::color::curve::TOP
         } else {
             1.

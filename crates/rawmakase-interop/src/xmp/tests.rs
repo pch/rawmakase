@@ -5044,7 +5044,7 @@ fn curves_above_white_are_read_and_written_as_camera_raw_does() -> Result<()> {
             &none,
         )?;
         assert_eq!(points(&r.curve), extended);
-        r.clone().checked()?;
+        r.checked()?;
         // A saved curve's file and a preset's go through the same writer.
         let saved = super::preset_write::point_curve(&r.curve, &r.effects.channels);
         let parsed = parse(Path::new("c.xmp"), &saved)?;

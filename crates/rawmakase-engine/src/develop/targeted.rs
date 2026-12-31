@@ -751,7 +751,7 @@ mod tests {
         let sdr = PointCurveDrag::new(0, &bright, &r).unwrap();
         assert_eq!((sdr.input, sdr.added), (1., false));
         r.hdr.enabled = true;
-        let top = r.curve_top(&Default::default());
+        let top = r.curve_top(None);
         assert_eq!(top, crate::color::curve::TOP);
         let bright = TargetSample {
             curve_top: top,
@@ -778,7 +778,7 @@ mod tests {
         r.hdr.enabled = false;
         let gray = TargetSample {
             curve_input: [0.5; 3],
-            curve_top: r.curve_top(&Default::default()),
+            curve_top: r.curve_top(None),
             ..bright
         };
         let drag = PointCurveDrag::new(0, &gray, &r).unwrap();
