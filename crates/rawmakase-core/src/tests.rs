@@ -2284,6 +2284,7 @@ fn optical_raw_defaults_round_trip_and_apply_to_starting_recipe() {
         master: DefaultChoice::Rawmakase,
         lens_profile_corrections: true,
         remove_chromatic_aberration: true,
+        apply_aspect_marker: true,
         ..Default::default()
     };
     let loaded = ctx.raw_defaults(&choices);

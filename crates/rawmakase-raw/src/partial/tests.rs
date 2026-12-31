@@ -960,15 +960,19 @@ fn partial_header_reads_camera_look_for_every_touched_format() {
         assert_eq!(partial.info.camera_look, whole.camera_look);
     }
 
-    // --- 2. ARW: Sony MakerNote past HEAD with file-absolute 0xB020 outside 0x927c ---
+    // --- 2. ARW: Sony MakerNote past HEAD with file-absolute 0xB020 and 0x2049 outside 0x927c ---
     {
         let pad1 = vec![0x55u8; 600_000];
         let pad2 = vec![0x44u8; 100_000];
         let raw_data = vec![0u8; 4 * 4 * 2];
         let style_bytes = b"Autumnleaves\0".to_vec();
+        let marker_bytes: Vec<u8> = [(235u32, 100u32), (1, 1)]
+            .iter()
+            .flat_map(|&(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+            .collect();
         let tail_pad = vec![0x33u8; 100_000];
-        // Placeholder note to compute offsets: 12-byte header + 1-entry IFD (18 bytes).
-        let note_len = 12 + 2 + 12 + 4;
+        // Placeholder note to compute offsets: 12-byte header + 2-entry IFD (30 bytes).
+        let note_len = 12 + 2 + 2 * 12 + 4;
         let dummy_note = vec![0u8; note_len];
         let at = offsets(&[
             &pad1,
@@ -976,11 +980,17 @@ fn partial_header_reads_camera_look_for_every_touched_format() {
             &dummy_note,
             &pad2,
             &style_bytes,
+            &marker_bytes,
             &tail_pad,
         ]);
         let style_offset = at[4];
+        let marker_offset = at[5];
         let mut note = b"SONY DSC \0\0\0".to_vec();
-        note.extend(1u16.to_le_bytes());
+        note.extend(2u16.to_le_bytes());
+        note.extend(0x2049u16.to_le_bytes());
+        note.extend(5u16.to_le_bytes());
+        note.extend(2u32.to_le_bytes());
+        note.extend(marker_offset.to_le_bytes());
         note.extend(0xb020u16.to_le_bytes());
         note.extend(2u16.to_le_bytes());
         note.extend((style_bytes.len() as u32).to_le_bytes());
@@ -1005,13 +1015,23 @@ fn partial_header_reads_camera_look_for_every_touched_format() {
             LE,
             ifd0,
             exif,
-            &[&pad1, &raw_data, &note, &pad2, &style_bytes, &tail_pad],
+            &[
+                &pad1,
+                &raw_data,
+                &note,
+                &pad2,
+                &style_bytes,
+                &marker_bytes,
+                &tail_pad,
+            ],
         );
         point(&mut file, LE, 0x927c, note.len(), at[2]);
         let whole = crate::open(&file).unwrap();
         assert_eq!(whole.camera_look.as_deref(), Some("Autumn Leaves"));
+        assert!((whole.aspect_marker.unwrap() - 2.35).abs() < 1e-5);
         let partial = header_from_file(&mut Cursor::new(&file)).unwrap();
         assert_eq!(partial.info.camera_look, whole.camera_look);
+        assert_eq!(partial.info.aspect_marker, whole.aspect_marker);
     }
 
     // --- 3. CR2: Canon MakerNote past HEAD with out-of-line 0x00A0 outside 0x927c ---

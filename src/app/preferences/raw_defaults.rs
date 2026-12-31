@@ -684,7 +684,7 @@ impl Editor {
         caption_row(
             ui,
             field_w,
-            "Photos without an edit start from these, and Reset returns to them; saved edits and Lightroom edits are kept. Lens corrections apply after camera and Picture Style rules without changing the color profile, using an imported lens profile or optional camera-stored data.",
+            "Photos without an edit start from these, and Reset returns to them; saved edits and Lightroom edits are kept. Lens corrections and the aspect marker apply after camera and Picture Style rules without changing the color profile.",
         );
 
         gap(ui);
@@ -2828,7 +2828,7 @@ mod tests {
                             ],
                             lens_profile_corrections: true,
                             remove_chromatic_aberration: true,
-                            ..Default::default()
+                            apply_aspect_marker: true,
                         },
                         |_| None,
                     )));
@@ -2982,7 +2982,7 @@ mod tests {
                             ],
                             lens_profile_corrections: true,
                             remove_chromatic_aberration: true,
-                            ..Default::default()
+                            apply_aspect_marker: true,
                         },
                         |_| None,
                     )));

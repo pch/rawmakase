@@ -191,7 +191,7 @@ types `'` on the 4 key), the digit's command comes first.
 
 The menu bar has Lightroom Classic's items for the key map's commands: Photo's
 Open in Loupe, Stacking, Create Virtual Copy, Rotate, Set Flag, Set Rating, Set
-Color Label, Develop Settings (with Match Total Exposures) and the delete items;
+Color Label, Develop Settings (with Match Total Exposures and Apply Camera Aspect Marker) and the delete items;
 Develop's New Snapshot…, New Preset…, Enable Auto Sync, Reset Crop and Set
 Before;
 Tools' Crop, Spot Removal, White Balance Selector, Masking (Create New Mask),

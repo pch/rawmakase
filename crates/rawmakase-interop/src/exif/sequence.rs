@@ -1763,17 +1763,33 @@ mod tests {
         .unwrap();
         assert_eq!(super::sony_aspect_marker(&other), None);
 
-        // Oversized MAKE count is rejected before reading/allocating.
+        // Oversized MAKE count is rejected before reading/allocating, even when
+        // the file carries the full oversized payload and a valid marker IFD.
         let oversized = dir.path().join("oversized-make.tif");
+        let marker_rat: Vec<u8> = [(235u32, 100u32), (1, 1)]
+            .iter()
+            .flat_map(|&(n, d)| n.to_le_bytes().into_iter().chain(d.to_le_bytes()))
+            .collect();
+        let oversized_note = move |at: u32| {
+            let dir_at = at;
+            let data_at = dir_at + 2 + 12 + 4;
+            note_ifd(true, &[(0x2049, super::RATIONAL, 2, data_at)], &marker_rat)
+        };
+        let oversized_note_len = oversized_note(0).len() as u32;
+        let oversized_make_len = super::super::MAX_VALUE + 1;
         let crafted = file(
             true,
             vec![entry(
                 0x010f,
                 super::ASCII,
-                super::super::MAX_VALUE as u32 + 1,
-                |_| b"SONY\0".to_vec(),
+                oversized_make_len as u32,
+                move |_| {
+                    let mut make = vec![b' '; oversized_make_len];
+                    make[..5].copy_from_slice(b"SONY\0");
+                    make
+                },
             )],
-            vec![],
+            vec![entry(0x927c, 7, oversized_note_len, oversized_note)],
         );
         std::fs::write(&oversized, crafted).unwrap();
         assert_eq!(super::sony_aspect_marker(&oversized), None);

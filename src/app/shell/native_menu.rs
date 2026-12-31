@@ -973,6 +973,7 @@ mod tests {
             Action::MergeHdr,
             Action::MergePano,
             Action::AutoStack,
+            Action::ApplyAspectMarker,
             Action::BeforeMatchLensProfile,
             Action::Preferences,
             Action::Library,
@@ -1120,6 +1121,51 @@ mod tests {
         assert!(editor.auto_stack_open());
         // Open, the window is modal: the menu waits for it.
         assert!(!editor.menu_state(Action::AutoStack, &ctx).0);
+        Ok(())
+    }
+
+    #[test]
+    fn menu_apply_aspect_marker_requires_selection_and_starts_batch() -> anyhow::Result<()> {
+        let (_dir, mut editor, ids) = editor_with_catalog(&["one.ARW"])?;
+        let ctx = editor.context.clone();
+        editor.onboarding.visible = false;
+        editor.core.library.as_mut().unwrap().select(None);
+        assert!(!editor.menu_state(Action::ApplyAspectMarker, &ctx).0);
+
+        // Selecting a photo enables the item in both Library and Develop.
+        editor.core.library.as_mut().unwrap().select(Some(ids[0]));
+        editor.core.module = Module::Library;
+        assert_eq!(
+            editor.menu_state(Action::ApplyAspectMarker, &ctx),
+            (true, false)
+        );
+        editor.core.module = Module::Develop;
+        assert_eq!(
+            editor.menu_state(Action::ApplyAspectMarker, &ctx),
+            (true, false)
+        );
+
+        // Disabled behind a modal window.
+        editor.view.shortcuts = true;
+        assert!(!editor.menu_state(Action::ApplyAspectMarker, &ctx).0);
+        editor.view.shortcuts = false;
+
+        // Choosing the item launches the background ApplyAspectMarker batch and
+        // disables the item while the batch is running.
+        editor.menu_action(Action::ApplyAspectMarker, &ctx);
+        assert_eq!(
+            editor.core.activity.batch().map(|b| b.name().to_owned()),
+            Some("Apply Camera Aspect Marker".to_owned())
+        );
+        assert!(!editor.menu_state(Action::ApplyAspectMarker, &ctx).0);
+
+        // Drain the background batch cleanly before the tempdir drops.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while editor.core.activity.is_busy() && std::time::Instant::now() < deadline {
+            editor.events(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!editor.core.activity.is_busy());
         Ok(())
     }
 

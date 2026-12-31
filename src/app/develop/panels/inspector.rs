@@ -500,24 +500,28 @@ impl Editor {
                 let near_marker = |a: f32, r: f32| {
                     a > 0. && ((a / r - 1.).abs() < 0.005 || ((1. / a) / r - 1.).abs() < 0.005)
                 };
-                let selected_label = match &marker_aspect {
+                let (selected_label, marker_hover) = match &marker_aspect {
                     Some((ratio, label))
                         if crate::edit_session::crop::aspect_name(shown) == "Custom"
                             && near_marker(shown, *ratio) =>
                     {
-                        format!("Camera Marker ({label})")
+                        (label.clone(), Some(format!("Camera Marker ({label})")))
                     }
-                    _ => crate::edit_session::crop::aspect_name(shown).to_owned(),
+                    _ => (
+                        crate::edit_session::crop::aspect_name(shown).to_owned(),
+                        None,
+                    ),
                 };
                 ui.allocate_ui(Vec2::new(w, CROP_CONTROL), |ui| {
                     crate::app::ui::widgets::keep_style(ui, |ui| {
-                        crate::app::ui::widgets::named_menu(
+                        let combo = crate::app::ui::widgets::named_menu(
                             crate::app::ui::widgets::dropdown_of_height(
                                 ui,
                                 "crop-aspect",
                                 CROP_CONTROL,
                             )
                             .width(w)
+                            .truncate()
                             .selected_text(selected_label)
                             .show_ui(ui, |ui| {
                                 if let Some((ratio, label)) = &marker_aspect {
@@ -544,6 +548,9 @@ impl Editor {
                             }),
                             "Aspect",
                         );
+                        if let Some(tip) = marker_hover {
+                            combo.response.on_hover_text(tip);
+                        }
                     });
                 });
                 if aspect_lock(ui, locked, &palette).clicked() {

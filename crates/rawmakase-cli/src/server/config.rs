@@ -213,6 +213,7 @@ mod tests {
             camera_overrides = true
             lens_profile_corrections = true
             remove_chromatic_aberration = true
+            apply_aspect_marker = true
             [s3_profiles.out]
             endpoint = "http://127.0.0.1:9000"
             bucket = "b"
@@ -227,6 +228,7 @@ mod tests {
         assert!(config.raw_defaults.camera_overrides);
         assert!(config.raw_defaults.lens_profile_corrections);
         assert!(config.raw_defaults.remove_chromatic_aberration);
+        assert!(config.raw_defaults.apply_aspect_marker);
         let env = |name: &str| (name == "KEY").then(|| "AKIA".to_string());
         let profiles = config.s3_profiles(&env).unwrap();
         assert_eq!(profiles.len(), 1);

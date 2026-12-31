@@ -481,21 +481,6 @@ impl DevelopDefaults {
     /// Raw Defaults are for raw files: a JPEG, PNG or TIFF starts from
     /// [`Recipe::for_new_rendered`] whatever they say.
     pub fn resolve(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Resolved {
-        let mut resolved = self.resolve_base(m, profiles);
-        if !m.is_rendered()
-            && self.settings.apply_aspect_marker
-            && m.camera_crop.is_none()
-            && resolved.recipe.crop == [0., 0., 1., 1.]
-            && resolved.recipe.straighten == 0.
-            && !resolved.recipe.straighten_pending()
-            && let Some(crop) = m.aspect_marker_crop()
-        {
-            resolved.recipe.crop = crop;
-        }
-        resolved
-    }
-
-    fn resolve_base(&self, m: &Metadata, profiles: &[Arc<CameraProfile>]) -> Resolved {
         if m.is_rendered() {
             return Resolved {
                 recipe: Recipe::for_new_rendered(m),
@@ -539,7 +524,23 @@ impl DevelopDefaults {
                 })
         };
         self.apply_optical_defaults(&mut resolved.recipe, m);
+        self.apply_aspect_marker_default(&mut resolved.recipe, m);
         resolved
+    }
+
+    /// Layers the opt-in camera aspect marker crop onto an uncropped,
+    /// unstraightened RAW starting recipe when the file has no in-camera
+    /// `camera_crop`.
+    fn apply_aspect_marker_default(&self, recipe: &mut Recipe, m: &Metadata) {
+        if self.settings.apply_aspect_marker
+            && m.camera_crop.is_none()
+            && recipe.crop == [0., 0., 1., 1.]
+            && recipe.straighten == 0.
+            && !recipe.straighten_pending()
+            && let Some(crop) = m.aspect_marker_crop()
+        {
+            recipe.crop = crop;
+        }
     }
 
     /// Layers the independent opt-in optical defaults onto a resolved RAW
@@ -1911,7 +1912,7 @@ mod tests {
         // An explicit camera_crop is never overwritten by the aspect marker.
         let with_camera_crop = Metadata {
             camera_crop: Some([0., 0.1, 1., 0.9]),
-            ..m
+            ..m.clone()
         };
         assert_eq!(
             load(on)
@@ -1920,5 +1921,60 @@ mod tests {
                 .crop,
             [0., 0.1, 1., 0.9]
         );
+
+        // A preset with a straighten angle (even at full-frame crop) is not
+        // overwritten by the aspect marker.
+        let mut straightened = brighter_preset("straightened");
+        straightened
+            .settings
+            .insert("RAWmakasePreset".into(), "2".into());
+        straightened
+            .settings
+            .insert("CropAngle".into(), "2.5".into());
+        let straight_resolved = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: preset_choice("straightened"),
+                apply_aspect_marker: true,
+                ..Default::default()
+            },
+            |_| Some(straightened.clone()),
+        )
+        .resolve(&m, &profiles(&m));
+        assert_eq!(straight_resolved.recipe.crop, [0., 0., 1., 1.]);
+        assert!((straight_resolved.recipe.straighten - 2.5).abs() < 1e-4);
+
+        // A preset with an explicit crop is not overwritten by the aspect marker.
+        let mut cropped = brighter_preset("cropped");
+        cropped.settings.insert("CropLeft".into(), "0.1".into());
+        cropped.settings.insert("CropTop".into(), "0.1".into());
+        cropped.settings.insert("CropRight".into(), "0.9".into());
+        cropped.settings.insert("CropBottom".into(), "0.9".into());
+        let cropped_resolved = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: preset_choice("cropped"),
+                apply_aspect_marker: true,
+                ..Default::default()
+            },
+            |_| Some(cropped.clone()),
+        )
+        .resolve(&m, &profiles(&m));
+        assert_eq!(cropped_resolved.recipe.crop, [0.1, 0.1, 0.9, 0.9]);
+
+        // Composes with optical defaults without interfering with either.
+        let combined = RawDefaults {
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            apply_aspect_marker: true,
+            ..Default::default()
+        };
+        let combined_resolved = load(combined).resolve(&m, &profiles(&m));
+        assert_eq!(combined_resolved.recipe.crop, expected);
+        assert!(combined_resolved.recipe.lens_profile);
+        assert!(combined_resolved.recipe.lens_ca);
+
+        // Malformed JSON for `apply_aspect_marker` falls back leniently to `false`.
+        let malformed: RawDefaults =
+            serde_json::from_str(r#"{"apply_aspect_marker":"yes"}"#).unwrap();
+        assert!(!malformed.apply_aspect_marker);
     }
 }

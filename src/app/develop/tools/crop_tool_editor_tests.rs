@@ -2902,3 +2902,91 @@ fn choose_aspect_marker_follows_rotation_on_square_photos() {
         "expected vertical 1:2.35 crop on orientation-6 square photo: {c:?}"
     );
 }
+
+/// Crop drawer with a Sony Camera Marker aspect ratio (selected and narrow panel),
+/// pinning that the Aspect dropdown truncates instead of pushing the padlock/swap
+/// controls past the right edge of the panel.
+#[test]
+fn shots_of_crop_camera_aspect_marker() {
+    let setup = |e: &mut Editor, select_marker: bool| {
+        let metadata = Metadata {
+            make: "SONY".into(),
+            model: "ILCE-7M5".into(),
+            width: 300,
+            height: 200,
+            aspect_marker: Some(2.35),
+            ..Default::default()
+        };
+        e.core.document.metadata = Some(metadata.clone());
+        e.core.document.set_image(Arc::new(CameraImage {
+            recovered: Default::default(),
+            width: 300,
+            height: 200,
+            pixels: vec![[0.1; 3]; 60000].into(),
+            metadata,
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }));
+        e.core.module = Module::Develop;
+        e.onboarding.visible = false;
+        e.view.set_tool(crate::app::develop::state::Tool::Crop);
+        e.ensure_aspect_read();
+        if select_marker {
+            e.choose_aspect_marker(2.35);
+        }
+    };
+
+    for (name, width, select_marker) in [
+        ("crop-camera-marker-selected", 260., true),
+        ("crop-camera-marker-narrow", 220., true),
+        ("crop-camera-marker-original", 260., false),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            egui::vec2(width + 20., 360.),
+            move |e, _| setup(e, select_marker),
+            move |e, ctx| {
+                crate::app::ui::shots::panel(ctx, width, |ui| e.tool_drawer(ui));
+            },
+        );
+    }
+
+    // Pin that the Swap orientation icon stays within a 220px crop drawer even when
+    // "Camera Marker (2.35:1)" is selected.
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut editor = Editor::with_context(&ctx, None, Default::default(), None);
+    setup(&mut editor, true);
+    let mut tree = None;
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(240., 360.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                crate::app::ui::shots::panel(ui.ctx(), 220., |ui| editor.tool_drawer(ui));
+            },
+        );
+        out.textures_delta.clear();
+        tree = out.platform_output.accesskit_update;
+    }
+    let tree = tree.expect("accesskit enabled");
+    let swap = tree
+        .nodes
+        .iter()
+        .map(|(_, n)| n)
+        .find(|n| n.label().is_some_and(|l| l.contains("Swap portrait")))
+        .expect("swap orientation button");
+    let b = swap.bounds().expect("swap bounds");
+    assert!(
+        b.x1 <= 225.,
+        "Swap orientation button overflowed narrow 220px Crop drawer: {b:?}"
+    );
+}

@@ -1269,6 +1269,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
     let mut profile_desktop = raw_defaults::RawDefaults {
         lens_profile_corrections: true,
         remove_chromatic_aberration: true,
+        apply_aspect_marker: true,
         ..Default::default()
     };
     profile_desktop.set_style(
@@ -1282,6 +1283,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
     let profile_mapped = library_raw_defaults(&profile_desktop);
     assert!(profile_mapped.lens_profile_corrections);
     assert!(profile_mapped.remove_chromatic_aberration);
+    assert!(profile_mapped.apply_aspect_marker);
     let recipe_path = dir.path().join("profile-recipe.json");
     let options = Render {
         input: photo,
