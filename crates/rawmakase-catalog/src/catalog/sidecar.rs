@@ -9,6 +9,7 @@ use super::db::{LightroomWrite, Reads, Write, sql, sqlite_sql};
 use super::value::{TextOrBlob, row};
 use super::{Catalog, FolderId, PhotoId, RootId};
 use crate::jpeg::{APP1, Segments};
+use crate::metadata::{LangAlt, Value};
 use crate::storage::RasterFormat;
 use crate::xml::ns::JPEG_HEADER;
 use crate::xmp::descriptive::{self, Read};
@@ -976,13 +977,14 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         struct Packet {
             id: PhotoId,
             xmp: TextOrBlob,
+            captured: String,
         }
     }
     let rows: Vec<Packet> = lr.read_sqlite(
         sqlite_sql!(concat!(
             // Only photos that are still that Lightroom image: a photo
             // added since may have taken a removed copy's id.
-            "SELECT m.image, m.xmp FROM lr.Adobe_AdditionalMetadata m
+            "SELECT m.image, m.xmp, p.captured FROM lr.Adobe_AdditionalMetadata m
              JOIN photos p ON p.id = m.image
              JOIN lr.Adobe_images i ON i.id_local = m.image
              JOIN lr.AgLibraryFile f ON f.id_local = i.rootFile
@@ -994,16 +996,26 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         &[],
     )?;
     let mut read = 0;
-    for Packet { id, xmp } in rows {
-        // Invalid text is left out rather than imported mangled.
+    for Packet { id, xmp, captured } in rows {
+        // Lightroom compresses it as it does history. Invalid text is left out
+        // rather than imported mangled.
         let xmp = xmp
             .0
-            .and_then(|t| String::from_utf8(t).ok())
+            .and_then(|t| super::lightroom::history::decode_text(&t, MAX_SIDECAR_BYTES))
             .unwrap_or_default();
         // A packet that can't be read is left out, as Lightroom's own data.
         let Ok(found) = descriptive::read(&xmp) else {
             continue;
         };
+        // Lightroom's own table says when the photo was taken. The XMP can add
+        // subseconds and an offset to that, but not give another time.
+        let second = captured.get(..19).unwrap_or(&captured);
+        let mut capture = found.capture.filter(|c| c.captured.starts_with(second));
+        if let Some(c) = &mut capture
+            && c.subsec.is_none()
+        {
+            c.subsec = captured.split_once('.').map(|(_, s)| s.to_string());
+        }
         // Keywords, ratings, labels and flags come from Lightroom's own tables,
         // which its XMP only mirrors; its face regions are not brought, as the
         // faces Lightroom keeps are in tables of its own that no import reads.
@@ -1014,12 +1026,67 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
             flag: None,
             faces: None,
             orientation: None,
+            capture,
             ..found
         };
         apply_descriptive(lr.write(), id, &descriptive_only, Merge::FillEmpty, true)?;
         read += 1;
     }
     Ok(read)
+}
+
+/// The captions and copyrights Lightroom keeps in a table of its own (attached
+/// as `lr`), for the photos whose XMP gave none: Lightroom doesn't always write
+/// them into the XMP it keeps, such as those it read from a JPEG's IPTC.
+pub(super) fn copy_lightroom_captions(lr: &mut LightroomWrite<'_>) -> Result<()> {
+    if !lr.has_table("AgLibraryIPTC")? || !lr.has_column("AgLibraryIPTC", "image")? {
+        return Ok(());
+    }
+    row! {
+        struct Text {
+            id: PhotoId,
+            text: TextOrBlob,
+        }
+    }
+    let value = |text: TextOrBlob| {
+        text.0
+            .and_then(|t| String::from_utf8(t).ok())
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| Value::Set(LangAlt::new(&t)))
+    };
+    if lr.has_column("AgLibraryIPTC", "caption")? {
+        let rows: Vec<Text> = lr.read_sqlite(
+            sqlite_sql!(
+                "SELECT image, caption FROM lr.AgLibraryIPTC
+                 WHERE image IN (SELECT id FROM photos) AND trim(COALESCE(caption, '')) <> ''"
+            ),
+            &[],
+        )?;
+        for Text { id, text } in rows {
+            let read = Read {
+                caption: value(text),
+                ..Read::default()
+            };
+            apply_descriptive(lr.write(), id, &read, Merge::FillEmpty, false)?;
+        }
+    }
+    if lr.has_column("AgLibraryIPTC", "copyright")? {
+        let rows: Vec<Text> = lr.read_sqlite(
+            sqlite_sql!(
+                "SELECT image, copyright FROM lr.AgLibraryIPTC
+                 WHERE image IN (SELECT id FROM photos) AND trim(COALESCE(copyright, '')) <> ''"
+            ),
+            &[],
+        )?;
+        for Text { id, text } in rows {
+            let read = Read {
+                copyright: value(text),
+                ..Read::default()
+            };
+            apply_descriptive(lr.write(), id, &read, Merge::FillEmpty, false)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
