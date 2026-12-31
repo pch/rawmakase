@@ -5,8 +5,10 @@
 //! Only photos without a RAWmakase or Lightroom edit follow these. Lightroom edits
 //! are stored relative to Adobe's defaults, so they always convert from Adobe
 //! Default, and a saved edit stays as it is until Reset.
+use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::{
-    ProfilePreference, Recipe, camera_matching_names, camera_matching_profile, is_monochrome,
+    ProfileCorrections, ProfilePreference, Recipe, camera_matching_names, camera_matching_profile,
+    is_monochrome,
 };
 use crate::{camera_data::Metadata, camera_profiles::CameraProfile, xmp::Preset};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -27,10 +29,33 @@ pub struct RawDefaults {
     /// `camera_overrides`.
     #[serde(default, deserialize_with = "lenient_list")]
     pub styles: Vec<StyleDefault>,
+    /// Enables profile lens corrections (an imported Adobe lens profile, or the
+    /// camera's optional stored lens data such as Sony built-in, Nikon Z mode-1,
+    /// or Canon R5 II / R6 III) by default on unedited RAWs and Reset, layered
+    /// after the resolved raw default without replacing its color profile.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "lenient"
+    )]
+    pub lens_profile_corrections: bool,
+    /// Enables automatic lateral chromatic-aberration removal (`AutoLateralCA`)
+    /// by default on unedited RAWs and Reset, layered after the resolved raw
+    /// default without replacing its color profile.
+    #[serde(
+        default,
+        skip_serializing_if = "is_false",
+        deserialize_with = "lenient"
+    )]
+    pub remove_chromatic_aberration: bool,
 }
-/// Omits `styles` when empty so `format!("{defaults:?}")` — which keys the
-/// Library's unedited preview cache — stays byte-for-byte identical on upgrade
-/// until a picture-style rule is added.
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+/// Omits `styles` when empty and the optical defaults when off so
+/// `format!("{defaults:?}")` — which keys the Library's unedited preview cache
+/// — stays byte-for-byte identical on upgrade until a rule or optical default
+/// is enabled.
 impl std::fmt::Debug for RawDefaults {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut s = f.debug_struct("RawDefaults");
@@ -39,6 +64,12 @@ impl std::fmt::Debug for RawDefaults {
             .field("cameras", &self.cameras);
         if !self.styles.is_empty() {
             s.field("styles", &self.styles);
+        }
+        if self.lens_profile_corrections {
+            s.field("lens_profile_corrections", &true);
+        }
+        if self.remove_chromatic_aberration {
+            s.field("remove_chromatic_aberration", &true);
         }
         s.finish()
     }
@@ -446,12 +477,12 @@ impl DevelopDefaults {
             };
         }
         let adobe = || Recipe::with_profiles(m, profiles);
-        if let Some(style) = self.settings.style_for(m) {
+        let mut resolved = if let Some(style) = self.settings.style_for(m) {
             match self.resolve_choice(&style.choice, m, profiles) {
-                Ok(resolved) => return resolved,
+                Ok(resolved) => resolved,
                 Err(style_reason) => {
                     let base_choice = self.settings.non_style_choice_for(m);
-                    return match self.resolve_choice(base_choice, m, profiles) {
+                    match self.resolve_choice(base_choice, m, profiles) {
                         Ok(mut fallback) => {
                             fallback.note = Some(format!(
                                 "Picture style ‘{}’: {style_reason}; using {}",
@@ -468,17 +499,54 @@ impl DevelopDefaults {
                                 style.style.trim()
                             )),
                         },
-                    };
+                    }
                 }
             }
+        } else {
+            let choice = self.settings.non_style_choice_for(m);
+            self.resolve_choice(choice, m, profiles)
+                .unwrap_or_else(|reason| Resolved {
+                    recipe: adobe(),
+                    name: DefaultChoice::Adobe.label(),
+                    note: Some(format!("{reason}; using Adobe Default")),
+                })
+        };
+        self.apply_optical_defaults(&mut resolved.recipe, m);
+        resolved
+    }
+
+    /// Layers the independent opt-in optical defaults onto a resolved RAW
+    /// starting recipe without altering its color profile, white balance or
+    /// unrelated settings.
+    fn apply_optical_defaults(&self, recipe: &mut Recipe, m: &Metadata) {
+        if !self.settings.lens_profile_corrections && !self.settings.remove_chromatic_aberration {
+            return;
         }
-        let choice = self.settings.non_style_choice_for(m);
-        self.resolve_choice(choice, m, profiles)
-            .unwrap_or_else(|reason| Resolved {
-                recipe: adobe(),
-                name: DefaultChoice::Adobe.label(),
-                note: Some(format!("{reason}; using Adobe Default")),
-            })
+        if recipe.panels.state(Panel::LensCorrections) == PanelState::Off {
+            // Re-enabling a preset-bypassed Lens Corrections panel must match
+            // `Panel::LensCorrections::bypass` so dormant controls (manual
+            // distortion, vignette, defringe, scales, profile choice, CA) do
+            // not wake up unexpectedly.
+            let defaults = Recipe::default();
+            recipe.lens_file_correction = defaults.lens_file_correction;
+            recipe.set_profile_corrections(m, ProfileCorrections::Off);
+            recipe.lens_profile_choice = defaults.lens_profile_choice;
+            recipe.lens_ca = false;
+            recipe.lens_distortion = defaults.lens_distortion;
+            recipe.lens_vignetting = defaults.lens_vignetting;
+            recipe.lens_manual_distortion = defaults.lens_manual_distortion;
+            recipe.effects.defringe = [0.; 2];
+            recipe.effects.defringe_ranges = defaults.effects.defringe_ranges;
+            recipe.effects.lens_vignette = 0.;
+            recipe.effects.lens_vignette_midpoint = defaults.effects.lens_vignette_midpoint;
+            recipe.panels.set(Panel::LensCorrections, PanelState::On);
+        }
+        if self.settings.lens_profile_corrections {
+            recipe.set_profile_corrections(m, ProfileCorrections::On);
+        }
+        if self.settings.remove_chromatic_aberration {
+            recipe.lens_ca = true;
+        }
     }
 
     fn resolve_choice(
@@ -1372,5 +1440,389 @@ mod tests {
             load(settings).resolve(&m, &profiles(&m)).name,
             "Adobe Default"
         );
+    }
+
+    fn synthetic_correction(source: &str, default_on: bool) -> crate::optics::LensCorrection {
+        crate::optics::LensCorrection {
+            source: source.into(),
+            default_on,
+            distortion: crate::optics::Radial::new(vec![0., 1.], vec![1., 1.02]),
+            vignetting: crate::optics::Radial::new(vec![0., 1.], vec![1., 1.2]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn optical_defaults_layer_after_master_camera_and_picture_style_preserving_profile() {
+        let mut m = sony();
+        m.camera_look = Some("FL".into());
+        m.lens_stand_in = Some(synthetic_correction("Sony built-in", false));
+        let mut list = with_camera_profile(&m, "Camera Standard");
+        let mut fl_profile = open::color(&m).unwrap();
+        fl_profile.name = "Sony FL".into();
+        list.push(Arc::new(fl_profile));
+
+        // 1. Master choice (Adobe / RAWmakase / CameraSettings / Preset)
+        for master in [
+            DefaultChoice::Adobe,
+            DefaultChoice::Rawmakase,
+            DefaultChoice::CameraSettings,
+            preset_choice("brighter"),
+        ] {
+            let base = load(RawDefaults {
+                master: master.clone(),
+                ..Default::default()
+            })
+            .resolve(&m, &list);
+            let with_both = load(RawDefaults {
+                master,
+                lens_profile_corrections: true,
+                remove_chromatic_aberration: true,
+                ..Default::default()
+            })
+            .resolve(&m, &list);
+            assert_eq!(with_both.name, base.name);
+            assert_eq!(with_both.recipe.profile, base.recipe.profile);
+            assert_eq!(with_both.recipe.wb, base.recipe.wb);
+            assert_eq!(with_both.recipe.exposure, base.recipe.exposure);
+            assert!(with_both.recipe.lens_profile);
+            assert!(with_both.recipe.lens_ca);
+            assert_eq!(
+                with_both
+                    .recipe
+                    .builtin_correction(&m)
+                    .map(|l| l.source.as_str()),
+                Some("Sony built-in")
+            );
+        }
+
+        // 2. Camera override + independent toggles
+        let mut cam_settings = RawDefaults {
+            master: DefaultChoice::Adobe,
+            camera_overrides: true,
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: false,
+            ..Default::default()
+        };
+        cam_settings.set_camera("Sony ILCE-7M2", DefaultChoice::Rawmakase);
+        let r = load(cam_settings.clone()).resolve(&m, &list);
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, open::COLOR);
+        assert!(r.recipe.lens_profile);
+        assert!(!r.recipe.lens_ca);
+
+        cam_settings.lens_profile_corrections = false;
+        cam_settings.remove_chromatic_aberration = true;
+        let r = load(cam_settings).resolve(&m, &list);
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, open::COLOR);
+        assert!(!r.recipe.lens_profile);
+        assert!(r.recipe.lens_ca);
+
+        // 3. Picture Style rule preserves its profile and layers optical defaults
+        let mut style_settings = RawDefaults {
+            master: DefaultChoice::Adobe,
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        };
+        style_settings.set_style(
+            "Sony ILCE-7M2",
+            "FL",
+            DefaultChoice::Profile {
+                name: "Sony FL".into(),
+                uuid: None,
+            },
+        );
+        let r = load(style_settings).resolve(&m, &list);
+        assert_eq!(r.name, "Sony FL");
+        assert_eq!(r.recipe.profile.as_ref().unwrap().name, "Sony FL");
+        assert!(r.recipe.lens_profile);
+        assert!(r.recipe.lens_ca);
+        assert_eq!(
+            r.recipe.builtin_correction(&m).map(|l| l.source.as_str()),
+            Some("Sony built-in")
+        );
+
+        // 4. Fallback path (missing style profile -> camera override -> Adobe) still applies optical defaults
+        let mut fallback_settings = RawDefaults {
+            master: DefaultChoice::Rawmakase,
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        };
+        fallback_settings.set_style(
+            "Sony ILCE-7M2",
+            "FL",
+            DefaultChoice::Profile {
+                name: "Missing Style Profile".into(),
+                uuid: None,
+            },
+        );
+        let r = load(fallback_settings).resolve(&m, &list);
+        assert!(r.note.is_some());
+        assert_eq!(r.name, "RAWmakase Default");
+        assert!(r.recipe.lens_profile);
+        assert!(r.recipe.lens_ca);
+    }
+
+    #[test]
+    fn optical_defaults_activate_optional_builtin_and_leave_rendered_files_untouched() {
+        // Optional camera-stored correction (Nikon Z mode-1 / Canon R5 II / R6 III: default_on = false)
+        let optional = Metadata {
+            lens: Some(synthetic_correction("Nikon Z built-in", false)),
+            ..x100f()
+        };
+        let list = profiles(&optional);
+        let off = DevelopDefaults::default().resolve(&optional, &list);
+        assert!(!off.recipe.lens_profile);
+        assert!(!off.recipe.lens_builtin);
+        assert!(off.recipe.builtin_correction(&optional).is_none());
+
+        let on = load(RawDefaults {
+            lens_profile_corrections: true,
+            ..Default::default()
+        })
+        .resolve(&optional, &list);
+        assert!(on.recipe.lens_profile);
+        assert!(
+            on.recipe.lens_builtin,
+            "optional camera-stored lens data must activate via set_profile_corrections"
+        );
+        assert_eq!(
+            on.recipe
+                .builtin_correction(&optional)
+                .map(|l| l.source.as_str()),
+            Some("Nikon Z built-in")
+        );
+
+        // Always-on camera-stored correction (default_on = true) stays active either way
+        let always = Metadata {
+            lens: Some(synthetic_correction("Fujifilm built-in", true)),
+            ..x100f()
+        };
+        let always_on = load(RawDefaults {
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        })
+        .resolve(&always, &profiles(&always));
+        assert!(always_on.recipe.lens_profile);
+        assert!(always_on.recipe.lens_builtin);
+        assert!(always_on.recipe.lens_file_correction);
+        assert!(always_on.recipe.lens_ca);
+
+        // Rendered files ignore optical defaults too
+        let rendered = Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..x100f()
+        };
+        let r = load(RawDefaults {
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        })
+        .resolve(&rendered, &profiles(&rendered));
+        assert_eq!(r.recipe, Recipe::for_new_rendered(&rendered));
+        assert!(!r.recipe.lens_profile);
+        assert!(!r.recipe.lens_ca);
+    }
+
+    #[test]
+    fn optical_defaults_preserve_active_preset_lens_scales_and_neutralize_bypassed_panel() {
+        // 1. Active Lens Corrections panel: custom scales from the preset are preserved.
+        let m = x100f();
+        let list = profiles(&m);
+        let mut active = brighter_preset("custom-lens");
+        active
+            .settings
+            .insert("LensProfileDistortionScale".into(), "60".into());
+        active
+            .settings
+            .insert("LensProfileVignettingScale".into(), "40".into());
+        let active_resolved = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: preset_choice("custom-lens"),
+                lens_profile_corrections: true,
+                remove_chromatic_aberration: true,
+                ..Default::default()
+            },
+            |_| Some(active.clone()),
+        )
+        .resolve(&m, &list);
+        assert!(active_resolved.recipe.lens_profile);
+        assert!(active_resolved.recipe.lens_ca);
+        assert_eq!(
+            active_resolved.recipe.panels.state(Panel::LensCorrections),
+            PanelState::On
+        );
+        assert!((active_resolved.recipe.lens_distortion - 0.6).abs() < 1e-4);
+        assert!((active_resolved.recipe.lens_vignetting - 0.4).abs() < 1e-4);
+
+        // 2. Bypassed Lens Corrections panel (`EnableLensCorrections=False`):
+        // re-enabling the panel for an optical default keeps all previously
+        // bypassed controls (manual distortion, vignette, defringe, scales,
+        // profile choice, CA) neutral in both CA-only and profile-only modes.
+        let optional = Metadata {
+            lens: Some(synthetic_correction("Nikon Z optional", false)),
+            ..x100f()
+        };
+        let optional_list = profiles(&optional);
+        let mut bypassed = brighter_preset("bypassed-manual");
+        bypassed
+            .settings
+            .insert("EnableLensCorrections".into(), "False".into());
+        bypassed
+            .settings
+            .insert("LensProfileEnable".into(), "1".into());
+        bypassed.settings.insert("AutoLateralCA".into(), "1".into());
+        bypassed
+            .settings
+            .insert("LensManualDistortionAmount".into(), "50".into());
+        bypassed
+            .settings
+            .insert("VignetteAmount".into(), "-30".into());
+        bypassed
+            .settings
+            .insert("DefringePurpleAmount".into(), "10".into());
+        bypassed
+            .settings
+            .insert("LensProfileDistortionScale".into(), "0".into());
+        bypassed
+            .settings
+            .insert("LensProfileVignettingScale".into(), "0".into());
+
+        let ca_only = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: preset_choice("bypassed-manual"),
+                remove_chromatic_aberration: true,
+                ..Default::default()
+            },
+            |_| Some(bypassed.clone()),
+        )
+        .resolve(&optional, &optional_list);
+        assert_eq!(
+            ca_only.recipe.panels.state(Panel::LensCorrections),
+            PanelState::On
+        );
+        assert!(ca_only.recipe.lens_ca);
+        assert!(!ca_only.recipe.lens_profile);
+        assert!(!ca_only.recipe.lens_builtin);
+        assert!(ca_only.recipe.lens_file_correction);
+        assert!((ca_only.recipe.lens_manual_distortion).abs() < 1e-4);
+        assert!((ca_only.recipe.effects.lens_vignette).abs() < 1e-4);
+        assert_eq!(ca_only.recipe.effects.defringe, [0.; 2]);
+        assert!((ca_only.recipe.lens_distortion - 1.0).abs() < 1e-4);
+        assert!((ca_only.recipe.lens_vignetting - 1.0).abs() < 1e-4);
+
+        let profile_only = DevelopDefaults::with_presets(
+            RawDefaults {
+                master: preset_choice("bypassed-manual"),
+                lens_profile_corrections: true,
+                ..Default::default()
+            },
+            |_| Some(bypassed.clone()),
+        )
+        .resolve(&optional, &optional_list);
+        assert_eq!(
+            profile_only.recipe.panels.state(Panel::LensCorrections),
+            PanelState::On
+        );
+        assert!(profile_only.recipe.lens_profile);
+        assert!(profile_only.recipe.lens_builtin);
+        assert!(!profile_only.recipe.lens_ca);
+        assert!(profile_only.recipe.lens_file_correction);
+        assert!((profile_only.recipe.lens_manual_distortion).abs() < 1e-4);
+        assert!((profile_only.recipe.effects.lens_vignette).abs() < 1e-4);
+        assert_eq!(profile_only.recipe.effects.defringe, [0.; 2]);
+        assert!((profile_only.recipe.lens_distortion - 1.0).abs() < 1e-4);
+        assert!((profile_only.recipe.lens_vignetting - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn optical_defaults_key_debug_serde_and_xmp_round_trip() {
+        // Debug representation stays identical when both flags are false, and
+        // distinguishes every enabled combination for Library preview caching.
+        let plain = DevelopDefaults::default();
+        let profile_only = DevelopDefaults::with_presets(
+            RawDefaults {
+                lens_profile_corrections: true,
+                ..Default::default()
+            },
+            |_| None,
+        );
+        let ca_only = DevelopDefaults::with_presets(
+            RawDefaults {
+                remove_chromatic_aberration: true,
+                ..Default::default()
+            },
+            |_| None,
+        );
+        let both = DevelopDefaults::with_presets(
+            RawDefaults {
+                lens_profile_corrections: true,
+                remove_chromatic_aberration: true,
+                ..Default::default()
+            },
+            |_| None,
+        );
+        let texts: std::collections::HashSet<String> = [&plain, &profile_only, &ca_only, &both]
+            .into_iter()
+            .map(|d| format!("{d:?}"))
+            .collect();
+        assert_eq!(texts.len(), 4);
+        assert!(!format!("{plain:?}").contains("lens_profile_corrections"));
+        assert!(!format!("{plain:?}").contains("remove_chromatic_aberration"));
+
+        // Serde omits false flags, round-trips true flags, and handles malformed input leniently.
+        let default_json = serde_json::to_string(&RawDefaults::default()).unwrap();
+        assert!(!default_json.contains("lens_profile_corrections"));
+        assert!(!default_json.contains("remove_chromatic_aberration"));
+
+        let enabled = RawDefaults {
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(serde_json::from_str::<RawDefaults>(&json).unwrap(), enabled);
+
+        let malformed: RawDefaults = serde_json::from_str(
+            r#"{"lens_profile_corrections":"yes","remove_chromatic_aberration":42}"#,
+        )
+        .unwrap();
+        assert!(!malformed.lens_profile_corrections);
+        assert!(!malformed.remove_chromatic_aberration);
+
+        // XMP round-trip of a recipe resolved with optical defaults uses standard
+        // Lightroom LensProfileEnable and AutoLateralCA keys.
+        let optional = Metadata {
+            lens: Some(synthetic_correction("Canon R5 II built-in", false)),
+            ..x100f()
+        };
+        let list = profiles(&optional);
+        let resolved = both.resolve(&optional, &list).recipe;
+        let xmp = crate::xmp::write::packet(
+            &resolved,
+            &optional,
+            &crate::xmp::write::Photo {
+                settings: true,
+                ..Default::default()
+            },
+        );
+        assert!(xmp.contains(r#"crs:LensProfileEnable="1""#), "{xmp}");
+        assert!(xmp.contains(r#"crs:AutoLateralCA="1""#), "{xmp}");
+        let parsed = crate::xmp::parse(std::path::Path::new("roundtrip.xmp"), &xmp).unwrap();
+        let base = Recipe::with_profiles(&optional, &list);
+        let roundtripped = parsed
+            .apply(
+                &base,
+                &optional,
+                &list,
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap();
+        assert!(roundtripped.lens_profile);
+        assert!(roundtripped.lens_builtin);
+        assert!(roundtripped.lens_ca);
     }
 }

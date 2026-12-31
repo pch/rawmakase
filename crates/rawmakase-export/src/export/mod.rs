@@ -379,7 +379,7 @@ pub fn stage_gain_map(
     let directories = metadata::directories(m, embed, base.width(), base.height(), base.space());
     if format == Format::Jxl {
         encode::jxl_gain_map(&mut temp, image, options, directories, embed)?;
-        temp.as_file().sync_all()?;
+        crate::storage::sync_file(temp.as_file())?;
         return Ok(Staged {
             file: temp,
             note: None,
@@ -414,7 +414,7 @@ pub fn stage_gain_map(
         None => (file(options.quality)?, None),
     };
     std::io::Write::write_all(&mut temp, &bytes)?;
-    temp.as_file().sync_all()?;
+    crate::storage::sync_file(temp.as_file())?;
     Ok(Staged {
         file: temp,
         note,
@@ -457,7 +457,7 @@ pub fn stage_hdr(
             encode::tiff_hdr(&mut temp, image, profile, &directories, embed)?
         }
     }
-    temp.as_file().sync_all()?;
+    crate::storage::sync_file(temp.as_file())?;
     Ok(Staged {
         file: temp,
         note: None,
@@ -499,7 +499,7 @@ pub fn stage_image(
         Format::Png => encode::png(&mut temp, image, profile, directories, embed)?,
         Format::Jxl => encode::jxl(&mut temp, image, options, directories, embed)?,
     }
-    temp.as_file().sync_all()?;
+    crate::storage::sync_file(temp.as_file())?;
     Ok(Staged {
         file: temp,
         note,

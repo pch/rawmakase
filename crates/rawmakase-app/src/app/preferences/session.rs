@@ -270,13 +270,16 @@ impl LaunchGuard {
                 .seek(SeekFrom::Start(0))
                 .and_then(|_| file.set_len(0))
                 .and_then(|_| file.write_all(ACTIVE_MARKER))
-                .and_then(|_| file.sync_data());
+                .and_then(|_| crate::storage::sync_file(&file));
         }
         (Some(Self { file }), previous_unclean)
     }
     /// Clears the active marker and releases the lock on a clean shutdown.
     pub fn mark_clean(self) {
-        let _ = self.file.set_len(0).and_then(|_| self.file.sync_data());
+        let _ = self
+            .file
+            .set_len(0)
+            .and_then(|_| crate::storage::sync_file(&self.file));
     }
 }
 
@@ -367,6 +370,8 @@ pub struct SessionState {
     /// Preferences > General > Develop: HDR previews are held to the display's peak.
     pub hdr_limit_to_display: bool,
     pub auto_advance: bool,
+    /// Preferences > General > Develop: a reduced preview before a slow render.
+    pub draft_previews: bool,
     pub checksums_paused: bool,
     /// The groups Copy Settings and Synchronize start from.
     pub copy_groups: crate::model::settings_groups::GroupSelection,
@@ -421,6 +426,7 @@ impl SessionState {
             sdr_rendition: session.sdr_rendition,
             hdr_limit_to_display: session.hdr_limit_to_display,
             auto_advance: session.auto_advance,
+            draft_previews: session.draft_previews,
             checksums_paused: session.pause_checksums,
             // A session from before Sync had a scope of its own synced Copy's
             // groups: with Auto Sync on, it keeps doing so until the user
@@ -494,6 +500,7 @@ impl SessionState {
             sdr_rendition: self.sdr_rendition,
             hdr_limit_to_display: self.hdr_limit_to_display,
             auto_advance: self.auto_advance,
+            draft_previews: self.draft_previews,
             no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,
             pause_checksums: self.checksums_paused,
             library_layout: self.layout.clone(),

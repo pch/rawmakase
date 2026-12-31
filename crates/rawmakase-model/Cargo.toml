@@ -34,5 +34,9 @@ toml.workspace = true
 # ENOTSUP, which exFAT on macOS answers an exclusive rename with.
 libc.workspace = true
 
+[target.'cfg(target_vendor = "apple")'.dependencies]
+# Plain fsync(2) fallback when F_FULLFSYNC fails with ENOTSUP on macOS SMB shares.
+rustix = { version = "1.1.6", features = ["fs"] }
+
 [lints]
 workspace = true

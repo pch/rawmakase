@@ -870,3 +870,141 @@ fn develop_sidecar_opt_in_enqueue_clear_disable_and_orientation_restore() -> Res
     );
     Ok(())
 }
+
+#[cfg(target_vendor = "apple")]
+#[test]
+fn sidecar_write_handles_macos_smb_enotsup_and_cleans_up_on_sync_error() -> Result<()> {
+    use crate::storage::sync_faults::{SyncFault, with_sync_fault};
+
+    let dir = tempfile::tempdir()?;
+    let raw = dir.path().join("IMG_1826.ARW");
+    std::fs::write(&raw, b"synthetic raw")?;
+    let xmp_path = dir.path().join("IMG_1826.xmp");
+
+    let mut data = SidecarMetadata {
+        rating: 4,
+        now: "2026-12-30T00:00:00Z".into(),
+        ..Default::default()
+    };
+
+    // macOS SMB F_FULLFSYNC ENOTSUP (45) falls back to plain fsync and publishes cleanly.
+    let (outcome, calls) = with_sync_fault(
+        SyncFault {
+            full_errno: Some(45),
+            plain_errno: None,
+        },
+        || {
+            write_file(
+                &raw,
+                true,
+                SidecarNaming::StemForRaw,
+                &data,
+                SidecarFields::RATING,
+            )
+        },
+    );
+    assert_eq!(outcome?, WriteOutcome::Written(xmp_path.clone()));
+    assert!(calls.full >= 2 && calls.plain == calls.full, "{calls:?}");
+    let written = std::fs::read_to_string(&xmp_path)?;
+    assert!(written.contains("xmp:Rating=\"4\""), "{written}");
+    let leftover: Vec<_> = std::fs::read_dir(dir.path())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+        .collect();
+    assert!(leftover.is_empty(), "leftover partial files: {leftover:?}");
+
+    // Non-ENOTSUP sync error (EIO = 5) fails fatally without fallback, cleans up .partial,
+    // and preserves the previously written sidecar.
+    data.rating = 1;
+    let (err, calls) = with_sync_fault(
+        SyncFault {
+            full_errno: Some(5),
+            plain_errno: None,
+        },
+        || {
+            write_file(
+                &raw,
+                true,
+                SidecarNaming::StemForRaw,
+                &data,
+                SidecarFields::RATING,
+            )
+        },
+    );
+    assert!(err.is_err());
+    assert!(calls.full >= 1 && calls.plain == 0, "{calls:?}");
+    assert!(std::fs::read_to_string(&xmp_path)?.contains("xmp:Rating=\"4\""));
+    let leftover: Vec<_> = std::fs::read_dir(dir.path())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".partial"))
+        .collect();
+    assert!(leftover.is_empty(), "leftover partial files: {leftover:?}");
+    Ok(())
+}
+
+#[test]
+fn xmp_dm_pick_round_trips_through_catalog_sidecar_write_and_read() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let jpg = dir.path().join("flag.jpg");
+    let embedded_xmp = b"<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description rdf:about=\"\" xmlns:xmpDM=\"http://ns.adobe.com/xmp/1.0/DynamicMedia/\" xmpDM:pick=\"1\"/></rdf:RDF></x:xmpmeta>";
+    let mut payload = Vec::from(crate::xml::ns::JPEG_HEADER);
+    payload.extend_from_slice(embedded_xmp);
+    let len = (payload.len() + 2) as u16;
+    let mut jpeg_bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpeg_bytes.extend_from_slice(&len.to_be_bytes());
+    jpeg_bytes.extend_from_slice(&payload);
+    jpeg_bytes.extend_from_slice(&[0xFF, 0xD9]);
+    std::fs::write(&jpg, jpeg_bytes)?;
+
+    // Embedded xmpDM:pick="1" is read when no sidecar exists.
+    let (emb, _) = read_file(&jpg, |_| None);
+    assert_eq!(emb.expect("embedded read").descriptive.flag, Some(1));
+
+    // Writing a rejected flag emits both xmpDM:pick="-1" and digiKam:PickLabel="1"
+    // and overrides the embedded XMP via Read::or.
+    let rejected = SidecarMetadata {
+        creator_tool: "RAWmakase 0.15.0".into(),
+        now: "2026-12-30T12:00:00Z".into(),
+        flag: -1,
+        ..Default::default()
+    };
+    let WriteOutcome::Written(sidecar_path) = write_file(
+        &jpg,
+        true,
+        SidecarNaming::StemForRaw,
+        &rejected,
+        SidecarFields::ALL,
+    )?
+    else {
+        panic!("expected sidecar write");
+    };
+    let written = std::fs::read_to_string(&sidecar_path)?;
+    assert!(written.contains("xmpDM:pick=\"-1\""), "{written}");
+    assert!(written.contains("digiKam:PickLabel=\"1\""), "{written}");
+    let (after_reject, _) = read_file(&jpg, |_| None);
+    assert_eq!(
+        after_reject.expect("sidecar read").descriptive.flag,
+        Some(-1)
+    );
+
+    // Unflagging writes xmpDM:pick="0" and overrides the embedded xmpDM:pick="1".
+    let unflagged = SidecarMetadata {
+        flag: 0,
+        ..rejected
+    };
+    assert_eq!(
+        write_file(
+            &jpg,
+            true,
+            SidecarNaming::StemForRaw,
+            &unflagged,
+            SidecarFields::FLAG,
+        )?,
+        WriteOutcome::Written(sidecar_path.clone())
+    );
+    let written = std::fs::read_to_string(&sidecar_path)?;
+    assert!(written.contains("xmpDM:pick=\"0\""), "{written}");
+    let (after_unflag, _) = read_file(&jpg, |_| None);
+    assert_eq!(after_unflag.expect("unflag read").descriptive.flag, Some(0));
+    Ok(())
+}

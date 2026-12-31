@@ -44,7 +44,7 @@ pub fn write_dng(
         .and_then(|()| out.flush())
         .map_err(|e| failed(&e))?;
     drop(out);
-    staged.as_file().sync_all().map_err(|e| failed(&e))?;
+    storage::sync_file(staged.as_file()).map_err(|e| failed(&e))?;
     for input in &merged.inputs {
         if Identity::read(&input.path).ok().as_ref() != Some(&input.identity) {
             return Err(Error::SourceChanged(name(&input.path)));

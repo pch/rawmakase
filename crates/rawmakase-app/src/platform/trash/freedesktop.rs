@@ -373,7 +373,7 @@ fn put(
         };
         let written = file
             .write_all(text.as_bytes())
-            .and_then(|()| file.sync_all());
+            .and_then(|()| crate::storage::sync_file(&file));
         drop(file);
         if let Err(e) = written {
             take_back(&info_path)?;

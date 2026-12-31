@@ -20,6 +20,14 @@ pub struct RawDefaults {
     /// Per-(camera, in-camera picture style) choices. Checked before per-camera
     /// overrides and the global master, regardless of `camera_overrides`.
     pub styles: Vec<StyleDefault>,
+    /// Whether to enable profile lens corrections (an imported Adobe lens
+    /// profile or optional camera-stored lens data) by default for unedited
+    /// RAW photos, layered on top of the resolved raw default.
+    pub lens_profile_corrections: bool,
+    /// Whether to enable Remove Chromatic Aberration (`AutoLateralCA`) by
+    /// default for unedited RAW photos, layered on top of the resolved raw
+    /// default.
+    pub remove_chromatic_aberration: bool,
 }
 
 /// What a photo starts from.
@@ -145,6 +153,8 @@ impl RawDefaults {
                     choice: s.choice.desktop(),
                 })
                 .collect(),
+            lens_profile_corrections: self.lens_profile_corrections,
+            remove_chromatic_aberration: self.remove_chromatic_aberration,
         }
     }
 }
@@ -183,6 +193,8 @@ impl Defaults {
                     choice: from_desktop_choice(s.choice.clone()),
                 })
                 .collect(),
+            lens_profile_corrections: settings.lens_profile_corrections,
+            remove_chromatic_aberration: settings.remove_chromatic_aberration,
         }
     }
 }

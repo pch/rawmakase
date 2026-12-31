@@ -728,6 +728,7 @@ impl Editor {
                 ai,
                 hdr,
                 measure_crop,
+                drafts: self.core.session.draft_previews,
                 filters,
                 sdr_rendition,
             });

@@ -135,7 +135,7 @@ fn unpack_within(path: &Path, into: &Path, cap: u64) -> Result<Manifest> {
             hash.update(&buffer[..n]);
             file.write_all(&buffer[..n])?;
         }
-        file.sync_all()?;
+        crate::sync_file(&file)?;
         if hex(&hash.finalize()) != *expected {
             return Err(Error::new(format!(
                 "{name} doesn't match its SHA-256 in {SUMS}: the package is damaged or was altered"

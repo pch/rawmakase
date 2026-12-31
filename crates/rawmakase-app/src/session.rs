@@ -688,6 +688,14 @@ pub struct Session {
         skip_serializing_if = "std::collections::BTreeSet::is_empty"
     )]
     pub favorite_profiles: std::collections::BTreeSet<String>,
+    /// Preferences > General > Develop: the user turned on the reduced previews that
+    /// come before a slow render while an edit changes, which are off by default.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub draft_previews: bool,
     /// Preferences > Catalog: the user paused reading checksums.
     #[serde(default, deserialize_with = "lenient")]
     pub pause_checksums: bool,
@@ -1573,6 +1581,8 @@ mod raw_defaults_tests {
         let mut raw_defaults = RawDefaults {
             master: DefaultChoice::Rawmakase,
             camera_overrides: true,
+            lens_profile_corrections: true,
+            remove_chromatic_aberration: true,
             ..Default::default()
         };
         raw_defaults.set_camera("Canon EOS R5", DefaultChoice::Adobe);
