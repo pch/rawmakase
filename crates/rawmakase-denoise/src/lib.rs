@@ -996,6 +996,11 @@ impl Service {
             }))
             .unwrap_or_else(|_| Err(anyhow!(STOPPED_UNEXPECTEDLY)));
             let _working = Working(self);
+            // A provider given up is not used again: its model's memory goes before the
+            // next provider needs its own.
+            if result.as_ref().is_err_and(|e| e.is::<AcceleratorFailed>()) {
+                models.retain(|(_, provider), _| *provider != job.provider);
+            }
             self.finish(job, result);
         }
     }

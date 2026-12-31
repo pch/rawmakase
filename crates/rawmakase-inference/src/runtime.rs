@@ -14,7 +14,7 @@ use rawmakase_cancel::Cancel;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use ort::device::Device;
@@ -160,14 +160,43 @@ fn webgpu_plugin(runtime: &Path) -> Option<PathBuf> {
 }
 
 /// Whether to ask for [`Provider::WebGpu`]: the user put ONNX Runtime's WebGPU plugin
-/// beside the first of the libraries in `runtime`, the one that is loaded. Nothing
-/// ships or downloads it. Apple's systems have CoreML instead. Opens nothing, so the
-/// plugin may still not load or find a GPU.
+/// beside one of the libraries in `runtime`. Nothing ships or downloads it. Apple's
+/// systems have CoreML instead. Opens nothing, so another of the libraries may be the
+/// one that loads, and the plugin may not load or find a GPU: loading a model then
+/// fails, and the services run it on the CPU.
 pub fn webgpu_offered(runtime: &[PathBuf]) -> bool {
     !cfg!(target_vendor = "apple")
         && runtime
-            .first()
-            .is_some_and(|library| webgpu_plugin(library).is_some())
+            .iter()
+            .any(|library| webgpu_plugin(library).is_some())
+}
+
+/// Held while a WebGPU session is made, run or dropped: with some ONNX Runtime versions
+/// the plugin needs its callers to keep these from overlapping on a device, and AI
+/// Denoise and AI Upscale have a thread each. `None` on other providers.
+fn webgpu_turn(provider: Provider) -> Option<MutexGuard<'static, ()>> {
+    static TURN: Mutex<()> = Mutex::new(());
+    (provider == Provider::WebGpu).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// A model's session, dropped in its turn ([`webgpu_turn`]).
+struct Network {
+    /// `None` only while it is dropped.
+    session: Option<OrtSession>,
+    provider: Provider,
+}
+
+impl Network {
+    fn session(&mut self) -> &mut OrtSession {
+        self.session.as_mut().expect("kept until dropped")
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        let _turn = webgpu_turn(self.provider);
+        self.session = None;
+    }
 }
 
 /// The GPU the WebGPU plugin runs on, the plugin registered on first use.
@@ -223,8 +252,7 @@ pub fn default_threads() -> usize {
 /// The loaded AI Denoise model ([`RAWNIND`]). One tile at a time; dropping it releases the
 /// model's memory.
 pub struct Denoiser {
-    network: OrtSession,
-    provider: Provider,
+    network: Network,
 }
 
 impl Denoiser {
@@ -257,12 +285,16 @@ impl Denoiser {
         .map_err(|_| {
             InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
         })??;
-        Ok(Self { network, provider })
+        let network = Network {
+            session: Some(network),
+            provider,
+        };
+        Ok(Self { network })
     }
 
     /// The provider the runtime accepted.
     pub fn provider(&self) -> Provider {
-        self.provider
+        self.network.provider
     }
 }
 
@@ -277,7 +309,8 @@ impl TileModel for Denoiser {
                 4 * side * side
             )));
         }
-        let network = &mut self.network;
+        let _turn = webgpu_turn(self.network.provider);
+        let network = self.network.session();
         guarded(cancel, |options| {
             let tensor =
                 TensorRef::from_array_view(([1usize, 4, side, side], input)).map_err(failed)?;
@@ -305,8 +338,7 @@ impl TileModel for Denoiser {
 /// The loaded AI Upscale model ([`SPAN_X2`]). One static `512×512 → 1024×1024` tile at
 /// a time; dropping it releases the model's memory.
 pub struct Upscaler {
-    network: OrtSession,
-    provider: Provider,
+    network: Network,
 }
 
 impl Upscaler {
@@ -337,12 +369,16 @@ impl Upscaler {
         .map_err(|_| {
             InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
         })??;
-        Ok(Self { network, provider })
+        let network = Network {
+            session: Some(network),
+            provider,
+        };
+        Ok(Self { network })
     }
 
     /// The provider the runtime accepted.
     pub fn provider(&self) -> Provider {
-        self.provider
+        self.network.provider
     }
 }
 
@@ -357,7 +393,8 @@ impl UpscaleTileModel for Upscaler {
                 3 * side * side
             )));
         }
-        let network = &mut self.network;
+        let _turn = webgpu_turn(self.network.provider);
+        let network = self.network.session();
         guarded(cancel, |options| {
             let tensor =
                 TensorRef::from_array_view(([1usize, 3, side, side], input)).map_err(failed)?;
@@ -532,6 +569,7 @@ fn build_session_with(
     provider: Provider,
     providers: Vec<ExecutionProviderDispatch>,
 ) -> Result<OrtSession, InferenceError> {
+    let _turn = webgpu_turn(provider);
     let builder = OrtSession::builder(environment)
         .map_err(failed)?
         .with_optimization_level(level)
@@ -704,10 +742,10 @@ mod tests {
         }
     }
 
-    /// WebGPU is asked for only where the plugin is beside the library that loads: the
-    /// first. One beside a later candidate belongs to another runtime.
+    /// WebGPU is asked for where the plugin is beside any of the libraries: the first may
+    /// be missing or not load (a stale `RAWMAKASE_ORT_LIB`).
     #[test]
-    fn webgpu_is_offered_by_the_plugin_beside_the_first_runtime() {
+    fn webgpu_is_offered_by_a_plugin_beside_any_runtime() {
         let dir = tempfile::tempdir().unwrap();
         let library = |folder: &str| {
             let folder = dir.path().join(folder);
@@ -717,9 +755,9 @@ mod tests {
         let (with, without) = (library("with"), library("without"));
         std::fs::write(with.with_file_name(webgpu_plugin_name()), b"").unwrap();
         assert!(!webgpu_offered(&[]));
-        assert!(!webgpu_offered(&[without.clone(), with.clone()]));
+        assert!(!webgpu_offered(std::slice::from_ref(&without)));
         assert_eq!(
-            webgpu_offered(&[with, without]),
+            webgpu_offered(&[without, with]),
             !cfg!(target_vendor = "apple")
         );
     }

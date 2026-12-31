@@ -231,8 +231,9 @@ iPad Pro the same model ran a tile in 13 ms against 56 ms on its GPU.
 
 On Linux and Windows both run on the CPU unless you install ONNX Runtime's WebGPU
 plugin, which uses any GPU with a Vulkan or DirectX 12 driver. RAWmakase neither ships
-nor downloads it. Put these two files in the `runtime` folder of RAWmakase's data folder
-(`~/.local/share/rawmakase/runtime` on Linux):
+nor downloads it. Put these two files in this computer's own `runtime` folder, which
+`RAWMAKASE_DATA_DIR` does not move (`~/.local/share/rawmakase/runtime` on Linux,
+`%LOCALAPPDATA%\RAWmakase\runtime` on Windows):
 
 - the ONNX Runtime library, 1.24.4 or newer (`libonnxruntime.so`, `onnxruntime.dll`);
 - the plugin from the `onnxruntime-ep-webgpu` package
@@ -241,8 +242,9 @@ nor downloads it. Put these two files in the `runtime` folder of RAWmakase's dat
 Where the plugin is beside the runtime that loads, new results are computed on WebGPU and
 cached under its own provider name. If it doesn't load, finds no GPU, or a tile fails or
 is not finite, the job runs on the CPU under the CPU's key, the reason is printed to
-standard error, and WebGPU is not tried again until the app restarts. Selections still
-run on the CPU.
+standard error, and that feature does not try WebGPU again until the app restarts.
+Selections and the render server still run on the CPU. AI Denoise and AI Upscale take
+turns on the GPU, tile by tile, as some ONNX Runtime versions need.
 
 Newer ONNX Runtime builds and the plugin report usage to Microsoft by default. RAWmakase
 sets `ORT_DISABLE_TELEMETRY` before either loads, which turns that off; a program that
@@ -253,7 +255,11 @@ ARW): AI Denoise's model took 4.6 s against 30.3 s on the CPU. On six tiles, fou
 real sensor data, WebGPU stayed within 1.0 × 10⁻⁶ (relative) of the CPU. AI Upscale's
 model took 52 ms a tile against 570–660 ms, within 1.2 × 10⁻⁴. Released ONNX Runtime
 versions list only PCI GPUs on Linux, so this measurement used a build that also lists
-GPUs from the device tree; no NVIDIA, AMD or Intel GPU and no Windows computer was tested.
+GPUs from the device tree. With released ONNX Runtime 1.32.0, the same photo's AI Denoise
+took 8.6–10.8 s on an NVIDIA RTX 3090 against 81–95 s on that computer's CPU, and
+11.8–12.4 s on an AMD Radeon RX 9070 against 35.6 s; the six tiles were as close to the
+CPU on both, and on an Intel Arc Pro B60, which was not timed. No Windows computer was
+tested.
 
 ## AI Upscale
 
