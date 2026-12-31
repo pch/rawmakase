@@ -179,6 +179,15 @@ fn webgpu_turn(provider: Provider) -> Option<MutexGuard<'static, ()>> {
     (provider == Provider::WebGpu).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Refuses WebGPU for a session handed out bare: nothing would make its runs and its drop
+/// take their turns ([`webgpu_turn`]), as [`Network`] does.
+fn without_turns(provider: Provider) -> Result<(), InferenceError> {
+    if provider == Provider::WebGpu {
+        return Err(failed("only AI Denoise and AI Upscale run on WebGPU"));
+    }
+    Ok(())
+}
+
 /// A model's session, dropped in its turn ([`webgpu_turn`]).
 struct Network {
     /// `None` only while it is dropped.
@@ -515,7 +524,7 @@ pub fn check_files(dir: &Path, files: &[PinnedFile]) -> Result<(), InferenceErro
 
 /// A session for the model at `model_path` on `provider`, with the CPU as the fallback
 /// for nodes the provider does not take. Public for `rawmakase-selection`, which builds
-/// its own models' sessions with it.
+/// its own models' sessions with it. WebGPU is refused.
 pub fn build_session(
     environment: &Environment,
     model_path: &Path,
@@ -523,6 +532,7 @@ pub fn build_session(
     level: GraphOptimizationLevel,
     provider: Provider,
 ) -> Result<OrtSession, InferenceError> {
+    without_turns(provider)?;
     build_session_with(
         environment,
         Model::File(model_path),
@@ -543,6 +553,7 @@ pub fn build_session_from_memory(
     level: GraphOptimizationLevel,
     provider: Provider,
 ) -> Result<OrtSession, InferenceError> {
+    without_turns(provider)?;
     build_session_with(
         environment,
         Model::Bytes(model_path, model),
