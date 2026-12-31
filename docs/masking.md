@@ -171,8 +171,8 @@ model's; removing the sky model removes it.
   on each side. A model that runs on this computer (Depth Anything V2 Small, a
   download of about 99 MB) estimates the photo's depth, so the camera needs to
   record none. With the Depth Range selected, click the photo to select depths near
-  that point's, or drag a box to set the range to the depths inside it (its 5th to
-  95th percentile). Either selects everything at those distances, also outside the
+  that point's, or drag a box to set the range to the depths inside it (the 5th to
+  95th percentile of a grid of samples). Either selects everything at those distances, also outside the
   box. **Show Depth Map** draws the estimate over the photo, near bright and far
   dark. The part's **⋯** menu has **Regenerate depth map**.
 - **Mask list:** opens with the first mask selected when the photo already has

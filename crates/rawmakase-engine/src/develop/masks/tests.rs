@@ -1031,6 +1031,55 @@ fn depth_range_selects_depth_band_with_falloff_and_rejects_missing_depth_map() {
     assert!(err.to_string().contains("missing"), "{err}");
 }
 
+/// Beside a mask that renders, one that doesn't (hidden, or at no Amount) needs
+/// neither its raster nor its depth map; shown again, it does.
+#[test]
+fn an_inactive_mask_without_its_raster_leaves_the_others_rendering() {
+    let im = image(60, 40);
+    let gone = crate::model::masks::BitmapMask {
+        id: format!("sha256:{}", "cd".repeat(32)),
+        width: 2,
+        height: 2,
+        sampling: crate::model::masks::BITMAP_SAMPLING,
+        source: None,
+    };
+    let linear = MaskShape::Linear {
+        from: [0., 0.5],
+        to: [1., 0.5],
+    };
+    for shape in [
+        MaskShape::Bitmap(gone.clone()),
+        MaskShape::DepthRange {
+            low: 0.,
+            high: 0.5,
+            falloff: [0., 0.1],
+            depth: gone,
+        },
+    ] {
+        let mut r = Recipe {
+            masks: vec![
+                group(vec![MaskComponent::new(linear.clone())]),
+                group(vec![MaskComponent::new(shape)]),
+            ],
+            ..Default::default()
+        };
+        let render =
+            |r: &Recipe| crate::develop::render(&im, &r.checked().unwrap(), 60, Cancel::NEVER);
+        let only_linear = Recipe {
+            masks: r.masks[..1].to_vec(),
+            ..Default::default()
+        };
+        let expected = render(&only_linear).unwrap().pixels;
+        r.masks[1].hidden = true;
+        assert_eq!(render(&r).unwrap().pixels, expected);
+        r.masks[1].hidden = false;
+        r.masks[1].amount = 0.;
+        assert_eq!(render(&r).unwrap().pixels, expected);
+        r.masks[1].amount = 1.;
+        assert!(render(&r).err().unwrap().to_string().contains("missing"));
+    }
+}
+
 #[test]
 fn the_selection_input_keeps_switched_off_spots_off() {
     use crate::model::panels::{Panel, PanelState};
