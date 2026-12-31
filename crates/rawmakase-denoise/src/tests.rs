@@ -43,6 +43,9 @@ pub struct Behaviour {
     pub gate: Mutex<()>,
     /// Panic when a loaded model is dropped, outside any job.
     panic_on_drop: bool,
+    /// Held while a loaded model is dropped, which raises `dropping` first.
+    drop_gate: Mutex<()>,
+    dropping: AtomicBool,
 }
 
 /// Nearest-neighbour stand-in for the network, at the model's own scale (×10⁶).
@@ -53,6 +56,8 @@ struct Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
+        self.behaviour.dropping.store(true, Ordering::SeqCst);
+        let _gate = self.behaviour.drop_gate.lock();
         if self.behaviour.panic_on_drop && !std::thread::panicking() {
             panic!("fake model panicked when dropped");
         }
@@ -1710,6 +1715,29 @@ fn a_loader_of_its_own_keeps_its_results_under_its_models_name() {
         key(f.service.cache(), &identity, Provider::Cpu),
         key_named(f.service.cache(), &identity, Provider::Cpu, None)
     );
+}
+
+/// A WebGPU model waits for its turn on the GPU to be dropped: the app's status checks
+/// don't wait with it.
+#[test]
+fn a_model_slow_to_drop_does_not_hold_the_queue() {
+    let f = fixture(Provider::WebGpu, Behaviour::default());
+    export(&f.service, &f.photo("a.raw"), &f.plain(), Cancel::NEVER).unwrap();
+    let gate = f.behaviour.drop_gate.lock().unwrap();
+    let unloading = {
+        let service = f.service.clone();
+        std::thread::spawn(move || service.unload())
+    };
+    while !f.behaviour.dropping.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (tx, rx) = mpsc::channel();
+    let service = f.service.clone();
+    std::thread::spawn(move || tx.send(service.busy()));
+    let answered = rx.recv_timeout(Duration::from_secs(2));
+    drop(gate);
+    unloading.join().unwrap();
+    assert_eq!(answered, Ok(false));
 }
 
 #[test]

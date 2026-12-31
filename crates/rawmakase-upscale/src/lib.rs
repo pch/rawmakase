@@ -880,9 +880,14 @@ fn worker_loop(shared: Arc<Shared>) {
                     return;
                 }
                 if q.unload {
+                    // Without the queue: a WebGPU model may wait for AI Denoise's turn on
+                    // the GPU, and the app asks `busy` meanwhile.
+                    drop(q);
                     loaded = None;
+                    q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
                     q.unload = false;
                     shared.changed.notify_all();
+                    continue;
                 }
                 if let Some(job) = q.pending.pop_front() {
                     if !job.has_active_waiters() {

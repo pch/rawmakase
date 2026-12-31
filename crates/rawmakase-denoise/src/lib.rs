@@ -954,9 +954,14 @@ impl Service {
                         return;
                     }
                     if queue.unload {
+                        // Without the queue: a WebGPU model may wait for AI Upscale's
+                        // turn on the GPU, and the app asks `busy` meanwhile.
+                        drop(queue);
                         models.clear();
+                        queue = self.queue();
                         queue.unload = false;
                         self.shared.changed.notify_all();
+                        continue;
                     }
                     // A job nobody wants any more goes: no Develop request wants it,
                     // and no export waits for it (one cancelled has left).
