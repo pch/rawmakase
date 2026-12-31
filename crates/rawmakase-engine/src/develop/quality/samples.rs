@@ -234,6 +234,7 @@ pub fn point_color_pick(
         u,
         v,
         [develop::pipeline::PixelOutput::PointColor],
+        false,
         cancel,
     )?;
     let [h, s, v] = crate::color::hsv::rgb_to_hsv(mean);
@@ -254,23 +255,31 @@ pub fn targeted_sample(
     cancel: Cancel<'_>,
 ) -> Result<develop::targeted::TargetSample> {
     use develop::pipeline::PixelOutput;
-    let [tone, mixer, color] = stage_means(
-        im,
-        r,
-        u,
-        v,
-        [
-            PixelOutput::CurveInput,
-            PixelOutput::MixerInput,
-            PixelOutput::ColorInput,
-        ],
-        cancel,
-    )?;
+    let color = [PixelOutput::MixerInput, PixelOutput::ColorInput];
+    let top = curve_top(im, &r.as_rendered().checked()?);
+    let (tone, [mixer, color]) = if top > 1. {
+        // The curves' own input in HDR; the others are sampled in its SDR rendition.
+        let (tone, color) = rayon::join(
+            || stage_means(im, r, u, v, [PixelOutput::CurveInput], true, cancel),
+            || stage_means(im, r, u, v, color, false, cancel),
+        );
+        (tone?[0], color?)
+    } else {
+        let all = [PixelOutput::CurveInput, color[0], color[1]];
+        let [tone, mixer, color] = stage_means(im, r, u, v, all, false, cancel)?;
+        (tone, [mixer, color])
+    };
     // The luma of the three channels the curves take in (Rec. 601 weights, as
     // Refine Saturation's): the mean's luma is the pixels' mean luma.
     Ok(develop::targeted::TargetSample {
-        tone: develop::targeted::curve_luma(tone),
+        tone: develop::targeted::curve_input_value(
+            tone,
+            develop::targeted::CurveMode::Parametric,
+            r,
+            top,
+        ),
         curve_input: tone,
+        curve_top: top,
         mixer,
         color,
     })
@@ -376,9 +385,9 @@ pub fn render_stage_sized(
 /// Tone Curve panel's histogram and hover indicator: reduced to twice that edge
 /// first as [`render_hdr_preview`] reduces it (from the image Infrared Dust
 /// Removal healed, [`healed_preview`]), with lens corrections, retouching and
-/// masks as the render applies them. An HDR edit's is its SDR rendition's, whose
-/// curves work on the same encoded values. The tone curves themselves change
-/// nothing here, so their settings may be left out of a cache's key.
+/// masks as the render applies them. An HDR edit's is its HDR master's, which goes on
+/// above 1 for light above white ([`crate::color::hdr_curve::encode`]). The tone curves
+/// themselves change nothing here, so their settings may be left out of a cache's key.
 ///
 /// [`PixelOutput::CurveInput`]: develop::pipeline::PixelOutput::CurveInput
 /// [`render_hdr_preview`]: super::render_hdr_preview
@@ -528,7 +537,12 @@ fn curve_input_frame_at(
     let mut recipe_reduced = (**r).clone();
     recipe_reduced.film_dust.enabled = false;
     let valid_reduced = recipe_reduced.checked()?;
-    let resolved = resolve(&reduced, &valid_reduced);
+    let global = output == develop::pipeline::PixelOutput::CurveInput;
+    let resolved = if global && curve_top(&reduced, &valid_reduced) > 1. {
+        super::resolve_hdr(&reduced, &valid_reduced)
+    } else {
+        resolve(&reduced, &valid_reduced)
+    };
     let source = resolved.source(&reduced, ai.as_ref(), cancel, None)?;
     let r = resolved.recipe.as_ref();
     let g = Geometry::new(&source.image, r, max_edge);
@@ -543,8 +557,17 @@ fn curve_input_frame_at(
         cancel,
     )
 }
+/// How far the axes of `r`'s tone curves go ([`Recipe::curve_top`]), which are sampled in its
+/// HDR master where they go on above white: one that renders.
+fn curve_top(im: &CameraImage, r: &ValidRecipe) -> f32 {
+    match r.curve_top(&im.metadata) {
+        top if top > 1. && super::check_hdr_master(im, r).is_err() => 1.,
+        top => top,
+    }
+}
 /// The histogram of what the tone curves take in ([`PixelOutput::CurveInput`]), for
-/// the Tone Curve panel; see [`curve_input_frame`].
+/// the Tone Curve panel, over the curves' axis ([`Recipe::curve_top`]); see
+/// [`curve_input_frame`].
 ///
 /// [`PixelOutput::CurveInput`]: develop::pipeline::PixelOutput::CurveInput
 pub fn curve_input_histogram(
@@ -554,20 +577,27 @@ pub fn curve_input_histogram(
     max_edge: u32,
     cancel: Cancel<'_>,
 ) -> Result<crate::rendered::Histogram> {
-    Ok(curve_input_frame(im, r, ai, max_edge, cancel)?.histogram())
+    let frame = curve_input_frame(im, r, ai, max_edge, cancel)?;
+    Ok(frame.histogram_to(r.curve_top(&im.metadata)))
 }
-/// The mean of 5×5 output pixels around (`u`, `v`) at each of `outputs`' stages.
+/// The mean of 5×5 output pixels around (`u`, `v`) at each of `outputs`' stages, of the
+/// HDR master with `hdr`.
 fn stage_means<const N: usize>(
     im: &CameraImage,
     r: &Recipe,
     u: f32,
     v: f32,
     outputs: [develop::pipeline::PixelOutput; N],
+    hdr: bool,
     cancel: Cancel<'_>,
 ) -> Result<[[f32; 3]; N]> {
     let shown = r.as_rendered();
     shown.validate()?;
-    let effective = shown.resolved(&im.metadata);
+    let effective = if hdr {
+        shown.resolved_hdr(&im.metadata)
+    } else {
+        shown.resolved(&im.metadata)
+    };
     let r = effective.as_ref();
     if r.lens_ca {
         crate::lens::auto_ca::prime(im);

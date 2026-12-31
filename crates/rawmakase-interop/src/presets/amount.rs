@@ -23,7 +23,7 @@
 use crate::model::recipe::{Recipe, TEMPERATURE_MAX, TEMPERATURE_MIN};
 use crate::{
     camera_data::Metadata,
-    color::curve::ToneCurve,
+    color::curve::{TOP, ToneCurve},
     model::{effects::Effects, params::ParameterId, settings_groups::SettingGroup},
     xmp::Preset,
 };
@@ -201,11 +201,24 @@ fn wheel(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// The point curve whose outputs are `a`'s and `b`'s blended, at the inputs of both.
 /// A natural spline is linear in its outputs, so when `a` is straight (as before most
-/// presets) this is exactly the blend of the two curves.
-pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32) -> ToneCurve {
+/// presets) this is exactly the blend of the two curves. With `hdr`, or where one has points
+/// above white, they are blended as HDR has them, so that nothing shown jumps at 0 or 100%;
+/// without it but for one that ends left of white, which SDR holds there.
+pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32, hdr: bool) -> ToneCurve {
     if a == b {
         return b.clone();
     }
+    // A point above white blends as it is, also where SDR then cuts the curve at white. Only
+    // the natural spline can have one.
+    let spline = |c: &ToneCurve| c.natural && c.smooth;
+    let above_white = hdr || a.reaches_above_white() || b.reaches_above_white();
+    let top = if above_white && spline(b) { TOP } else { 1. };
+    let at = |c: &ToneCurve, x: f32| match c.points.last() {
+        _ if top <= 1. => c.evaluate(x),
+        Some(&[end, held]) if x > end && end < 1. && !hdr && spline(c) => held,
+        _ => c.unbounded(x),
+    };
+    let outside = |y: f32| y < -1e-4 || y > top + 1e-4;
     let xs_a: Vec<f32> = a.points.iter().map(|p| p[0]).collect();
     let xs_b: Vec<f32> = b.points.iter().map(|p| p[0]).collect();
     let same_shape = xs_a == xs_b && (a.smooth, a.natural) == (b.smooth, b.natural);
@@ -216,6 +229,8 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32) -> ToneCurve {
         xs.sort_by(f32::total_cmp);
         // Inputs closer than validation allows are one point.
         xs.dedup_by(|x, kept| *x - *kept < 0.001);
+        // Above white only where the blend can have points there.
+        xs.retain(|x| *x <= top);
         xs
     };
     // Too many for a curve: the preset's own, so 100% is exact and nothing jumps there.
@@ -224,14 +239,19 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32) -> ToneCurve {
     }
     let points = xs
         .into_iter()
-        .map(|x| {
+        .filter_map(|x| {
             let (ya, yb) = if same_shape {
                 let i = b.points.iter().position(|p| p[0] == x).unwrap_or(0);
                 (a.points[i][1], b.points[i][1])
             } else {
-                (a.evaluate(x), b.evaluate(x))
+                (at(a, x), at(b, x))
             };
-            [x, lerp(ya, yb, t, 0., 1.)]
+            let y = ya + (yb - ya) * t;
+            // Where the nearer curve leaves the scale itself, between its points or beyond
+            // them, the blend's point is left out: held at the scale's end, it would bend the
+            // blend away from that curve around it.
+            let left_out = outside(y) && outside(if t < 0.5 { ya } else { yb });
+            (!left_out).then(|| [x, y.clamp(0., top)])
         })
         .collect();
     let blended = ToneCurve {
@@ -241,7 +261,7 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32) -> ToneCurve {
     };
     // A curve that can't be shown (a non-natural one not spanning 0–1) takes the
     // nearer side.
-    if blended.validate().is_ok() {
+    if blended.validate_extended().is_ok() {
         blended
     } else if t < 0.5 {
         a.clone()
@@ -250,6 +270,7 @@ pub(crate) fn curve(a: &ToneCurve, b: &ToneCurve, t: f32) -> ToneCurve {
     }
 }
 
+/// `a`'s and `b`'s effects blended, but for the channel curves, which [`blend`] does.
 fn effects(a: &Effects, b: &Effects, t: f32) -> Effects {
     // Taken apart without `..`, so a new setting is a compile error until it is placed.
     let Effects {
@@ -305,7 +326,7 @@ fn effects(a: &Effects, b: &Effects, t: f32) -> Effects {
         splits_at(good)
     };
     Effects {
-        channels: std::array::from_fn(|i| curve(&a.channels[i], &channels[i], t)),
+        channels: channels.clone(),
         parametric: lerp_all(a.parametric, *parametric, t, -1., 1.),
         splits,
         calibration: std::array::from_fn(|i| {
@@ -487,7 +508,7 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         black_point: levels.0,
         white_point: levels.1,
         midtone: lerp(a.midtone, *midtone, t, 0.1, 4.),
-        curve: curve(&a.curve, b_curve, t),
+        curve: b_curve.clone(),
         curve_saturation: lerp(a.curve_saturation, *curve_saturation, t, 0., 2.),
         saturation: lerp_setting(ParameterId::Saturation, a.saturation, *saturation, t),
         vibrance: lerp_setting(ParameterId::Vibrance, a.vibrance, *vibrance, t),
@@ -525,6 +546,13 @@ fn blend(a: &Recipe, b: &Recipe, t: f32, m: &Metadata) -> Recipe {
         panels: panels.clone(),
         unknown: unknown.clone(),
     };
+    // The curves blend as an edit with all that renders them: in HDR they go on above white.
+    let above_white = r.curve_top(m) > 1.;
+    r.curve = curve(&a.curve, b_curve, t, above_white);
+    let channels = a.effects.channels.iter().zip(&b_effects.channels);
+    for (out, (a, b)) in r.effects.channels.iter_mut().zip(channels) {
+        *out = curve(a, b, t, above_white);
+    }
     // The gains follow the controls, unless they are one side's own.
     let controls = |x: &Recipe| {
         (

@@ -32,6 +32,8 @@ use eframe::egui::{self, Pos2, Sense, Stroke, Vec2};
 pub(in crate::app::develop::panels::inspector) struct CurveBackdrop {
     pub histogram: [[u32; 256]; 3],
     pub hover_rgb: Option<[f32; 3]>,
+    /// How far the curves' axes and the histogram's go ([`Recipe::curve_top`]).
+    pub top: f32,
 }
 
 /// Draws the panel over `backdrop` (the curve input histogram and optional
@@ -122,13 +124,14 @@ pub(in crate::app::develop::panels::inspector) fn show(
         }
         ui.add_space(space::M);
         let backdrop = backdrop();
+        let top = backdrop.top;
         if view.parametric_curve {
             let moving = targeted
                 .and_then(|g| g.action.weights().copied())
                 .filter(|w| w.target == Target::ToneCurve);
             let hover = backdrop
                 .hover_rgb
-                .map(|rgb| curve_input_value(rgb, CurveMode::Parametric, r));
+                .map(|rgb| curve_input_value(rgb, CurveMode::Parametric, r, top));
             let (marks, _) = photo_marks(hover, targeted, CurveMode::Parametric, None);
             parametric_curve_ui(
                 ui,
@@ -136,6 +139,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                 &backdrop.histogram,
                 moving.and_then(|w| (0..4).find(|i| w.shares[*i] > 0.)),
                 marks,
+                top,
             );
             subheading(ui, "Region");
             // Lightroom lists them lightest first.
@@ -154,7 +158,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
             let mode = CurveMode::Point(channel);
             let hover = backdrop
                 .hover_rgb
-                .map(|rgb| curve_input_value(rgb, mode, r));
+                .map(|rgb| curve_input_value(rgb, mode, r, top));
             let (marks, active_point) =
                 photo_marks(hover, targeted, mode, Some(point_curves(r)[channel]));
             let chosen = ui
@@ -167,6 +171,7 @@ pub(in crate::app::develop::panels::inspector) fn show(
                         menu,
                         marks,
                         active_point,
+                        top,
                     )
                 })
                 .inner;
@@ -506,6 +511,7 @@ mod tests {
                 start_output: input,
                 point_index,
                 added,
+                top: 1.,
             }),
         }
     }

@@ -3007,21 +3007,21 @@ fn point_curve_inputs_follow_the_looks_parametric_curve() {
     r.effects.parametric = [0., 0.3, 0., 0.];
     let user = curve([0., 0.3, 0., 0.], [0.25, 0.5, 0.75]).unwrap();
     let own = curve([0., -0.15, -0.2, -0.33], [0.25, 0.5, 0.75]).unwrap();
-    let (rgb, channels) = point_curve_inputs([0.5; 3], &r);
+    let (rgb, channels) = point_curve_inputs([0.5; 3], &r, false);
     let expected = own.eval(user.eval(0.5));
     assert!((rgb[1] - expected).abs() < 1e-3, "{rgb:?} {expected}");
     // No RGB curve: the channel curves take in the same.
     assert_eq!(rgb, channels);
     // At Profile Amount 0 the look's curve is gone.
     r.profile_amount = 0.;
-    let (rgb, _) = point_curve_inputs([0.5; 3], &r);
+    let (rgb, _) = point_curve_inputs([0.5; 3], &r, false);
     assert!((rgb[1] - user.eval(0.5)).abs() < 1e-3, "{rgb:?}");
     // Between and above, the look's curve is the one the render applies.
     for amount in [0.4, 1.6] {
         r.profile_amount = amount;
         let rendered = parametric_curve(&r.with_profile_adjustments()).unwrap();
         for x in [0.1, 0.5, 0.9] {
-            let (rgb, _) = point_curve_inputs([x; 3], &r);
+            let (rgb, _) = point_curve_inputs([x; 3], &r, false);
             assert_eq!(rgb, rendered.apply([x; 3]), "{amount} {x}");
         }
     }

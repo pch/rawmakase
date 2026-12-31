@@ -53,6 +53,11 @@ impl<'de> Deserialize<'de> for ToneCurve {
 }
 /// The most points a curve has.
 pub const MAX_POINTS: usize = 32;
+/// The highest input and output a point of an edit's own curves can have: 500 on Camera
+/// Raw's scale, where white is 255. In HDR they work on light encoded by
+/// [`super::hdr_curve::encode`], which puts it four stops above white. Camera Raw 19.1
+/// ignores a curve with a point beyond it.
+pub const TOP: f32 = 500. / 255.;
 
 /// What [`ToneCurve::insert`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +84,15 @@ impl Inserted {
 pub const MIN_INPUT_SPACING: f32 = 0.00049;
 
 impl ToneCurve {
+    /// A curve whose points lie from black to white.
     pub fn validate(&self) -> Result<()> {
+        self.validate_to(1.)
+    }
+    /// An edit's own curve, whose points can lie above white, up to [`TOP`].
+    pub fn validate_extended(&self) -> Result<()> {
+        self.validate_to(self.reachable(TOP))
+    }
+    fn validate_to(&self, top: f32) -> Result<()> {
         ensure!(
             (2..=MAX_POINTS).contains(&self.points.len()),
             "Curve needs 2–32 points"
@@ -88,7 +101,7 @@ impl ToneCurve {
             self.points
                 .iter()
                 .flatten()
-                .all(|v| v.is_finite() && (0. ..=1.).contains(v)),
+                .all(|v| v.is_finite() && (0. ..=top).contains(v)),
             "Invalid curve point"
         );
         ensure!(
@@ -103,11 +116,46 @@ impl ToneCurve {
         );
         Ok(())
     }
+    /// Whether a point lies above white, which only an HDR render can follow. SDR cuts
+    /// the curve at white, as Camera Raw does with HDR off.
+    pub fn reaches_above_white(&self) -> bool {
+        self.points.iter().flatten().any(|v| *v > 1.)
+    }
+    /// The curve from black to white alone, as Camera Raw writes it beside one that goes
+    /// on above white, for programs that don't know those: its points up to white if one
+    /// is there, else 16 even ones along it.
+    pub fn cut_at_white(&self) -> Self {
+        if !self.reaches_above_white() {
+            return self.clone();
+        }
+        let white = self.points.iter().position(|p| p[0] == 1.);
+        let points = match white {
+            Some(white) if white > 0 && self.points[..=white].iter().all(|p| p[1] <= 1.) => {
+                self.points[..=white].to_vec()
+            }
+            _ => (0..16)
+                .map(|k| {
+                    let x = (17 * k) as f32 / 255.;
+                    [x, (self.evaluate(x) * 255.).round() / 255.]
+                })
+                .collect(),
+        };
+        Self {
+            points,
+            ..Default::default()
+        }
+    }
     /// Adds a point at `p` (each clamped to 0..1), unless one is already at
     /// that input or the curve holds [`MAX_POINTS`]; says which.
     pub fn insert(&mut self, p: [f32; 2]) -> Inserted {
-        let x = p[0].clamp(0., 1.);
-        let y = p[1].clamp(0., 1.);
+        self.insert_to(p, 1.)
+    }
+    /// [`Self::insert`], with `p` clamped to 0..`top`, or to 0..1 on a legacy curve,
+    /// which has to end at white.
+    pub fn insert_to(&mut self, p: [f32; 2], top: f32) -> Inserted {
+        let top = self.reachable(top);
+        let x = p[0].clamp(0., top);
+        let y = p[1].clamp(0., top);
         if let Some(i) = self.points.iter().position(|q| (q[0] - x).abs() < 0.001) {
             return Inserted::Existing(i);
         }
@@ -119,6 +167,15 @@ impl ToneCurve {
         self.smooth = true;
         Inserted::Added(i)
     }
+    /// How high up to `top` this curve's points can go: no higher than white where they
+    /// aren't joined by the natural spline, as Camera Raw's are.
+    fn reachable(&self, top: f32) -> f32 {
+        if self.natural && self.smooth {
+            top
+        } else {
+            top.min(1.)
+        }
+    }
     /// Moves point `i` to `p`, kept between its neighbours' inputs (an end
     /// point keeps its input unless the curve is natural); false, with
     /// nothing changed, when there is no point `i`.
@@ -128,6 +185,11 @@ impl ToneCurve {
     /// [`MIN_INPUT_SPACING`] allows), the point can still move towards that
     /// room but no further than its own input, which is already valid.
     pub fn move_point(&mut self, i: usize, p: [f32; 2]) -> bool {
+        self.move_point_to(i, p, 1.)
+    }
+    /// [`Self::move_point`], with `p` kept within 0..`top`, or 0..1 on a legacy curve.
+    pub fn move_point_to(&mut self, i: usize, p: [f32; 2], top: f32) -> bool {
+        let top = self.reachable(top);
         if i >= self.points.len() {
             return false;
         }
@@ -136,23 +198,23 @@ impl ToneCurve {
         let between = |lo: f32, hi: f32| p[0].clamp(lo.min(own), hi.max(own));
         let x = if i == 0 {
             if self.natural {
-                between(0., self.points[1][0] - 0.0005)
+                between(0., (self.points[1][0] - 0.0005).min(top))
             } else {
                 0.
             }
         } else if i == last {
             if self.natural {
-                between(self.points[last - 1][0] + 0.0005, 1.)
+                between(self.points[last - 1][0] + 0.0005, top)
             } else {
                 1.
             }
         } else {
             between(
                 self.points[i - 1][0] + 0.0005,
-                self.points[i + 1][0] - 0.0005,
+                (self.points[i + 1][0] - 0.0005).min(top),
             )
         };
-        self.points[i] = [x, p[1].clamp(0., 1.)];
+        self.points[i] = [x, p[1].clamp(0., top)];
         self.smooth = true;
         true
     }
@@ -187,11 +249,11 @@ impl ToneCurve {
         let w1 = h1 + 2. * h0;
         (w0 + w1) / (w0 / a + w1 / b)
     }
-    /// The identity over the whole domain: points on the diagonal from black to white.
-    /// A curve whose ends are inside 0–1 clamps the rest, so it is not one.
+    /// The identity over the whole domain: points on the diagonal from black to white or
+    /// above. A curve whose ends are inside 0–1 clamps the rest, so it is not one.
     pub fn is_identity(&self) -> bool {
         self.points.first() == Some(&[0., 0.])
-            && self.points.last() == Some(&[1., 1.])
+            && self.points.last().is_some_and(|p| p[0] >= 1.)
             && self.points.iter().all(|p| p[0] == p[1])
     }
     /// The curve's slope at its last point, before the output is clamped to 0–1: a
@@ -220,6 +282,27 @@ impl ToneCurve {
                 [x, self.evaluate(x)]
             })
             .collect()
+    }
+    /// The curve at `x`, where `top` is 1 for the curve as SDR has it, cut at white, or up
+    /// to [`TOP`] for one that goes on above it: as in HDR ([`Self::unbounded`]), held within
+    /// 0–`top`.
+    pub fn evaluate_to(&self, x: f32, top: f32) -> f32 {
+        if top <= 1. {
+            return self.evaluate(x);
+        }
+        self.unbounded(x).clamp(0., top)
+    }
+    /// The curve at `x` as in HDR, along its end slope beyond its last point, and also where
+    /// it leaves the scale.
+    pub fn unbounded(&self, x: f32) -> f32 {
+        let [end, value] = self.points[self.points.len() - 1];
+        if x > end {
+            value + self.end_slope() * (x - end)
+        } else if self.natural && self.smooth {
+            NaturalSpline::new(&self.points).unclamped(x)
+        } else {
+            self.evaluate(x)
+        }
     }
     pub fn evaluate(&self, x: f32) -> f32 {
         if self.natural && self.smooth {
@@ -376,6 +459,10 @@ impl NaturalSpline {
         (b[1] - a[1]) / h + h * self.second[n - 2] / 6.
     }
     fn evaluate(&self, x: f32) -> f32 {
+        self.unclamped(x).clamp(0., 1.)
+    }
+    /// The spline between its end points and held beyond them, also where it leaves 0–1.
+    fn unclamped(&self, x: f32) -> f32 {
         let x = x as f64;
         let last = self.points.len() - 1;
         if x <= self.points[0][0] {
@@ -395,8 +482,7 @@ impl NaturalSpline {
         (a * self.points[i][1]
             + b * self.points[i + 1][1]
             + ((a * a * a - a) * self.second[i] + (b * b * b - b) * self.second[i + 1]) * h * h
-                / 6.)
-            .clamp(0., 1.) as f32
+                / 6.) as f32
     }
 }
 
@@ -422,6 +508,16 @@ impl CurveLut {
             Self::from_fn(|i| spline.evaluate(i as f32 / 4096.))
         } else {
             Self::from_fn(|i| curve.evaluate(i as f32 / 4096.))
+        }
+    }
+    /// The table of an edit's own curve in HDR, over 0..=`top`, not cut at white.
+    pub(crate) fn hdr(curve: &ToneCurve, top: f32) -> Self {
+        let at = |i: usize| i as f32 / 4096. * top;
+        if curve.natural && curve.smooth {
+            let spline = NaturalSpline::new(&curve.points);
+            Self::from_fn(|i| spline.unclamped(at(i)).max(0.))
+        } else {
+            Self::from_fn(|i| curve.evaluate(at(i)))
         }
     }
     pub fn values(&self) -> &[f32; 4097] {
@@ -610,6 +706,67 @@ fn refine(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An edit's own curve can have points up to four stops above white, which every other
+    /// curve refuses, and cut at white it is the one Camera Raw writes beside it.
+    #[test]
+    fn a_curve_above_white_is_cut_at_white_for_sdr() {
+        let units = |points: &[[i32; 2]]| ToneCurve {
+            points: points.iter().map(|p| p.map(|v| v as f32 / 255.)).collect(),
+            ..Default::default()
+        };
+        let curve = units(&[[0, 0], [209, 309], [344, 452], [500, 500]]);
+        assert!(curve.validate().is_err());
+        curve.validate_extended().unwrap();
+        assert!(units(&[[0, 0], [501, 300]]).validate_extended().is_err());
+        assert!(curve.reaches_above_white() && !ToneCurve::default().reaches_above_white());
+        // Without a point at white, 16 even ones; SDR renders the curve itself.
+        let cut = curve.cut_at_white();
+        cut.validate().unwrap();
+        assert_eq!(cut.points.len(), 16);
+        for x in [0.1, 0.4, 0.7, 0.9, 1.] {
+            assert!((cut.evaluate(x) - curve.evaluate(x)).abs() < 0.01, "{x}");
+        }
+        assert_eq!(curve.evaluate(0.9), 1.);
+        assert_eq!(CurveLut::new(&curve).evaluate(0.9), 1.);
+        // With one, the points up to it, unless they already lie above white.
+        let pulled = units(&[[0, 0], [255, 255], [500, 476]]);
+        assert_eq!(pulled.cut_at_white(), ToneCurve::default());
+        let lifted = units(&[[0, 0], [128, 300], [255, 400], [500, 500]]);
+        assert_eq!(lifted.cut_at_white().points.len(), 16);
+        lifted.cut_at_white().validate().unwrap();
+        // On the diagonal it changes nothing, in SDR or HDR.
+        assert!(units(&[[0, 0], [255, 255], [500, 500]]).is_identity());
+        assert!(!pulled.is_identity());
+        // Points added and moved for SDR stay at white or below.
+        let mut moved = pulled;
+        assert!(moved.move_point(1, [1.4, 1.4]));
+        assert_eq!(moved.points[1], [1., 1.]);
+        moved.move_point_to(1, [1.4, 1.4], TOP);
+        assert_eq!(moved.points[1], [1.4, 1.4]);
+        assert_eq!(moved.insert_to([1.7, 3.], TOP), Inserted::Added(2));
+        assert_eq!(moved.points[2], [1.7, TOP]);
+        // A legacy curve has to end at white, so it stays there whatever is shown.
+        let mut legacy: ToneCurve = serde_json::from_str("[0.0,0.2,0.5,0.8,1.0]").unwrap();
+        assert_eq!(legacy.insert_to([1.5, 1.5], TOP), Inserted::Existing(4));
+        assert!(legacy.move_point_to(3, [0.8, 1.6], TOP));
+        assert_eq!(legacy.points[3], [0.8, 1.]);
+        legacy.validate().unwrap();
+        legacy.points[3][1] = 1.5;
+        assert!(legacy.validate_extended().is_err());
+        let straight = ToneCurve {
+            smooth: false,
+            ..units(&[[0, 0], [255, 128], [459, 459]])
+        };
+        assert!(straight.validate_extended().is_err());
+        // The first point stays within what is shown too.
+        let mut above = units(&[[0, 0], [400, 500]]);
+        assert!(above.move_point(0, [1.4, 0.]));
+        assert_eq!(above.points[0], [1., 0.]);
+        // White as the first point leaves no curve below it to keep.
+        let bright = units(&[[255, 100], [500, 476]]).cut_at_white();
+        assert_eq!(bright.points.len(), 16);
+        bright.validate().unwrap();
+    }
     /// Neighbours closer than `move_point`'s 0.0005 margin, which `validate`
     /// allows, leave the point movable towards the room there is and keep the
     /// curve valid; they don't panic.

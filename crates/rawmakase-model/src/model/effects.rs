@@ -131,7 +131,7 @@ impl Effects {
     }
     pub fn validate(&self) -> Result<()> {
         for c in &self.channels {
-            c.validate()?;
+            c.validate_extended()?;
         }
         ensure!(
             self.parametric

@@ -74,7 +74,7 @@ One difference from Lightroom: Lightroom writes the defaults into every photo at
 ## Implemented settings
 
 - White balance, exposure, contrast, highlights, shadows, whites, blacks, saturation and vibrance.
-- Master and RGB point curves (`ToneCurvePV2012*`, legacy `ToneCurve*`, and `ExtendedToneCurvePV2012*` within 0–255 or strictly linear identity, taking precedence over `ToneCurvePV2012*` as Camera Raw does; non-identity extended curves with points beyond 255 are refused strictly and reported in lenient/catalog import) with Refine Saturation, parametric curves and region boundaries.
+- Master and RGB point curves (`ToneCurvePV2012*`, legacy `ToneCurve*`, and `ExtendedToneCurvePV2012*`, whose points go up to 500, four stops above white, taking precedence over `ToneCurvePV2012*` as Camera Raw does; extended curves with points beyond 500, which Camera Raw ignores, are refused strictly and reported in lenient/catalog import, but for a straight diagonal, which changes nothing). A curve with points above white is written as both: the extended set whole, and `ToneCurvePV2012*` cut at white, as Camera Raw writes them (its points up to white if one lies there, else 16 even ones), with Refine Saturation, parametric curves and region boundaries.
 - Eight-band HSL, black-and-white mixing, split toning and modern color grading.
 - Primary calibration and shadow tint, clarity, texture and dehaze.
 - Sharpening, luminance/chroma noise controls and hue-based defringing.

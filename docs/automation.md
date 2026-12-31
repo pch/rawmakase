@@ -137,9 +137,12 @@ rawmakase control profile --amount 100
 Point curves can be set on `rgb`, `red`, `green` or `blue` with `curve` (as well
 as the `curve` protocol command and MCP tools), changing one channel per undo
 step and leaving the others untouched. `state.tone_curve` includes RGB and
-individual color-channel points. Give 2 to 32 normalized `input,output` pairs in
-0 to 1; inputs must increase by at least 0.00049. Invalid curves fail without
-changing the recipe, and curves are global (they do not accept `--mask`).
+individual color-channel points. Give 2 to 32 normalized `input,output` pairs,
+black at 0 and white at 1; inputs must increase by at least 0.00049. An HDR
+edit's curves can have points above white, up to 500/255 (four stops,
+`maximum` in `capabilities`); with HDR off the curve is cut at white. Invalid
+curves fail without changing the recipe, and curves are global (they do not
+accept `--mask`).
 Built-in presets are `curve:linear`, `curve:medium_contrast` and
 `curve:strong_contrast`.
 

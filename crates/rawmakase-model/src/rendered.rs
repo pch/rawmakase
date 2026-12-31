@@ -256,9 +256,13 @@ impl Rendered {
     }
     /// Its values counted as they are encoded.
     pub fn histogram(&self) -> Histogram {
+        self.histogram_to(1.)
+    }
+    /// [`Self::histogram`] over 0 to `top`, which a tone curve's input reaches in HDR.
+    pub fn histogram_to(&self, top: f32) -> Histogram {
         let mut h = Histogram::EMPTY;
         for p in &self.pixels {
-            h.add(*p);
+            h.add(p.map(|v| v / top));
         }
         h
     }

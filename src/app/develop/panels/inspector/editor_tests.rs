@@ -483,6 +483,7 @@ fn the_tone_curve_toolbar_fits_the_narrowest_panel() {
                             &mut recipe,
                             &mut view,
                             || super::panels::tone_curve::CurveBackdrop {
+                                top: 1.,
                                 histogram: [[0; 256]; 3],
                                 hover_rgb: None,
                             },
@@ -910,6 +911,7 @@ fn the_point_curve_menu_copies_pastes_and_resets_channels() {
                     recipe,
                     view,
                     || super::panels::tone_curve::CurveBackdrop {
+                        top: 1.,
                         histogram: [[0; 256]; 3],
                         hover_rgb: None,
                     },
@@ -1009,6 +1011,7 @@ fn pasting_the_same_curve_leaves_no_history_step_and_does_not_name_the_next_edit
                     &mut draft,
                     &mut e.view,
                     || super::panels::tone_curve::CurveBackdrop {
+                        top: 1.,
                         histogram: [[0; 256]; 3],
                         hover_rgb: None,
                     },
@@ -1105,6 +1108,7 @@ fn clicking_the_curve_well_to_dismiss_its_menu_does_not_add_a_point() {
                     recipe,
                     &mut view,
                     || super::panels::tone_curve::CurveBackdrop {
+                        top: 1.,
                         histogram: [[0; 256]; 3],
                         hover_rgb: None,
                     },
@@ -1193,6 +1197,7 @@ fn right_clicking_a_point_curve_point_removes_it_without_the_menu() {
                     recipe,
                     &mut view,
                     || super::panels::tone_curve::CurveBackdrop {
+                        top: 1.,
                         histogram: [[0; 256]; 3],
                         hover_rgb: None,
                     },
@@ -1264,6 +1269,7 @@ fn shots_of_the_point_curve_and_its_menu() {
                     &mut recipe,
                     &mut e.view,
                     || super::panels::tone_curve::CurveBackdrop {
+                        top: 1.,
                         histogram: [[0; 256]; 3],
                         hover_rgb: None,
                     },
@@ -1296,6 +1302,63 @@ fn shots_of_the_point_curve_and_its_menu() {
                             curve_menu_items(ui, 2, menu.any_changed, menu);
                         });
                     });
+            },
+        );
+    }
+}
+
+/// The curves of an HDR edit, whose axes go four stops above white, with a pixel above it
+/// under the pointer; and with HDR off, where the same curve is cut at white and its point
+/// above that lies at the top edge.
+#[test]
+fn shots_of_curves_above_white() {
+    use crate::app::develop::state::Tool;
+    use crate::develop::targeted::Target;
+    for (name, hdr, parametric, channel) in [
+        ("hdr-point-curve", true, false, 0),
+        ("hdr-point-curve-red", true, false, 1),
+        ("hdr-parametric-curve", true, true, 0),
+        ("hdr-point-curve-hdr-off", false, false, 0),
+    ] {
+        crate::app::ui::shots::shot(
+            name,
+            Vec2::new(320., 560.),
+            move |e, _| {
+                e.view.parametric_curve = parametric;
+                e.view.selected_curve = channel;
+                e.view.set_tool(Tool::Targeted(Target::ToneCurve));
+            },
+            move |e, ctx| {
+                let mut recipe = crate::model::recipe::Recipe::default();
+                recipe.hdr.enabled = hdr;
+                recipe.curve.points = [[0, 0], [110, 96], [209, 262], [500, 440]]
+                    .map(|p| p.map(|v: i32| v as f32 / 255.))
+                    .to_vec();
+                recipe.effects.channels[0].points = vec![[0., 0.], [1., 0.93], [1.9, 1.7]];
+                recipe.effects.parametric = [0., 0.2, -0.35, 0.];
+                let top = recipe.curve_top(&Default::default());
+                crate::app::ui::shots::panel(ctx, 300., |ui| {
+                    super::panels::tone_curve::show(
+                        ui,
+                        &mut Default::default(),
+                        &mut recipe,
+                        &mut e.view,
+                        || super::panels::tone_curve::CurveBackdrop {
+                            top,
+                            // Mostly midtones, and a sky above white.
+                            histogram: std::array::from_fn(|c| {
+                                std::array::from_fn(|i| {
+                                    let x = i as f32 / 255. * top - 0.03 * c as f32;
+                                    let hill = |at: f32| (-((x - at) / 0.17).powi(2)).exp();
+                                    (1000. * (hill(0.45) + 0.4 * hill(1.3))) as u32
+                                })
+                            }),
+                            hover_rgb: Some([1.35_f32.min(top); 3]),
+                        },
+                        None,
+                        &[],
+                    );
+                });
             },
         );
     }
@@ -1355,6 +1418,7 @@ fn shots_of_tone_curve_hover_indicator() {
                         &mut recipe,
                         &mut e.view,
                         || super::panels::tone_curve::CurveBackdrop {
+                            top: 1.,
                             histogram: [[0; 256]; 3],
                             hover_rgb: Some(hover_rgb),
                         },

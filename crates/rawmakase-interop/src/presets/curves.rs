@@ -281,7 +281,7 @@ impl SavedCurves {
         let too_close = "The curve's points are too close together to save";
         let curve = curve.quantized().context(too_close)?;
         for c in std::iter::once(&curve.rgb).chain(&curve.channels) {
-            c.validate().context(too_close)?;
+            c.validate_extended().context(too_close)?;
         }
         // Whatever the case of its extension, as listing reads it.
         let taken = std::fs::read_dir(&self.dir)
@@ -338,8 +338,7 @@ fn read(path: &Path) -> Result<SavedCurve> {
         let [red, green, blue] = ["Red", "Green", "Blue"].map(|c| get(&format!("{prefix}{c}")));
         Some([red?, green?, blue?])
     };
-    let channels = keys
-        .iter()
+    let channels = (preset.channel_curve_keys().iter())
         .find_map(|prefix| channel_set(prefix))
         .unwrap_or_default();
     let name = path
@@ -458,6 +457,33 @@ mod tests {
         assert_eq!(shown_name(&other, &list.curves), "faded-blue");
         // A linear saved curve is still Linear: the built-in name comes first.
         assert_eq!(shown_name(&Recipe::default(), &list.curves), "Linear");
+        // One with points above white keeps them.
+        r.curve.points = [[0, 0], [255, 255], [500, 476]]
+            .map(|p| p.map(|v: i32| v as f32 / 255.))
+            .to_vec();
+        store.save("hdr", &PointCurve::of(&r))?;
+        let list = store.list();
+        assert_eq!(points(&list.curves[2].curve.rgb), points(&r.curve));
+        // Beside an extended curve the ordinary Red, Green and Blue ones do nothing.
+        let seq = |key: &str, points: &str| {
+            let points: String = (points.split(';'))
+                .map(|p| format!("<rdf:li>{p}</rdf:li>"))
+                .collect();
+            format!("<crs:{key}><rdf:Seq>{points}</rdf:Seq></crs:{key}>")
+        };
+        let both = format!(
+            r#"<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">{}{}{}{}{}</rdf:Description></rdf:RDF>"#,
+            seq("ExtendedToneCurvePV2012", "0, 0;255, 255;500, 476"),
+            seq("ToneCurvePV2012", "0, 0;255, 255"),
+            seq("ToneCurvePV2012Red", "0, 0;128, 100;255, 255"),
+            seq("ToneCurvePV2012Green", "0, 0;255, 255"),
+            seq("ToneCurvePV2012Blue", "0, 0;255, 255"),
+        );
+        std::fs::write(store.dir.join("both.xmp"), both)?;
+        let list = store.list();
+        let both = (list.curves.iter().find(|c| c.name == "both")).context("read")?;
+        assert_eq!(points(&both.curve.rgb), points(&r.curve));
+        assert_eq!(both.curve.channels, <[ToneCurve; 3]>::default());
         Ok(())
     }
 
@@ -614,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn extended_curve_files_override_standard_within_255_and_report_beyond_255() -> Result<()> {
+    fn extended_curve_files_override_standard_within_500_and_report_beyond_500() -> Result<()> {
         let d = tempfile::tempdir()?;
         let store = SavedCurves {
             dir: d.path().to_path_buf(),
@@ -638,7 +664,7 @@ mod tests {
   <rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
    crs:Version="16.3" crs:ProcessVersion="15.4" crs:HasSettings="True">
    <crs:ToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>255, 255</rdf:li></rdf:Seq></crs:ToneCurvePV2012>
-   <crs:ExtendedToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 180</rdf:li><rdf:li>255, 255</rdf:li><rdf:li>300, 320</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012>
+   <crs:ExtendedToneCurvePV2012><rdf:Seq><rdf:li>0, 0</rdf:li><rdf:li>128, 180</rdf:li><rdf:li>255, 255</rdf:li><rdf:li>300, 520</rdf:li></rdf:Seq></crs:ExtendedToneCurvePV2012>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>"#,
