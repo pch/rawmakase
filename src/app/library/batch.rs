@@ -23,6 +23,8 @@ const REDRAW: Duration = Duration::from_millis(100);
 pub(in crate::app) enum QuickRequest {
     AutoSettings,
     NegativeLevels,
+    /// Apply each photo's camera viewfinder Aspect Marker crop.
+    ApplyAspectMarker,
     /// Preset `i` of the preset library.
     Preset(usize),
 }
@@ -94,11 +96,28 @@ pub(in crate::app) fn quick_develop(
     {
         request = Some(QuickRequest::NegativeLevels);
     }
+    ui.add_space(space::XS);
+    if ui
+        .add_enabled(
+            count > 0,
+            egui::Button::new(APPLY_ASPECT_MARKER).min_size(Vec2::new(width, 24.)),
+        )
+        .on_hover_text(format!(
+            "Apply each camera's recorded Aspect Marker (for example Sony's 2.35:1 guide) \
+             to the {photos} that do not already have a crop"
+        ))
+        .on_disabled_hover_text("Select the photos to apply camera aspect markers to")
+        .clicked()
+    {
+        request = Some(QuickRequest::ApplyAspectMarker);
+    }
     request
 }
 
 /// Quick Develop's button for Auto Negative Levels.
 pub(in crate::app) const NEGATIVE_LEVELS: &str = "Auto Negative Levels";
+/// Quick Develop's button for Apply Camera Aspect Marker.
+pub(in crate::app) const APPLY_ASPECT_MARKER: &str = "Apply Camera Aspect Marker";
 
 /// The chooser's list: a search, then favorites, then every group as the Presets
 /// panel orders them. Returns the preset clicked.
@@ -164,6 +183,7 @@ impl Editor {
                 self.start_negative_levels();
                 return;
             }
+            QuickRequest::ApplyAspectMarker => BatchChange::ApplyAspectMarker,
             QuickRequest::Preset(i) => {
                 // Read now: a scan finishing while the batch runs does not change it.
                 let Some(preset) = self.core.presets.library.presets.get(i) else {

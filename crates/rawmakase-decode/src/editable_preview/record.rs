@@ -40,7 +40,7 @@ use serde::{Deserialize, Serialize};
 /// What every record starts with.
 pub const MAGIC: &[u8; 10] = b"RAWmakase\0";
 /// The format version this release writes and the highest one it reads.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 /// The largest record read: well beyond what is written (a DNG's embedded
 /// profile and a fitted Camera Look are the large parts, together about
 /// 2 MB at most), yet small enough that a damaged count can't ask for a huge
@@ -67,6 +67,8 @@ pub struct Record {
     /// a decoder writes for none.
     pub crop: [u32; 4],
     pub camera_crop: Option<[f32; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aspect_marker: Option<f32>,
     pub make: String,
     pub model: String,
     pub exif_make: String,
@@ -258,9 +260,16 @@ pub enum ProfileStatus {
 
 impl Record {
     /// The record DNGPrivateData `bytes` hold. An error for anything but a
-    /// complete record of this version: another maker's data, a version this
-    /// release doesn't know, damage or a field missing that is required.
+    /// complete record of a supported version: another maker's data, a version
+    /// this release doesn't know, damage or a field missing that is required.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Self::parse_with_version(bytes).map(|(_, record)| record)
+    }
+
+    /// Like [`Self::parse`], also returning the format version stored in the
+    /// header so callers can distinguish current copies from older records kept
+    /// readable for offline use.
+    pub fn parse_with_version(bytes: &[u8]) -> Result<(u16, Self)> {
         ensure!(
             bytes.len() as u64 <= MAX_RECORD,
             "An editable preview's record is larger than one may be"
@@ -286,7 +295,7 @@ impl Record {
                 && record.copy_height > 0,
             "An editable preview's record has no size"
         );
-        Ok(record)
+        Ok((version, record))
     }
 
     /// The original's metadata as its decode had it, apart from the imported lens
@@ -325,6 +334,7 @@ impl Record {
             crop_left,
             crop_top,
             camera_crop: self.camera_crop,
+            aspect_marker: self.aspect_marker,
             flip: self.flip,
             rendered_orientation: 0,
             xtrans: self.xtrans,

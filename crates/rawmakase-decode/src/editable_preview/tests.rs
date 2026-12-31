@@ -34,11 +34,20 @@ fn missing_fields_read_as_their_defaults_and_unknown_ones_are_ignored() {
     // Version 1 records (without `distortion_correction_already_applied`) still parse.
     let v1 = Record::parse(&private(1, &sizes())).unwrap();
     assert!(!v1.metadata().unwrap().distortion_correction_already_applied);
-    // Version 2 preserves `distortion_correction_already_applied: true`.
+    // Version 2 preserves `distortion_correction_already_applied: true` and stays readable without `aspect_marker`.
     let mut pano = sizes();
     pano["distortion_correction_already_applied"] = true.into();
-    let v2 = Record::parse(&private(VERSION, &pano)).unwrap();
-    assert!(v2.metadata().unwrap().distortion_correction_already_applied);
+    let (v2_ver, v2) = Record::parse_with_version(&private(2, &pano)).unwrap();
+    assert_eq!(v2_ver, 2);
+    let m2 = v2.metadata().unwrap();
+    assert!(m2.distortion_correction_already_applied);
+    assert_eq!(m2.aspect_marker, None);
+    // Version 3 preserves `aspect_marker`.
+    let mut marked = sizes();
+    marked["aspect_marker"] = 2.35.into();
+    let (v3_ver, v3) = Record::parse_with_version(&private(VERSION, &marked)).unwrap();
+    assert_eq!(v3_ver, VERSION);
+    assert_eq!(v3.metadata().unwrap().aspect_marker, Some(2.35));
 }
 
 #[test]

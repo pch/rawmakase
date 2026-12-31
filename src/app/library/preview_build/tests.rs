@@ -2150,7 +2150,24 @@ fn a_lightroom_edit_leaves_the_camera_preview_unframed() {
     // A JPEG's file stands in as a RAW's camera preview does, and is framed
     // the same way: the raw defaults don't frame it, and a Lightroom edit's
     // crop isn't worked out.
+    let marker_defaults = DevelopDefaults::with_presets(
+        RawDefaults {
+            apply_aspect_marker: true,
+            ..Default::default()
+        },
+        |_| None,
+    );
+    assert_eq!(
+        stand_in_framing(&none, raw, &marker_defaults, Some("Sony ILCE-7M5")),
+        None,
+        "apply_aspect_marker must withhold uncropped RAW stand-in framing"
+    );
     let jpeg = Path::new("photo.jpg");
+    assert_eq!(
+        stand_in_framing(&none, jpeg, &marker_defaults, Some("Sony ILCE-7M5")),
+        Some(Framing::default()),
+        "raw defaults never frame rendered JPEGs"
+    );
     assert_eq!(
         stand_in_framing(&none, jpeg, &master_preset, Some("Fujifilm X-T5")),
         Some(Framing::default())

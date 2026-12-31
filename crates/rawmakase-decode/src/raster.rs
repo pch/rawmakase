@@ -772,6 +772,12 @@ fn oriented_dimensions(w: u32, h: u32, orientation: Orientation) -> (u32, u32) {
 fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) -> Metadata {
     let info = rawmakase_interop::exif::photo_info(path).unwrap_or_default();
     let (make, model) = rawmakase_interop::exif::camera_names(path).unwrap_or_default();
+    let aspect_marker = make
+        .trim()
+        .to_ascii_uppercase()
+        .starts_with("SONY")
+        .then(|| rawmakase_interop::exif::sony_aspect_marker(path))
+        .flatten();
     let number = |v: Option<f64>| v.map_or(0., |v| v as f32);
     Metadata {
         make,
@@ -780,6 +786,7 @@ fn rendered_metadata(path: &Path, width: u32, height: u32, linear_scan: bool) ->
         height,
         raw_width: width,
         raw_height: height,
+        aspect_marker,
         iso: number(info.iso),
         shutter: number(info.exposure),
         aperture: number(info.aperture),

@@ -1575,6 +1575,7 @@ mod raw_defaults_tests {
             camera_overrides: true,
             lens_profile_corrections: true,
             remove_chromatic_aberration: true,
+            apply_aspect_marker: true,
             ..Default::default()
         };
         raw_defaults.set_camera("Canon EOS R5", DefaultChoice::Adobe);

@@ -25,6 +25,11 @@ pub struct OpenedCopy {
     /// The photo's fitted Camera Look, for a camera without color data: its
     /// fit needs the original, so offline it comes only from the copy.
     pub default_look: Option<CameraProfile>,
+    /// Whether the copy's record matches the current [`record::VERSION`];
+    /// older copies still open offline but rebuild when online.
+    ///
+    /// [`record::VERSION`]: crate::editable_preview::record::VERSION
+    pub current_version: bool,
 }
 
 /// What one build of a copy reads, captured when it was asked for.
@@ -61,10 +66,12 @@ impl CopyFiles for Decoder {
         let crate::editable_preview::EditablePreview {
             image,
             default_look,
+            record_version,
         } = crate::editable_preview::open(path, &self.0.lenses, cancel)?;
         Ok(OpenedCopy {
             image,
             default_look,
+            current_version: record_version == crate::editable_preview::record::VERSION,
         })
     }
     /// The original decoded in full as Develop decodes it (the decode cache's
@@ -172,6 +179,7 @@ pub mod stand_in {
                     infrared: Default::default(),
                 },
                 default_look: None,
+                current_version: true,
             })
         }
         fn build(
