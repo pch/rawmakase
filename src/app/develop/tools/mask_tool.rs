@@ -785,6 +785,7 @@ impl Editor {
                 r.masks.remove(m);
             }
         });
+        self.drop_lost_depth_target();
         // The deleted mask is gone from the masks: with it the selection.
         self.settle_mask_selection();
     }
@@ -1063,6 +1064,17 @@ impl Editor {
     /// share a depth map, so its own can't be found among others.
     pub(in crate::app) fn settle_depth_target(&mut self, before: Option<Vec<MaskComponent>>) {
         if before.is_some() && self.depth_target_parts() != before {
+            self.cancel_depth_request();
+        }
+        self.drop_lost_depth_target();
+    }
+    /// Cancels a depth request for a mask that is gone, so it neither runs nor
+    /// asks for the model for nothing.
+    fn drop_lost_depth_target(&mut self) {
+        if let Some(DepthTarget::AddTo(mask_id, _) | DepthTarget::Regenerate { mask_id, .. }) =
+            &self.view.masking.depth_pending
+            && self.core.document.edit.mask_index(*mask_id).is_none()
+        {
             self.cancel_depth_request();
         }
     }
@@ -6941,6 +6953,54 @@ mod tests {
         e.undo();
         finish_regeneration(&mut e, generation);
         assert_eq!(depth_ids(&e), [old.clone(), old]);
+    }
+    /// Deleting the mask a depth map is for, by its last component too, ends
+    /// the request, whether it runs or waits for the model.
+    #[test]
+    fn deleting_its_mask_ends_a_depth_request() {
+        let deletions: [fn(&mut Editor); 3] = [
+            |e| e.delete_mask_direct(0),
+            |e| e.remove_component_direct(0, 0),
+            |e| e.replace_edit(Default::default(), None),
+        ];
+        for (i, delete) in deletions.into_iter().enumerate() {
+            for add in [false, true] {
+                let (mut e, _) = depth_editor(1);
+                if add {
+                    let id = e.core.document.edit.mask_id(0).unwrap();
+                    e.view.masking.depth_pending = Some(DepthTarget::AddTo(id, MaskOp::Add));
+                    e.view.masking.depth_prompt = true;
+                } else {
+                    e.regenerate_depth_mask(0, 0);
+                }
+                let (generation, _) = e.core.document.depth_generate.start();
+                delete(&mut e);
+                assert_eq!(e.view.masking.depth_pending, None, "{i} {add}");
+                assert!(!e.has_depth_status_card(), "{i} {add}");
+                assert!(!e.core.document.depth_generate.counts(generation));
+            }
+        }
+    }
+    /// Redo and a History jump that move components end it as Undo does.
+    #[test]
+    fn redo_and_history_end_a_depth_regeneration_they_move() {
+        for redo in [true, false] {
+            let (mut e, old) = depth_editor(2);
+            let start = e.core.document.edit.history().mark();
+            e.remove_component_direct(0, 0);
+            if redo {
+                e.undo();
+            }
+            e.regenerate_depth_mask(0, 0);
+            let (generation, _) = e.core.document.depth_generate.start();
+            if redo {
+                e.redo();
+            } else {
+                assert!(e.jump_history(start));
+            }
+            finish_regeneration(&mut e, generation);
+            assert!(depth_ids(&e).iter().all(|id| *id == old), "redo: {redo}");
+        }
     }
     /// An edit that moves no component leaves the regeneration running, its
     /// Undo included.
