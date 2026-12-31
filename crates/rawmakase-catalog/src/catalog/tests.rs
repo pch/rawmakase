@@ -910,7 +910,11 @@ fn lightroom_history_text_decodes_plain_and_compressed() {
         Some(text)
     );
     // An `x` where the stream would start doesn't make text compressed.
-    for text in ["\u{feff}<x:xmpmeta/>", "<!--x --><x:xmpmeta/>"] {
+    for text in [
+        "\u{feff}<x:xmpmeta/>",
+        "<!--x --><x:xmpmeta/>",
+        "<!--x^--><x:xmpmeta/>",
+    ] {
         assert_eq!(
             super::lightroom::history::decode_history_text(text.as_bytes()).as_deref(),
             Some(text)
@@ -1485,16 +1489,22 @@ fn lightroom_import_reads_captions_in_bounded_batches() -> Result<()> {
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
          INSERT INTO AgLibraryIPTC SELECT i, 41, 'Copy', NULL FROM n;
          INSERT INTO AgLibraryIPTC VALUES
-             (41, 40, printf('%.*c', 1048577, 'x'), 'Example');",
+             (41, 40, 'After the first batches', NULL),
+             (42, 42, printf('%.*c', 1048577, 'x'), 'Example');
+         INSERT INTO Adobe_images(id_local,rootFile,masterImage) VALUES (42,30,40);",
     )?;
     let destination = d.path().join("batches.rawmakase");
     import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
     let cat = Catalog::open(&destination)?;
-    let master = cat.descriptive(PhotoId(40))?;
-    assert_eq!(master.caption, None);
-    assert_eq!(master.copyright, Some(Value::Set(LangAlt::new("Example"))));
-    let copy = cat.descriptive(PhotoId(41))?;
-    assert_eq!(copy.caption, Some(Value::Set(LangAlt::new("Copy"))));
+    let set = |text| Some(Value::Set(LangAlt::new(text)));
+    assert_eq!(
+        cat.descriptive(PhotoId(40))?.caption,
+        set("After the first batches")
+    );
+    assert_eq!(cat.descriptive(PhotoId(41))?.caption, set("Copy"));
+    let oversized = cat.descriptive(PhotoId(42))?;
+    assert_eq!(oversized.caption, None);
+    assert_eq!(oversized.copyright, set("Example"));
     Ok(())
 }
 /// Lightroom's own table says when a photo was taken, in the catalog and on

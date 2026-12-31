@@ -27,13 +27,9 @@ pub(in crate::catalog) fn decode_history_text(bytes: &[u8]) -> Option<String> {
 /// Text Lightroom may have compressed as it does history snapshots, refused
 /// when its declared length is over `max`.
 pub(in crate::catalog) fn decode_text(bytes: &[u8], max: usize) -> Option<String> {
-    // Both bytes of a zlib header, whose check makes them a multiple of 31,
-    // without a preset dictionary: plain text can have an `x` there too.
-    if bytes.len() > 6
-        && bytes[4] == 0x78
-        && bytes[5] & 0x20 == 0
-        && u16::from_be_bytes([bytes[4], bytes[5]]).is_multiple_of(31)
-    {
+    // Every length accepted is under 2^24, so its first byte is zero, which no
+    // text starts with.
+    if bytes.len() > 6 && bytes[0] == 0 && bytes[4] == 0x78 {
         use std::io::Read;
         // The prefix declares the decompressed length, so it bounds the read and
         // a snapshot that expands past it is corrupt and refused.
