@@ -13,12 +13,14 @@
 use rawmakase_cancel::Cancel;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+use ort::device::Device;
 use ort::environment::Environment;
 use ort::ep::{self, ExecutionProviderDispatch};
+use ort::memory::DeviceType;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{RunOptions, Session as OrtSession};
 use ort::value::TensorRef;
@@ -105,6 +107,9 @@ pub enum Provider {
     /// (`neural_engine`, on Apple platforms only). Asked of ONNX Runtime, it is CoreML
     /// limited to the CPU and the Neural Engine.
     NeuralEngine,
+    /// Any GPU through ONNX Runtime's WebGPU plugin (Vulkan on Linux, DirectX 12 on
+    /// Windows), where the plugin is installed beside the runtime ([`webgpu_offered`]).
+    WebGpu,
 }
 impl Provider {
     /// The name ONNX Runtime gives it, for reporting what was registered.
@@ -114,6 +119,7 @@ impl Provider {
             Self::Cuda => "CUDA",
             Self::CoreML => "CoreML",
             Self::NeuralEngine => "NeuralEngine",
+            Self::WebGpu => "WebGPU",
         }
     }
     /// The providers to register, fastest first, with the CPU last as the
@@ -132,8 +138,61 @@ impl Provider {
                     .error_on_failure(),
                 cpu,
             ],
+            // A plugin is chosen by its device, not named here: `build_session_with`.
+            Self::WebGpu => vec![],
         }
     }
+}
+
+/// The WebGPU plugin's file name on this system.
+fn webgpu_plugin_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "onnxruntime_providers_webgpu.dll"
+    } else {
+        "libonnxruntime_providers_webgpu.so"
+    }
+}
+
+/// The WebGPU plugin beside the ONNX Runtime library `runtime`, if there is one.
+fn webgpu_plugin(runtime: &Path) -> Option<PathBuf> {
+    let plugin = runtime.with_file_name(webgpu_plugin_name());
+    plugin.is_file().then_some(plugin)
+}
+
+/// Whether to ask for [`Provider::WebGpu`]: the user put ONNX Runtime's WebGPU plugin
+/// beside the first of the libraries in `runtime`, the one that is loaded. Nothing
+/// ships or downloads it. Apple's systems have CoreML instead. Opens nothing, so the
+/// plugin may still not load or find a GPU.
+pub fn webgpu_offered(runtime: &[PathBuf]) -> bool {
+    !cfg!(target_vendor = "apple")
+        && runtime
+            .first()
+            .is_some_and(|library| webgpu_plugin(library).is_some())
+}
+
+/// The GPU the WebGPU plugin runs on, the plugin registered on first use.
+fn webgpu_device(environment: &Environment) -> Result<Device<'_>, InferenceError> {
+    /// Once, as the environment is.
+    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            let plugin = loaded_runtime()
+                .as_deref()
+                .and_then(webgpu_plugin)
+                .ok_or("no WebGPU plugin beside ONNX Runtime")?;
+            environment
+                .register_ep_library("rawmakase-webgpu", plugin)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(failed)?;
+    environment
+        .devices()
+        .find(|device| {
+            device.ep().is_ok_and(|ep| ep == "WebGpuExecutionProvider")
+                && device.hardware_device().ty() == DeviceType::GPU
+        })
+        .ok_or_else(|| failed("ONNX Runtime found no GPU for WebGPU"))
 }
 
 /// How a model is loaded: [`Denoiser::load_with`] and the selection models'
@@ -473,7 +532,7 @@ fn build_session_with(
     provider: Provider,
     providers: Vec<ExecutionProviderDispatch>,
 ) -> Result<OrtSession, InferenceError> {
-    let mut builder = OrtSession::builder(environment)
+    let builder = OrtSession::builder(environment)
         .map_err(failed)?
         .with_optimization_level(level)
         .map_err(failed)?
@@ -484,9 +543,12 @@ fn build_session_with(
         .with_intra_op_spinning(false)
         .map_err(failed)?
         .with_memory_pattern(false)
-        .map_err(failed)?
-        .with_execution_providers(providers)
         .map_err(failed)?;
+    let mut builder = match provider {
+        Provider::WebGpu => builder.with_devices([webgpu_device(environment)?], None),
+        _ => builder.with_execution_providers(providers),
+    }
+    .map_err(failed)?;
     let (path, committed) = match model {
         Model::File(path) => (path, builder.commit_from_file(path)),
         Model::Bytes(path, bytes) => (path, builder.commit_from_memory(bytes)),
@@ -640,6 +702,26 @@ mod tests {
         if cfg!(target_vendor = "apple") {
             assert_eq!(runtime_file_names(), ["libonnxruntime.dylib"]);
         }
+    }
+
+    /// WebGPU is asked for only where the plugin is beside the library that loads: the
+    /// first. One beside a later candidate belongs to another runtime.
+    #[test]
+    fn webgpu_is_offered_by_the_plugin_beside_the_first_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = |folder: &str| {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            folder.join(runtime_file_names()[0])
+        };
+        let (with, without) = (library("with"), library("without"));
+        std::fs::write(with.with_file_name(webgpu_plugin_name()), b"").unwrap();
+        assert!(!webgpu_offered(&[]));
+        assert!(!webgpu_offered(&[without.clone(), with.clone()]));
+        assert_eq!(
+            webgpu_offered(&[with, without]),
+            !cfg!(target_vendor = "apple")
+        );
     }
 
     #[test]

@@ -227,6 +227,34 @@ model itself took 1.15 s on the Neural Engine against 1.92 s on the GPU, and the
 (packing, tiles, gain fit) 1.9–2.1 s against 3.4–3.8 s; the CPU took 18.8 s. On an M1
 iPad Pro the same model ran a tile in 13 ms against 56 ms on its GPU.
 
+### AI Denoise and AI Upscale on WebGPU
+
+On Linux and Windows both run on the CPU unless you install ONNX Runtime's WebGPU
+plugin, which uses any GPU with a Vulkan or DirectX 12 driver. RAWmakase neither ships
+nor downloads it. Put these two files in the `runtime` folder of RAWmakase's data folder
+(`~/.local/share/rawmakase/runtime` on Linux):
+
+- the ONNX Runtime library, 1.24.4 or newer (`libonnxruntime.so`, `onnxruntime.dll`);
+- the plugin from the `onnxruntime-ep-webgpu` package
+  (`libonnxruntime_providers_webgpu.so`, `onnxruntime_providers_webgpu.dll`).
+
+Where the plugin is beside the runtime that loads, new results are computed on WebGPU and
+cached under its own provider name. If it doesn't load, finds no GPU, or a tile fails or
+is not finite, the job runs on the CPU under the CPU's key, the reason is printed to
+standard error, and WebGPU is not tried again until the app restarts. Selections still
+run on the CPU.
+
+Newer ONNX Runtime builds and the plugin report usage to Microsoft by default. RAWmakase
+sets `ORT_DISABLE_TELEMETRY` before either loads, which turns that off; a program that
+embeds RAWmakase's crates sets it itself.
+
+Measured on 2026-12-31 on an Apple M5 Max under Linux (Vulkan, plugin 0.6.0, a 61 MP Sony
+ARW): AI Denoise's model took 4.6 s against 30.3 s on the CPU. On six tiles, four of them
+real sensor data, WebGPU stayed within 1.0 × 10⁻⁶ (relative) of the CPU. AI Upscale's
+model took 52 ms a tile against 570–660 ms, within 1.2 × 10⁻⁴. Released ONNX Runtime
+versions list only PCI GPUs on Linux, so this measurement used a build that also lists
+GPUs from the device tree; no NVIDIA, AMD or Intel GPU and no Windows computer was tested.
+
 ## AI Upscale
 
 Detail › AI Upscale non-destructively doubles a photo's width and height (2×) on

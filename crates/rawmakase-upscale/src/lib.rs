@@ -102,15 +102,20 @@ impl Loader {
     }
 }
 
-fn every_provider() -> [Provider; 4] {
+fn every_provider() -> [Provider; 5] {
     match Provider::Cpu {
-        Provider::Cpu | Provider::Cuda | Provider::CoreML | Provider::NeuralEngine => {}
+        Provider::Cpu
+        | Provider::Cuda
+        | Provider::CoreML
+        | Provider::NeuralEngine
+        | Provider::WebGpu => {}
     }
     [
         Provider::Cpu,
         Provider::Cuda,
         Provider::CoreML,
         Provider::NeuralEngine,
+        Provider::WebGpu,
     ]
 }
 
@@ -170,7 +175,7 @@ pub fn model_tag() -> String {
 /// Whether `key` belongs to the current AI Upscale model, decode version, and adapter
 /// version for `build` (used by startup cache GC).
 pub fn is_current_cache_key(key: &str, build: &str) -> bool {
-    let providers = [Provider::Cpu, Provider::CoreML];
+    let providers = [Provider::Cpu, Provider::CoreML, Provider::WebGpu];
     providers.iter().any(|&provider| {
         key.ends_with(&format!(
             "-{}-d{}-a{}-{}-{build}",
@@ -192,7 +197,7 @@ fn finished_with(cache: &UpscaleCache, key: impl Fn(Provider) -> String) -> Opti
     let providers: &[Provider] = if cfg!(target_vendor = "apple") {
         &[Provider::CoreML, Provider::Cpu]
     } else {
-        &[Provider::Cpu]
+        &[Provider::WebGpu, Provider::Cpu]
     };
     providers
         .iter()
@@ -381,8 +386,8 @@ struct Queue {
     stopped: bool,
     unload: bool,
     active_cancel: Option<Arc<AtomicBool>>,
-    /// Set if CoreML failed to load or produced non-finite output in this session.
-    coreml_disabled: bool,
+    /// Set if the GPU's provider (CoreML or WebGPU) failed in this session.
+    gpu_disabled: bool,
 }
 
 #[derive(Default)]
@@ -415,8 +420,15 @@ pub struct Service {
 }
 
 impl Service {
+    /// The app's service, on WebGPU where the user installed its plugin
+    /// ([`rawmakase_inference::webgpu_offered`]), else on the [`preferred_provider`].
     pub fn new(cache: UpscaleCache, runtime: Vec<PathBuf>) -> Self {
-        Self::on(cache, preferred_provider(), runtime)
+        let provider = if rawmakase_inference::webgpu_offered(&runtime) {
+            Provider::WebGpu
+        } else {
+            preferred_provider()
+        };
+        Self::on(cache, provider, runtime)
     }
 
     pub fn on(cache: UpscaleCache, provider: Provider, runtime: Vec<PathBuf>) -> Self {
@@ -463,7 +475,7 @@ impl Service {
     }
 
     fn effective_provider(&self, q: &Queue) -> Provider {
-        if self.shared.provider == Provider::CoreML && q.coreml_disabled {
+        if q.gpu_disabled {
             Provider::Cpu
         } else if SPAN_X2.providers.contains(&self.shared.provider) {
             self.shared.provider
@@ -962,14 +974,14 @@ fn worker_loop(shared: Arc<Shared>) {
     }
 }
 
-/// Disables CoreML for the rest of this service's lifetime, re-keying the active
+/// Disables the GPU for the rest of this service's lifetime, re-keying the active
 /// `in_flight` entry and migrating all queued `pending` jobs to `Provider::Cpu`
 /// (merging duplicates so deduplication and progress delivery stay intact).
-fn disable_coreml(shared: &Shared, active_key: &mut String, file: &storage::Identity) {
+fn disable_gpu(shared: &Shared, active_key: &mut String, file: &storage::Identity) {
     let cpu_name = shared.loader.name(Provider::Cpu);
     let new_key = key_named(&shared.cache, file, Provider::Cpu, cpu_name);
     let mut q = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-    q.coreml_disabled = true;
+    q.gpu_disabled = true;
     if new_key != *active_key {
         if let Some(old) = q.in_flight.remove(active_key.as_str()) {
             let target = q.in_flight.entry(new_key.clone()).or_default();
@@ -1077,12 +1089,11 @@ fn run_one(
     let grid = Grid::new(prepared.width, prepared.height);
     let (out_w, out_h) = grid.output_size();
 
-    let mut provider = if initial_provider == Provider::CoreML
-        && shared
-            .queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .coreml_disabled
+    let mut provider = if shared
+        .queue
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .gpu_disabled
     {
         Provider::Cpu
     } else {
@@ -1108,9 +1119,16 @@ fn run_one(
                         model,
                     });
                 }
-                Err(e) if provider == Provider::CoreML => {
-                    let _ = e;
-                    disable_coreml(shared, active_key, file);
+                // One that failed while the job was being cancelled (the model removed,
+                // the app quitting) says nothing of the GPU.
+                Err(_) if cancel.is_cancelled() => {
+                    return Err(anyhow::Error::new(Cancelled::new("AI Upscale cancelled")));
+                }
+                Err(e) if provider != Provider::Cpu => {
+                    if provider == Provider::WebGpu {
+                        eprintln!("AI Upscale runs on the CPU, not WebGPU: {e}");
+                    }
+                    disable_gpu(shared, active_key, file);
                     provider = Provider::Cpu;
                     continue;
                 }
@@ -1229,16 +1247,24 @@ fn run_one(
                 }
                 return Ok(assembled);
             }
-            Err(InferenceError::OutputInvalid(_)) if provider == Provider::CoreML => {
-                // Non-finite tile output on CoreML: disable CoreML session-wide,
-                // migrate pending/in-flight jobs, and fall back to CPU automatically.
-                *loaded = None;
-                disable_coreml(shared, active_key, file);
-                provider = Provider::Cpu;
-                continue;
-            }
             Err(InferenceError::Cancelled) => {
                 return Err(anyhow::Error::new(Cancelled::new("AI Upscale cancelled")));
+            }
+            // Non-finite tile output on the GPU, or any error of WebGPU's (a lost device,
+            // too little memory): disable the GPU session-wide, migrate pending/in-flight
+            // jobs, and fall back to CPU automatically.
+            Err(e)
+                if provider == Provider::WebGpu
+                    || provider == Provider::CoreML
+                        && matches!(e, InferenceError::OutputInvalid(_)) =>
+            {
+                if provider == Provider::WebGpu {
+                    eprintln!("AI Upscale runs on the CPU, not WebGPU: {e}");
+                }
+                *loaded = None;
+                disable_gpu(shared, active_key, file);
+                provider = Provider::Cpu;
+                continue;
             }
             Err(e) => return Err(anyhow!("{e}")),
         }
@@ -1348,11 +1374,45 @@ mod tests {
     }
 
     #[test]
-    fn service_upscales_caches_and_falls_back_from_poisoned_coreml_to_cpu() {
+    fn service_upscales_caches_and_falls_back_from_a_poisoned_gpu_to_cpu() {
+        falls_back_to_the_cpu(Provider::CoreML);
+        falls_back_to_the_cpu(Provider::WebGpu);
+    }
+
+    /// WebGPU's plugin is the user's own: one that doesn't load leaves the CPU's result.
+    #[test]
+    fn webgpu_that_does_not_load_gives_way_to_the_cpu() {
         let dir = tempfile::tempdir().unwrap();
         let cache = UpscaleCache::new(dir.path().join("cache"), 1 << 28, "test");
-        let (loader, runs) = test_support::mock_loader(Some(Provider::CoreML));
-        let service = Service::with(cache, Provider::CoreML, loader);
+        let (mock, runs) = test_support::mock_loader(None);
+        let loader = Loader::new(
+            move |dir, provider| match provider {
+                Provider::WebGpu => Err(InferenceError::Failed("no GPU".into())),
+                other => (mock.load)(dir, other),
+            },
+            |_| None,
+        );
+        let service = Service::with(cache, Provider::WebGpu, loader);
+        service.set_model(Some(dir.path().to_path_buf()));
+        let plain = sample_plain(16, 12, Source::Raw);
+        let id = blank_id();
+        service
+            .get(Path::new("photo.dng"), &id, &plain, Cancel::NEVER)
+            .unwrap();
+        assert_eq!(runs.load(Ordering::Relaxed), 1);
+        assert!(
+            service
+                .cache()
+                .contains(&key(service.cache(), &id, Provider::Cpu))
+        );
+        assert!(service.stop_within(std::time::Duration::from_secs(2)));
+    }
+
+    fn falls_back_to_the_cpu(provider: Provider) {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = UpscaleCache::new(dir.path().join("cache"), 1 << 28, "test");
+        let (loader, runs) = test_support::mock_loader(Some(provider));
+        let service = Service::with(cache, provider, loader);
         service.set_model(Some(dir.path().to_path_buf()));
 
         let plain = sample_plain(16, 12, Source::Raw);
@@ -1361,7 +1421,7 @@ mod tests {
             .get(Path::new("photo.dng"), &id, &plain, Cancel::NEVER)
             .unwrap();
         assert_eq!((img.width, img.height), (32, 24));
-        // 1 poisoned CoreML tile + 1 clean CPU tile = 2 runs.
+        // 1 poisoned GPU tile + 1 clean CPU tile = 2 runs.
         assert_eq!(runs.load(Ordering::Relaxed), 2);
         // Second request hits disk cache with zero inference runs.
         let cached = service
@@ -1402,8 +1462,10 @@ mod tests {
             modified_ns: 456,
             prefix_hash: "abc".into(),
         };
-        let k = key(&cache, &id, Provider::Cpu);
-        assert!(is_current_cache_key(&k, cache.build()));
+        for provider in SPAN_X2.providers {
+            let k = key(&cache, &id, *provider);
+            assert!(is_current_cache_key(&k, cache.build()), "{k}");
+        }
         assert!(!is_current_cache_key("stale-key", cache.build()));
     }
 

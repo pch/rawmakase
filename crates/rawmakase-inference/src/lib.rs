@@ -29,4 +29,4 @@ pub mod upscale;
 
 pub use error::InferenceError;
 pub use manifest::{DenoiseSpec, RAWNIND, SPAN_X2, UpscaleSpec};
-pub use runtime::{Denoiser, LoadOptions, Provider, RUNTIME_ENV, Upscaler};
+pub use runtime::{Denoiser, LoadOptions, Provider, RUNTIME_ENV, Upscaler, webgpu_offered};

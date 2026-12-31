@@ -91,6 +91,13 @@ fn coreml_agrees_with_python_on_the_same_tile() {
 }
 
 #[test]
+#[cfg(not(target_vendor = "apple"))]
+#[ignore = "needs the denoiser, an ONNX Runtime with its WebGPU plugin beside it, a GPU and the Python reference tiles"]
+fn webgpu_agrees_with_python_on_the_same_tile() {
+    check(Provider::WebGpu);
+}
+
+#[test]
 #[ignore = "needs the denoiser and an ONNX Runtime"]
 fn a_raised_cancel_flag_stops_a_running_tile() {
     let mut denoiser = Denoiser::load_with(
