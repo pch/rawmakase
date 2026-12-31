@@ -5119,10 +5119,9 @@ fn curve_points_on_the_same_step_are_written_apart() -> Result<()> {
 }
 
 /// `ExtendedToneCurvePV2012*` takes precedence over `ToneCurvePV2012*` in Camera
-/// Raw 19.0.1: curves inside `0..=500` and strictly linear identity curves apply
-/// directly, while non-identity curves with points beyond `500` block strict
-/// application and warn + fall back to `ToneCurvePV2012*` in lenient / catalog
-/// conversion (#1617).
+/// Raw 19.0.1: curves inside `0..=500` apply directly, while curves with points beyond
+/// `500`, a straight diagonal too, block strict application and warn + fall back to
+/// `ToneCurvePV2012*` in lenient / catalog conversion (#1617).
 #[test]
 fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond_500() -> Result<()>
 {
@@ -5185,6 +5184,7 @@ fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond
     for ext_pts in [
         &["0, 0", "128, 180", "255, 255", "500, 520"][..],
         &["10, 10", "255, 255", "501, 501"][..],
+        &["0, 0", "255, 255", "501, 501"][..],
     ] {
         let body = format!(
             "{}{}",
@@ -5215,6 +5215,35 @@ fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond
         assert_eq!(lenient.curve.points.len(), 3);
         assert!((lenient.curve.points[1][1] - 180. / 255.).abs() < 1e-6);
     }
+
+    // A channel's curve beyond 500 beside a valid master leaves all three channels straight,
+    // and the ordinary ones aren't used, as in Camera Raw 19.1.
+    let bent = &["0, 0", "128, 180", "255, 255"][..];
+    let straight = &["0, 0", "255, 255"][..];
+    let body = [
+        seq("ToneCurvePV2012", bent),
+        seq("ToneCurvePV2012Red", bent),
+        seq("ToneCurvePV2012Green", straight),
+        seq("ToneCurvePV2012Blue", straight),
+        seq("ExtendedToneCurvePV2012", &["0, 0", "128, 90", "300, 300"]),
+        seq("ExtendedToneCurvePV2012Red", &["0, 0", "501, 501"]),
+        seq("ExtendedToneCurvePV2012Green", bent),
+        seq("ExtendedToneCurvePV2012Blue", straight),
+    ]
+    .concat();
+    let (r, warnings) = parse_photo_settings(
+        Path::new("red.xmp"),
+        &xml(r#"c:ProcessVersion="15.4""#, &body),
+    )?
+    .apply_lenient(&Recipe::default(), &Metadata::default(), &[], None, &none)?;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("ExtendedToneCurvePV2012Red")),
+        "{warnings:?}"
+    );
+    assert!((r.curve.points[1][1] - 90. / 255.).abs() < 1e-6);
+    assert!(r.effects.channels.iter().all(ToneCurve::is_identity));
 
     // 4. Lightroom catalog Lua records handle ExtendedToneCurvePV2012 the same way.
     let lua_ok = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 255, 255 } }"#;

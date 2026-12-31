@@ -462,6 +462,9 @@ fn a_curve_does_not_jump_at_any_amount() {
     let falling = units(&[[0, 0], [255, 255], [500, 0]]);
     // At linear's own inputs.
     let faded = units(&[[0, 26], [255, 255]]);
+    // Both held from the same input on in SDR, and off the scale above 100%.
+    let raised = units(&[[0, 12], [200, 260]]);
+    let dimmed = units(&[[0, 0], [200, 190]]);
     let m = metadata();
     let shown = |r: &Recipe, curve: &ToneCurve, x: f32| {
         if r.curve_top(Some(&m)) > 1. {
@@ -489,6 +492,8 @@ fn a_curve_does_not_jump_at_any_amount() {
         (true, 0., &linear, &falling, whole),
         (true, 0., &faded, &linear, whole),
         (false, 0., &faded, &linear, whole),
+        (true, 0., &raised, &dimmed, whole),
+        (false, 0., &raised, &dimmed, whole),
     ] {
         let edit = |curve: &ToneCurve| {
             let mut r = Recipe {
@@ -518,6 +523,43 @@ fn a_curve_does_not_jump_at_any_amount() {
                 }
             }
             last = r;
+        }
+    }
+}
+
+/// A blend that goes on past the scale is a curve all the same, and right where it is on the
+/// scale: with as many inputs as a curve can have points, all of it below black, back on the
+/// scale past the last point of both, and passing all of the scale between two inputs.
+#[test]
+fn a_blend_past_the_scale_stays_a_curve() {
+    let of = |points: Vec<[f32; 2]>| ToneCurve {
+        points,
+        ..Default::default()
+    };
+    let units = |p: &[[i32; 2]]| of(p.iter().map(|p| p.map(|v| v as f32 / 255.)).collect());
+    let early = of(vec![[0., 0.], [0.5, TOP], [1., TOP]]);
+    let mut full = of((0..32).map(|i| [i as f32 / 31., 0.5]).collect());
+    full.points[23] = [0.75, TOP];
+    full.points.remove(16);
+    let [bright, gray] = [1., 0.4].map(|y| of(vec![[0., y], [1., y]]));
+    let lifted = units(&[[0, 0], [137, 498]]);
+    let late = units(&[[0, 0], [314, 136], [435, 298]]);
+    let step = units(&[[125, 0], [130, 331]]);
+    for (a, b, t) in [
+        (&early, &full, 0.4999),
+        (&early, &full, 0.5),
+        (&bright, &gray, 1.66),
+        (&bright, &gray, 1.67),
+        (&lifted, &late, 1.24),
+        (&ToneCurve::default(), &step, 2.),
+    ] {
+        let blended = curve(a, b, t, true);
+        blended.validate_extended().unwrap();
+        for x in [0., 0.25, 0.5, 1., 1.5, 1.84] {
+            let [from, to] = [a, b].map(|c| c.unbounded(x));
+            let exact = (from + (to - from) * t).clamp(0., TOP);
+            let is = blended.unbounded(x).clamp(0., TOP);
+            assert!((is - exact).abs() < 0.02, "{t} at {x}: {is} for {exact}");
         }
     }
 }

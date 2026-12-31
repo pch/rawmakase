@@ -125,12 +125,13 @@ pub(crate) const EXTENDED_CURVE_KEYS: [&str; 4] = [
 /// - It is a regular [`ToneCurve`], whose points can lie above white, and overrides
 ///   `ToneCurvePV2012*`, which Camera Raw writes beside it cut at white, with HDR on or
 ///   off (Camera Raw 19.1).
+/// - Any curve with a coordinate beyond `500`, a straight diagonal too, returns
+///   `Ok(None)` so strict callers refuse it and lenient/catalog callers warn and do as
+///   Camera Raw 19.1: with such a master curve they fall back to `ToneCurvePV2012*`, and
+///   with one such channel curve beside a valid master they use none of the channels'.
 /// - A strictly linear identity curve (`y == x` at every point, starting at
 ///   `(0, 0)` and reaching at least `255`) reduces to [`ToneCurve::default`]
 ///   (Camera Raw 19.0.1 renders zero pixel difference).
-/// - Any other curve with a coordinate beyond `500` returns `Ok(None)` so strict
-///   callers refuse it and lenient/catalog callers warn and fall back to
-///   `ToneCurvePV2012*`. Camera Raw ignores such a curve.
 /// - Malformed point lists (wrong count, non-finite, negative, or
 ///   non-increasing inputs) return `Err`.
 pub(crate) fn parse_extended_curve(raw: &[[f32; 2]]) -> anyhow::Result<Option<ToneCurve>> {
@@ -148,15 +149,15 @@ pub(crate) fn parse_extended_curve(raw: &[[f32; 2]]) -> anyhow::Result<Option<To
             .all(|p| (p[1][0] - p[0][0]) / 255. >= crate::color::curve::MIN_INPUT_SPACING),
         "Curve points must have distinct increasing inputs"
     );
+    if raw.iter().flatten().any(|&v| v > 500.) {
+        return Ok(None);
+    }
     let above_white = raw.iter().flatten().any(|&v| v > 255.);
     let identity = raw[0] == [0., 0.]
         && raw.last().is_some_and(|p| p[0] >= 255.)
         && raw.iter().all(|&[x, y]| x == y);
     if above_white && identity {
         return Ok(Some(ToneCurve::default()));
-    }
-    if raw.iter().flatten().any(|&v| v > 500.) {
-        return Ok(None);
     }
     let curve = ToneCurve {
         points: raw.iter().map(|&[x, y]| [x / 255., y / 255.]).collect(),
