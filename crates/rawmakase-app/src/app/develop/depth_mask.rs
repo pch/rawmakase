@@ -56,7 +56,7 @@ pub fn estimate_on_image(
 ///
 /// ONNX Runtime's CoreML EP fails to initialize external-data ONNX graphs
 /// (`model.onnx` + `model.onnx_data`) with `!model_path.empty() was false`,
-/// whereas CPU inference on Depth Anything V2 Small runs in ~250–460 ms on
+/// whereas CPU inference on Depth Anything V2 Small runs in ~1.5 s on
 /// Apple Silicon with no stderr error spam or wasted fallback attempt.
 fn load_model(pack_dir: &Path, runtime_candidates: &[PathBuf]) -> Result<DepthModel, String> {
     let cpu = LoadOptions {

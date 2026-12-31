@@ -1415,7 +1415,9 @@ impl Editor {
         }
         let g = crate::develop::Geometry::new(im, recipe, 0);
         let long = g.width.max(g.height).max(1);
-        let max_edge = 512u32;
+        // About the depth map's own resolution, so the preview shows the edges a
+        // mask will really have.
+        let max_edge = 1280u32;
         let (pw, ph) = if long > max_edge {
             let s = max_edge as f32 / long as f32;
             (

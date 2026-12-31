@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 /// Model identifier recorded in mask provenance and folder naming.
 pub const MODEL_ID: &str = "depth-anything-v2-small";
 /// Contract version bumped when preprocessing, output convention or weights change.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 /// Folder name under `<local_data>/models/` for this depth model pack.
 pub const DIR_NAME: &str = "depth-anything-v2-small-v1";
 /// Display title shown in the desktop model download prompt.

@@ -22,8 +22,10 @@ pub fn depth_at(bitmap: &rawmakase_model::storage::bitmaps::Bitmap, p: [f32; 2])
 }
 
 /// Renders a depth map preview (`1.0` = Near / white, `0.0` = Far / black) aligned
-/// with the photo's geometry and lens corrections over `out_w × out_h` (or `region`
-/// of the full-size output), for the "Show Depth Map" viewport overlay.
+/// with the photo's geometry and lens corrections, for the "Show Depth Map" viewport
+/// overlay. Without a `region`, `out_w × out_h` covers the whole output. With one
+/// (`[x, y, width, height]` in full-size output pixels), `out_w × out_h` must be the
+/// region's own size, as for [`overlay_weights`]; any other size returns no weights.
 pub fn depth_overlay_weights(
     image: &crate::camera_data::CameraImage,
     recipe: &crate::model::recipe::Recipe,

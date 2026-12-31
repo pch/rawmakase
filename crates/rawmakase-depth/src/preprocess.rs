@@ -2,8 +2,8 @@
 //!
 //! Input: 8-bit sRGB RGB pixels (`width × height × 3`).
 //! Resize: aspect-preserving to a multiple of [`PATCH_SIZE`] (`14`) with the
-//! shorter edge targeting [`TARGET_SHORT_EDGE`] (`518`) and the longer edge
-//! capped at [`MAX_LONG_EDGE`] (`1036`), so panoramas stay bounded in memory
+//! shorter edge targeting [`TARGET_SHORT_EDGE`] (`770`) and the longer edge
+//! capped at [`MAX_LONG_EDGE`] (`1274`), so panoramas stay bounded in memory
 //! and latency.
 //! Normalization: ImageNet `mean = [0.485, 0.456, 0.406]`,
 //! `std = [0.229, 0.224, 0.225]` in planar `[1, 3, H, W]` `f32`.
@@ -14,10 +14,16 @@
 
 /// ViT patch stride required by DINOv2 / Depth Anything V2.
 pub const PATCH_SIZE: usize = 14;
-/// Default shorter-edge target matching `preprocessor_config.json` (`518 = 37 × 14`).
-pub const TARGET_SHORT_EDGE: usize = 518;
-/// Upper bound on the longer edge (`1036 = 74 × 14`) so ultra-wide images stay fast.
-pub const MAX_LONG_EDGE: usize = 1036;
+/// Shorter-edge target (`770 = 55 × 14`). The model's own `preprocessor_config.json`
+/// asks for `518`, but the network takes any multiple of [`PATCH_SIZE`]. Compared by
+/// eye on real photos, `770` keeps more hair strands and finer edges while the depth
+/// order stays the same, for about three times the inference time. `1036` took over
+/// twice as long again and began to lose parts of faces.
+pub const TARGET_SHORT_EDGE: usize = 770;
+/// Upper bound on the longer edge (`1274 = 91 × 14`). It bounds memory and time for
+/// wide images, and is the largest multiple of [`PATCH_SIZE`] within the 1280-pixel
+/// photo the app passes in, so a wide photo is never enlarged for the model.
+pub const MAX_LONG_EDGE: usize = 1274;
 /// Minimum edge (`28 = 2 × 14`).
 pub const MIN_EDGE: usize = 28;
 
@@ -145,14 +151,14 @@ mod tests {
 
     #[test]
     fn model_dimensions_are_multiples_of_14_and_preserve_aspect() {
-        // 3:2 landscape -> 518 tall, ~770 or 784 wide
+        // 3:2 landscape -> the full short edge, not held back by the long-edge cap
         let (w, h) = model_dimensions(6000, 4000);
         assert_eq!(w % PATCH_SIZE, 0);
         assert_eq!(h % PATCH_SIZE, 0);
         assert_eq!(h, TARGET_SHORT_EDGE);
         assert!((w as f32 / h as f32 - 1.5).abs() < 0.05, "{w}x{h}");
 
-        // 2:3 portrait -> 518 wide
+        // 2:3 portrait -> the full short edge wide
         let (w, h) = model_dimensions(4000, 6000);
         assert_eq!(w % PATCH_SIZE, 0);
         assert_eq!(h % PATCH_SIZE, 0);
