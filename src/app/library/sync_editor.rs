@@ -123,6 +123,7 @@ impl Editor {
             || self.ai_remove.running().is_some()
             || self.core.document.camera_look.is_running()
             || self.core.document.film_dust_detect.is_running()
+            || self.core.document.depth_generate.is_running()
     }
     /// Whether a batch can change the selected photos now. The open photo's settings
     /// are not final until its Lightroom edit is in, or while an Auto estimate,

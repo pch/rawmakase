@@ -230,12 +230,19 @@ pub(in crate::app) struct MaskTool {
     depth_preview: Option<DepthPreview>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DepthTarget {
-    /// Create a new Depth Range mask (`None`) or component (`Some(op)`).
-    Create(Option<MaskOp>),
-    /// Replace the depth map on an existing Depth Range component in place.
-    Regenerate(MaskId, usize),
+    /// Create a new top-level Depth Range mask.
+    CreateNew,
+    /// Add a Depth Range component to a specific mask with `op`.
+    AddTo(MaskId, MaskOp),
+    /// Replace the depth map on an existing Depth Range component in place,
+    /// guarded by its mask ID, component index, and previous depth asset ID.
+    Regenerate {
+        mask_id: MaskId,
+        component: usize,
+        old_depth_id: String,
+    },
 }
 
 struct DepthPreview {
@@ -904,29 +911,52 @@ impl Editor {
             );
             return;
         }
+        let target = match op {
+            None => DepthTarget::CreateNew,
+            Some(op) => {
+                let Some(mask_id) = self
+                    .selected_mask()
+                    .and_then(|m| self.core.document.edit.recipe().masks.get(m))
+                    .and_then(|mask| mask.id)
+                else {
+                    return;
+                };
+                DepthTarget::AddTo(mask_id, op)
+            }
+        };
         if self.core.depth_model.installed() {
             self.view.masking.depth_prompt = false;
-            self.start_depth_generation(DepthTarget::Create(op));
+            self.start_depth_generation(target);
         } else {
             self.view.masking.depth_prompt = true;
-            self.view.masking.depth_pending = Some(DepthTarget::Create(op));
+            self.view.masking.depth_pending = Some(target);
         }
     }
     /// Re-runs monocular depth estimation to replace the depth map on mask `m`,
     /// component `k` in place (preserving its range, falloff, and invert state).
     pub(in crate::app) fn regenerate_depth_mask(&mut self, m: usize, k: usize) {
-        let Some(mask_id) = self
-            .core
-            .document
-            .edit
-            .recipe()
-            .masks
-            .get(m)
-            .and_then(|mask| mask.id)
+        let Some((mask_id, old_depth_id)) =
+            self.core
+                .document
+                .edit
+                .recipe()
+                .masks
+                .get(m)
+                .and_then(|mask| {
+                    let mask_id = mask.id?;
+                    let MaskShape::DepthRange { depth, .. } = &mask.components.get(k)?.shape else {
+                        return None;
+                    };
+                    Some((mask_id, depth.id.clone()))
+                })
         else {
             return;
         };
-        let target = DepthTarget::Regenerate(mask_id, k);
+        let target = DepthTarget::Regenerate {
+            mask_id,
+            component: k,
+            old_depth_id,
+        };
         if self.core.depth_model.installed() {
             self.view.masking.depth_prompt = false;
             self.start_depth_generation(target);
@@ -938,11 +968,18 @@ impl Editor {
     /// Runs monocular depth estimation off the UI thread for the currently open photo.
     fn start_depth_generation(&mut self, target: DepthTarget) {
         let Some(im) = self.core.document.full().cloned() else {
-            self.core
-                .messages
-                .warn("Wait for the photo to finish loading before estimating depth.");
+            // Keep the request pending so `Event::Ready` starts it once decoded.
+            self.view.masking.depth_pending = Some(target);
+            self.view.masking.depth_prompt = false;
             return;
         };
+        if im.fast && !self.core.document.opened_from_copy() {
+            // Still refining the half-size RAW: wait for full-resolution `Event::Ready`
+            // so `Document::set_image` does not cancel an in-flight estimation.
+            self.view.masking.depth_pending = Some(target);
+            self.view.masking.depth_prompt = false;
+            return;
+        }
         let Some(pack_dir) = self.core.depth_model.path() else {
             self.view.masking.depth_prompt = true;
             self.view.masking.depth_pending = Some(target);
@@ -987,8 +1024,18 @@ impl Editor {
             }
         }
     }
-    /// Starts a pending depth mask estimation once the depth model finishes downloading.
+    /// Starts a pending depth mask estimation once both the depth model is
+    /// installed and the photo's full-resolution decode has arrived.
     pub(in crate::app) fn maybe_start_pending_depth_generation(&mut self) {
+        if self.core.document.depth_generate.is_running() || !self.core.depth_model.installed() {
+            return;
+        }
+        let Some(im) = self.core.document.full() else {
+            return;
+        };
+        if im.fast && !self.core.document.opened_from_copy() {
+            return;
+        }
         if let Some(target) = self.view.masking.depth_pending.take() {
             self.view.masking.depth_prompt = false;
             self.start_depth_generation(target);
@@ -1001,7 +1048,8 @@ impl Editor {
         self.core.document.depth_generate.invalidate();
     }
     /// Applies a completed depth map estimation if it still belongs to the open
-    /// photo and active task generation; stale results are dropped untouched.
+    /// photo, active task generation, and pending target; stale or cancelled
+    /// results are dropped without publishing or mutating the recipe.
     pub(in crate::app) fn depth_generated(
         &mut self,
         id: u64,
@@ -1014,27 +1062,62 @@ impl Editor {
             return;
         }
         self.core.document.depth_generate.finish(generation);
-        let target = self
-            .view
-            .masking
-            .depth_pending
-            .take()
-            .unwrap_or(DepthTarget::Create(None));
+        let Some(target) = self.view.masking.depth_pending.take() else {
+            return;
+        };
         match result {
             Ok(generated) => {
-                crate::storage::mask_assets::publish(generated.map);
+                let (depth_id, token) = crate::storage::mask_assets::publish_tracked(generated.map);
                 match target {
-                    DepthTarget::Create(op) => {
+                    DepthTarget::CreateNew => {
                         let shape = MaskShape::DepthRange {
                             low: 0.,
                             high: 0.5,
                             falloff: [0., 0.15],
                             depth: generated.depth,
                         };
-                        self.add_component(MaskComponent::new(shape), op);
+                        self.add_component(MaskComponent::new(shape), None);
                     }
-                    DepthTarget::Regenerate(mask_id, k) => {
+                    DepthTarget::AddTo(mask_id, op) => {
                         if let Some(m) = self.core.document.edit.mask_index(mask_id) {
+                            let mut component = MaskComponent::new(MaskShape::DepthRange {
+                                low: 0.,
+                                high: 0.5,
+                                falloff: [0., 0.15],
+                                depth: generated.depth,
+                            });
+                            component.op = op;
+                            let mut draft = self.core.document.edit.recipe().clone();
+                            match draft.masks[m].add_component(component) {
+                                Ok(c) => {
+                                    self.change_edit(None, |r| *r = draft);
+                                    self.select_mask(Some(m), Some(c));
+                                }
+                                Err(full) => self.core.messages.warn(full.message()),
+                            }
+                        }
+                    }
+                    DepthTarget::Regenerate {
+                        mask_id,
+                        component,
+                        old_depth_id,
+                    } => {
+                        if let Some(m) = self.core.document.edit.mask_index(mask_id)
+                            && self
+                                .core
+                                .document
+                                .edit
+                                .recipe()
+                                .masks
+                                .get(m)
+                                .and_then(|mask| mask.components.get(component))
+                                .is_some_and(|c| {
+                                    matches!(
+                                        &c.shape,
+                                        MaskShape::DepthRange { depth, .. } if depth.id == old_depth_id
+                                    )
+                                })
+                        {
                             let new_depth = generated.depth;
                             self.change_edit(None, |r| {
                                 if let Some(MaskComponent {
@@ -1043,7 +1126,7 @@ impl Editor {
                                 }) = r
                                     .masks
                                     .get_mut(m)
-                                    .and_then(|mask| mask.components.get_mut(k))
+                                    .and_then(|mask| mask.components.get_mut(component))
                                 {
                                     *depth = new_depth;
                                 }
@@ -1052,6 +1135,11 @@ impl Editor {
                             self.view.masking.depth_preview = None;
                         }
                     }
+                }
+                let used = crate::model::masks::depth_refs(&self.core.document.edit.recipe().masks)
+                    .any(|(id, _, _)| id == depth_id);
+                if !used && let Some(t) = token {
+                    crate::storage::mask_assets::discard_tracked(&depth_id, t);
                 }
                 self.context.request_repaint();
             }
@@ -1068,9 +1156,11 @@ impl Editor {
         self.view.masking.depth_prompt
             || self.core.depth_model.busy()
             || self.core.document.depth_generate.is_running()
+            || (self.view.masking.depth_pending.is_some() && self.core.depth_model.installed())
     }
-    /// Inline status card in the Masking drawer for depth model download or
-    /// depth map estimation progress. Returns `true` when something was drawn.
+    /// Inline status card in the Masking drawer for depth model download,
+    /// removal, or depth map estimation progress. Returns `true` when something
+    /// was drawn.
     fn depth_status_card(&mut self, ui: &mut egui::Ui) -> bool {
         if !self.has_depth_status_card() {
             return false;
@@ -1083,19 +1173,18 @@ impl Editor {
             .inner_margin(egui::Margin::same(space::S as i8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if self.core.depth_model.busy() {
-                    let text = match self.core.depth_model.progress() {
-                        Some((done, total)) if total > 0 => format!(
+                if let Some((done, total)) = self.core.depth_model.progress() {
+                    let text = if total > 0 {
+                        format!(
                             "Downloading depth model… {} / {} MB",
                             done / 1_000_000,
                             total.div_ceil(1_000_000)
-                        ),
-                        _ => "Downloading depth model…".into(),
+                        )
+                    } else {
+                        "Downloading depth model…".into()
                     };
                     ui.label(egui::RichText::new(text).size(text::LABEL));
-                    if let Some((done, total)) = self.core.depth_model.progress()
-                        && total > 0
-                    {
+                    if total > 0 {
                         let frac = (done as f32 / total as f32).clamp(0., 1.);
                         ui.add(egui::ProgressBar::new(frac).desired_height(6.));
                     }
@@ -1104,10 +1193,30 @@ impl Editor {
                         self.core.depth_model.cancel();
                         self.cancel_depth_request();
                     }
+                } else if self.core.depth_model.busy() {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Removing depth model…").size(text::LABEL));
+                    });
                 } else if self.core.document.depth_generate.is_running() {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(egui::RichText::new("Estimating depth map…").size(text::LABEL));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Cancel").clicked() {
+                                self.cancel_depth_request();
+                            }
+                        });
+                    });
+                } else if self.view.masking.depth_pending.is_some()
+                    && self.core.depth_model.installed()
+                {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            egui::RichText::new("Waiting for photo to finish loading…")
+                                .size(text::LABEL),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("Cancel").clicked() {
                                 self.cancel_depth_request();
@@ -1220,7 +1329,23 @@ impl Editor {
         recipe.straighten.to_bits().hash(&mut hasher);
         recipe.flip_x.hash(&mut hasher);
         recipe.flip_y.hash(&mut hasher);
+        recipe.constrain_crop.hash(&mut hasher);
+        recipe.lens_builtin.hash(&mut hasher);
+        recipe.lens_file_correction.hash(&mut hasher);
+        recipe.lens_profile.hash(&mut hasher);
         recipe.lens_distortion.to_bits().hash(&mut hasher);
+        recipe.lens_manual_distortion.to_bits().hash(&mut hasher);
+        (recipe
+            .panels
+            .state(crate::model::panels::Panel::LensCorrections)
+            == crate::model::panels::PanelState::On)
+            .hash(&mut hasher);
+        (recipe.panels.state(crate::model::panels::Panel::Transform)
+            == crate::model::panels::PanelState::On)
+            .hash(&mut hasher);
+        if let Ok(bytes) = serde_json::to_vec(&(&recipe.transform, &recipe.lens_profile_choice)) {
+            bytes.hash(&mut hasher);
+        }
         let crop_key = hasher.finish();
 
         if let Some(cached) = &self.view.masking.depth_preview

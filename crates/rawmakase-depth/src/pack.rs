@@ -48,7 +48,7 @@ pub const WEIGHTS_FILE: PinnedFile = PinnedFile {
 pub const ATTRIBUTION: &str = "Depth Range masks use Depth Anything V2 Small \
 (Yang et al., 2024, Apache-2.0; ONNX export by onnx-community on Hugging Face).";
 
-/// Model identifier + graph digest string stored in [`BitmapSource::model`].
+/// Model identifier + graph digest string stored in `BitmapSource::model`.
 pub fn model_provenance() -> String {
     format!(
         "{MODEL_ID}-v{CONTRACT_VERSION}:{}",

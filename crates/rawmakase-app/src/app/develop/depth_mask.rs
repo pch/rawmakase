@@ -40,6 +40,9 @@ pub fn estimate_on_image(
     runtime_candidates: &[PathBuf],
     cancel: Cancel<'_>,
 ) -> Result<Generated, String> {
+    cancel
+        .check("Depth estimation cancelled")
+        .map_err(|e| e.to_string())?;
     if !pack::is_installed_in(pack_dir) {
         return Err(
             "the depth model is not installed; download it from the Depth Range panel".into(),

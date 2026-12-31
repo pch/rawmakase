@@ -45,6 +45,9 @@ pub fn depth_overlay_weights(
             [0, 0, out_w, out_h]
         }
     };
+    if w == 0 || h == 0 || g.width == 0 || g.height == 0 {
+        return Vec::new();
+    }
     let frame = ImageFrame::new(image);
     let lens = LensMap::new(image, recipe);
     let mut out = vec![0f32; w as usize * h as usize];

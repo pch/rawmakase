@@ -431,6 +431,14 @@ pub(crate) fn raster_depth(
         return None;
     }
     let (w, h) = (raster.width as usize, raster.height as usize);
+    if w == 0
+        || h == 0
+        || w.checked_mul(h)
+            .and_then(|n| n.checked_mul(2))
+            .is_none_or(|len| raster.data.len() < len)
+    {
+        return None;
+    }
     let fx = p[0] * w as f32 - 0.5;
     let fy = p[1] * h as f32 - 0.5;
     let (x0, y0) = (fx.floor(), fy.floor());
@@ -454,6 +462,9 @@ fn raster_coverage(raster: &rawmakase_model::storage::bitmaps::Bitmap, p: [f32; 
         return None;
     }
     let (w, h) = (raster.width as usize, raster.height as usize);
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|len| raster.data.len() < len) {
+        return None;
+    }
     let fx = p[0] * w as f32 - 0.5;
     let fy = p[1] * h as f32 - 0.5;
     let (x0, y0) = (fx.floor(), fy.floor());

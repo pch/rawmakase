@@ -498,9 +498,11 @@ impl Editor {
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
-                    // A dust detection requested alongside model download may
-                    // have waited for this full-resolution decode.
+                    // A dust detection or depth estimation requested alongside
+                    // model download or half-size RAW load may have waited for
+                    // this full-resolution decode.
                     self.maybe_start_pending_film_dust_detection();
+                    self.maybe_start_pending_depth_generation();
                     if !self.core.document.edit.save_state().is_protected() {
                         // A raw default that could not be used stays explained.
                         let text: String = match self.defaults_note() {

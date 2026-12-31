@@ -848,6 +848,7 @@ fn shots_depth_range_panel() {
 fn depth_generated_lifecycle_and_reuse() {
     let mut e = Editor::with_context(&egui::Context::default(), None, Default::default(), None);
     let load_id = e.core.document.load_id();
+    e.create_mask(crate::app::develop::tools::mask_tool::Kind::Depth, None);
     let (generation, _) = e.core.document.depth_generate.start();
 
     let bmp = synthetic_depth_bitmap(32, 24);
@@ -945,4 +946,49 @@ fn depth_generated_lifecycle_and_reuse() {
         }
         other => panic!("expected DepthRange, got {other:?}"),
     }
+
+    // Leaving Masking mid-generation clears the pending target so a late result
+    // neither creates an unsolicited mask nor leaks its prepared asset.
+    e.regenerate_depth_mask(0, 0);
+    let (left_gen, _) = e.core.document.depth_generate.start();
+    e.view.masking.left();
+    let bmp3 = synthetic_depth_bitmap(20, 16);
+    let prepared3 = crate::storage::mask_assets::prepare(bmp3).unwrap();
+    let depth_id3 = prepared3.id().to_string();
+    let generated3 = crate::app::develop::depth_mask::Generated {
+        depth: crate::model::masks::BitmapMask {
+            id: depth_id3.clone(),
+            width: 20,
+            height: 16,
+            sampling: crate::model::masks::BITMAP_SAMPLING,
+            source: None,
+        },
+        map: prepared3,
+    };
+    e.depth_generated(load_id, left_gen, Ok(generated3));
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
+    assert!(crate::storage::mask_assets::resolve_depth(&depth_id3).is_err());
+
+    // Deleting the target mask while regenerating drops the result and discards its asset.
+    e.regenerate_depth_mask(0, 0);
+    let (del_gen, _) = e.core.document.depth_generate.start();
+    e.change_edit(None, |r| {
+        r.masks.remove(0);
+    });
+    let bmp4 = synthetic_depth_bitmap(24, 18);
+    let prepared4 = crate::storage::mask_assets::prepare(bmp4).unwrap();
+    let depth_id4 = prepared4.id().to_string();
+    let generated4 = crate::app::develop::depth_mask::Generated {
+        depth: crate::model::masks::BitmapMask {
+            id: depth_id4.clone(),
+            width: 24,
+            height: 18,
+            sampling: crate::model::masks::BITMAP_SAMPLING,
+            source: None,
+        },
+        map: prepared4,
+    };
+    e.depth_generated(load_id, del_gen, Ok(generated4));
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
+    assert!(crate::storage::mask_assets::resolve_depth(&depth_id4).is_err());
 }

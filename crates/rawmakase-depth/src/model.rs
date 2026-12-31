@@ -153,7 +153,10 @@ impl DepthEstimator for DepthModel {
         cancel: Cancel<'_>,
     ) -> Result<DepthMap, InferenceError> {
         runtime::cancelled(cancel)?;
-        if width == 0 || height == 0 || rgb.len() < width as usize * height as usize * 3 {
+        let expected_rgb = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(3));
+        if width == 0 || height == 0 || expected_rgb.is_none_or(|len| rgb.len() < len) {
             return Err(InferenceError::Failed(
                 "the input image for depth estimation is empty or truncated".into(),
             ));

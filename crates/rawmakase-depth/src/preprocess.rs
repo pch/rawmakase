@@ -58,7 +58,9 @@ pub fn prepare_tensor(rgb: &[u8], src_w: u32, src_h: u32, dst_w: usize, dst_h: u
     let sh = src_h as usize;
     let plane = dst_w * dst_h;
     let mut out = vec![0f32; 3 * plane];
-    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || rgb.len() < sw * sh * 3 {
+    let expected_rgb = sw.checked_mul(sh).and_then(|n| n.checked_mul(3));
+    if sw == 0 || sh == 0 || dst_w == 0 || dst_h == 0 || expected_rgb.is_none_or(|n| rgb.len() < n)
+    {
         return out;
     }
     let scale_x = sw as f32 / dst_w as f32;
