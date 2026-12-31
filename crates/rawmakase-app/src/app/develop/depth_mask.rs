@@ -49,19 +49,13 @@ pub fn estimate_on_image(
     estimate_with(&mut model, image, recipe, cancel)
 }
 
-/// Loads `DepthModel`, preferring CoreML on Apple Silicon and falling back to
-/// CPU if the accelerated provider cannot compile the dynamic-shape graph.
+/// Loads `DepthModel` on the CPU execution provider.
+///
+/// ONNX Runtime's CoreML EP fails to initialize external-data ONNX graphs
+/// (`model.onnx` + `model.onnx_data`) with `!model_path.empty() was false`,
+/// whereas CPU inference on Depth Anything V2 Small runs in ~250–460 ms on
+/// Apple Silicon with no stderr error spam or wasted fallback attempt.
 fn load_model(pack_dir: &Path, runtime_candidates: &[PathBuf]) -> Result<DepthModel, String> {
-    if cfg!(target_vendor = "apple") {
-        let coreml = LoadOptions {
-            runtime: runtime_candidates.to_vec(),
-            provider: Some(Provider::CoreML),
-            threads: None,
-        };
-        if let Ok(model) = DepthModel::load(pack_dir, &coreml) {
-            return Ok(model);
-        }
-    }
     let cpu = LoadOptions {
         runtime: runtime_candidates.to_vec(),
         provider: Some(Provider::Cpu),

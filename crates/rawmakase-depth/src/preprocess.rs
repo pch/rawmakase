@@ -25,6 +25,13 @@ pub const MIN_EDGE: usize = 28;
 pub const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
 /// ImageNet per-channel standard deviation applied to sRGB `[0, 1]`.
 pub const STD: [f32; 3] = [0.229, 0.224, 0.225];
+/// Power curve applied to normalized disparity before inverting to Near-to-Far
+/// depth (`1 - t^DISPARITY_GAMMA`). Because relative disparity scales as `1 / z`,
+/// linear inversion compresses midground and distant layers into the top 10–15%
+/// of the slider whenever a close foreground element is present. A gamma of
+/// `0.55` spreads midground and far planes across the slider while remaining
+/// strictly monotonic and scene-independent.
+pub const DISPARITY_GAMMA: f32 = 0.55;
 
 /// Computes the `(width, height)` tensor dimensions for an input image of
 /// `src_w × src_h`: aspect-preserving, both multiples of [`PATCH_SIZE`],
@@ -119,8 +126,11 @@ pub fn disparity_to_depth_u16(disparity: &[f32]) -> Vec<u16> {
             if !d.is_finite() {
                 32_768
             } else {
-                // Invert disparity so Near (highest disparity) -> 0.0 and Far (lowest) -> 1.0.
-                let near_to_far = (1.0 - (d - min_d) * inv_span).clamp(0.0, 1.0);
+                // Invert disparity with a perceptual power curve so Near
+                // (highest disparity) -> 0.0 and Far (lowest) -> 1.0 without
+                // cramping midground and distant planes against 1.0.
+                let norm = ((d - min_d) * inv_span).clamp(0.0, 1.0);
+                let near_to_far = (1.0 - norm.powf(DISPARITY_GAMMA)).clamp(0.0, 1.0);
                 (near_to_far * 65_535.0).round() as u16
             }
         })
@@ -156,10 +166,13 @@ mod tests {
 
     #[test]
     fn disparity_inverts_to_near_zero_and_far_max() {
-        // High disparity = near (0), low disparity = far (65535).
+        // High disparity = near (0), low disparity = far (65535), with
+        // perceptual gamma spreading lower disparities away from 65535.
         let out = disparity_to_depth_u16(&[10.0, 6.0, 2.0]);
         assert_eq!(out[0], 0);
-        assert_eq!(out[1], 32_768);
+        let expected_mid = ((1.0 - 0.5f32.powf(DISPARITY_GAMMA)) * 65_535.0).round() as u16;
+        assert_eq!(out[1], expected_mid);
+        assert!(out[1] > 0 && out[1] < 32_768);
         assert_eq!(out[2], 65_535);
     }
 
