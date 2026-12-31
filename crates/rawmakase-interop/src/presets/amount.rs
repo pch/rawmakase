@@ -238,6 +238,8 @@ fn points_on_scale(blend: impl Fn(f32) -> f32, xs: &[f32], top: f32) -> Vec<[f32
         if let Some((before, was)) = last
             && was != now
         {
+            // In the order of the inputs: where it comes back onto the scale, then where it
+            // leaves it. Both, if it passes the whole scale from one input to the next.
             if was.is_ne() {
                 on.push(edge(x, before, was));
             }

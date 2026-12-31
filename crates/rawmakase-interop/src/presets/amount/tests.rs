@@ -544,18 +544,21 @@ fn a_blend_past_the_scale_stays_a_curve() {
     let [bright, gray] = [1., 0.4].map(|y| of(vec![[0., y], [1., y]]));
     let lifted = units(&[[0, 0], [137, 498]]);
     let late = units(&[[0, 0], [314, 136], [435, 298]]);
-    let step = units(&[[125, 0], [130, 331]]);
+    // Between two of the inputs the blend gets, so none lies on the scale there.
+    let rise = units(&[[118, 0], [123, 331]]);
+    let fall = units(&[[118, 331], [123, 0]]);
     for (a, b, t) in [
         (&early, &full, 0.4999),
         (&early, &full, 0.5),
         (&bright, &gray, 1.66),
         (&bright, &gray, 1.67),
         (&lifted, &late, 1.24),
-        (&ToneCurve::default(), &step, 2.),
+        (&ToneCurve::default(), &rise, 2.),
+        (&ToneCurve::default(), &fall, 2.),
     ] {
         let blended = curve(a, b, t, true);
         blended.validate_extended().unwrap();
-        for x in [0., 0.25, 0.5, 1., 1.5, 1.84] {
+        for x in [0., 0.25, 0.468, 0.4725, 0.477, 0.5, 1., 1.5, 1.84] {
             let [from, to] = [a, b].map(|c| c.unbounded(x));
             let exact = (from + (to - from) * t).clamp(0., TOP);
             let is = blended.unbounded(x).clamp(0., TOP);
