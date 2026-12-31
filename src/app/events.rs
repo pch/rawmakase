@@ -190,6 +190,11 @@ impl Editor {
                     generation,
                     result,
                 } => self.film_dust_detected(id, generation, result),
+                Event::DepthGenerated {
+                    id,
+                    generation,
+                    result,
+                } => self.depth_generated(id, generation, result),
                 Event::FilmDustHealed {
                     id,
                     generation,
@@ -344,6 +349,34 @@ impl Editor {
                             .core
                             .messages
                             .fail(format!("AI Film Dust model not removed: {e}")),
+                    }
+                }
+                Event::DepthModelInstalled(result) => {
+                    self.core.depth_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            self.core.messages.done("Depth model installed");
+                            self.maybe_start_pending_depth_generation();
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.cancel_depth_request();
+                            self.core.messages.note("Depth model download cancelled");
+                        }
+                        Err(e) => {
+                            self.core
+                                .messages
+                                .fail(format!("Depth model download failed: {e}"));
+                        }
+                    }
+                }
+                Event::DepthModelRemoved(result) => {
+                    self.core.depth_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("Depth model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("Depth model not removed: {e}")),
                     }
                 }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),

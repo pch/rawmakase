@@ -45,6 +45,10 @@ pub enum AssetError {
     DustMissing(String),
     /// A film dust detection map is damaged or does not match its photo.
     DustCorrupt(String, String),
+    /// A depth map is missing.
+    DepthMissing(String),
+    /// A depth map is damaged or does not match its mask.
+    DepthCorrupt(String, String),
 }
 impl AssetError {
     /// The same failure, said of a patch.
@@ -60,6 +64,14 @@ impl AssetError {
         match self {
             Self::Missing(id) => Self::DustMissing(id),
             Self::Corrupt(id, why) => Self::DustCorrupt(id, why),
+            other => other,
+        }
+    }
+    /// The same failure, said of a depth map.
+    fn of_depth(self) -> Self {
+        match self {
+            Self::Missing(id) => Self::DepthMissing(id),
+            Self::Corrupt(id, why) => Self::DepthCorrupt(id, why),
             other => other,
         }
     }
@@ -82,6 +94,12 @@ impl std::fmt::Display for AssetError {
             }
             Self::DustCorrupt(id, why) => {
                 write!(f, "A film dust map ({}) is damaged: {why}", short(id))
+            }
+            Self::DepthMissing(id) => {
+                write!(f, "A depth map ({}) is missing", short(id))
+            }
+            Self::DepthCorrupt(id, why) => {
+                write!(f, "A depth map ({}) is damaged: {why}", short(id))
             }
         }
     }
@@ -144,12 +162,16 @@ pub enum Kind {
     /// A sparse AI film dust map: four channels of u16 (8 bytes per cell, two cells
     /// per 16-byte record), validated by [`super::dust_maps::decode`].
     DustMap,
+    /// A normalized 16-bit depth map: one channel of little-endian u16
+    /// (`0` = Near, `65535` = Far).
+    DepthMap,
 }
 impl Kind {
     /// What `bitmap`'s samples say it is, whether or not it is valid.
     fn of(bitmap: &Bitmap) -> Option<Self> {
         match (bitmap.channels, bitmap.depth) {
             (1, 1) => Some(Self::Coverage),
+            (1, 2) => Some(Self::DepthMap),
             (3, 2) => Some(Self::Patch),
             (4, 2) => Some(Self::DustMap),
             _ => None,
@@ -161,6 +183,7 @@ impl Kind {
 pub fn validate_kind(bitmap: &Bitmap, kind: Kind) -> Result<()> {
     let (channels, depth, side, name) = match kind {
         Kind::Coverage => (1, 1, MAX_SIDE, "A mask raster"),
+        Kind::DepthMap => (1, 2, MAX_SIDE, "A depth map"),
         Kind::Patch => (3, 2, MAX_PATCH_SIDE, "A generated patch"),
         Kind::DustMap => (4, 2, MAX_SIDE, "A film dust map"),
     };
@@ -168,6 +191,7 @@ pub fn validate_kind(bitmap: &Bitmap, kind: Kind) -> Result<()> {
         bitmap.channels == channels && bitmap.depth == depth,
         match kind {
             Kind::Coverage => "A mask raster is 8-bit coverage",
+            Kind::DepthMap => "A depth map is 16-bit normalized depth",
             Kind::Patch => "A generated patch is three channels of half-precision camera RGB",
             Kind::DustMap => "A film dust map is packed 16-byte sparse records",
         }
@@ -358,6 +382,11 @@ pub fn resolve_coverage(id: &str) -> Result<Arc<Bitmap>, AssetError> {
     resolve_kind(id, Kind::Coverage)
 }
 
+/// A depth map stored under `id`: 16-bit little-endian normalized depth, one channel.
+pub fn resolve_depth(id: &str) -> Result<Arc<Bitmap>, AssetError> {
+    resolve_kind(id, Kind::DepthMap).map_err(AssetError::of_depth)
+}
+
 /// An AI Remove patch stored under `id`: three channels of finite f16, at most
 /// [`MAX_PATCH_SIDE`] along either side.
 pub fn resolve_patch(id: &str) -> Result<Arc<Bitmap>, AssetError> {
@@ -397,6 +426,18 @@ pub fn ensure_shaped<'a>(
     for (id, width, height) in refs {
         let raster = resolve_coverage(id)?;
         check_shape(id, &raster, width, height, "the mask")?;
+    }
+    Ok(())
+}
+
+/// Makes sure every depth map of `refs` (`(id, width, height)` as a mask describes
+/// it) can be provided, is 16-bit normalized depth and is the size the mask says.
+pub fn ensure_depths<'a>(
+    refs: impl IntoIterator<Item = (&'a str, u32, u32)>,
+) -> Result<(), AssetError> {
+    for (id, width, height) in refs {
+        let raster = resolve_depth(id)?;
+        check_shape(id, &raster, width, height, "the depth mask").map_err(AssetError::of_depth)?;
     }
     Ok(())
 }

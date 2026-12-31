@@ -77,12 +77,18 @@ pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
 /// render at 1×.
 pub const AI_UPSCALE_SCHEMA: u32 = 22;
+/// The version a recipe holding a Depth Range mask component is written as:
+/// releases before Depth Range read up to [`AI_UPSCALE_SCHEMA`] and refuse it
+/// rather than failing to read the unknown `MaskShape::DepthRange` variant.
+pub const DEPTH_RANGE_SCHEMA: u32 = 23;
 /// The newest version this release reads.
-pub const NEWEST: u32 = AI_UPSCALE_SCHEMA;
+pub const NEWEST: u32 = DEPTH_RANGE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if !recipe.ai_upscale.is_default() {
+    if recipe.uses_depth_range() {
+        DEPTH_RANGE_SCHEMA
+    } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
     } else if recipe.uses_local_curves() {
         LOCAL_CURVES_SCHEMA

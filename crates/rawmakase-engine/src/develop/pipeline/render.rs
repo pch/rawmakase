@@ -492,6 +492,9 @@ pub(crate) fn mask_weights_for_key(
         rawmakase_model::storage::mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(
             std::slice::from_ref(m),
         ))?;
+        rawmakase_model::storage::mask_assets::ensure_depths(crate::model::masks::depth_refs(
+            std::slice::from_ref(m),
+        ))?;
     }
     let ranges = active_masks(&r.masks, filters)
         .any(|(_, m)| m.components.iter().any(|c| c.shape.is_range()));

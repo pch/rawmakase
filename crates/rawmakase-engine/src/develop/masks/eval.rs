@@ -409,6 +409,42 @@ enum Shape {
     /// provided, which contributes nothing (the app reports the missing asset before
     /// anything is shown, so this only keeps a render from failing).
     Bitmap(Option<Arc<rawmakase_model::storage::bitmaps::Bitmap>>),
+    Depth {
+        low: f32,
+        high: f32,
+        falloff: [f32; 2],
+        raster: Option<Arc<rawmakase_model::storage::bitmaps::Bitmap>>,
+    },
+}
+/// Bilinear normalized depth (`0` = Near, `1` = Far) of a 16-bit depth map at
+/// image-space `p` (`[0,1]²` over the frame), sampled at pixel centres and
+/// clamped at the raster's edge; `None` outside the frame.
+pub(crate) fn raster_depth(
+    raster: &rawmakase_model::storage::bitmaps::Bitmap,
+    p: [f32; 2],
+) -> Option<f32> {
+    if !(0. ..=1.).contains(&p[0])
+        || !(0. ..=1.).contains(&p[1])
+        || raster.channels != 1
+        || raster.depth != 2
+    {
+        return None;
+    }
+    let (w, h) = (raster.width as usize, raster.height as usize);
+    let fx = p[0] * w as f32 - 0.5;
+    let fy = p[1] * h as f32 - 0.5;
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = (fx - x0, fy - y0);
+    let at = |x: f32, y: f32| {
+        let x = (x as isize).clamp(0, w as isize - 1) as usize;
+        let y = (y as isize).clamp(0, h as isize - 1) as usize;
+        let idx = (y * w + x) * 2;
+        u16::from_le_bytes([raster.data[idx], raster.data[idx + 1]]) as f32 / 65_535.
+    };
+    Some(
+        (at(x0, y0) * (1. - tx) + at(x0 + 1., y0) * tx) * (1. - ty)
+            + (at(x0, y0 + 1.) * (1. - tx) + at(x0 + 1., y0 + 1.) * tx) * ty,
+    )
 }
 /// Bilinear coverage of a frame-sized raster at image-space `p` (`[0,1]²` over the
 /// frame), sampled at pixel centres and clamped at the raster's edge; zero outside
@@ -551,6 +587,19 @@ impl Weigher {
                                 .ok()
                                 .filter(|r| (r.width, r.height) == (b.width, b.height)),
                         ),
+                        MaskShape::DepthRange {
+                            low,
+                            high,
+                            falloff,
+                            depth,
+                        } => Shape::Depth {
+                            low: *low,
+                            high: *high,
+                            falloff: *falloff,
+                            raster: rawmakase_model::storage::mask_assets::resolve_depth(&depth.id)
+                                .ok()
+                                .filter(|r| (r.width, r.height) == (depth.width, depth.height)),
+                        },
                     },
                 })
                 .collect();
@@ -613,6 +662,28 @@ impl Weigher {
                 }
                 continue;
             }
+            if let Shape::Depth {
+                low,
+                high,
+                falloff,
+                raster,
+            } = &c.shape
+            {
+                let inside = raster
+                    .as_ref()
+                    .and_then(|r| raster_depth(r, p))
+                    .map(|d| range::depth_weight(*low, *high, *falloff, d));
+                let v = inside.map_or(0., |v| if c.invert { 1. - v } else { v }) * c.opacity;
+                m = match c.op {
+                    MaskOp::Add => m.max(v),
+                    MaskOp::Subtract => (m - v).max(0.),
+                    MaskOp::Intersect => m.min(v),
+                };
+                if c.invert_after {
+                    m = 1. - m;
+                }
+                continue;
+            }
             let v = match &c.shape {
                 Shape::Brush(r) => r.sample(q),
                 Shape::Linear(a, d) => {
@@ -636,7 +707,7 @@ impl Weigher {
                 Shape::Luminance(low, high, falloff) => lab.map_or(0., |lab| {
                     range::luminance_weight(*low, *high, *falloff, lab)
                 }),
-                Shape::Bitmap(_) => unreachable!("handled above"),
+                Shape::Bitmap(_) | Shape::Depth { .. } => unreachable!("handled above"),
             };
             let v = if c.invert { 1. - v } else { v } * c.opacity;
             m = match c.op {

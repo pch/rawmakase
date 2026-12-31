@@ -643,6 +643,7 @@ impl EditSession {
         use rawmakase_model::storage::mask_assets;
         let r = &self.recipe;
         mask_assets::ensure_shaped(model::masks::bitmap_refs(&r.masks))
+            .and_then(|()| mask_assets::ensure_depths(model::masks::depth_refs(&r.masks)))
             .and_then(|()| {
                 mask_assets::ensure_patches(
                     r.retouch

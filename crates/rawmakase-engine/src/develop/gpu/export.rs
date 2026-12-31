@@ -688,6 +688,9 @@ impl ExportBackend {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
+            rawmakase_model::storage::mask_assets::ensure_depths(crate::model::masks::depth_refs(
+                std::slice::from_ref(m),
+            ))?;
         }
 
         let g = resolved.geometry;
@@ -1089,6 +1092,9 @@ impl ExportBackend {
             rawmakase_model::storage::mask_assets::ensure_shaped(
                 crate::model::masks::bitmap_refs(std::slice::from_ref(m)),
             )?;
+            rawmakase_model::storage::mask_assets::ensure_depths(crate::model::masks::depth_refs(
+                std::slice::from_ref(m),
+            ))?;
         }
 
         let scale = image.photo_scale();

@@ -941,6 +941,71 @@ fn rendering_a_mask_whose_raster_is_missing_is_an_error_not_an_empty_mask() {
 }
 
 #[test]
+fn depth_range_selects_depth_band_with_falloff_and_rejects_missing_depth_map() {
+    let im = image(60, 40);
+    // Horizontal depth ramp: left = Near (0), right = Far (65535).
+    let (dw, dh) = (60u32, 40u32);
+    let mut bytes = Vec::with_capacity((dw * dh * 2) as usize);
+    for _y in 0..dh {
+        for x in 0..dw {
+            let v = ((x as f32 / (dw - 1) as f32) * 65_535.0).round() as u16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let bitmap = rawmakase_model::storage::bitmaps::Bitmap {
+        width: dw,
+        height: dh,
+        channels: 1,
+        depth: 2,
+        data: bytes,
+    };
+    let hist = super::depth_histogram(&bitmap, 16);
+    assert_eq!(hist.len(), 16);
+    assert!(hist.iter().all(|&v| v > 0.5), "{hist:?}");
+    let id = rawmakase_model::storage::mask_assets::register(bitmap).unwrap();
+    let depth = crate::model::masks::BitmapMask {
+        id,
+        width: dw,
+        height: dh,
+        sampling: crate::model::masks::BITMAP_SAMPLING,
+        source: Some(crate::model::masks::BitmapSource {
+            feature: crate::model::masks::FEATURE_DEPTH.into(),
+            model: "test".into(),
+            input: "test".into(),
+        }),
+    };
+    let shape = MaskShape::DepthRange {
+        low: 0.0,
+        high: 0.3,
+        falloff: [0.0, 0.2],
+        depth: depth.clone(),
+    };
+    let w = weights(&im, group(vec![MaskComponent::new(shape)]), None);
+    // Near (left edge) = 1.0, mid falloff (x ~ 0.4) ~ 0.5, Far (right edge) = 0.0.
+    let at = |x: usize| w[20 * 60 + x];
+    assert!(at(2) > 0.99, "near={}", at(2));
+    assert!(at(24) > 0.2 && at(24) < 0.8, "mid={}", at(24));
+    assert!(at(57) < 0.01, "far={}", at(57));
+
+    // Missing depth map must fail rendering rather than silently drop the mask.
+    let mut missing_depth = depth;
+    missing_depth.id = format!("sha256:{}", "ab".repeat(32));
+    let r = Recipe {
+        masks: vec![group(vec![MaskComponent::new(MaskShape::DepthRange {
+            low: 0.0,
+            high: 0.5,
+            falloff: [0.0, 0.1],
+            depth: missing_depth,
+        })])],
+        ..Default::default()
+    };
+    let err = crate::develop::render(&im, &r.checked().unwrap(), 60, Cancel::NEVER)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("missing"), "{err}");
+}
+
+#[test]
 fn the_selection_input_keeps_switched_off_spots_off() {
     use crate::model::panels::{Panel, PanelState};
     let mut user = Recipe::default();
