@@ -650,7 +650,8 @@ fn warp(p: &[u8], frame: Option<[f32; 2]>) -> Option<Warp> {
 const WARP2_SPANS: u16 = 128;
 /// The most a file's warps may differ, in pixels, from the correction read for them
 /// ([`warps_2`]). They stay well below this upper bound: of 105 Pixel photos the ordinary
-/// ones reach 1.1 and differ by up to 0.25 px, and the strongly zoomed ones start at 3.4.
+/// ones reach 1.1 and differ by up to 0.25 px. The lateral CA of the strongly zoomed ones
+/// starts at 3.4.
 const WARPS_2_OFF: f64 = 1.5;
 /// A WarpRectilinear2 (opcode 14): per plane, the source radius over the output radius as a
 /// polynomial of the output radius, 1 at the corner farthest from the centre, and the length
@@ -756,8 +757,9 @@ fn read_warp(list: &[u8], frame: Option<[f32; 2]>) -> (Option<usize>, Option<(Wa
 /// An output position goes through the last one first, so the lateral CA is read where the
 /// distortion samples, as the renderer can.
 ///
-/// The correction is about the distortion's centre and has no tangential terms. `None` where
-/// that could be off by more than [`WARPS_2_OFF`], as for a zoomed Pixel photo, whose lateral
+/// The correction is about the distortion's centre and has no tangential terms. A warp that
+/// could be off by more than [`WARPS_2_OFF`] that way is not read: `None` for a distortion,
+/// and the distortion alone without its lateral CA, as in a zoomed Pixel photo, whose lateral
 /// CA names a centre far off the image's.
 fn warps_2(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     let for_older = |at: usize| {
@@ -787,15 +789,19 @@ fn warps_2(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     if !warps.is_empty() || !ca.iter().all(only_ca) {
         return None;
     }
+    let [w, h] = frame;
+    let follows = |off: f64| off * f64::from(w.hypot(h) * 0.5) <= WARPS_2_OFF;
+    let off = distortion.as_ref().map_or(0., Warp2::left_out);
+    if !follows(off) {
+        return None;
+    }
     let centre = distortion.as_ref().or(ca.as_ref())?.centre;
-    let mut off = distortion.as_ref().map_or(0., Warp2::left_out);
-    if let Some(ca) = &ca {
-        let [w, h] = frame;
+    let ca = ca.filter(|ca| {
         let apart = ((ca.centre[0] - centre[0]) * w).hypot((ca.centre[1] - centre[1]) * h);
         let apart = f64::from(apart / (w.hypot(h) * 0.5));
-        off = off * (1. + ca.slope()) + ca.left_out() + apart * ca.slope();
-    }
-    if off * f64::from(frame[0].hypot(frame[1]) * 0.5) > WARPS_2_OFF {
+        follows(off * (1. + ca.slope()) + ca.left_out() + apart * ca.slope())
+    });
+    if distortion.is_none() && ca.is_none() {
         return None;
     }
     let distortion = match &distortion {
@@ -1208,8 +1214,9 @@ mod tests {
             assert_eq!(lens.vignetting.is_some(), ids.contains(&(3, 0)), "{ids:?}");
         }
     }
-    /// A WarpRectilinear2 that is broken, or that moves the image otherwise than the tables
-    /// about one centre can follow, leaves the copy for older readers.
+    /// A WarpRectilinear2 that is broken, or a distortion that moves the image otherwise than
+    /// a table can follow, leaves the copy for older readers. A lateral CA that the tables
+    /// about one centre can't follow is left out by itself.
     #[test]
     fn reads_the_copy_for_older_readers_where_the_newer_warp_cant_be_followed() {
         let mid = [0.5, 0.5];
@@ -1230,13 +1237,15 @@ mod tests {
         for (term, value) in [(17, 0.1), (18, 0.9), (0, f64::NAN), (3, 1e12)] {
             is(with(term, value), 0.8, "a range or term no file has");
         }
-        // The lateral CA about a point 400 px away is read about the distortion's centre.
-        let about = |red: f64| {
+        // The lateral CA about a point 400 px away is read about the distortion's centre, or
+        // left out, not the distortion with it.
+        for (red, off, read) in [(0.999, "0.4 px", true), (0.99, "4 px", false)] {
             let ca = warp2(&[&[red], &[1.], &[1.]], [0.6, 0.5]);
-            flagged([(14, 1, ca), (14, 1, warp2(&[&[0.9]], mid)), old()])
-        };
-        is(about(0.999), 0.9, "0.4 px");
-        is(about(0.99), 0.8, "4 px");
+            let list = flagged([(14, 1, ca), (14, 1, warp2(&[&[0.9]], mid)), old()]);
+            let lens = dng_with(4032, 3024, &[(51022, list.clone())]).lens.unwrap();
+            assert_eq!(lens.chromatic.is_some(), read, "{off}");
+            is(list, 0.9, off);
+        }
         // 0.9 and a Chebyshev polynomial of degree 14, which bends most at the corner.
         let bent = |a: f64| {
             let t = [-1., 98., -1568., 9408., -26880., 39424., -28672., 8192.];
