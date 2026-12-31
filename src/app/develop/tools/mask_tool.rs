@@ -216,9 +216,8 @@ pub(in crate::app) struct MaskTool {
     pub(in crate::app) palette_fits: bool,
     /// The palette's position after the user first moves it.
     palette_right_top: Option<Pos2>,
-    /// Operation (`None` = new mask, `Some(op)` = component on selected mask)
-    /// waiting on depth estimation or depth model download.
-    depth_pending: Option<Option<MaskOp>>,
+    /// Operation waiting on depth estimation or depth model download.
+    depth_pending: Option<DepthTarget>,
     /// Whether the inline depth model download card is shown.
     depth_prompt: bool,
     /// Whether the "Show Depth Map" viewport preview toggle is on.
@@ -229,6 +228,14 @@ pub(in crate::app) struct MaskTool {
     depth_hist: Option<(String, Vec<f32>)>,
     /// Cached grayscale depth map texture for the "Show Depth Map" viewport overlay.
     depth_preview: Option<DepthPreview>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DepthTarget {
+    /// Create a new Depth Range mask (`None`) or component (`Some(op)`).
+    Create(Option<MaskOp>),
+    /// Replace the depth map on an existing Depth Range component in place.
+    Regenerate(MaskId, usize),
 }
 
 struct DepthPreview {
@@ -899,14 +906,37 @@ impl Editor {
         }
         if self.core.depth_model.installed() {
             self.view.masking.depth_prompt = false;
-            self.start_depth_generation(op);
+            self.start_depth_generation(DepthTarget::Create(op));
         } else {
             self.view.masking.depth_prompt = true;
-            self.view.masking.depth_pending = Some(op);
+            self.view.masking.depth_pending = Some(DepthTarget::Create(op));
+        }
+    }
+    /// Re-runs monocular depth estimation to replace the depth map on mask `m`,
+    /// component `k` in place (preserving its range, falloff, and invert state).
+    pub(in crate::app) fn regenerate_depth_mask(&mut self, m: usize, k: usize) {
+        let Some(mask_id) = self
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks
+            .get(m)
+            .and_then(|mask| mask.id)
+        else {
+            return;
+        };
+        let target = DepthTarget::Regenerate(mask_id, k);
+        if self.core.depth_model.installed() {
+            self.view.masking.depth_prompt = false;
+            self.start_depth_generation(target);
+        } else {
+            self.view.masking.depth_prompt = true;
+            self.view.masking.depth_pending = Some(target);
         }
     }
     /// Runs monocular depth estimation off the UI thread for the currently open photo.
-    fn start_depth_generation(&mut self, op: Option<MaskOp>) {
+    fn start_depth_generation(&mut self, target: DepthTarget) {
         let Some(im) = self.core.document.full().cloned() else {
             self.core
                 .messages
@@ -915,12 +945,12 @@ impl Editor {
         };
         let Some(pack_dir) = self.core.depth_model.path() else {
             self.view.masking.depth_prompt = true;
-            self.view.masking.depth_pending = Some(op);
+            self.view.masking.depth_pending = Some(target);
             return;
         };
         let id = self.core.document.load_id();
         let (generation, cancel) = self.core.document.depth_generate.start();
-        self.view.masking.depth_pending = Some(op);
+        self.view.masking.depth_pending = Some(target);
         self.view.masking.depth_prompt = false;
         let recipe = self.core.document.edit.recipe().clone();
         let runtimes = crate::environment::onnx_runtime();
@@ -959,9 +989,9 @@ impl Editor {
     }
     /// Starts a pending depth mask estimation once the depth model finishes downloading.
     pub(in crate::app) fn maybe_start_pending_depth_generation(&mut self) {
-        if let Some(op) = self.view.masking.depth_pending.take() {
+        if let Some(target) = self.view.masking.depth_pending.take() {
             self.view.masking.depth_prompt = false;
-            self.start_depth_generation(op);
+            self.start_depth_generation(target);
         }
     }
     /// Cancels any pending depth model prompt, download or estimation.
@@ -984,17 +1014,45 @@ impl Editor {
             return;
         }
         self.core.document.depth_generate.finish(generation);
-        let op = self.view.masking.depth_pending.take().flatten();
+        let target = self
+            .view
+            .masking
+            .depth_pending
+            .take()
+            .unwrap_or(DepthTarget::Create(None));
         match result {
             Ok(generated) => {
                 crate::storage::mask_assets::publish(generated.map);
-                let shape = MaskShape::DepthRange {
-                    low: 0.,
-                    high: 0.5,
-                    falloff: [0., 0.15],
-                    depth: generated.depth,
-                };
-                self.add_component(MaskComponent::new(shape), op);
+                match target {
+                    DepthTarget::Create(op) => {
+                        let shape = MaskShape::DepthRange {
+                            low: 0.,
+                            high: 0.5,
+                            falloff: [0., 0.15],
+                            depth: generated.depth,
+                        };
+                        self.add_component(MaskComponent::new(shape), op);
+                    }
+                    DepthTarget::Regenerate(mask_id, k) => {
+                        if let Some(m) = self.core.document.edit.mask_index(mask_id) {
+                            let new_depth = generated.depth;
+                            self.change_edit(None, |r| {
+                                if let Some(MaskComponent {
+                                    shape: MaskShape::DepthRange { depth, .. },
+                                    ..
+                                }) = r
+                                    .masks
+                                    .get_mut(m)
+                                    .and_then(|mask| mask.components.get_mut(k))
+                                {
+                                    *depth = new_depth;
+                                }
+                            });
+                            self.view.masking.depth_hist = None;
+                            self.view.masking.depth_preview = None;
+                        }
+                    }
+                }
                 self.context.request_repaint();
             }
             Err(why) => {
@@ -1064,13 +1122,9 @@ impl Editor {
                     );
                     ui.add_space(space::XXS);
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Download {} (~{} MB, Apache-2.0) to estimate depth locally on this computer.",
-                            rawmakase_depth::pack::TITLE,
-                            rawmakase_depth::pack::megabytes(),
-                        ))
-                        .size(text::SMALL)
-                        .color(palette.tone(Tone::MUTED)),
+                        egui::RichText::new(rawmakase_depth::pack::ATTRIBUTION)
+                            .size(text::SMALL)
+                            .color(palette.tone(Tone::MUTED)),
                     );
                     if let Some(err) = self.core.depth_model.failure() {
                         ui.add_space(space::XXS);
@@ -1081,11 +1135,28 @@ impl Editor {
                         );
                     }
                     ui.add_space(space::S);
+                    let dl_label = if self.core.depth_model.failure().is_some() {
+                        "Retry".to_string()
+                    } else {
+                        format!("Download · {} MB", rawmakase_depth::pack::megabytes())
+                    };
                     ui.horizontal(|ui| {
-                        if crate::app::ui::widgets::primary_button(ui, "Download").clicked() {
+                        if crate::app::ui::widgets::primary_button(ui, &dl_label).clicked() {
                             let tx = self.core.tx.clone();
                             let wake = self.core.wake.clone();
                             self.core.depth_model.install(None, tx, wake);
+                        }
+                        if ui
+                            .button("Import…")
+                            .on_hover_text(
+                                "Install from a local folder already holding the depth model files",
+                            )
+                            .clicked()
+                            && let Some(folder) = rfd::FileDialog::new().pick_folder()
+                        {
+                            let tx = self.core.tx.clone();
+                            let wake = self.core.wake.clone();
+                            self.core.depth_model.install(Some(folder), tx, wake);
                         }
                         if ui.button("Cancel").clicked() {
                             self.cancel_depth_request();
@@ -3867,18 +3938,43 @@ impl Editor {
             );
         }
         let last = mask.components.len() == 1;
-        let more_response =
-            more_response.on_hover_text(if matches!(c.shape, MaskShape::Bitmap(_)) {
+        let more_response = more_response.on_hover_text(
+            if matches!(c.shape, MaskShape::Bitmap(_) | MaskShape::DepthRange { .. }) {
                 "Regenerate, invert or remove this part"
             } else {
                 "Invert or remove this part"
-            });
+            },
+        );
         let mut menu = |ui: &mut egui::Ui| {
             widgets::menu_width(ui, 210.);
             ui.spacing_mut().item_spacing.y = 0.;
             if let MaskShape::Bitmap(b) = &c.shape {
                 let generator = self.raster_generator(b, c.invert);
                 if self.regenerate_menu_items(ui, m, k, generator) {
+                    ui.close();
+                }
+                widgets::menu_separator(ui);
+            } else if matches!(c.shape, MaskShape::DepthRange { .. }) {
+                if widgets::menu_item(
+                    ui,
+                    "Regenerate depth map",
+                    "",
+                    !self.core.document.depth_generate.is_running(),
+                    false,
+                ) {
+                    self.regenerate_depth_mask(m, k);
+                    ui.close();
+                }
+                if self.core.depth_model.installed()
+                    && !self.core.depth_model.busy()
+                    && widgets::menu_item(ui, "Remove depth model", "", true, false)
+                {
+                    self.cancel_depth_request();
+                    self.core.depth_model.remove(
+                        || {},
+                        self.core.tx.clone(),
+                        self.core.wake.clone(),
+                    );
                     ui.close();
                 }
                 widgets::menu_separator(ui);

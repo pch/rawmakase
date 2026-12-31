@@ -16,6 +16,8 @@ pub const DIR_NAME: &str = "depth-anything-v2-small-v1";
 /// Display title shown in the desktop model download prompt.
 pub const TITLE: &str = "Depth Anything V2 Small";
 /// Immutable Hugging Face commit URL prefix for the pinned ONNX export.
+/// Once mirrored under `pch/rawmakase-models`, move the mirror URL to `url`
+/// and keep this upstream URL as `fallback`, matching `rawmakase-selection`.
 pub const HF_BASE: &str = "https://huggingface.co/onnx-community/depth-anything-v2-small-ONNX/resolve/c3b67641fd837b2368757101311e5d21e511441e/onnx";
 
 /// ONNX input tensor name verified on `model.onnx`.

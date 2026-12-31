@@ -894,4 +894,55 @@ fn depth_generated_lifecycle_and_reuse() {
         &e.core.document.edit.recipe().masks[1].components[0].shape,
         MaskShape::DepthRange { depth, .. } if depth.id == depth_id
     ));
+
+    // Regenerating updates the depth map in place while keeping the range, falloff and invert.
+    e.change_edit(None, |r| {
+        let comp = &mut r.masks[0].components[0];
+        comp.invert = true;
+        if let MaskShape::DepthRange {
+            low, high, falloff, ..
+        } = &mut comp.shape
+        {
+            *low = 0.25;
+            *high = 0.75;
+            *falloff = [0.05, 0.1];
+        }
+    });
+    e.regenerate_depth_mask(0, 0);
+    let (regen_gen, _) = e.core.document.depth_generate.start();
+    let bmp2 = synthetic_depth_bitmap(40, 30);
+    let prepared2 = crate::storage::mask_assets::prepare(bmp2).unwrap();
+    let depth_id2 = prepared2.id().to_string();
+    assert_ne!(depth_id2, depth_id);
+    let generated2 = crate::app::develop::depth_mask::Generated {
+        depth: crate::model::masks::BitmapMask {
+            id: depth_id2.clone(),
+            width: 40,
+            height: 30,
+            sampling: crate::model::masks::BITMAP_SAMPLING,
+            source: Some(crate::model::masks::BitmapSource {
+                feature: crate::model::masks::FEATURE_DEPTH.into(),
+                model: rawmakase_depth::pack::model_provenance(),
+                input: "40x30".into(),
+            }),
+        },
+        map: prepared2,
+    };
+    e.depth_generated(load_id, regen_gen, Ok(generated2));
+    assert_eq!(e.core.document.edit.recipe().masks.len(), 2);
+    let comp = &e.core.document.edit.recipe().masks[0].components[0];
+    assert!(comp.invert);
+    match &comp.shape {
+        MaskShape::DepthRange {
+            low,
+            high,
+            falloff,
+            depth,
+        } => {
+            assert_eq!((*low, *high, *falloff), (0.25, 0.75, [0.05, 0.1]));
+            assert_eq!(depth.id, depth_id2);
+            assert_eq!((depth.width, depth.height), (40, 30));
+        }
+        other => panic!("expected DepthRange, got {other:?}"),
+    }
 }
