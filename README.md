@@ -89,7 +89,7 @@ Download the package for your architecture (`amd64`/`x86_64` or `arm64`/`aarch64
 | --- | --- | --- |
 | Ubuntu 24.04+ / Debian 13+ | `.deb` | `sudo apt install ./rawmakase_<version>_amd64.deb` |
 | Fedora 43+ | `.rpm` | `sudo dnf install ./rawmakase-<version>-1.x86_64.rpm` |
-| Arch Linux / Arch Linux ARM | `.pkg.tar.zst` | `sudo pacman -U ./rawmakase-<version>-1-x86_64.pkg.tar.zst` |
+| Arch Linux / Arch Linux ARM | `.pkg.tar.zst` | `sudo pacman -U ./rawmakase-<version>-1-x86_64.pkg.tar.zst` (`aarch64` in place of `x86_64` on Arch Linux ARM) |
 
 Arch packages use system dependencies. A working graphics driver is required; install your desktop's `xdg-desktop-portal` backend for native file dialogs.
 

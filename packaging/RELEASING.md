@@ -415,8 +415,11 @@ the rest of the release, so each new pin is checked before it is used:
   `pacman -Qkk pacman archlinuxarm-keyring gcc coreutils` reports no altered
   files.
 
-Run the checks in the image by digest, for example
-`docker run --rm menci/archlinuxarm@sha256:DIGEST pacman -Qkk pacman`. They
+Run the checks in the arm64 image by digest, on an ARM machine or under
+emulation, for example
+`docker run --rm --platform linux/arm64 menci/archlinuxarm@sha256:DIGEST pacman -Qkk pacman`.
+The index also holds an x86_64 image, which Docker picks on an x86_64 machine
+when `--platform` is left out. The checks
 catch a careless or plainly altered image, not a careful one, which could
 change its package database to match: using the image at all is trusting its
 publisher. Building the lane from Arch Linux ARM's signed root filesystem
