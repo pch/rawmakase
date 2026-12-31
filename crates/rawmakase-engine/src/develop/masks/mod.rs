@@ -95,7 +95,7 @@ pub(crate) fn active_masks<'a>(
 /// is the render: the whole photo at its own size, or `region` of the full-size
 /// output. Range components read pre-filter developed colors (matching `mask_weights_for_key`)
 /// when `recipe` has active extension filters, or `out` directly otherwise. `None` when the
-/// mask does not exist or has no components.
+/// mask does not exist, has no components or has a raster that cannot be provided.
 pub fn overlay_weights(
     image: &crate::camera_data::CameraImage,
     recipe: &crate::model::recipe::Recipe,
@@ -117,7 +117,7 @@ pub fn overlay_weights(
             [0, 0, out.width, out.height]
         }
     };
-    let weigher = Weigher::new(image, &recipe.masks, Selection::One(index));
+    let weigher = Weigher::new(image, &recipe.masks, Selection::One(index)).ok()?;
     let pre_filter =
         if mask.components.iter().any(|c| c.shape.is_range()) && recipe.has_active_filters() {
             let mut plain = recipe.as_rendered().into_owned();
@@ -220,7 +220,7 @@ pub fn overlay_weights_at(
     } else {
         None
     };
-    let weigher = Weigher::new(image, &resolved.masks, Selection::One(index));
+    let weigher = Weigher::new(image, &resolved.masks, Selection::One(index))?;
     let w = weigher.weights(image, resolved, &g, region, range_frame.as_ref());
     Ok(Some((pw, ph, std::sync::Arc::unwrap_or_clone(w.data))))
 }

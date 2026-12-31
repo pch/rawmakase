@@ -7680,6 +7680,7 @@ fn mask_color_grading_keeps_s1_camera_color_and_sets_mask_grades() {
         &r.masks,
         crate::develop::masks::Selection::Active(&empty),
     )
+    .unwrap()
     .weights(
         &image,
         &r,
@@ -7953,13 +7954,9 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
 
     let g = Geometry::new(&image, &base, 0);
     for (name, r) in &cases {
-        let weights = Weigher::new(&image, &r.masks, Selection::Active(&empty)).weights(
-            &image,
-            r,
-            &g,
-            [0, 0, w, h],
-            None,
-        );
+        let weights = Weigher::new(&image, &r.masks, Selection::Active(&empty))
+            .unwrap()
+            .weights(&image, r, &g, [0, 0, w, h], None);
         let mut params = pixel_params(source, r).expect("supported");
         assert!(params.set_masks(source, r, Some(&weights)), "{name}");
         let expected = develop_samples(source, r, &samples, Cancel::NEVER, Some(&weights))?;

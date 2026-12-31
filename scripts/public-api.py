@@ -101,9 +101,11 @@ APP_LISTING = ROOT / "crates/rawmakase-app/public-api.txt"
 # AddMaskComponent, InvertMask, DeleteMask, Selection}`, `Until::Selection`,
 # `ViewCommandState::selection_running`, `State::selection_running`,
 # `MaskState::{invert, components}`, `MaskComponentState`, `SelectionState`,
-# `Outcome::{Mask, Selection}`), which the app reads across the crate
-# boundary.
-APP_ITEM_BUDGET = 4511
+# `Outcome::{Mask, Selection}`), and Depth Range masks
+# (`develop::depth_mask::{Generated, estimate_on_image}`,
+# `Installer::depth`, `Event::{DepthModelInstalled, DepthModelRemoved,
+# DepthGenerated}`), which the app reads across the crate boundary.
+APP_ITEM_BUDGET = 4513
 # A path into a crate under the library, as rustdoc prints a re-exported type.
 FOREIGN = re.compile(r"\b((?:rawmakase_(?!core\b)[a-z_]+|wgpu[a-z_]*)(?:::[A-Za-z0-9_]+)+)")
 FORBIDDEN_APP_API_PREFIXES = (

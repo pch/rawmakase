@@ -27,7 +27,7 @@ pub struct Generated {
 }
 
 /// Depth Range's pack folder under this computer's local data folder.
-pub fn model_dir() -> PathBuf {
+pub(crate) fn model_dir() -> PathBuf {
     pack::dir(&crate::environment::local_data_dir())
 }
 
@@ -69,7 +69,7 @@ fn load_model(pack_dir: &Path, runtime_candidates: &[PathBuf]) -> Result<DepthMo
 
 /// Runs depth estimation with an arbitrary [`DepthEstimator`] (the real ONNX
 /// [`DepthModel`] in production, or a deterministic stand-in in tests).
-pub fn estimate_with<E: DepthEstimator>(
+fn estimate_with<E: DepthEstimator>(
     estimator: &mut E,
     image: &CameraImage,
     recipe: &Recipe,
@@ -96,7 +96,6 @@ pub fn estimate_with<E: DepthEstimator>(
         data: bytes,
     };
     let map = mask_assets::prepare(bitmap).map_err(|e| format!("{e:#}"))?;
-    let input_tag = format!("{}x{}", input.width, input.height);
     let depth = BitmapMask {
         id: map.id().to_string(),
         width: depth_map.width,
@@ -105,11 +104,73 @@ pub fn estimate_with<E: DepthEstimator>(
         source: Some(BitmapSource {
             feature: FEATURE_DEPTH.into(),
             model: depth_map.model,
-            input: input_tag,
+            input: crate::develop::masks::selection_image_key(input.width, input.height, &rgb),
         }),
     };
     cancel
         .check("Depth estimation cancelled")
         .map_err(|e| e.to_string())?;
     Ok(Generated { depth, map })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rawmakase_depth::DepthMap;
+    use rawmakase_inference::InferenceError;
+
+    struct Flat;
+    impl DepthEstimator for Flat {
+        fn estimate(
+            &mut self,
+            _rgb: &[u8],
+            _width: u32,
+            _height: u32,
+            _cancel: Cancel<'_>,
+        ) -> Result<DepthMap, InferenceError> {
+            Ok(DepthMap {
+                width: 2,
+                height: 1,
+                data: vec![0, 65_535],
+                model: "test".into(),
+            })
+        }
+    }
+
+    fn photo(value: f32) -> CameraImage {
+        let (width, height) = (16, 12);
+        CameraImage {
+            recovered: Default::default(),
+            width,
+            height,
+            pixels: vec![[value; 3]; (width * height) as usize].into(),
+            metadata: crate::camera_data::Metadata {
+                width,
+                height,
+                wb: [1.; 3],
+                daylight_wb: [1.; 3],
+                matrix: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                cam_xyz: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+                ..Default::default()
+            },
+            fast: false,
+            scale_factor: 1.,
+            scale_clipped: 0,
+            hdr: Default::default(),
+            infrared: Default::default(),
+        }
+    }
+
+    /// The recorded input tells photos of one size apart, and stays the same
+    /// for the same photo.
+    #[test]
+    fn provenance_identifies_the_pixels_the_model_was_given() {
+        let input = |value: f32| {
+            let image = photo(value);
+            let made = estimate_with(&mut Flat, &image, &Recipe::default(), Cancel::NEVER).unwrap();
+            made.depth.source.unwrap().input
+        };
+        assert_eq!(input(0.05), input(0.05));
+        assert_ne!(input(0.05), input(0.4));
+    }
 }

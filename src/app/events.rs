@@ -743,6 +743,7 @@ impl Editor {
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
                     self.core.document.film_dust_detect_after_install = None;
+                    self.cancel_depth_request();
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -1232,6 +1233,7 @@ impl Editor {
         }
         self.preview.refining_full = false;
         self.core.document.film_dust_detect_after_install = None;
+        self.cancel_depth_request();
         self.core.document.finish_load(id);
         self.preview.stand_in = None;
         if self.preview.embedded {

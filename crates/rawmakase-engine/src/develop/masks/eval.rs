@@ -15,6 +15,7 @@ use crate::{
     camera_data::CameraImage,
     develop::{image_space::LensMap, retouch::profile},
 };
+use rawmakase_model::storage::mask_assets::{self, AssetError};
 use rayon::prelude::*;
 use std::sync::{Arc, Weak};
 
@@ -405,15 +406,13 @@ enum Shape {
     },
     Color(Vec<crate::model::masks::ColorSample>, f32),
     Luminance(f32, f32, [f32; 2]),
-    /// Coverage over the whole image frame; `None` when its raster could not be
-    /// provided, which contributes nothing (the app reports the missing asset before
-    /// anything is shown, so this only keeps a render from failing).
-    Bitmap(Option<Arc<rawmakase_model::storage::bitmaps::Bitmap>>),
+    /// Coverage over the whole image frame.
+    Bitmap(Arc<rawmakase_model::storage::bitmaps::Bitmap>),
     Depth {
         low: f32,
         high: f32,
         falloff: [f32; 2],
-        raster: Option<Arc<rawmakase_model::storage::bitmaps::Bitmap>>,
+        raster: Arc<rawmakase_model::storage::bitmaps::Bitmap>,
     },
 }
 /// Bilinear normalized depth (`0` = Near, `1` = Far) of a 16-bit depth map at
@@ -502,8 +501,15 @@ pub(crate) struct Weigher {
     ranges: bool,
 }
 impl Weigher {
-    /// `image` supplies Auto Mask colors and the image frame.
-    pub(crate) fn new(image: &CameraImage, masks: &[MaskGroup], selection: Selection<'_>) -> Self {
+    /// `image` supplies Auto Mask colors and the image frame. A mask whose
+    /// raster cannot be provided at the size it describes is an error, even
+    /// when a check before found it: the store may have dropped it since, and
+    /// reading it again may fail.
+    pub(crate) fn new(
+        image: &CameraImage,
+        masks: &[MaskGroup],
+        selection: Selection<'_>,
+    ) -> Result<Self, AssetError> {
         Self::build(image, masks, selection, None)
     }
     /// As `new`, with brush rasters kept in `cache` between renders.
@@ -512,7 +518,7 @@ impl Weigher {
         masks: &[MaskGroup],
         selection: Selection<'_>,
         cache: Option<&mut RasterCache>,
-    ) -> Self {
+    ) -> Result<Self, AssetError> {
         Self::build(
             image,
             masks,
@@ -525,7 +531,7 @@ impl Weigher {
         masks: &[MaskGroup],
         selection: Selection<'_>,
         cache: Option<(&mut RasterCache, Weak<CameraImage>)>,
-    ) -> Self {
+    ) -> Result<Self, AssetError> {
         let frame = ImageFrame::new(image);
         let space = frame.long_edges();
         let guide = brush::Guide { image, frame };
@@ -549,71 +555,74 @@ impl Weigher {
             let components = m
                 .components
                 .iter()
-                .map(|c| Component {
-                    op: c.op,
-                    invert: c.invert,
-                    invert_after: c.invert_after,
-                    opacity: c.opacity,
-                    shape: match &c.shape {
-                        MaskShape::Brush { strokes } => {
-                            let auto = strokes.iter().any(|s| s.auto_mask);
-                            let make = || brush::rasterize(strokes, space, auto.then_some(&guide));
-                            Shape::Brush(match &mut cache {
-                                Some((cache, guide_image)) => cache.get(
-                                    RasterKey {
-                                        strokes: brush::key(strokes),
-                                        space: space.scale().map(f32::to_bits),
-                                        guide: auto.then(|| guide_image.clone()),
-                                    },
-                                    make,
-                                ),
-                                None => make(),
-                            })
-                        }
-                        MaskShape::Linear { from, to } => {
-                            let (a, b) = (space.to(*from), space.to(*to));
-                            let d = [b[0] - a[0], b[1] - a[1]];
-                            let len2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
-                            Shape::Linear(a, [d[0] / len2, d[1] / len2])
-                        }
-                        MaskShape::Radial {
-                            center,
-                            radii,
-                            angle,
-                            feather,
-                        } => Shape::Radial {
-                            center: space.to(*center),
-                            radii: *radii,
-                            sin_cos: angle.to_radians().sin_cos(),
-                            feather: *feather,
+                .map(|c| {
+                    Ok(Component {
+                        op: c.op,
+                        invert: c.invert,
+                        invert_after: c.invert_after,
+                        opacity: c.opacity,
+                        shape: match &c.shape {
+                            MaskShape::Brush { strokes } => {
+                                let auto = strokes.iter().any(|s| s.auto_mask);
+                                let make =
+                                    || brush::rasterize(strokes, space, auto.then_some(&guide));
+                                Shape::Brush(match &mut cache {
+                                    Some((cache, guide_image)) => cache.get(
+                                        RasterKey {
+                                            strokes: brush::key(strokes),
+                                            space: space.scale().map(f32::to_bits),
+                                            guide: auto.then(|| guide_image.clone()),
+                                        },
+                                        make,
+                                    ),
+                                    None => make(),
+                                })
+                            }
+                            MaskShape::Linear { from, to } => {
+                                let (a, b) = (space.to(*from), space.to(*to));
+                                let d = [b[0] - a[0], b[1] - a[1]];
+                                let len2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+                                Shape::Linear(a, [d[0] / len2, d[1] / len2])
+                            }
+                            MaskShape::Radial {
+                                center,
+                                radii,
+                                angle,
+                                feather,
+                            } => Shape::Radial {
+                                center: space.to(*center),
+                                radii: *radii,
+                                sin_cos: angle.to_radians().sin_cos(),
+                                feather: *feather,
+                            },
+                            MaskShape::ColorRange { samples, amount } => {
+                                Shape::Color(samples.clone(), *amount)
+                            }
+                            MaskShape::LuminanceRange { low, high, falloff } => {
+                                Shape::Luminance(*low, *high, *falloff)
+                            }
+                            MaskShape::Bitmap(b) => Shape::Bitmap(
+                                mask_assets::resolve_coverage_shaped(&b.id, b.width, b.height)?,
+                            ),
+                            MaskShape::DepthRange {
+                                low,
+                                high,
+                                falloff,
+                                depth,
+                            } => Shape::Depth {
+                                low: *low,
+                                high: *high,
+                                falloff: *falloff,
+                                raster: mask_assets::resolve_depth_shaped(
+                                    &depth.id,
+                                    depth.width,
+                                    depth.height,
+                                )?,
+                            },
                         },
-                        MaskShape::ColorRange { samples, amount } => {
-                            Shape::Color(samples.clone(), *amount)
-                        }
-                        MaskShape::LuminanceRange { low, high, falloff } => {
-                            Shape::Luminance(*low, *high, *falloff)
-                        }
-                        MaskShape::Bitmap(b) => Shape::Bitmap(
-                            rawmakase_model::storage::mask_assets::resolve_coverage(&b.id)
-                                .ok()
-                                .filter(|r| (r.width, r.height) == (b.width, b.height)),
-                        ),
-                        MaskShape::DepthRange {
-                            low,
-                            high,
-                            falloff,
-                            depth,
-                        } => Shape::Depth {
-                            low: *low,
-                            high: *high,
-                            falloff: *falloff,
-                            raster: rawmakase_model::storage::mask_assets::resolve_depth(&depth.id)
-                                .ok()
-                                .filter(|r| (r.width, r.height) == (depth.width, depth.height)),
-                        },
-                    },
+                    })
                 })
-                .collect();
+                .collect::<Result<_, AssetError>>()?;
             groups.push(Group {
                 invert: m.invert,
                 components,
@@ -633,7 +642,7 @@ impl Weigher {
         let ranges = masks
             .iter()
             .any(|m| m.components.iter().any(|c| c.shape.is_range()));
-        Self {
+        Ok(Self {
             space,
             groups,
             group_indices,
@@ -642,7 +651,7 @@ impl Weigher {
             grades,
             curves,
             ranges,
-        }
+        })
     }
     /// Whether the evaluated masks need developed colors.
     pub(crate) fn needs_range(&self) -> bool {
@@ -661,7 +670,7 @@ impl Weigher {
         for c in &g.components {
             // A raster's contribution is zero outside the frame, inverted or not.
             if let Shape::Bitmap(raster) = &c.shape {
-                let inside = raster.as_ref().and_then(|r| raster_coverage(r, p));
+                let inside = raster_coverage(raster, p);
                 let v = inside.map_or(0., |v| if c.invert { 1. - v } else { v }) * c.opacity;
                 m = match c.op {
                     MaskOp::Add => m.max(v),
@@ -680,10 +689,8 @@ impl Weigher {
                 raster,
             } = &c.shape
             {
-                let inside = raster
-                    .as_ref()
-                    .and_then(|r| raster_depth(r, p))
-                    .map(|d| range::depth_weight(*low, *high, *falloff, d));
+                let inside =
+                    raster_depth(raster, p).map(|d| range::depth_weight(*low, *high, *falloff, d));
                 let v = inside.map_or(0., |v| if c.invert { 1. - v } else { v }) * c.opacity;
                 m = match c.op {
                     MaskOp::Add => m.max(v),

@@ -424,10 +424,21 @@ pub fn ensure_shaped<'a>(
     refs: impl IntoIterator<Item = (&'a str, u32, u32)>,
 ) -> Result<(), AssetError> {
     for (id, width, height) in refs {
-        let raster = resolve_coverage(id)?;
-        check_shape(id, &raster, width, height, "the mask")?;
+        resolve_coverage_shaped(id, width, height)?;
     }
     Ok(())
+}
+
+/// The coverage stored under `id`, by the rule of [`ensure_shaped`]: a raster
+/// of another size than `width` × `height` is an error.
+pub fn resolve_coverage_shaped(
+    id: &str,
+    width: u32,
+    height: u32,
+) -> Result<Arc<Bitmap>, AssetError> {
+    let raster = resolve_coverage(id)?;
+    check_shape(id, &raster, width, height, "the mask")?;
+    Ok(raster)
 }
 
 /// Makes sure every depth map of `refs` (`(id, width, height)` as a mask describes
@@ -436,10 +447,17 @@ pub fn ensure_depths<'a>(
     refs: impl IntoIterator<Item = (&'a str, u32, u32)>,
 ) -> Result<(), AssetError> {
     for (id, width, height) in refs {
-        let raster = resolve_depth(id)?;
-        check_shape(id, &raster, width, height, "the depth mask").map_err(AssetError::of_depth)?;
+        resolve_depth_shaped(id, width, height)?;
     }
     Ok(())
+}
+
+/// The depth map stored under `id`, by the rule of [`ensure_depths`]: a map of
+/// another size than `width` × `height` is an error.
+pub fn resolve_depth_shaped(id: &str, width: u32, height: u32) -> Result<Arc<Bitmap>, AssetError> {
+    let raster = resolve_depth(id)?;
+    check_shape(id, &raster, width, height, "the depth mask").map_err(AssetError::of_depth)?;
+    Ok(raster)
 }
 
 /// Makes sure every patch of `refs` (`(id, width, height)` as a spot describes

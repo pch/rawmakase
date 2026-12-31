@@ -513,7 +513,7 @@ pub(crate) fn mask_weights_for_key(
         &r.masks,
         Selection::Active(filters),
         stages.as_deref_mut().map(|s| &mut s.cache.rasters),
-    );
+    )?;
     let global = if weigher.needs_range() {
         let Some(samples) = samples else {
             return Ok(None);

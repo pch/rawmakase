@@ -1047,6 +1047,48 @@ impl Editor {
         self.view.masking.depth_pending = None;
         self.core.document.depth_generate.invalidate();
     }
+    /// The components of the mask a depth map is being regenerated for, before
+    /// Undo, History or a whole recipe replaces them; give them to
+    /// [`Self::settle_depth_target`] after. `None` when nothing regenerates.
+    pub(in crate::app) fn depth_target_parts(&self) -> Option<Vec<MaskComponent>> {
+        let Some(DepthTarget::Regenerate { mask_id, .. }) = &self.view.masking.depth_pending else {
+            return None;
+        };
+        let recipe = self.core.document.edit.recipe();
+        let mask = recipe.masks.iter().find(|m| m.id == Some(*mask_id));
+        Some(mask.map(|m| m.components.clone()).unwrap_or_default())
+    }
+    /// Cancels the regeneration when its mask's components are no longer
+    /// `before` ([`Self::depth_target_parts`]). Components have no ID and may
+    /// share a depth map, so its own can't be found among others.
+    pub(in crate::app) fn settle_depth_target(&mut self, before: Option<Vec<MaskComponent>>) {
+        if before.is_some() && self.depth_target_parts() != before {
+            self.cancel_depth_request();
+        }
+    }
+    /// Keeps a regeneration on its own component as component `c` of mask `m`
+    /// is removed, or cancels it when that is the one.
+    fn depth_target_loses(&mut self, m: usize, c: usize) {
+        let removed_from = self
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks
+            .get(m)
+            .and_then(|m| m.id);
+        if let Some(DepthTarget::Regenerate {
+            mask_id, component, ..
+        }) = &mut self.view.masking.depth_pending
+            && removed_from == Some(*mask_id)
+        {
+            if *component == c {
+                self.cancel_depth_request();
+            } else if *component > c {
+                *component -= 1;
+            }
+        }
+    }
     /// Applies a completed depth map estimation if it still belongs to the open
     /// photo, active task generation, and pending target; stale or cancelled
     /// results are dropped without publishing or mutating the recipe.
@@ -1343,7 +1385,11 @@ impl Editor {
         (recipe.panels.state(crate::model::panels::Panel::Transform)
             == crate::model::panels::PanelState::On)
             .hash(&mut hasher);
-        if let Ok(bytes) = serde_json::to_vec(&(&recipe.transform, &recipe.lens_profile_choice)) {
+        if let Ok(bytes) = serde_json::to_vec(&(
+            &recipe.transform,
+            &recipe.upright,
+            &recipe.lens_profile_choice,
+        )) {
             bytes.hash(&mut hasher);
         }
         let crop_key = hasher.finish();
@@ -4442,6 +4488,7 @@ impl Editor {
     }
     fn remove_component_part(&mut self, m: usize, c: usize) {
         let selected_this_mask = self.selected_mask() == Some(m);
+        self.depth_target_loses(m, c);
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(m) {
                 mask.remove_component(c);
@@ -6117,7 +6164,7 @@ pub(in crate::app) fn kind_icon_colored(
         }
     }
 }
-/// Depth ramp for [`range_bar`]: Near (`0.0`) bright → Far (`1.0`) dark, matching
+/// Depth ramp for [`range_bar`](crate::app::ui::range_bar::range_bar): Near (`0.0`) bright → Far (`1.0`) dark, matching
 /// the standard grayscale depth map convention.
 fn depth_ramp(t: f32) -> Color32 {
     let v = (24. + (1. - t.clamp(0., 1.)) * 212.).round() as u8;
@@ -6813,6 +6860,150 @@ mod tests {
         e.set_scope_pin(Some(0));
         e.view.masking.clear_document();
         assert_eq!(e.scope_pin(), None, "another photo");
+    }
+    /// A depth map of one value, ready to register or publish.
+    fn flat_depth(value: u16) -> crate::storage::bitmaps::Bitmap {
+        crate::storage::bitmaps::Bitmap {
+            width: 4,
+            height: 2,
+            channels: 1,
+            depth: 2,
+            data: value.to_le_bytes().repeat(8),
+        }
+    }
+    fn depth_mask_of(id: &str) -> crate::model::masks::BitmapMask {
+        crate::model::masks::BitmapMask {
+            id: id.into(),
+            width: 4,
+            height: 2,
+            sampling: crate::model::masks::BITMAP_SAMPLING,
+            source: None,
+        }
+    }
+    /// An editor whose one mask has `parts` equal Depth Range components
+    /// sharing one depth map, as adding them on one photo makes them, and that
+    /// map's ID.
+    fn depth_editor(parts: usize) -> (Editor, String) {
+        let id = crate::storage::mask_assets::register(flat_depth(1_000)).unwrap();
+        let mut e = editor(&["Depth"]);
+        let part = MaskComponent::new(MaskShape::DepthRange {
+            low: 0.,
+            high: 0.5,
+            falloff: [0., 0.15],
+            depth: depth_mask_of(&id),
+        });
+        e.core.document.edit.setup_mut().masks[0].components = vec![part; parts];
+        (e, id)
+    }
+    /// Finishes the regeneration `generation` with another map; returns its ID.
+    fn finish_regeneration(e: &mut Editor, generation: u64) -> String {
+        let map = crate::storage::mask_assets::prepare(flat_depth(50_000)).unwrap();
+        let id = map.id().to_string();
+        let depth = depth_mask_of(&id);
+        e.depth_generated(
+            e.core.document.load_id(),
+            generation,
+            Ok(crate::app::develop::depth_mask::Generated { depth, map }),
+        );
+        id
+    }
+    fn depth_ids(e: &Editor) -> Vec<String> {
+        crate::model::masks::depth_refs(&e.core.document.edit.recipe().masks)
+            .map(|(id, _, _)| id.to_owned())
+            .collect()
+    }
+    /// Depth Range components of one photo share a depth map, so the map's ID
+    /// can't tell a regeneration's component from the one that takes its place.
+    #[test]
+    fn a_regenerated_depth_map_never_reaches_another_component() {
+        // Its component is removed: the one now in its place keeps its map.
+        let (mut e, old) = depth_editor(2);
+        e.regenerate_depth_mask(0, 0);
+        let (generation, _) = e.core.document.depth_generate.start();
+        e.remove_component_direct(0, 0);
+        assert!(!e.has_depth_status_card(), "nothing is left to regenerate");
+        finish_regeneration(&mut e, generation);
+        assert_eq!(depth_ids(&e), [old]);
+
+        // One before it is removed: the result follows its own component.
+        let (mut e, old) = depth_editor(3);
+        e.regenerate_depth_mask(0, 1);
+        let (generation, _) = e.core.document.depth_generate.start();
+        e.remove_component_direct(0, 0);
+        let new = finish_regeneration(&mut e, generation);
+        assert_eq!(depth_ids(&e), [new, old]);
+
+        // Undo brings back the one before it.
+        let (mut e, old) = depth_editor(2);
+        e.remove_component_direct(0, 0);
+        e.regenerate_depth_mask(0, 0);
+        let (generation, _) = e.core.document.depth_generate.start();
+        e.undo();
+        finish_regeneration(&mut e, generation);
+        assert_eq!(depth_ids(&e), [old.clone(), old]);
+    }
+    /// An edit that moves no component leaves the regeneration running, its
+    /// Undo included.
+    #[test]
+    fn a_depth_regeneration_survives_unrelated_edits() {
+        let (mut e, _) = depth_editor(1);
+        e.regenerate_depth_mask(0, 0);
+        let (generation, _) = e.core.document.depth_generate.start();
+        e.change_edit(None, |r| r.exposure = 0.5);
+        e.undo();
+        let new = finish_regeneration(&mut e, generation);
+        assert_eq!(depth_ids(&e), [new]);
+    }
+    /// Undoing an Upright mode moves the photo under Show Depth Map.
+    #[test]
+    fn the_depth_preview_follows_upright() {
+        let (mut e, id) = depth_editor(1);
+        let image = crate::app::testing::blue_image();
+        let bitmap = flat_depth(1_000);
+        let ctx = e.context.clone();
+        let mut recipe = e.core.document.edit.recipe().clone();
+        let mut key = |recipe: &crate::model::recipe::Recipe| {
+            e.depth_preview_texture(&ctx, &image, recipe, &id, &bitmap)
+                .unwrap();
+            e.view.masking.depth_preview.as_ref().unwrap().crop_key
+        };
+        let plain = key(&recipe);
+        assert_eq!(plain, key(&recipe));
+        recipe.upright.mode = crate::model::transform::UprightMode::Level;
+        recipe.upright.corrections = vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]; 6];
+        let level = key(&recipe);
+        assert_ne!(plain, level);
+        recipe.upright.corrections = vec![[1., 0.1, 0., 0., 1., 0., 0., 0., 1.]; 6];
+        assert_ne!(level, key(&recipe));
+    }
+    /// A Depth Range asked for while the photo still loads has nothing to wait
+    /// for once the load fails, however it fails.
+    #[test]
+    fn a_failed_load_drops_the_waiting_depth_request() {
+        use crate::app::worker::{Event, TaskKind};
+        for refused in [false, true] {
+            let mut e = editor(&[]);
+            e.create_mask(Kind::Depth, None);
+            assert!(e.view.masking.depth_pending.is_some());
+            let id = e.core.document.load_id();
+            let event = if refused {
+                Event::LoadRefused {
+                    id,
+                    refusal: crate::app::library::Refusal::Offline,
+                }
+            } else {
+                Event::Failed {
+                    id,
+                    task: TaskKind::Load,
+                    error: "unreadable".into(),
+                }
+            };
+            e.core.tx.send(event).unwrap();
+            let ctx = e.context.clone();
+            e.events(&ctx);
+            assert_eq!(e.view.masking.depth_pending, None, "refused: {refused}");
+            assert!(!e.has_depth_status_card(), "refused: {refused}");
+        }
     }
     /// A Duplicate's History step is named for the mask it copied, wherever
     /// that mask is in the list.

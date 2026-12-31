@@ -3387,13 +3387,19 @@ fn run_banded_pass(
         .mask_guide
         .as_deref()
         .unwrap_or(source_img.as_ref());
-    let weigher = plan.has_masks.then(|| {
-        Weigher::new(
-            mask_guide_img,
-            &plan.base_no_tex.masks,
-            Selection::Active(plan.filters),
-        )
-    });
+    // The rasters checked before the GPU lock may have left the store since; one that
+    // can't be read again fails the export, as that check would.
+    let weigher = plan
+        .has_masks
+        .then(|| {
+            Weigher::new(
+                mask_guide_img,
+                &plan.base_no_tex.masks,
+                Selection::Active(plan.filters),
+            )
+        })
+        .transpose()
+        .map_err(|e| GpuFailure::Hard(e.into()))?;
 
     // Prebuild static sampling parameter template (per-band REGION, COUNT, PHOTO_Y0 updated in loop).
     let mut sampling_template = vec![0f32; sample_slot::HEADER];
