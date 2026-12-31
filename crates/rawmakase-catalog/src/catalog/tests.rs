@@ -1474,6 +1474,29 @@ fn lightroom_import_reads_a_caption_table_without_copyright() -> Result<()> {
     assert_eq!(read.copyright, None);
     Ok(())
 }
+/// More captions than one read takes, and one too large to be a caption.
+#[test]
+fn lightroom_import_reads_captions_in_bounded_batches() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("batches.lrcat");
+    fixture(&source)?;
+    Connection::open(&source)?.execute_batch(
+        "CREATE TABLE AgLibraryIPTC(id_local INTEGER, image INTEGER, caption, copyright);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
+         INSERT INTO AgLibraryIPTC SELECT i, 41, 'Copy', NULL FROM n;
+         INSERT INTO AgLibraryIPTC VALUES
+             (41, 40, printf('%.*c', 1048577, 'x'), 'Example');",
+    )?;
+    let destination = d.path().join("batches.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let cat = Catalog::open(&destination)?;
+    let master = cat.descriptive(PhotoId(40))?;
+    assert_eq!(master.caption, None);
+    assert_eq!(master.copyright, Some(Value::Set(LangAlt::new("Example"))));
+    let copy = cat.descriptive(PhotoId(41))?;
+    assert_eq!(copy.caption, Some(Value::Set(LangAlt::new("Copy"))));
+    Ok(())
+}
 /// Lightroom's own table says when a photo was taken; its XMP adds to that
 /// only when both say the same second, or the table says nothing.
 #[test]
@@ -1515,6 +1538,11 @@ fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
     let xmp = || "2024-05-01T12:30:00.250".to_string();
     assert_eq!(import("2024-05-01T12:30:00.25")?, (offset(), xmp()));
     assert_eq!(import("2024-05-01T12:30")?, (offset(), xmp()));
+    // A time without seconds is on the minute, not anywhere within it.
+    assert_eq!(
+        import_xmp("2024-05-01T12:30", "2024-05-01T12:30:45+02:00")?,
+        (None, "2024-05-01T12:30".to_string())
+    );
     assert_eq!(import("")?, (offset(), xmp()));
     // The table's subseconds stay where the XMP has none.
     assert_eq!(

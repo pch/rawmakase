@@ -1009,8 +1009,13 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         };
         // Lightroom's own table says when the photo was taken. The XMP can add
         // subseconds and an offset to that, but not give another time.
-        let second = captured.get(..19).unwrap_or(&captured);
-        let mut capture = found.capture.filter(|c| c.captured.starts_with(second));
+        let second = match captured.len() {
+            16 => format!("{captured}:00"),
+            _ => captured.get(..19).unwrap_or(&captured).to_string(),
+        };
+        let mut capture = found
+            .capture
+            .filter(|c| second.is_empty() || c.captured == second);
         if let Some(c) = &mut capture
             && c.subsec.is_none()
         {
@@ -1042,48 +1047,48 @@ pub(super) fn copy_lightroom_captions(lr: &mut LightroomWrite<'_>) -> Result<()>
     if !lr.has_table("AgLibraryIPTC")? || !lr.has_column("AgLibraryIPTC", "image")? {
         return Ok(());
     }
+    /// Far above any caption: a larger value is a damaged catalog's, left out.
+    const MAX_BYTES: i64 = 1 << 20;
     row! {
         struct Text {
+            rowid: i64,
             id: PhotoId,
             text: TextOrBlob,
         }
     }
-    let value = |text: TextOrBlob| {
-        text.0
-            .and_then(|t| String::from_utf8(t).ok())
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| Value::Set(LangAlt::new(&t)))
-    };
-    if lr.has_column("AgLibraryIPTC", "caption")? {
-        let rows: Vec<Text> = lr.read_sqlite(
-            sqlite_sql!(
-                "SELECT image, caption FROM lr.AgLibraryIPTC
-                 WHERE image IN (SELECT id FROM photos) AND trim(COALESCE(caption, '')) <> ''"
-            ),
-            &[],
-        )?;
-        for Text { id, text } in rows {
-            let read = Read {
-                caption: value(text),
-                ..Read::default()
-            };
-            apply_descriptive(lr.write(), id, &read, Merge::FillEmpty, false)?;
+    let caption = sqlite_sql!(
+        "SELECT rowid, image, caption FROM lr.AgLibraryIPTC
+         WHERE rowid >= ? AND image IN (SELECT id FROM photos)
+           AND octet_length(caption) <= ? AND trim(caption) <> ''
+         ORDER BY rowid LIMIT 16"
+    );
+    let copyright = sqlite_sql!(
+        "SELECT rowid, image, copyright FROM lr.AgLibraryIPTC
+         WHERE rowid >= ? AND image IN (SELECT id FROM photos)
+           AND octet_length(copyright) <= ? AND trim(copyright) <> ''
+         ORDER BY rowid LIMIT 16"
+    );
+    for (column, query) in [("caption", caption), ("copyright", copyright)] {
+        if !lr.has_column("AgLibraryIPTC", column)? {
+            continue;
         }
-    }
-    if lr.has_column("AgLibraryIPTC", "copyright")? {
-        let rows: Vec<Text> = lr.read_sqlite(
-            sqlite_sql!(
-                "SELECT image, copyright FROM lr.AgLibraryIPTC
-                 WHERE image IN (SELECT id FROM photos) AND trim(COALESCE(copyright, '')) <> ''"
-            ),
-            &[],
-        )?;
-        for Text { id, text } in rows {
-            let read = Read {
-                copyright: value(text),
-                ..Read::default()
-            };
-            apply_descriptive(lr.write(), id, &read, Merge::FillEmpty, false)?;
+        let mut next = Some(i64::MIN);
+        while let Some(first) = next {
+            let rows: Vec<Text> = lr.read_sqlite(query, &[&first, &MAX_BYTES])?;
+            next = rows.last().and_then(|row| row.rowid.checked_add(1));
+            for Text { id, text, .. } in rows {
+                let value = text
+                    .0
+                    .and_then(|t| String::from_utf8(t).ok())
+                    .filter(|t| !t.trim().is_empty())
+                    .map(|t| Value::Set(LangAlt::new(&t)));
+                let mut read = Read::default();
+                match column {
+                    "caption" => read.caption = value,
+                    _ => read.copyright = value,
+                }
+                apply_descriptive(lr.write(), id, &read, Merge::FillEmpty, false)?;
+            }
         }
     }
     Ok(())
