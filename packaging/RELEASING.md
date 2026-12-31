@@ -391,10 +391,37 @@ image of its own. `.github/workflows/release.yml` (the `arch` job) and
 digest, and Dependabot does not update it. When `pacman -Syu` can no longer
 update from the pinned image, pick a newer `base-devel-DATE` tag, take the
 digest of its multi-architecture index
-(`docker buildx imagetools inspect menci/archlinuxarm:TAG`), check that its
-`/etc/pacman.conf` still requires package signatures (`SigLevel`) and that
-`/etc/pacman.d/mirrorlist` names Arch Linux ARM's mirrors, and change both
-workflows together.
+(`docker buildx imagetools inspect menci/archlinuxarm:TAG`), check the image
+as below, and change both workflows together.
+
+The image is a third party's, and what it builds is signed and attested with
+the rest of the release, so each new pin is checked before it is used:
+
+- **Where it was built.** The number that ends the tag is the GitHub Actions
+  run that pushed it. `gh api repos/Menci/docker-archlinuxarm/actions/runs/RUN_ID`
+  must show a `schedule` run of `.github/workflows/build.yaml` on `main`.
+  Read that workflow and the Dockerfile at the run's `head_sha` for anything
+  other than installing Arch Linux ARM's packages.
+- **Package signatures.** `/etc/pacman.conf` sets `SigLevel` to `Required`
+  for packages, no repository overrides it, and the repositories are Arch
+  Linux ARM's own (`core`, `extra`, `alarm`, `aur`).
+- **Mirrors.** `/etc/pacman.d/mirrorlist` names only
+  `mirror.archlinuxarm.org` hosts.
+- **Keyring.** `/usr/share/pacman/keyrings/archlinuxarm-trusted` names only
+  Arch Linux ARM's build system key,
+  `68B3537F39A313B3E574D06777193F152BDBE6A6`.
+- **Certificates.** `/etc/ca-certificates/trust-source/anchors` is empty.
+- **Installed files.**
+  `pacman -Qkk pacman archlinuxarm-keyring gcc coreutils` reports no altered
+  files.
+
+Run the checks in the image by digest, for example
+`docker run --rm menci/archlinuxarm@sha256:DIGEST pacman -Qkk pacman`. They
+catch a careless or plainly altered image, not a careful one, which could
+change its package database to match: using the image at all is trusting its
+publisher. Building the lane from Arch Linux ARM's signed root filesystem
+archive would end that, at the cost of a lane that no longer shares the
+x86_64 one's steps.
 
 ### Homebrew tap
 

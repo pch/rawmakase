@@ -458,10 +458,13 @@ jobs:
         with:
           ref: ${{ inputs.source-ref || github.sha }}
       # makepkg rebuilds its source folder, so the build goes to target-arch outside it,
-      # and that and the cargo registry are cached between runs.
+      # and that and the cargo registry are cached between runs. Only x86_64
+      # caches target-arch: a second ~800 MiB release target would push the
+      # repository past GitHub's 10 GiB cache cap, so aarch64 builds cold.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target-arch"
+          cache-targets: ${{ matrix.arch == 'x86_64' }}
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - name: makepkg (current checkout)
         run: |
