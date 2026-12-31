@@ -1572,6 +1572,38 @@ fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
     );
     Ok(())
 }
+/// Lightroom gives a file with no capture date its modification time. That sorts
+/// the photo, but an export must not write it as the date it was taken.
+#[test]
+fn lightroom_import_leaves_a_photo_without_a_capture_date_undated() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("undated.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE Adobe_AdditionalMetadata(id_local INTEGER, image INTEGER, xmp TEXT);",
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?)",
+            params![lightroom_packet(
+                r#"<dc:description><rdf:Alt><rdf:li xml:lang="x-default">XMP</rdf:li></rdf:Alt></dc:description>"#
+            )],
+        )?;
+    }
+    let destination = d.path().join("undated.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let read = Catalog::open(&destination)?.descriptive(PhotoId(40))?;
+    assert_eq!(read.caption, Some(Value::Set(LangAlt::new("XMP"))));
+    assert_eq!(read.capture, None);
+    let captured: String = Connection::open(&destination)?.query_row(
+        "SELECT captured FROM photos WHERE id=40",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(captured, "2021-06-06T10:00:00");
+    Ok(())
+}
 /// Lightroom's caption table fills what the photo's XMP lacks, and only that.
 #[test]
 fn lightroom_import_takes_captions_its_xmp_lacks_from_the_iptc_table() -> Result<()> {

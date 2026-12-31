@@ -1009,6 +1009,9 @@ pub(super) fn copy_lightroom_metadata(lr: &mut LightroomWrite<'_>) -> Result<usi
         };
         // Lightroom's own table says when the photo was taken. The XMP can add
         // subseconds and an offset to that, but not give another time.
+        // Without a date in the XMP, that time may only be when the file was
+        // last modified, so it sorts the photo but is not kept as the photo's
+        // own: an export would write it as DateTimeOriginal.
         let second = match captured.len() {
             16 => format!("{captured}:00"),
             _ => captured.get(..19).unwrap_or(&captured).to_string(),
