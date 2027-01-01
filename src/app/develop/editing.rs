@@ -187,8 +187,9 @@ impl Editor {
         // so it isn't lost.
         self.finish_wheel_gesture();
         self.end_command_turn();
+        // The step already shown counts too.
+        self.end_composing();
         if self.core.jump_history_core(at) {
-            self.end_composing();
             self.ensure_analysis();
             self.schedule_after_edit(true);
             true

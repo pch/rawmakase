@@ -2693,12 +2693,12 @@ impl Editor {
                 p.at = Some((id, component));
             }
             self.view.masking.end_drag();
-            let selects = self.selected_mask() != Some(mask);
             self.view
                 .masking
                 .select_after_selection(id, component, &self.context);
-            // A part a command asked for, for a mask not selected meanwhile.
-            if selects && adds_part {
+            // However the selection, History or the sliders moved while the part
+            // was found, it is new now; only O pressed meanwhile outweighs it.
+            if adds_part && self.view.masking.overlay_choice.is_none() {
                 self.composed_selected_mask();
             }
             // The render the edit started was scheduled before the new mask was

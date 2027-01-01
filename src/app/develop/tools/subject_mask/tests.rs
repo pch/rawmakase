@@ -524,6 +524,25 @@ fn a_selection_added_to_an_adjusted_mask_shows_it_in_red() {
     assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
     e.change_edit(None, |r| r.masks[0].adjust.exposure = 1.);
     assert!(!e.mask_overlay_on());
+    // Asked for by a command while no mask was selected, then selected before
+    // it lands; O pressed meanwhile keeps the overlay off.
+    for pressed_o in [false, true] {
+        e.select_mask(None, None);
+        let g = begin(e, tile(e, "Sky", target));
+        e.select_mask(Some(0), Some(0));
+        if pressed_o {
+            e.view.masking.overlay_choice = Some(false);
+        }
+        finish(e, g, Ok(generated(50 + u8::from(pressed_o))));
+        assert_eq!(e.mask_overlay_on(), !pressed_o);
+    }
+    // A click on the History step already shown.
+    e.view.masking.overlay_choice = None;
+    e.composed_selected_mask();
+    assert!(e.mask_overlay_on());
+    let now = e.core.document.edit.history().mark();
+    e.jump_history(now);
+    assert!(!e.mask_overlay_on());
 }
 
 #[test]
