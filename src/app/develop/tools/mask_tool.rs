@@ -400,13 +400,14 @@ impl MaskTool {
     /// [`ViewState::set_tool`]: crate::app::develop::state::ViewState::set_tool
     pub(in crate::app) fn left(&mut self) {
         self.exits += 1;
+        let picking = self.light_pick.take().is_some();
         if self.pending.take().is_some()
+            || picking
             || matches!(self.drag, Drag::Create { .. } | Drag::Sample { .. })
         {
             self.spent.spend_held();
         }
         self.end_drag();
-        self.light_pick = None;
         self.box_source = None;
         self.forget_strokes();
         self.leave();
@@ -524,6 +525,14 @@ impl MaskTool {
         self.light_pick = mask;
     }
 
+    /// Puts the White Balance selector away with nothing picked. A press under way was
+    /// made to pick with it, so it is spent ([`SpentPress::spend`]).
+    pub(in crate::app) fn drop_light_pick(&mut self, ctx: &egui::Context) {
+        if self.light_pick.take().is_some() {
+            self.spent.spend(ctx);
+        }
+    }
+
     pub(in crate::app) fn hovered_eye(&self) -> bool {
         self.hovered_eye
     }
@@ -602,7 +611,7 @@ impl MaskTool {
         }
         self.selected = mask;
         self.component = component;
-        self.light_pick = None;
+        self.drop_light_pick(ctx);
         self.renaming = None;
         self.auto_select = false;
     }
@@ -801,7 +810,7 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         // A gradient or range box being drawn is not made of what is chosen now.
         self.view.masking.end_pending_drag();
-        self.view.masking.light_pick = None;
+        self.view.masking.drop_light_pick(&self.context);
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
@@ -935,7 +944,7 @@ impl Editor {
             // waiting for its first part, or drops a shape waiting to be drawn;
             // the next closes Masking.
             if self.light_pick_mask().is_some() {
-                self.view.masking.light_pick = None;
+                self.view.masking.drop_light_pick(&self.context);
             } else if self.selection.running().is_some() {
                 self.cancel_selection();
             } else if self.close_active_edge_popover() {

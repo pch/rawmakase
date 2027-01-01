@@ -1370,9 +1370,9 @@ pub(crate) fn write_mask_group_based_corrections(
         let g = &adj.grading;
         let [temperature, tint] = match (&adj.white_balance, photo_light) {
             // Lightroom applies Amount past 100 to these too, and a light stops at it.
-            (Some(light), Some([t, tint])) => light
-                .relative_to(t, tint)
-                .map(|v| v / group.amount.max(1.) + 0.),
+            (Some(light), Some([t, tint])) => {
+                light.relative_to(t, tint, group.amount).map(|v| v + 0.)
+            }
             (Some(_), None) => [0.; 2],
             (None, _) => [adj.temperature, adj.tint],
         };

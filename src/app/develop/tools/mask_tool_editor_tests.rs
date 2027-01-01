@@ -7266,6 +7266,46 @@ fn a_masks_white_balance_selector_keeps_drags_off_its_shapes() {
     }
 }
 
+/// A press made to pick a mask's light does nothing once the selector is put away while it
+/// is held: its release paints no dab and, with Masking left, picks the photo no white
+/// balance.
+#[test]
+fn a_press_held_as_the_light_selector_is_put_away_does_nothing() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let puts_away: [fn(&mut Editor); 3] = [
+        |e| {
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            photo_frame(e, vec![escape]);
+        },
+        |e| e.select_mask(Some(1), Some(0)),
+        |e| e.view.toggle(Tool::WhiteBalance),
+    ];
+    for (n, put_away) in puts_away.into_iter().enumerate() {
+        let mut editor = lit_editor(&ctx);
+        editor.select_mask(Some(1), Some(0));
+        let id = editor.core.document.edit.mask_id(1).unwrap();
+        editor.toggle_light_pick(id);
+        let before = editor.core.document.edit.recipe().clone();
+        let at = Pos2::new(60., 140.);
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        put_away(&mut editor);
+        assert_eq!(editor.view.masking.light_pick(), None, "{n}");
+        photo_frame(&mut editor, vec![primary(at, false)]);
+        photo_frame(&mut editor, vec![]);
+        assert_eq!(*editor.core.document.edit.recipe(), before, "{n}");
+    }
+}
+
 /// Escape, another mask, a new shape, leaving Masking and the mask's own deletion each put
 /// the selector away; Escape leaves Masking open.
 #[test]

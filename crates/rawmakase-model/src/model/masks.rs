@@ -406,14 +406,16 @@ impl MaskWhiteBalance {
         Ok(())
     }
     /// The relative Temp and Tint (±1) nearest to this light in a photo whose own white
-    /// balance is `temperature` and `tint`, for Lightroom, which has only those. A light
-    /// further away than the sliders reach is held at their ends.
-    pub fn relative_to(&self, temperature: f32, tint: f32) -> [f32; 2] {
+    /// balance is `temperature` and `tint`, for Lightroom, which has only those. They are
+    /// for a mask at `amount`: over 1 it multiplies relative sliders, but takes a light no
+    /// further. A light further away than the sliders reach is held at their ends.
+    pub fn relative_to(&self, temperature: f32, tint: f32, amount: f32) -> [f32; 2] {
+        let over = amount.max(1.);
         [
             (1. / temperature - 1. / self.temperature) / LOCAL_TEMP_RECIPROCAL,
             (self.tint - tint) / LOCAL_TINT_UNITS,
         ]
-        .map(|v| v.clamp(-1., 1.))
+        .map(|v| (v / over).clamp(-1., 1.))
     }
     /// The light relative Temp and Tint (±1, or beyond with an Amount over 100) make of a
     /// photo whose own white balance is `temperature` and `tint`, held to what a recipe
@@ -774,9 +776,8 @@ impl MaskGroup {
     /// photo at `temperature` and `tint`.
     pub fn use_relative(&mut self, temperature: f32, tint: f32) {
         if let Some(light) = self.adjust.white_balance.take() {
-            let over = self.amount.max(1.);
             [self.adjust.temperature, self.adjust.tint] =
-                light.relative_to(temperature, tint).map(|v| v / over);
+                light.relative_to(temperature, tint, self.amount);
         }
     }
     /// Whether the mask has room for another component. It answers ahead,
@@ -1380,8 +1381,8 @@ mod tests {
             temperature: 5000.,
             tint: 10.,
         };
-        assert_eq!(light.relative_to(5000., 10.), [0.; 2]);
-        let [temp, tint] = light.relative_to(5500., -15.);
+        assert_eq!(light.relative_to(5000., 10., 1.), [0.; 2]);
+        let [temp, tint] = light.relative_to(5500., -15., 1.);
         assert!((temp + 0.3636).abs() < 1e-3, "{temp}");
         assert!((tint - 0.5).abs() < 1e-6, "{tint}");
         // Past the sliders' reach: tungsten in a daylight photo.
@@ -1389,7 +1390,7 @@ mod tests {
             temperature: 2800.,
             tint: 0.,
         };
-        assert_eq!(tungsten.relative_to(6500., 0.), [-1., 0.]);
+        assert_eq!(tungsten.relative_to(6500., 0., 1.), [-1., 0.]);
     }
 
     /// Switching a mask between relative and kelvin keeps its light.
@@ -1416,6 +1417,17 @@ mod tests {
             mask.adjust = relative.adjust;
             assert_eq!(mask, relative);
         }
+        // An Amount over 100 reaches past the sliders' ends; the way back keeps them.
+        let mut strong = MaskGroup {
+            amount: 2.,
+            ..Default::default()
+        };
+        strong.adjust.temperature = -0.8;
+        strong.adjust.tint = 0.8;
+        strong.use_kelvin(5000., 0.);
+        strong.use_relative(5000., 0.);
+        assert!((strong.adjust.temperature + 0.8).abs() < 1e-3);
+        assert!((strong.adjust.tint - 0.8).abs() < 1e-3);
         // Past the hottest and coldest light a recipe holds.
         for (relative, at) in [(1., 40000.), (-1., 2000.)] {
             let light = MaskWhiteBalance::from_relative([relative; 2], at, 140. * relative);
