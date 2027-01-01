@@ -712,6 +712,21 @@ impl MaskGroup {
             Err(ComponentsFull)
         }
     }
+    /// This mask with only its component at `index`, as that component covers
+    /// the photo by itself: with its own inversion and opacity, but not
+    /// subtracted from or intersected with the others, nor inverted with them.
+    pub fn only_component(&self, index: usize) -> Option<Self> {
+        let component = MaskComponent {
+            op: MaskOp::Add,
+            invert_after: false,
+            ..self.components.get(index)?.clone()
+        };
+        Some(Self {
+            components: vec![component],
+            invert: false,
+            ..self.clone()
+        })
+    }
     /// Puts `component` after the mask's components and returns its index,
     /// or refuses, changing nothing, when the mask has no room for another
     /// ([`MaskGroup::room_for_another`]). When the mask is inverted, the

@@ -179,6 +179,8 @@ pub(in crate::app) struct MaskTool {
     /// while they are drawn; each editor frame starts with neither.
     hovered_pin: Option<usize>,
     hovered_row: Option<usize>,
+    /// The part of [`Self::hovered_row`]'s mask whose own row the pointer is over.
+    hovered_part: Option<usize>,
     /// Whether the pointer is over, pressing, or clicking a mask row's
     /// visibility eye button, which hides all mask overlays so before/after
     /// toggling shows the photo itself.
@@ -322,6 +324,7 @@ impl Default for MaskTool {
             last_row_click: None,
             hovered_pin: None,
             hovered_row: None,
+            hovered_part: None,
             hovered_eye: false,
             focused_eye: false,
             live: None,
@@ -517,9 +520,15 @@ impl MaskTool {
     pub(in crate::app) fn set_hovered_pin(&mut self, index: Option<usize>) {
         self.hovered_pin = index;
     }
+    /// The part of the [`Self::hovered`] mask whose overlay shows by itself
+    /// while the pointer is over its row, if it is over a part's.
+    pub(in crate::app) fn hovered_part(&self) -> Option<usize> {
+        self.hovered_part.filter(|_| self.hovered_pin.is_none())
+    }
     /// Sets the mask hovered via its row in the Masks panel.
     pub(in crate::app) fn set_hovered_row(&mut self, index: Option<usize>) {
         self.hovered_row = index;
+        self.hovered_part = None;
     }
     /// Whether the pointer is over, pressing, or clicking a mask row's eye button.
     pub(in crate::app) fn hovered_eye(&self) -> bool {
@@ -547,14 +556,14 @@ impl MaskTool {
     }
     /// Clears row hover and eye focus before redrawing or hiding the mask list.
     pub(in crate::app) fn clear_panel_hover(&mut self) {
-        self.hovered_row = None;
+        self.set_hovered_row(None);
         self.hovered_eye = false;
         self.focused_eye = false;
     }
     /// Forgets what the pointer was over.
     pub(in crate::app) fn leave(&mut self) {
         self.hovered_pin = None;
-        self.hovered_row = None;
+        self.set_hovered_row(None);
         self.hovered_eye = false;
         self.focused_eye = false;
         self.dragging_slider = false;
@@ -1551,8 +1560,10 @@ impl Editor {
                 && t.live_textures.shown_texture(l).is_some()
         });
         t.live_textures.retain_alive(t.live.as_ref(), &t.painted);
+        // A part shown by itself is the render's alone to draw.
         let crate::app::worker::Overlay::Mask {
             index,
+            component: None,
             color,
             opacity,
         } = overlay
@@ -3392,6 +3403,10 @@ impl Editor {
         let pointer_in_row = (!egui::Popup::is_any_open(ui.ctx()) || menu_open)
             && ui.rect_contains_pointer(row_rect);
         let hovered = response.hovered() || more_response.hovered() || pointer_in_row;
+        if hovered || menu_open {
+            self.view.masking.set_hovered_row(Some(m));
+            self.view.masking.hovered_part = Some(k);
+        }
         if active || hovered || menu_open {
             ui.painter().rect_filled(
                 rect,
@@ -5972,6 +5987,52 @@ mod tests {
             mask.adjust = LocalAdjust::default();
             assert!(shows_overlay_unasked(&mask), "{shapes:?}");
         }
+    }
+    /// Over a part's row, the overlay is of that part alone, even with the
+    /// overlay off; over the mask's own row it is of the whole mask.
+    #[test]
+    fn hovering_a_parts_row_shows_what_that_part_covers() {
+        use crate::app::worker::Overlay;
+        let mut e = editor(&["Face"]);
+        e.core.document.edit.change(None, |r| {
+            r.masks[0].components.push(MaskComponent {
+                op: MaskOp::Subtract,
+                ..MaskComponent::new(MaskShape::EntireImage)
+            });
+        });
+        e.select_mask(Some(0), Some(0));
+        e.view.masking.overlay_choice = Some(false);
+        frame(&mut e, vec![]);
+        assert_eq!(e.overlay(), Overlay::None);
+        let mut seen = Vec::new();
+        let mut last = Pos2::ZERO;
+        for k in 0..90 {
+            let p = Pos2::new(100., k as f32 * 10.);
+            frame(&mut e, vec![egui::Event::PointerMoved(p)]);
+            if let Overlay::Mask {
+                index: 0,
+                component,
+                ..
+            } = e.overlay()
+                && seen.last() != Some(&component)
+            {
+                seen.push(component);
+                last = p;
+            }
+        }
+        assert_eq!(seen, [None, Some(0), Some(1)]);
+        // The part goes while the pointer is on its row.
+        frame(&mut e, vec![egui::Event::PointerMoved(last)]);
+        e.core.document.edit.change(None, |r| {
+            r.masks[0].components.pop();
+        });
+        assert!(!matches!(
+            e.overlay(),
+            Overlay::Mask {
+                component: Some(_),
+                ..
+            }
+        ));
     }
     /// Add, Subtract and Intersect bring the red back to an adjusted mask, from
     /// the click until the next adjustment; a part given up or undone doesn't.

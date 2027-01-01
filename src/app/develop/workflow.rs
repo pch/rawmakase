@@ -512,8 +512,13 @@ impl Editor {
                 .filter(|_| self.mask_overlay_on() && !self.view.masking.focused_eye()))
             {
                 Some(index) if index < self.core.document.edit.recipe().masks.len() => {
+                    let masking = &self.view.masking;
+                    let parts = self.core.document.edit.recipe().masks[index]
+                        .components
+                        .len();
                     Overlay::Mask {
                         index,
+                        component: masking.hovered_part().filter(|c| *c < parts),
                         color: [230, 40, 40],
                         opacity: 0.5,
                     }

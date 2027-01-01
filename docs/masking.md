@@ -226,7 +226,9 @@ model's; removing the sky model removes it.
   **Add**, **Subtract** and **Intersect** bring it back to any mask, from the click
   on the kind of part until the next adjustment; a part given up (Escape) or undone
   leaves it as it was.
-  Hovering a mask's row or pin previews its overlay at any time.
+  Hovering a mask's row or pin previews its overlay at any time; hovering the row
+  of one of its parts previews what that part covers by itself, before it is
+  added, subtracted or intersected.
 - **O** or the **Overlay** switch turns the selected mask's overlay on or off
   whatever the rule says. The choice lasts through painting, erasing and
   adjusting until another mask is selected or this one is given another part. The switch shows what is on the
