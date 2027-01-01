@@ -77,12 +77,22 @@ pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
 /// render at 1×.
 pub const AI_UPSCALE_SCHEMA: u32 = 22;
+/// The version a recipe with a mask that has a light of its own
+/// ([`MaskWhiteBalance`](crate::model::masks::MaskWhiteBalance)) is written as in saved
+/// envelopes: releases before it read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather
+/// than render the mask without its light. In a catalog, which stores masks without an
+/// envelope, they fail on the unknown `white_balance` field
+/// ([`LocalAdjust`](crate::model::masks::LocalAdjust) denies unknown fields) and
+/// preserve the edit untouched.
+pub const MASK_WHITE_BALANCE_SCHEMA: u32 = 23;
 /// The newest version this release reads.
-pub const NEWEST: u32 = AI_UPSCALE_SCHEMA;
+pub const NEWEST: u32 = MASK_WHITE_BALANCE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if !recipe.ai_upscale.is_default() {
+    if recipe.uses_mask_white_balance() {
+        MASK_WHITE_BALANCE_SCHEMA
+    } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
     } else if recipe.uses_local_curves() {
         LOCAL_CURVES_SCHEMA
@@ -278,11 +288,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22] {
+        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 23, "pipeline": 23, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 24, "pipeline": 24, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -908,6 +918,32 @@ mod tests {
         }
 
         const { assert!(super::MASK_COLOR_GRADING_SCHEMA > super::EXTENSION_FILTERS_SCHEMA) };
+    }
+
+    #[test]
+    fn a_mask_light_is_saved_as_schema_23() {
+        use crate::model::masks::{MaskGroup, MaskWhiteBalance};
+        use crate::model::recipe::Recipe;
+
+        let mut r = Recipe::default();
+        r.masks.push(MaskGroup::default());
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        r.masks[0].adjust.white_balance = Some(MaskWhiteBalance {
+            temperature: 3200.,
+            tint: 8.,
+        });
+        // Newer than any other setting's, so it wins over them.
+        r.masks[0].curves.refine_saturation = 0.5;
+        assert_eq!(super::schema_for(&r), super::MASK_WHITE_BALANCE_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": &r,
+        });
+        assert!(!super::reads(&saved, super::AI_UPSCALE_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(back.masks, r.masks);
     }
 
     #[test]

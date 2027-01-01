@@ -8,6 +8,7 @@
 use rawmakase_cancel::Cancel;
 mod brush;
 mod eval;
+pub(crate) mod light;
 pub(crate) mod local;
 mod range;
 

@@ -130,13 +130,15 @@ pub(crate) mod slot {
         DEFRINGE: 2,
         DEFRINGE_RANGES: 4,
         // Masks (see `masks::local`): how many, weight words per pixel, their deltas,
-        // per-mask Color Grading gain curve offsets (-1 when unused), and the local
-        // curve header offset (-1 when no active mask carries curves).
+        // per-mask Color Grading gain curve offsets (-1 when unused), the local
+        // curve header offset (-1 when no active mask carries curves), and their
+        // lights' table (`masks::light`, -1 when no active mask has one).
         MASKS: 1,
         MASK_WORDS: 1,
         MASK_DELTAS: 1,
         MASK_GRADES: 1,
         MASK_CURVES: 1,
+        MASK_LIGHTS: 1,
         EXPOSURE_EV: 1,
         LOCAL_WB: 6,
         LOCAL_TONE: 1,
@@ -1109,9 +1111,16 @@ impl PixelParams {
             let masks = self.push(crate::develop::scene_tone::gpu_mask_table());
             self.set(slot::SCENE_TABLES, &[masks]);
         }
-        // Only local Temperature/Tint modify S1 camera color; masks that leave S1 alone
-        // can reuse the kept camera-color buffer on the GPU just like unmasked edits.
-        if w.uses(&[local::slot::TEMPERATURE, local::slot::TINT]) {
+        let lights = crate::develop::masks::light::MaskLights::new(&im.metadata, r, w);
+        let table = match &lights {
+            Some(l) => self.push(l.params()),
+            None => -1.,
+        };
+        self.set(slot::MASK_LIGHTS, &[table]);
+        // Only a mask's white balance (relative, or a light of its own) modifies S1
+        // camera color; masks that leave S1 alone can reuse the kept camera-color buffer
+        // on the GPU just like unmasked edits.
+        if lights.is_some() || w.uses(&[local::slot::TEMPERATURE, local::slot::TINT]) {
             self.color = None;
         }
         self.weights = w.packed();

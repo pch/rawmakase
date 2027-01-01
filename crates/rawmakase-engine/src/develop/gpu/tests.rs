@@ -7355,6 +7355,22 @@ fn non_wb_masks_keep_s1_color_cache_while_wb_masks_clear_it() {
         wb_params.color.is_none(),
         "local WB mask must clear kept S1 camera color"
     );
+
+    let lit_mask = make_recipe(LocalAdjust {
+        white_balance: Some(crate::model::masks::MaskWhiteBalance {
+            temperature: 3200.,
+            tint: 8.,
+        }),
+        ..Default::default()
+    });
+    let mut lit_params = pixel_params(Source::new(&image), &lit_mask).expect("supported");
+    lit_params.color = Some(color_recipe(&lit_mask));
+    let lit_weights = weights.with_deltas(&lit_mask.masks, &empty).unwrap();
+    assert!(lit_params.set_masks(Source::new(&image), &lit_mask, Some(&lit_weights)));
+    assert!(
+        lit_params.color.is_none(),
+        "a mask's own light must clear kept S1 camera color"
+    );
 }
 
 /// GPU batched local Laplacian filter matches the CPU reference (`laplacian_filter_cpu`)
@@ -8278,6 +8294,136 @@ fn gpu_local_mask_curves_match_cpu() -> Result<()> {
             max_diff < 2e-4,
             "{name}: GPU/CPU local curve parity exceeded tolerance: max_diff={max_diff}"
         );
+    }
+    Ok(())
+}
+
+/// Masks with lights of their own (`masks::light`), alone, overlapping and beside
+/// relative ones, render as the CPU's.
+#[test]
+#[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
+fn gpu_mask_lights_match_cpu() -> Result<()> {
+    use crate::{
+        camera_data::{CameraImage, Metadata},
+        camera_profiles::CameraProfile,
+        develop::{
+            masks::{MaskWeights, local::LocalDeltas},
+            pipeline::{Samples, Source, develop_samples, pixel_params::pixel_params},
+        },
+        model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape, MaskWhiteBalance},
+    };
+    use std::sync::Arc;
+    let (w, h) = (64u32, 48u32);
+    let n = (w * h) as usize;
+    let metadata = Metadata {
+        width: w,
+        height: h,
+        crop_width: w,
+        crop_height: h,
+        wb: [1.7, 1., 1.6],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.52],
+        ],
+        ..Default::default()
+    };
+    let image = CameraImage {
+        width: w,
+        height: h,
+        pixels: (0..n)
+            .map(|i| {
+                let t = i as f32 / n as f32;
+                [
+                    0.02 + 0.3 * t,
+                    0.25 - 0.2 * t,
+                    0.05 + 0.2 * (t * 9.).sin().abs(),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .into(),
+        metadata: metadata.clone(),
+        recovered: Default::default(),
+        fast: false,
+        scale_factor: 1.,
+        scale_clipped: 0,
+        hdr: Default::default(),
+        infrared: Default::default(),
+    };
+    let samples = Arc::new(Samples {
+        width: w,
+        height: h,
+        pixels: image.pixels.to_vec(),
+        positions: (0..n)
+            .map(|i| [(i as u32 % w) as f32, (i as u32 / w) as f32])
+            .collect(),
+    });
+    let light = |temperature, tint| LocalAdjust {
+        white_balance: Some(MaskWhiteBalance { temperature, tint }),
+        ..Default::default()
+    };
+    let relative = LocalAdjust {
+        temperature: 0.4,
+        tint: -0.2,
+        shadows: 0.5,
+        ..Default::default()
+    };
+    let mut gpu = Processor::new(&Default::default())?;
+    let cancel = AtomicBool::new(false);
+    let source = Source::new(&image);
+    for adjust in [
+        vec![light(3200., 8.)],
+        vec![light(3200., 8.), light(8000., -5.)],
+        vec![relative, light(3200., 8.)],
+    ] {
+        let mut recipe = Recipe {
+            profile: Some(Arc::new(
+                CameraProfile::camera_matrix_default(&metadata).unwrap(),
+            )),
+            temperature: 5500.,
+            ..Default::default()
+        };
+        recipe.update_wb(&metadata);
+        recipe.masks = adjust
+            .iter()
+            .map(|a| MaskGroup {
+                adjust: *a,
+                // An active mask, so that Shadows has its map; the weights below are
+                // the test's own.
+                components: vec![MaskComponent::new(MaskShape::Linear {
+                    from: [0., 0.5],
+                    to: [1., 0.5],
+                })],
+                ..Default::default()
+            })
+            .collect();
+        let groups = adjust.len();
+        let weights = MaskWeights::new(
+            adjust.iter().map(|a| a.delta(1.)).collect(),
+            Arc::new(
+                (0..n * groups)
+                    .map(|i| ((i / groups * 7 + i % groups * 90) % 256) as u8)
+                    .collect(),
+            ),
+        );
+        let mut params = pixel_params(source, &recipe).expect("supported recipe");
+        assert!(params.set_masks(source, &recipe, Some(&weights)));
+        let expected = develop_samples(
+            source,
+            &recipe,
+            &samples,
+            Cancel::new(&cancel),
+            Some(&weights),
+        )?;
+        let actual = gpu.develop(&samples, &params, Cancel::new(&cancel))?;
+        let max = actual
+            .pixels
+            .iter()
+            .flatten()
+            .zip(expected.pixels.iter().flatten())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0., f32::max);
+        assert!(max < 1e-4, "{adjust:?}: max {max}");
     }
     Ok(())
 }

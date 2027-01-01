@@ -334,6 +334,12 @@ impl Param {
         shown: Option<f32>,
         ticks: i32,
     ) -> Result<String, ParamError> {
+        // Relative Temp and Tint do nothing in a mask with a light of its own.
+        if a.white_balance.is_some()
+            && matches!(self, Self::Setting(Temperature) | Self::Setting(Tint))
+        {
+            return Err(ParamError::UnsupportedMaskParameter);
+        }
         let v = self
             .local_value(a)
             .ok_or(ParamError::UnsupportedMaskParameter)?;
@@ -537,6 +543,27 @@ pub fn apply_curve(recipe: &mut Recipe, channel: CurveChannel, curve: ToneCurve)
 mod tests {
     use super::*;
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    #[test]
+    fn relative_white_balance_is_refused_on_a_mask_with_its_own_light() {
+        let mut a = LocalAdjust {
+            white_balance: Some(crate::model::masks::MaskWhiteBalance {
+                temperature: 3200.,
+                tint: 8.,
+            }),
+            ..Default::default()
+        };
+        let before = a;
+        for id in [Temperature, Tint] {
+            assert!(Param::Setting(id).local_set(&mut a, Some(35.), 0).is_err());
+        }
+        assert_eq!(a, before);
+        assert!(
+            Param::Setting(Exposure)
+                .local_set(&mut a, Some(1.), 0)
+                .is_ok()
+        );
+    }
 
     #[test]
     fn apply_param_sets_global_and_mask_values_with_expected_steps() {

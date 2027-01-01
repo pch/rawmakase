@@ -380,6 +380,42 @@ pub struct BrushStroke {
     /// Limits dabs to areas similar to the color under the brush centre (Auto Mask).
     pub auto_mask: bool,
 }
+/// How far a mask's relative Temp at ±1 (Lightroom's ±100) moves the photo's white
+/// balance, in reciprocal kelvin.
+pub const LOCAL_TEMP_RECIPROCAL: f32 = 50e-6;
+/// How far a mask's relative Tint at ±1 moves the photo's, in tint units.
+pub const LOCAL_TINT_UNITS: f32 = 50.;
+/// The light in a mask, as a RAW photo's own Temperature (kelvin) and Tint name one:
+/// the masked area renders with this white balance whatever the photo's is. Lightroom
+/// has no such setting; its mask Temp and Tint are relative to the photo's.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MaskWhiteBalance {
+    pub temperature: f32,
+    pub tint: f32,
+}
+impl MaskWhiteBalance {
+    pub fn validate(&self) -> Result<()> {
+        use super::recipe::{TEMPERATURE_MAX, TEMPERATURE_MIN, TINT_LIMIT};
+        // `contains` and `<=` are false for NaN.
+        ensure!(
+            (TEMPERATURE_MIN..=TEMPERATURE_MAX).contains(&self.temperature)
+                && self.tint.abs() <= TINT_LIMIT,
+            "Invalid mask white balance"
+        );
+        Ok(())
+    }
+    /// The relative Temp and Tint (±1) nearest to this light in a photo whose own white
+    /// balance is `temperature` and `tint`, for Lightroom, which has only those. A light
+    /// further away than the sliders reach is held at their ends.
+    pub fn relative_to(&self, temperature: f32, tint: f32) -> [f32; 2] {
+        [
+            (1. / temperature - 1. / self.temperature) / LOCAL_TEMP_RECIPROCAL,
+            (self.tint - tint) / LOCAL_TINT_UNITS,
+        ]
+        .map(|v| v.clamp(-1., 1.))
+    }
+}
 /// A mask's adjustment. Sliders are Lightroom's divided by 100, except Exposure (EV),
 /// Hue (degrees) and Temp/Tint (Lightroom's local ±100 as ±1).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -410,6 +446,12 @@ pub struct LocalAdjust {
         skip_serializing_if = "crate::model::color_grading::ColorGrading::is_default"
     )]
     pub grading: crate::model::color_grading::ColorGrading,
+    /// The mask's own light. While it is set, `temperature` and `tint` do nothing.
+    /// RAW photos only: a rendered file has no kelvin scale and a monochrome one no
+    /// white balance, so it changes nothing there. Omitted when unset so other masks
+    /// keep their earlier stored form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_balance: Option<MaskWhiteBalance>,
 }
 impl LocalAdjust {
     pub fn is_neutral(&self) -> bool {
@@ -453,6 +495,9 @@ impl LocalAdjust {
             "Invalid mask adjustment"
         );
         self.grading.validate()?;
+        if let Some(light) = &self.white_balance {
+            light.validate()?;
+        }
         Ok(())
     }
 }
@@ -1261,6 +1306,51 @@ mod tests {
             ..Default::default()
         };
         assert!(a.validate().is_err());
+    }
+
+    #[test]
+    fn a_mask_light_is_omitted_when_unset_and_validated() {
+        let mut a = LocalAdjust::default();
+        assert!(
+            serde_json::to_value(a)
+                .unwrap()
+                .get("white_balance")
+                .is_none()
+        );
+        let light = |temperature, tint| Some(MaskWhiteBalance { temperature, tint });
+        a.white_balance = light(3200., 8.);
+        assert!(!a.is_neutral());
+        a.validate().unwrap();
+        let json = serde_json::to_value(a).unwrap();
+        assert_eq!(serde_json::from_value::<LocalAdjust>(json).unwrap(), a);
+        for bad in [
+            light(1000., 0.),
+            light(60000., 0.),
+            light(f32::NAN, 0.),
+            light(5000., 151.),
+            light(5000., f32::NAN),
+        ] {
+            a.white_balance = bad;
+            assert!(a.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_mask_light_has_a_nearest_relative_setting() {
+        let light = MaskWhiteBalance {
+            temperature: 5000.,
+            tint: 10.,
+        };
+        assert_eq!(light.relative_to(5000., 10.), [0.; 2]);
+        let [temp, tint] = light.relative_to(5500., -15.);
+        assert!((temp + 0.3636).abs() < 1e-3, "{temp}");
+        assert!((tint - 0.5).abs() < 1e-6, "{tint}");
+        // Past the sliders' reach: tungsten in a daylight photo.
+        let tungsten = MaskWhiteBalance {
+            temperature: 2800.,
+            tint: 0.,
+        };
+        assert_eq!(tungsten.relative_to(6500., 0.), [-1., 0.]);
     }
 
     #[test]

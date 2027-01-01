@@ -278,6 +278,18 @@ model's; removing the sky model removes it.
     ProPhoto RGB (HDR), with overlapping masks summed before `k(s)` and `k(−s) = 1 / k(+s)`.
   - Temp and Tint scale the camera channels by the white balance change of a
     ±50 mired or ±50 tint shift at ±100.
+  - A mask can instead have a light of its own (`LocalAdjust::white_balance`, a
+    Temperature in kelvin and a Tint; RAW photos only, no controls for it yet). The
+    masked area's camera stage then runs at that white balance: channel gains, camera
+    matrix and HueSatMap blend, as the photo's would (`masks::light`). Changing the
+    photo's white balance leaves that stage's result as it is where the mask is full;
+    Shadows, Highlights and Clarity still read maps measured at the photo's. Where such
+    masks overlap they share the pixel by weight rather than add up, and Amount past 100
+    goes no further than the light. Relative Temp and Tint of other masks apply on top.
+    Lightroom has only relative values: XMP holds the nearest (clamped to ±100) in
+    `crs:LocalTemperature` and `crs:LocalTint`, and the light in
+    `rawmakase:LocalWhiteBalance`, which is ignored once those two were changed
+    elsewhere.
   - Texture and Clarity scale the samples by the local-contrast detail the global
     sliders use.
   - Hue rotates (capping each mask's `mask_weight * amount` at `1.0`, matching Camera

@@ -1020,7 +1020,7 @@ impl Processor {
         }
         // 1 reads the kept camera color, 2 computes and keeps it, 0 computes it.
         // (`PixelParams::set_masks` already clears `params.color` when any mask adjusts
-        // local Temperature or Tint, so non-WB masks reuse the kept S1 camera color.)
+        // local Temperature or Tint or has a light of its own, so non-WB masks reuse the kept S1 camera color.)
         let (mode, color) = match &params.color {
             Some(recipe) if paired => {
                 let entry = self.kept.iter().find(|k| {

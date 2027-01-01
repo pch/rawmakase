@@ -41,6 +41,11 @@ pub(crate) const FILE_LENS_CORRECTION_KEY: &str = "rawmakase:FileLensCorrection"
 /// A fitted camera look carried whole (`camera_profiles::fitted::carried`): no
 /// other application can rebuild it from its name.
 pub(crate) const FITTED_PROFILE_KEY: &str = "rawmakase:FittedProfile";
+/// A mask's own light, on its correction beside the `crs:LocalTemperature` and
+/// `crs:LocalTint` written for Lightroom, which has only relative ones: its temperature
+/// (kelvin) and tint, then those two values as written. Another application that changes
+/// them leaves the two different, and its change is then what counts.
+pub(crate) const MASK_WHITE_BALANCE_KEY: &str = "rawmakase:LocalWhiteBalance";
 /// A settings key as XMP writes it: Camera Raw's under `crs:`, RAWmakase's own as
 /// they are.
 pub(crate) fn qualified(key: &str) -> String {

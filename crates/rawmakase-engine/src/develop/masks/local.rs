@@ -17,7 +17,7 @@
 //! - Sharpness and Noise change the finishing sharpening and noise reduction.
 use crate::color::curve::{CurveLut, ToneCurve};
 use crate::color::hdr_curve::HdrPointCurve;
-use crate::model::masks::{LocalAdjust, LocalCurves};
+use crate::model::masks::{LOCAL_TEMP_RECIPROCAL, LOCAL_TINT_UNITS, LocalAdjust, LocalCurves};
 use crate::{camera_data::Metadata, model::recipe::Recipe};
 
 /// Precomputed 4097-sample 1D LUTs for a mask's point curves scaled by its
@@ -154,10 +154,6 @@ pub(crate) const LEN: usize = 19;
 /// Slider values at one pixel, summed over its masks.
 pub(crate) type LocalDelta = [f32; LEN];
 
-/// Temp/Tint at ±1 as a mired and tint shift.
-const MIRED: f32 = 50e-6;
-const TINT: f32 = 50.;
-
 /// A mask's Shadows or Highlights, times its Amount, as the global slider value it
 /// applies. Camera Raw maps a mask's tone sliders through a curve of its own, after the
 /// mask's Amount and before its weight: ±25, ±50 and ±75 apply about 0.32, 0.59 and 0.81
@@ -179,8 +175,11 @@ pub(crate) trait LocalDeltas {
 impl LocalDeltas for LocalAdjust {
     fn delta(&self, amount: f32) -> LocalDelta {
         let mut d = [0.; LEN];
-        d[slot::TEMPERATURE] = self.temperature;
-        d[slot::TINT] = self.tint;
+        // A mask with a light of its own renders in that (`masks::light`).
+        if self.white_balance.is_none() {
+            d[slot::TEMPERATURE] = self.temperature;
+            d[slot::TINT] = self.tint;
+        }
         d[slot::EXPOSURE] = self.exposure;
         d[slot::CONTRAST] = self.contrast;
         d[slot::WHITES] = self.whites;
@@ -298,8 +297,13 @@ impl LocalMath {
                 .and_then(|p| p.white_balance(temperature, tint, m))
         };
         let t = r.temperature;
-        let warmer = 1. / (1. / t - MIRED).max(1. / crate::model::recipe::TEMPERATURE_MAX);
-        let white_balance = match (wb(t, r.tint), wb(warmer, r.tint), wb(t, r.tint + TINT)) {
+        let warmer =
+            1. / (1. / t - LOCAL_TEMP_RECIPROCAL).max(1. / crate::model::recipe::TEMPERATURE_MAX);
+        let white_balance = match (
+            wb(t, r.tint),
+            wb(warmer, r.tint),
+            wb(t, r.tint + LOCAL_TINT_UNITS),
+        ) {
             (Some(base), Some(temp), Some(tint)) => {
                 let gain = |w: [f32; 3]| std::array::from_fn(|c| (w[c] / base[c]).log2());
                 [gain(temp), gain(tint)]

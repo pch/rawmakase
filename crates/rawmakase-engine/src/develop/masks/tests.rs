@@ -1967,3 +1967,148 @@ fn mask_blacks_slope_sdr_hdr_order_amount_and_overlap() {
         "HDR B&W Mask Blacks must change output: {bw_bla_px:?} vs {bw_base_px:?}"
     );
 }
+
+/// A RAW photo of a few camera colors whose profile's matrix and HueSatMap blend both
+/// follow the temperature, and its recipe at `temperature` and `tint`.
+fn lit_photo(temperature: f32, tint: f32) -> (CameraImage, Recipe) {
+    let mut im = image(4, 2);
+    im.metadata.wb = [2., 1., 1.5];
+    im.metadata.cam_xyz = [
+        [1.1434, -0.4948, -0.121],
+        [-0.3746, 1.2042, 0.1903],
+        [-0.0666, 0.1479, 0.52],
+    ];
+    im.pixels = (0..8)
+        .map(|i| {
+            let t = i as f32 / 8.;
+            [0.05 + 0.2 * t, 0.2 - 0.1 * t, 0.08 + 0.1 * (1. - t)]
+        })
+        .collect::<Vec<_>>()
+        .into();
+    let profile =
+        crate::camera_profiles::CameraProfile::camera_matrix_default(&im.metadata).unwrap();
+    let mut r = Recipe {
+        profile: Some(std::sync::Arc::new(profile)),
+        temperature,
+        tint,
+        ..Default::default()
+    };
+    r.update_wb(&im.metadata);
+    (im, r)
+}
+fn light(temperature: f32, tint: f32) -> LocalAdjust {
+    LocalAdjust {
+        white_balance: Some(crate::model::masks::MaskWhiteBalance { temperature, tint }),
+        ..Default::default()
+    }
+}
+/// `r` developed with `masks`, each an adjustment, its Amount and its weight (of 255)
+/// over the whole photo.
+fn develop_masked(im: &CameraImage, r: &Recipe, masks: &[(LocalAdjust, f32, u8)]) -> Vec<[f32; 3]> {
+    use crate::develop::masks::local::LocalDeltas;
+    let mut r = r.clone();
+    r.masks = masks
+        .iter()
+        .map(|(adjust, amount, _)| MaskGroup {
+            adjust: *adjust,
+            amount: *amount,
+            ..group(vec![])
+        })
+        .collect();
+    let weights = MaskWeights::new(
+        masks
+            .iter()
+            .map(|(a, amount, _)| a.delta(*amount))
+            .collect(),
+        std::sync::Arc::new(
+            (0..im.pixels.len())
+                .flat_map(|_| masks.iter().map(|m| m.2))
+                .collect(),
+        ),
+    );
+    let samples = crate::develop::pipeline::Samples {
+        width: im.width,
+        height: im.height,
+        pixels: im.pixels.to_vec(),
+        positions: (0..im.pixels.len())
+            .map(|i| [(i % 4) as f32, (i / 4) as f32])
+            .collect(),
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    crate::develop::pipeline::develop_samples(
+        crate::develop::pipeline::Source::new(im),
+        &r,
+        &samples,
+        rawmakase_cancel::Cancel::new(&stop),
+        (!masks.is_empty()).then_some(&weights),
+    )
+    .unwrap()
+    .pixels
+}
+fn furthest(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f32::max)
+}
+#[test]
+fn a_mask_light_renders_as_the_photo_in_that_light_whatever_the_photos_is() {
+    let (im, lit) = lit_photo(3200., 8.);
+    let want = develop_masked(&im, &lit, &[]);
+    for (temperature, tint) in [(3200., 8.), (5500., 0.), (9000., -20.)] {
+        let (_, photo) = lit_photo(temperature, tint);
+        let got = develop_masked(&im, &photo, &[(light(3200., 8.), 1., 255)]);
+        let off = furthest(&got, &want);
+        assert!(off < 1e-5, "{temperature} K: {off}");
+    }
+    // The test photo does show a white balance change.
+    let (_, photo) = lit_photo(5500., 0.);
+    assert!(furthest(&develop_masked(&im, &photo, &[]), &want) > 0.05);
+}
+#[test]
+fn overlapping_mask_lights_share_a_pixel_instead_of_adding_up() {
+    let (im, photo) = lit_photo(5500., 0.);
+    let tungsten = light(3200., 8.);
+    let one = develop_masked(&im, &photo, &[(tungsten, 1., 255)]);
+    for masks in [
+        // The same light twice, in full and across a seam.
+        vec![(tungsten, 1., 255), (tungsten, 1., 255)],
+        vec![(tungsten, 1., 100), (tungsten, 1., 155)],
+        // An Amount past 100 goes no further than the light.
+        vec![(tungsten, 2., 255)],
+    ] {
+        let off = furthest(&develop_masked(&im, &photo, &masks), &one);
+        assert!(off < 1e-5, "{masks:?}: {off}");
+    }
+    // Two lights give something between them, whichever mask is first.
+    let (a, b) = ((tungsten, 1., 255), (light(8000., 0.), 1., 255));
+    let both = develop_masked(&im, &photo, &[a, b]);
+    assert!(furthest(&both, &develop_masked(&im, &photo, &[b, a])) < 1e-5);
+    assert!(furthest(&both, &one) > 0.01);
+    // At part weight the photo's own white balance takes the rest.
+    let none = develop_masked(&im, &photo, &[]);
+    let half = develop_masked(&im, &photo, &[(tungsten, 1., 128)]);
+    for ((half, none), one) in half
+        .iter()
+        .flatten()
+        .zip(none.iter().flatten())
+        .zip(one.iter().flatten())
+    {
+        assert!(*half >= none.min(*one) - 1e-4 && *half <= none.max(*one) + 1e-4);
+    }
+}
+#[test]
+fn a_mask_light_does_nothing_where_kelvin_means_nothing() {
+    let (mut im, photo) = lit_photo(5500., 0.);
+    im.metadata.monochrome = true;
+    let plain = develop_masked(&im, &photo, &[]);
+    let masked = develop_masked(&im, &photo, &[(light(3200., 8.), 1., 255)]);
+    assert!(furthest(&masked, &plain) < 1e-6);
+    im.metadata.monochrome = false;
+    im.metadata.source = crate::camera_data::Source::Rendered;
+    let r = Recipe::for_rendered(&im.metadata);
+    let plain = develop_masked(&im, &r, &[]);
+    let masked = develop_masked(&im, &r, &[(light(3200., 8.), 1., 255)]);
+    assert!(furthest(&masked, &plain) < 1e-6);
+}
