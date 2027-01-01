@@ -1433,7 +1433,19 @@ fn entire_image_masks_round_trip_as_a_marked_full_luminance_range() {
     else {
         panic!("the masks are new to it");
     };
-    for xml in [&xml, &merged] {
+    // Into one that has the prefix for Camera Raw's own namespace, and the
+    // next one for RDF's.
+    let taken = other
+        .replace("rdf:", "rawmakase1:")
+        .replace("xmlns:rdf=", "xmlns:rawmakase1=")
+        .replace("xmlns:crs=", "xmlns:rawmakase=")
+        .replace("crs:Exposure2012", "rawmakase:Exposure2012");
+    let MergeOutcome::Written(aliased) =
+        merge(&taken, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap()
+    else {
+        panic!("the masks are new to it");
+    };
+    for xml in [&xml, &merged, &aliased] {
         let back = read(xml);
         assert_eq!(back.len(), 3);
         assert_eq!(back[0].components[0], recipe.masks[0].components[0]);

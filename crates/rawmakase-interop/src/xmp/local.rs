@@ -1314,17 +1314,21 @@ pub(crate) fn write_mask_group_based_corrections(
                             (*low, *high, *falloff, String::new())
                         }
                         // Declared here: a packet merged into may not have the
-                        // prefix, or have it for another namespace.
-                        _ => (
-                            0.,
-                            1.,
-                            [0.; 2],
-                            format!(
-                                "\n{indent}        xmlns:rawmakase=\"{}\"\n\
-                                 {indent}        {ENTIRE_IMAGE_KEY}=\"true\"",
+                        // prefix, or have it for another namespace. When that is
+                        // one this element uses, the mark takes another prefix.
+                        _ => {
+                            // Two prefixes can take at most two of the three.
+                            let prefix = ["rawmakase", "rawmakase1", "rawmakase2"]
+                                .into_iter()
+                                .find(|p| ![crs, rdf].contains(p))
+                                .unwrap_or("rawmakase");
+                            let mark = format!(
+                                "\n{indent}        xmlns:{prefix}=\"{}\"\n\
+                                 {indent}        {prefix}:{ENTIRE_IMAGE}=\"true\"",
                                 crate::xml::ns::RAWMAKASE
-                            ),
-                        ),
+                            );
+                            (0., 1., [0.; 2], mark)
+                        }
                     };
                     let a = (low - falloff[0]).clamp(0., 1.);
                     let b = low.clamp(0., 1.);
