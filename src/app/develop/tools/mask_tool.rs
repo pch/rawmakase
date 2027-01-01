@@ -151,6 +151,9 @@ pub(in crate::app) struct MaskTool {
     /// Overlay switch), until another mask is selected. `None`: it shows by
     /// [`shows_overlay_unasked`]. Read through [`Editor::mask_overlay_on`].
     pub(in crate::app) overlay_choice: Option<bool>,
+    /// The selected mask as Add, Subtract or Intersect last found it, which
+    /// shows it in red again until it is adjusted ([`Editor::composing_mask`]).
+    composing: Option<Composing>,
     /// Whether a mask adjustment slider is currently being dragged, which hides
     /// the overlay until the drag ends without changing
     /// [`Self::overlay_choice`].
@@ -267,6 +270,13 @@ impl SyncedMaskDeletion {
         }
     }
 }
+/// A mask given another part: what it was when the part was asked for.
+struct Composing {
+    /// Its adjustments then, without its parts.
+    edits: MaskGroup,
+    /// How many parts it has once the new one is made.
+    parts: usize,
+}
 /// The mask the vectorscope is pinned to, by its identity: the pin stays on
 /// it wherever deletes, duplicates or History move it, and holds nothing
 /// while the mask is gone.
@@ -300,6 +310,7 @@ impl Default for MaskTool {
             selected: None,
             component: None,
             overlay_choice: None,
+            composing: None,
             dragging_slider: false,
             brushes: [Brush::default(); 3],
             brush: 0,
@@ -423,6 +434,7 @@ impl MaskTool {
         self.selected = None;
         self.component = None;
         self.overlay_choice = None;
+        self.composing = None;
         self.pending = None;
         self.spent = SpentPress::default();
         self.drag = Drag::None;
@@ -572,6 +584,7 @@ impl MaskTool {
     fn select(&mut self, mask: Option<MaskId>, component: Option<usize>, ctx: &egui::Context) {
         if mask != self.selected {
             self.overlay_choice = None;
+            self.composing = None;
             if self.pending.is_some_and(|p| p.op.is_some()) {
                 self.drop_waiting(ctx);
             }
@@ -757,9 +770,62 @@ impl Editor {
     pub(in crate::app) fn mask_overlay_on(&self) -> bool {
         self.selected_mask().is_some_and(|m| {
             self.view.masking.overlay_choice.unwrap_or_else(|| {
-                shows_overlay_unasked(&self.core.document.edit.recipe().masks[m])
+                self.composing_mask(m)
+                    || shows_overlay_unasked(&self.core.document.edit.recipe().masks[m])
             })
         })
+    }
+    /// Notes that the selected mask is about to get another part (its Add,
+    /// Subtract and Intersect menus): where it is matters again, so it shows
+    /// in red until its next adjustment, whatever O chose before.
+    pub(in crate::app) fn compose_selected_mask(&mut self) {
+        let Some(m) = self.selected_mask() else {
+            return;
+        };
+        let mask = &self.core.document.edit.recipe().masks[m];
+        let composing = Composing {
+            edits: MaskGroup {
+                components: Vec::new(),
+                ..mask.clone()
+            },
+            parts: mask.components.len() + 1,
+        };
+        self.view.masking.composing = Some(composing);
+        self.view.masking.overlay_choice = None;
+    }
+    /// The selected mask's first adjustment after [`Self::compose_selected_mask`]
+    /// ends its composing for good: setting the slider back doesn't resume it.
+    pub(in crate::app) fn end_adjusted_composing(&mut self) {
+        let selected = self.selected_mask();
+        let Some(composing) = &mut self.view.masking.composing else {
+            return;
+        };
+        let mask = selected.map(|m| &self.core.document.edit.recipe().masks[m]);
+        match mask.filter(|mask| same_edits(mask, &composing.edits)) {
+            // An Undo that brings a deleted part back counts it again.
+            Some(mask) => composing.parts = composing.parts.max(mask.components.len()),
+            None => self.view.masking.composing = None,
+        }
+    }
+    /// Whether mask `m`, the selected one, is being given a part: one is waited
+    /// for or was made, and no adjustment followed. A part given up, or taken
+    /// back by Undo, leaves the mask as it was.
+    fn composing_mask(&self, m: usize) -> bool {
+        use crate::app::develop::tools::subject_mask::Target;
+        let Some(composing) = &self.view.masking.composing else {
+            return false;
+        };
+        let mask = &self.core.document.edit.recipe().masks[m];
+        let waits = |target: Target| matches!(target, Target::Component { mask: id, .. } if Some(id) == mask.id);
+        let made = mask.components.len() >= composing.parts;
+        let waited_for = self.waiting_shape().is_some_and(|p| p.op.is_some())
+            || self.selection.running().is_some_and(|r| waits(r.target))
+            || self
+                .selection
+                .prompting
+                .as_ref()
+                .is_some_and(|p| waits(p.request.target));
+        (made || waited_for) && same_edits(mask, &composing.edits)
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
     /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
@@ -796,6 +862,9 @@ impl Editor {
         {
             self.core.messages.warn(full.message());
             return;
+        }
+        if op.is_some() {
+            self.compose_selected_mask();
         }
         match kind {
             Kind::Brush | Kind::Luminance | Kind::EntireImage => {
@@ -3779,6 +3848,13 @@ impl Editor {
         // component belonged to the currently selected mask.
         if selected_this_mask {
             let t = &mut self.view.masking;
+            // New parts go last: deleting one before the part being given
+            // leaves that part still given, among fewer.
+            if let Some(composing) = &mut t.composing
+                && c + 1 < composing.parts
+            {
+                composing.parts -= 1;
+            }
             t.component = match t.component {
                 Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
                 _ => Some(0),
@@ -4617,6 +4693,10 @@ fn part_has_settings(part: &MaskComponent) -> bool {
         part.shape,
         MaskShape::Linear { .. } | MaskShape::EntireImage
     )
+}
+/// Whether two masks adjust alike, in all that [`mask_has_edits`] asks about.
+fn same_edits(a: &MaskGroup, b: &MaskGroup) -> bool {
+    a.amount == b.amount && a.adjust == b.adjust && a.curves == b.curves && a.filters == b.filters
 }
 /// Whether `mask` shows in red without being asked to: only while nothing else
 /// tells where it is. A gradient's outline is on the photo and the whole photo
@@ -5892,6 +5972,72 @@ mod tests {
             mask.adjust = LocalAdjust::default();
             assert!(shows_overlay_unasked(&mask), "{shapes:?}");
         }
+    }
+    /// Add, Subtract and Intersect bring the red back to an adjusted mask, from
+    /// the click until the next adjustment; a part given up or undone doesn't.
+    #[test]
+    fn giving_a_mask_a_part_shows_it_in_red_until_it_is_adjusted() {
+        let ctx = egui::Context::default();
+        let mut e = editor(&["Face"]);
+        let adjust = |e: &mut Editor, v: f32| {
+            crate::app::testing::in_edit_frame(&ctx, e, |e| {
+                e.change_edit(None, |r| r.masks[0].adjust.exposure = v)
+            });
+        };
+        let give = |e: &mut Editor, kind| {
+            crate::app::testing::in_edit_frame(&ctx, e, |e| {
+                e.create_mask(kind, Some(MaskOp::Subtract))
+            });
+        };
+        e.select_mask(Some(0), Some(0));
+        adjust(&mut e, 0.5);
+        assert!(!e.mask_overlay_on());
+        // A part made at once.
+        give(&mut e, Kind::Luminance);
+        assert!(e.mask_overlay_on());
+        adjust(&mut e, 0.6);
+        frame(&mut e, vec![]);
+        assert!(!e.mask_overlay_on());
+        // Set back to what it was when the part was asked for.
+        adjust(&mut e, 0.5);
+        frame(&mut e, vec![]);
+        assert!(!e.mask_overlay_on(), "the adjustment ended it");
+        // One drawn on the photo: red while it waits, and not once given up.
+        give(&mut e, Kind::Linear);
+        assert!(e.mask_overlay_on());
+        e.view.masking.drop_waiting(&ctx);
+        assert!(!e.mask_overlay_on());
+        // Deleting an older part leaves the new one being given; taking both
+        // back doesn't.
+        give(&mut e, Kind::Luminance);
+        let undo = |e: &mut Editor| {
+            crate::app::testing::in_edit_frame(&ctx, e, |e| e.undo());
+            frame(e, vec![]);
+        };
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.remove_component(0, 0));
+        frame(&mut e, vec![]);
+        assert!(e.mask_overlay_on(), "the new part is still there");
+        undo(&mut e);
+        assert!(e.mask_overlay_on());
+        undo(&mut e);
+        assert!(!e.mask_overlay_on());
+        // Deleting the new part itself ends it.
+        give(&mut e, Kind::Luminance);
+        let new = e.core.document.edit.recipe().masks[0].components.len() - 1;
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.remove_component(0, new));
+        frame(&mut e, vec![]);
+        assert!(!e.mask_overlay_on());
+        // O turned on and off again to look doesn't keep it from coming back.
+        e.view.masking.overlay_choice = Some(false);
+        give(&mut e, Kind::Brush);
+        assert!(e.mask_overlay_on());
+        // O still turns it off.
+        frame(&mut e, vec![key(egui::Key::O)]);
+        assert!(!e.mask_overlay_on());
+        e.view.masking.overlay_choice = None;
+        assert!(e.mask_overlay_on());
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.undo());
+        assert!(!e.mask_overlay_on(), "the part was taken back");
     }
     /// O's choice holds for the selected mask through painting and adjusting,
     /// and ends with the selection: back on that mask, the rule decides again.

@@ -459,6 +459,60 @@ fn a_generators_long_name_is_cut_to_the_longest_a_mask_holds() {
     }
 }
 
+/// An Object subtracted from an adjusted mask keeps it red for as long as the
+/// photo waits for a pick, a failed one included, and no longer.
+#[test]
+fn picking_an_object_for_an_adjusted_mask_shows_it_in_red_until_it_ends() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(10)));
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    let target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Subtract,
+    };
+    e.compose_selected_mask();
+    let request = tile(e, "Object", target);
+    aim(e, request.clone());
+    assert!(e.mask_overlay_on(), "waiting for the first pick");
+    let g = begin_aimed(e, request);
+    finish(e, g, Err(Failure::NothingThere));
+    assert!(e.selection.prompting.is_some());
+    assert!(e.mask_overlay_on(), "waiting for another try");
+    e.selection.cancel_waiting();
+    assert!(!e.mask_overlay_on());
+}
+
+/// A selection given to an adjusted mask from its Add menu shows the mask in red
+/// while it runs and once it is in, until the next adjustment; a failed one
+/// leaves the mask as it was.
+#[test]
+fn a_selection_added_to_an_adjusted_mask_shows_it_in_red() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(10)));
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    assert!(!e.mask_overlay_on());
+    let target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Subtract,
+    };
+    for (result, added) in [(Err(Failure::NoSky), false), (Ok(generated(30)), true)] {
+        e.compose_selected_mask();
+        let g = begin(e, tile(e, "Sky", target));
+        assert!(e.mask_overlay_on(), "while it runs");
+        finish(e, g, result);
+        assert_eq!(e.mask_overlay_on(), added);
+    }
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 1.);
+    assert!(!e.mask_overlay_on());
+}
+
 #[test]
 fn a_selection_becomes_one_named_mask_and_one_history_step() {
     let mut f = fixture(0.2);
