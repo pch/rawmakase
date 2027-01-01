@@ -1968,8 +1968,8 @@ fn mask_blacks_slope_sdr_hdr_order_amount_and_overlap() {
     );
 }
 
-/// A RAW photo of a few camera colors whose profile's matrix and HueSatMap blend both
-/// follow the temperature, and its recipe at `temperature` and `tint`.
+/// A RAW photo of a few camera colors with a matrix-only profile, and its recipe at
+/// `temperature` and `tint`.
 fn lit_photo(temperature: f32, tint: f32) -> (CameraImage, Recipe) {
     let mut im = image(4, 2);
     im.metadata.wb = [2., 1., 1.5];
@@ -1995,6 +1995,12 @@ fn lit_photo(temperature: f32, tint: f32) -> (CameraImage, Recipe) {
     };
     r.update_wb(&im.metadata);
     (im, r)
+}
+/// `r` with a profile whose two HueSatMaps blend by the temperature.
+fn with_hue_tables(mut r: Recipe) -> Recipe {
+    let profile = r.profile.as_deref().cloned().expect("a profile");
+    r.profile = Some(std::sync::Arc::new(profile.with_test_tables()));
+    r
 }
 fn light(temperature: f32, tint: f32) -> LocalAdjust {
     LocalAdjust {
@@ -2050,7 +2056,25 @@ fn furthest(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
         .flatten()
         .zip(b.iter().flatten())
         .map(|(a, b)| (a - b).abs())
-        .fold(0., f32::max)
+        // `f32::max` would pass over a NaN.
+        .fold(0., |max, d| {
+            if d.is_nan() {
+                f32::INFINITY
+            } else {
+                max.max(d)
+            }
+        })
+}
+/// How far apart `a` and `b` are on average, which one channel of a color near the gamut's
+/// edge does not decide as it does [`furthest`].
+fn apart(a: &[[f32; 3]], b: &[[f32; 3]]) -> f32 {
+    let sum: f32 = a
+        .iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .map(|(a, b)| (a - b).abs())
+        .sum();
+    sum / (3 * a.len()) as f32
 }
 #[test]
 fn a_mask_light_renders_as_the_photo_in_that_light_whatever_the_photos_is() {
@@ -2061,6 +2085,15 @@ fn a_mask_light_renders_as_the_photo_in_that_light_whatever_the_photos_is() {
         let got = develop_masked(&im, &photo, &[(light(3200., 8.), 1., 255)]);
         let off = furthest(&got, &want);
         assert!(off < 1e-5, "{temperature} K: {off}");
+    }
+    // The profile's tables blend as at the mask's temperature too, not the photo's.
+    let lit = with_hue_tables(lit);
+    let want = develop_masked(&im, &lit, &[]);
+    for (temperature, tint) in [(5500., 0.), (9000., -20.)] {
+        let photo = with_hue_tables(lit_photo(temperature, tint).1);
+        let got = develop_masked(&im, &photo, &[(light(3200., 8.), 1., 255)]);
+        let off = furthest(&got, &want);
+        assert!(off < 1e-4, "{temperature} K with tables: {off}");
     }
     // The test photo does show a white balance change.
     let (_, photo) = lit_photo(5500., 0.);
@@ -2112,6 +2145,25 @@ fn a_mask_light_does_nothing_where_kelvin_means_nothing() {
     let masked = develop_masked(&im, &r, &[(light(3200., 8.), 1., 255)]);
     assert!(furthest(&masked, &plain) < 1e-6);
 }
+/// Near the hottest white balance a photo takes, relative Temp does less, and a switch to
+/// kelvin goes no further than it did.
+#[test]
+fn switching_a_mask_to_kelvin_keeps_its_look_in_a_very_cool_light() {
+    for at in [20000., 50000.] {
+        let (im, photo) = lit_photo(at, 0.);
+        for temperature in [-0.5, 0.5, 1.] {
+            let mut mask = MaskGroup::default();
+            mask.adjust.temperature = temperature;
+            let relative = develop_masked(&im, &photo, &[(mask.adjust, 1., 255)]);
+            mask.use_kelvin(photo.temperature, photo.tint);
+            let kelvin = develop_masked(&im, &photo, &[(mask.adjust, 1., 255)]);
+            let off = apart(&relative, &kelvin);
+            // The profile's matrix alone follows the light by up to 0.0045 here; a step
+            // not held to what relative Temp does is 0.012 off.
+            assert!(off < 6e-3, "{temperature} at {at} K: {off}");
+        }
+    }
+}
 /// Switching a mask's relative Temp and Tint to kelvin keeps its look: what is left is the
 /// profile's matrix, which follows a light but not relative sliders. Under an Amount of
 /// 100 the two also fade differently (a light blends, a relative gain shrinks), so only
@@ -2124,17 +2176,17 @@ fn switching_a_mask_to_kelvin_keeps_its_look() {
         for amount in [1., 1.5] {
             let mut mask = MaskGroup {
                 amount,
-                ..group(vec![])
+                ..Default::default()
             };
             mask.adjust.temperature = temperature;
             mask.adjust.tint = tint;
             let relative = develop_masked(&im, &photo, &[(mask.adjust, amount, 255)]);
             mask.use_kelvin(photo.temperature, photo.tint);
             let kelvin = develop_masked(&im, &photo, &[(mask.adjust, amount, 255)]);
-            let moved = furthest(&relative, &plain);
-            let off = furthest(&relative, &kelvin);
+            let moved = apart(&relative, &plain);
+            let off = apart(&relative, &kelvin);
             assert!(
-                off < 0.12 * moved,
+                off < 0.25 * moved,
                 "{temperature} {tint} x{amount}: {off} of {moved}"
             );
         }

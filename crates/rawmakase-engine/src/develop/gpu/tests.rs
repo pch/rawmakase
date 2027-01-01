@@ -8371,15 +8371,19 @@ fn gpu_mask_lights_match_cpu() -> Result<()> {
     let mut gpu = Processor::new(&Default::default())?;
     let cancel = AtomicBool::new(false);
     let source = Source::new(&image);
-    for adjust in [
-        vec![light(3200., 8.)],
-        vec![light(3200., 8.), light(8000., -5.)],
-        vec![relative, light(3200., 8.)],
-    ] {
+    let matrix_only = CameraProfile::camera_matrix_default(&metadata).unwrap();
+    // Two HueSatMaps, which a mask's light blends its own way.
+    let tables = matrix_only.clone().with_test_tables();
+    for (profile, adjust) in [&matrix_only, &tables].into_iter().flat_map(|profile| {
+        [
+            vec![light(3200., 8.)],
+            vec![light(3200., 8.), light(8000., -5.)],
+            vec![relative, light(3200., 8.)],
+        ]
+        .map(|adjust| (profile, adjust))
+    }) {
         let mut recipe = Recipe {
-            profile: Some(Arc::new(
-                CameraProfile::camera_matrix_default(&metadata).unwrap(),
-            )),
+            profile: Some(Arc::new(profile.clone())),
             temperature: 5500.,
             ..Default::default()
         };
@@ -8422,7 +8426,14 @@ fn gpu_mask_lights_match_cpu() -> Result<()> {
             .flatten()
             .zip(expected.pixels.iter().flatten())
             .map(|(a, b)| (a - b).abs())
-            .fold(0., f32::max);
+            // `f32::max` would pass over a NaN.
+            .fold(0., |max, d| {
+                if d.is_nan() {
+                    f32::INFINITY
+                } else {
+                    max.max(d)
+                }
+            });
         assert!(max < 1e-4, "{adjust:?}: max {max}");
     }
     Ok(())

@@ -17,7 +17,7 @@
 //! - Sharpness and Noise change the finishing sharpening and noise reduction.
 use crate::color::curve::{CurveLut, ToneCurve};
 use crate::color::hdr_curve::HdrPointCurve;
-use crate::model::masks::{LOCAL_TEMP_RECIPROCAL, LOCAL_TINT_UNITS, LocalAdjust, LocalCurves};
+use crate::model::masks::{LOCAL_TINT_UNITS, LocalAdjust, LocalCurves, warmest_local_reciprocal};
 use crate::{camera_data::Metadata, model::recipe::Recipe};
 
 /// Precomputed 4097-sample 1D LUTs for a mask's point curves scaled by its
@@ -297,8 +297,7 @@ impl LocalMath {
                 .and_then(|p| p.white_balance(temperature, tint, m))
         };
         let t = r.temperature;
-        let warmer =
-            1. / (1. / t - LOCAL_TEMP_RECIPROCAL).max(1. / crate::model::recipe::TEMPERATURE_MAX);
+        let warmer = 1. / warmest_local_reciprocal(t);
         let white_balance = match (
             wb(t, r.tint),
             wb(warmer, r.tint),

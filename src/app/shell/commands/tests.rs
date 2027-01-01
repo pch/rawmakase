@@ -4287,3 +4287,42 @@ fn a_kelvin_masks_temp_and_tint_are_advertised_in_its_units() {
         }
     }
 }
+
+/// A MIDI control covers the range its mask's Temp and Tint take: kelvin and tint units on
+/// a Kelvin mask, the relative sliders' on any other.
+#[test]
+fn a_control_covers_the_range_its_masks_white_balance_takes() {
+    let (mut e, ctx) = editor();
+    let masks = &mut e.core.document.edit.setup_mut().masks;
+    masks.push(Default::default());
+    masks.push(Default::default());
+    masks[1].use_kelvin(5500., 0.);
+    for (name, mask, at) in [
+        ("temperature", 0, [-100., 0., 100.]),
+        ("tint", 0, [-100., 0., 100.]),
+        (
+            "temperature",
+            1,
+            [2000., 2000. + 48000. * 64. / 127., 50000.],
+        ),
+        ("tint", 1, [-150., 0., 150.]),
+    ] {
+        for (value, want) in [0, 64, 127].into_iter().zip(at) {
+            let state = e.command_state();
+            let param = Param::parse(name).unwrap();
+            let mut command = Command::new(Operation::ControlValue(param, value));
+            command.target = Target {
+                mask: Some(mask),
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            };
+            e.execute_command(command, &ctx).unwrap();
+            let got = e.command_state().masks[mask].values[name];
+            assert!(
+                (got - want).abs() < 1.,
+                "{name} of mask {mask} at {value}: {got}"
+            );
+        }
+    }
+}

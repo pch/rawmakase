@@ -383,6 +383,16 @@ pub struct BrushStroke {
 /// How far a mask's relative Temp at ±1 (Lightroom's ±100) moves the photo's white
 /// balance, in reciprocal kelvin.
 pub const LOCAL_TEMP_RECIPROCAL: f32 = 50e-6;
+/// The reciprocal temperature a mask's relative Temp at +1 warms a photo at `temperature`
+/// kelvin to. It stops at the hottest white balance a recipe holds, so in a very cool
+/// light each step of Temp is smaller than [`LOCAL_TEMP_RECIPROCAL`].
+pub fn warmest_local_reciprocal(temperature: f32) -> f32 {
+    (1. / temperature - LOCAL_TEMP_RECIPROCAL).max(1. / super::recipe::TEMPERATURE_MAX)
+}
+/// How far relative Temp at ±1 moves a photo at `temperature` kelvin, in reciprocal kelvin.
+fn local_temp_step(temperature: f32) -> f32 {
+    (1. / temperature - warmest_local_reciprocal(temperature)).max(0.)
+}
 /// How far a mask's relative Tint at ±1 moves the photo's, in tint units.
 pub const LOCAL_TINT_UNITS: f32 = 50.;
 /// The light in a mask, as a RAW photo's own Temperature (kelvin) and Tint name one:
@@ -411,8 +421,14 @@ impl MaskWhiteBalance {
     /// further. A light further away than the sliders reach is held at their ends.
     pub fn relative_to(&self, temperature: f32, tint: f32, amount: f32) -> [f32; 2] {
         let over = amount.max(1.);
+        let apart = 1. / temperature - 1. / self.temperature;
         [
-            (1. / temperature - 1. / self.temperature) / LOCAL_TEMP_RECIPROCAL,
+            // At the hottest white balance a step is nothing, and so may `apart` be.
+            if apart == 0. {
+                0.
+            } else {
+                apart / local_temp_step(temperature)
+            },
             (self.tint - tint) / LOCAL_TINT_UNITS,
         ]
         .map(|v| (v / over).clamp(-1., 1.))
@@ -422,7 +438,7 @@ impl MaskWhiteBalance {
     /// may hold: the inverse of [`Self::relative_to`].
     pub fn from_relative(relative: [f32; 2], temperature: f32, tint: f32) -> Self {
         use super::recipe::{TEMPERATURE_MAX, TEMPERATURE_MIN, TINT_LIMIT};
-        let reciprocal = (1. / temperature - relative[0] * LOCAL_TEMP_RECIPROCAL)
+        let reciprocal = (1. / temperature - relative[0] * local_temp_step(temperature))
             .clamp(1. / TEMPERATURE_MAX, 1. / TEMPERATURE_MIN);
         Self {
             temperature: (1. / reciprocal).clamp(TEMPERATURE_MIN, TEMPERATURE_MAX),
@@ -1428,6 +1444,19 @@ mod tests {
         strong.use_relative(5000., 0.);
         assert!((strong.adjust.temperature + 0.8).abs() < 1e-3);
         assert!((strong.adjust.tint - 0.8).abs() < 1e-3);
+        // In a very cool photo relative Temp reaches less far, and none at the hottest.
+        for (at, relative) in [(20000., 0.6), (20000., -0.6), (50000., 0.)] {
+            let mut mask = MaskGroup::default();
+            mask.adjust.temperature = relative;
+            mask.use_kelvin(at, 0.);
+            mask.use_relative(at, 0.);
+            let back = mask.adjust.temperature;
+            assert!((back - relative).abs() < 1e-3, "{at} K: {back}");
+        }
+        let mut hottest = MaskGroup::default();
+        hottest.adjust.temperature = -0.5;
+        hottest.use_kelvin(50000., 0.);
+        assert_eq!(hottest.adjust.white_balance.unwrap().temperature, 50000.);
         // Past the hottest and coldest light a recipe holds.
         for (relative, at) in [(1., 40000.), (-1., 2000.)] {
             let light = MaskWhiteBalance::from_relative([relative; 2], at, 140. * relative);
