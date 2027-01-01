@@ -775,12 +775,9 @@ fn warps_2(ops: &[Opcode], frame: [f32; 2]) -> Option<(usize, Warp)> {
     if last > first + 1 {
         return None;
     }
-    // Nor before them anything that could move the image, as TrimBounds (6) does: the warps
-    // are about the whole one. Vignettes, bad pixels, maps and gains leave it in place.
-    if !ops[..first]
-        .iter()
-        .all(|op| matches!(op.id, 3..=5 | 7..=13))
-    {
+    // Nor anywhere something else that could move the image, as TrimBounds (6) and opcodes
+    // this reader doesn't know: the warps are about the whole one.
+    if ops.iter().any(|op| !matches!(op.id, 1..=5 | 7..=14)) {
         return None;
     }
     let mut warps = (applied.iter())
@@ -1182,7 +1179,12 @@ mod tests {
             ),
             (vec![(14, 1, ca(0.899, 0.9)), old()], [0.8; 2]),
             (vec![(14, 1, reciprocal), old()], [0.8; 2]),
-            // TrimBounds before a warp, which moves what it is about; a gain map doesn't.
+            // TrimBounds before or after a warp, which moves what it is about or what it
+            // makes; a gain map doesn't.
+            (
+                vec![(14, 1, new(0.9)), old(), (6, 1, vec![0; 16])],
+                [0.8; 2],
+            ),
             (
                 vec![(6, 1, vec![0; 16]), (14, 1, new(0.9)), old()],
                 [0.8; 2],
