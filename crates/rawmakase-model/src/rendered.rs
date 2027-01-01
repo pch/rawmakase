@@ -529,6 +529,15 @@ impl HdrHistogram {
 }
 
 impl HdrImage {
+    /// The photo's brightest channel (linear, 1 = graphics white), at most
+    /// [`HdrImage::peak`]; 0 of no pixels.
+    pub fn brightest(&self) -> f32 {
+        use rayon::prelude::*;
+        self.pixels
+            .par_iter()
+            .map(|p| p.iter().fold(0., |a: f32, v| a.max(*v)))
+            .reduce(|| 0., f32::max)
+    }
     /// The master's histogram ([`HdrHistogram`]).
     pub fn histogram(&self) -> HdrHistogram {
         let to_srgb = crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb();

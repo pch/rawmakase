@@ -567,7 +567,6 @@ fn prepare_inner(
                         )?
                     };
                 filter_notices.extend(rt_notices);
-                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark {
                     if !w.apply_hdr(&mut master) {
                         notice =
@@ -575,6 +574,7 @@ fn prepare_inner(
                     }
                     w.apply(&mut base);
                 }
+                hdr_peak = Some(master.brightest());
                 super::Pixels::GainMap(super::GainMapPixels::new(base, &master)?)
             } else {
                 let (mut master, rt_notices) = backend.render_hdr_with_filters(
@@ -586,13 +586,13 @@ fn prepare_inner(
                     cancel,
                 )?;
                 filter_notices.extend(rt_notices);
-                hdr_peak = Some(master.peak);
                 if let Some(w) = &watermark
                     && !w.apply_hdr(&mut master)
                 {
                     notice =
                         Some("the watermark's text has no characters its font can draw".into());
                 }
+                hdr_peak = Some(master.brightest().min(output.transfer.most()));
                 super::Pixels::Hdr(super::HdrPixels::encode(&master, output))
             }
         }

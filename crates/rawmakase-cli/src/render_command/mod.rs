@@ -1088,6 +1088,7 @@ fn developer_output(
         for notice in &notices {
             writeln!(console.err, "{}: {}", output.display(), notice.message)?;
         }
+        let peak = out.brightest();
         let rendered = rendered::Rendered {
             width: out.width,
             height: out.height,
@@ -1099,7 +1100,7 @@ fn developer_output(
             "{}x{} HDR master, peak {} | total {:?}",
             out.width,
             out.height,
-            out.peak,
+            peak,
             started.elapsed()
         )?;
         return Ok(());
@@ -1141,7 +1142,7 @@ fn developer_output(
                     cancel,
                 )?
             };
-            let (w, h, peak) = (master.width, master.height, master.peak);
+            let (w, h, peak) = (master.width, master.height, master.brightest());
             let pixels = export::Pixels::GainMap(export::GainMapPixels::new(base, &master)?);
             (w, h, peak, pixels, notices)
         } else {
@@ -1153,7 +1154,8 @@ fn developer_output(
                 &resolved_filters,
                 cancel,
             )?;
-            let (w, h, peak) = (master.width, master.height, master.peak);
+            let (w, h) = (master.width, master.height);
+            let peak = master.brightest().min(encoding.transfer.most());
             let pixels = export::Pixels::Hdr(export::HdrPixels::encode(&master, encoding));
             (w, h, peak, pixels, notices)
         };

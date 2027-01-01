@@ -534,7 +534,8 @@ fn an_hdr_export_checks_its_own_encoding_in_the_targets_format() -> Result<()> {
 fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let image = synthetic(96, 48);
-    let recipe = hdr_recipe(&image);
+    let mut recipe = hdr_recipe(&image);
+    recipe.hdr.limit = 8.;
     let photo = photo(image, &dir.path().join("in.dng"), dir.path(), recipe);
     let gain = HdrOutput {
         gamut: HdrGamut::Rec709,
@@ -573,10 +574,6 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
             / u32::from_be_bytes(meta[at + 4..at + 8].try_into().unwrap()) as f32
     };
     let (min, max) = (rational(21), rational(29));
-    assert!(
-        (rational(13) - 4.).abs() < 1e-3,
-        "the alternate's headroom is the limit"
-    );
     // The base is the SDR rendition, as the SDR JPEG export writes it.
     let mut sdr = settings(None);
     sdr.choose_format(Format::Jpeg);
@@ -600,12 +597,20 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
         .pixels()
         .zip(map.pixels())
         .map(|(b, g)| {
-            let lin = crate::color::srgb_decode(b.0[1] as f32 / 255.);
             let gain = (min + (max - min) * g.0[0] as f32 / 255.).exp2();
-            (lin + k) * gain - k
+            let lin = b.0.map(|v| crate::color::srgb_decode(v as f32 / 255.));
+            let [r, g, b] = lin.map(|v| (v + k) * gain - k);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
         })
         .fold(0f32, f32::max);
     assert!(peak > 2., "{peak}");
+    // The alternate's headroom is that light's, not the limit's 8 stops.
+    let headroom = rational(13);
+    assert!(
+        (headroom - peak.log2()).abs() < 0.05 && headroom < 7.,
+        "{headroom} {}",
+        peak.log2()
+    );
     Ok(())
 }
 

@@ -1299,8 +1299,13 @@ pixels and metadata, and the gain map turns it into the HDR master on a display 
 headroom. The map is one 8-bit channel the base's size, computed in the base's color
 space (sRGB primaries, linear) from luminance as log2 of (HDR + 1/64) / (SDR + 1/64),
 between its minimum and maximum over the photo, gamma 1. The base's headroom is 0 and
-the alternate's log2 of 2^limit. The SDR rendition's sliders (`crs:SDR*`), which Camera
-Raw's base follows, render in the base as in SDR exports, where they render. The file is laid out as libultrahdr writes it: the base
+the alternate's that of the photo's brightest pixel, log2 of its luminance: a viewer shows
+the map in full from that headroom on, and a share of it below. Until 2027-01-01 it was the
+HDR limit, and a display that could show all of the photo's light but not the limit's dimmed
+the photo. Camera Raw 17.5 and 18.0 write the photo's own too: four exports at limits of 4
+and 8 say 2.89 to 3.66 stops, within 0.2 of their brightest pixel's luminance. The SDR rendition's
+sliders (`crs:SDR*`), which Camera Raw's base follows, render in the base as in SDR exports,
+where they render. The file is laid out as libultrahdr writes it: the base
 with an ISO 21496-1 version marker and an MPF index, then the map's grayscale JPEG with
 the metadata in APP2. A gain map's gamut is the base's, Rec. 709.
 

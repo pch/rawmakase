@@ -81,7 +81,7 @@ impl GainMapPixels {
             .par_iter()
             .map(|p| p.map(|v| crate::color::srgb_decode(v.clamp(0., 1.))))
             .collect();
-        let (map, metadata) = gain_map::compute(&sdr, &hdr, master.peak)?;
+        let (map, metadata) = gain_map::compute(&sdr, &hdr)?;
         Ok(Self {
             base,
             map,
