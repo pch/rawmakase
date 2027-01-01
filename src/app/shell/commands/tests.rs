@@ -4250,3 +4250,40 @@ fn create_and_add_mask_end_active_mask_drag() {
     .unwrap();
     assert!(!e.view.masking.has_active_drag());
 }
+
+/// A client reads from `state` and `capabilities` which units and range a mask's Temp and
+/// Tint take, and the values at that range's ends are set as given.
+#[test]
+fn a_kelvin_masks_temp_and_tint_are_advertised_in_its_units() {
+    let (mut e, ctx) = editor();
+    let masks = &mut e.core.document.edit.setup_mut().masks;
+    masks.push(Default::default());
+    masks.push(Default::default());
+    masks[1].use_kelvin(5500., 0.);
+    let state = serde_json::to_value(e.command_state()).unwrap();
+    assert_eq!(state["masks"][0]["white_balance"], "relative");
+    assert_eq!(state["masks"][1]["white_balance"], "kelvin");
+    let listed = serde_json::to_value(parameter::capabilities()).unwrap();
+    for listed in listed.as_array().unwrap() {
+        let name = listed["name"].as_str().unwrap();
+        let Some(range) = listed.get("kelvin_mask") else {
+            assert!(!["temperature", "tint"].contains(&name), "{name}");
+            continue;
+        };
+        assert_eq!(listed["mask_unit"], "percent");
+        for end in ["min", "max"] {
+            let value = range[end].as_f64().unwrap() as f32;
+            let state = e.command_state();
+            let mut command = Command::new(Operation::Set(Param::parse(name).unwrap(), value));
+            command.target = Target {
+                mask: Some(1),
+                generation: Some(state.generation),
+                revision: Some(state.revision),
+                ..Default::default()
+            };
+            e.execute_command(command, &ctx).unwrap();
+            let got = e.command_state().masks[1].values[name];
+            assert!((got - value).abs() < 0.5, "{name} {end}: {got}");
+        }
+    }
+}

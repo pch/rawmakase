@@ -700,7 +700,7 @@ impl Server {
         self.send(Request::State, None).await
     }
     #[tool(
-        description = "Discover supported actions, parameter names, units, ranges, crop/curve limits and mask support.",
+        description = "Discover supported actions, parameter names, units, ranges, crop/curve limits and mask support. On a mask whose white_balance in get_state is kelvin, a parameter's kelvin_mask range replaces its mask range.",
         annotations(read_only_hint = true)
     )]
     async fn get_capabilities(&self) -> CallToolResult {
