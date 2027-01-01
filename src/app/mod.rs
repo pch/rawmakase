@@ -1225,6 +1225,9 @@ fn run_window(
         // share the UI's wgpu device.
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_options(),
+        // egui's dithering hides the rounding to 8 bits. A surface of half floats rounds
+        // nothing and would show the noise itself, its black a mix of 0 and values above it.
+        dithering: !float_surface(),
         ..Default::default()
     };
     // eframe::run_native, with window events passing through SurfaceGate.
@@ -1422,6 +1425,18 @@ impl winit::application::ApplicationHandler<eframe::UserEvent> for SurfaceGate<'
         self.inner.memory_warning(event_loop);
     }
 }
+/// Whether the window's surface is to hold 16-bit floats, where the GPU offers them, for
+/// light above SDR white: always on macOS, and elsewhere where a display can show it when the
+/// window opens.
+fn float_surface() -> bool {
+    #[cfg(target_os = "linux")]
+    let shows_light = crate::window_platform::display::wayland::any_output_has_headroom();
+    #[cfg(windows)]
+    let shows_light = crate::window_platform::display::any_display_supports_hdr();
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let shows_light = cfg!(target_os = "macos");
+    shows_light
+}
 /// The UI's wgpu device also renders previews (see `develop::gpu`): prefer the
 /// discrete GPU (egui's default, unless `WGPU_POWER_PREF` says otherwise) and ask
 /// for the storage limits full-resolution regions need. On Linux the window's GPU
@@ -1480,9 +1495,8 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     #[cfg(target_os = "linux")]
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
-            (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::window_platform::display::wayland::any_output_has_headroom())
-            .then_some(wgpu::TextureFormat::Rgba16Float)
+            (formats.contains(&wgpu::TextureFormat::Rgba16Float) && float_surface())
+                .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
     }
@@ -1495,9 +1509,8 @@ fn wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
     #[cfg(windows)]
     {
         options.surface_format_selector = Some(std::sync::Arc::new(|formats| {
-            (formats.contains(&wgpu::TextureFormat::Rgba16Float)
-                && crate::window_platform::display::any_display_supports_hdr())
-            .then_some(wgpu::TextureFormat::Rgba16Float)
+            (formats.contains(&wgpu::TextureFormat::Rgba16Float) && float_surface())
+                .then_some(wgpu::TextureFormat::Rgba16Float)
         }));
         options.linear_float_surface = true;
     }
