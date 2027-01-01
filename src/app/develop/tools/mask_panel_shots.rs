@@ -164,6 +164,21 @@ fn shots_mask_panel() {
         e.core.document.edit.setup_mut().masks = vec![group("", vec![linear()])];
         e.select_mask(Some(0), Some(0));
     });
+    drawer("mask-panel-entire-image", 900., |e| {
+        let mut minus = radial();
+        minus.op = MaskOp::Subtract;
+        e.core.document.edit.setup_mut().masks = vec![
+            group(
+                "Base grade",
+                vec![MaskComponent::new(MaskShape::EntireImage), minus],
+            ),
+            group(
+                "Entire Image",
+                vec![MaskComponent::new(MaskShape::EntireImage)],
+            ),
+        ];
+        e.select_mask(Some(0), Some(0));
+    });
     drawer("mask-panel-single-brush", 1150., |e| {
         e.core.document.edit.setup_mut().masks = vec![group("", vec![brush()])];
         e.select_mask(Some(0), Some(0));

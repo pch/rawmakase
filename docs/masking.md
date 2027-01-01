@@ -5,7 +5,8 @@ against Lightroom yet, and details may change.
 
 The Masking tool (Shift+W) works like Lightroom Classic's Masking panel for the
 masks that need no AI model: Brush, Linear Gradient, Radial Gradient, Color Range and
-Luminance Range, plus **Select Subject**, **Select Sky**, **Select Background** and
+Luminance Range, plus **Entire Image**, which Lightroom doesn't have, and
+**Select Subject**, **Select Sky**, **Select Background** and
 **Select Object**, which run models on this computer (below). People and Depth masks
 are not implemented yet.
 
@@ -167,6 +168,13 @@ model's; removing the sky model removes it.
   refused, keeping the five). Luminance
   Range starts at the brightest half and has Range and Falloff sliders; click a
   tone to select tones like it, or drag a box to select the tones in it.
+- **Entire Image** covers the whole photo, at once and with nothing to set. Its
+  adjustments add to the global sliders instead of changing them, so a look or a
+  second grade can have its own name, eye and Amount, and go to other photos by
+  itself (Sync and Copy with only that mask, or a preset). It combines like any
+  other part: start from it and **Subtract** a subject or a gradient for
+  "everything except". It has no key by default (`mask:new_entire_image`), no pin
+  and no settings card; clicks on the photo zoom and pan while it is selected.
 - **Mask list:** opens with the first mask selected when the photo already has
   masks. Click to select, click the selected mask again to select none (a clear
   view of the photo without leaving Masking), double-click to rename, the eye
@@ -189,7 +197,8 @@ model's; removing the sky model removes it.
   of its own (a brush, radial gradient's feather, color or luminance range, or
   an AI selection's Regenerate / Refine), they appear in a collapsible card
   pinned in the right drawer; click its header to collapse or re-expand it. A
-  Linear Gradient has no settings of its own, so no card is shown. Below the
+  Linear Gradient or Entire Image has no settings of its own, so no card is
+  shown. Below the
   divider, **Amount** and the local adjustment sliders scroll independently and
   keep their scroll position when switching masks.
 - **Brush:** **Paint** or **Erase**; drag to paint, and hold **Option/Alt** to
@@ -245,8 +254,16 @@ model's; removing the sky model removes it.
 - For every rendered pixel the weight of each mask is evaluated at its image
   position: gradients analytically, brushes from an image-space raster (at least four
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and
+  Entire Image is full coverage at every position, and
   ranges from the pixel's developed color without local adjustments (Oklab
   chromaticity for Color Range, Oklab lightness for Luminance Range).
+- A recipe with an Entire Image part is saved as schema 23, so releases before it
+  refuse the edit rather than fail on the mask; a catalog keeps catalog version 7,
+  as with a box sample below. XMP has no such mask: a sidecar holds a luminance
+  range over every tone (`LumRange` 0 0 1 1), which covers the same pixels in
+  Lightroom, marked `rawmakase:EntireImage`. Read back, a marked range that still
+  covers every tone is Entire Image; narrowed in Lightroom, or with the mark
+  dropped, it is a Luminance Range.
 - A box's Color Range sample is one sample, as in Lightroom: the box's main
   colors, up to four, each selecting as a click on it would with Refine. They
   are found by k-means over the box's pixels in the space Color Range compares

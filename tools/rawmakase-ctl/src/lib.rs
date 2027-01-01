@@ -245,8 +245,8 @@ enum Command {
     },
     /// Inspect an output job (completed means its file has been published)
     Job { id: u64 },
-    /// Create a mask on the open photo (Subject/Sky/Background, luminance or
-    /// color range, linear or radial gradient)
+    /// Create a mask on the open photo (Subject/Sky/Background, the entire
+    /// image, luminance or color range, linear or radial gradient)
     CreateMask {
         /// Optional mask name (at most 256 UTF-8 bytes)
         #[arg(long)]
@@ -546,6 +546,8 @@ enum MaskSourceArgs {
     Sky,
     /// Select Background (via the AI Masks extension)
     Background,
+    /// The whole photo
+    EntireImage,
     /// Display luminance range (0..=1)
     LuminanceRange {
         #[arg(long)]
@@ -602,6 +604,7 @@ impl MaskSourceArgs {
             Self::Subject => MaskSource::Subject,
             Self::Sky => MaskSource::Sky,
             Self::Background => MaskSource::Background,
+            Self::EntireImage => MaskSource::EntireImage,
             Self::LuminanceRange {
                 low,
                 high,
@@ -2634,6 +2637,10 @@ mod tests {
         assert_eq!(
             parse(&["create-mask", "background"]),
             [json!({"cmd":"create_mask","kind":"background"})]
+        );
+        assert_eq!(
+            parse(&["create-mask", "entire-image"]),
+            [json!({"cmd":"create_mask","kind":"entire_image"})]
         );
         assert_eq!(
             parse(&[

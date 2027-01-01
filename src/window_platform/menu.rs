@@ -203,6 +203,7 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
             command("mask:new_radial", "Radial Gradient"),
             command("mask:new_color_range", "Color Range"),
             command("mask:new_luminance_range", "Luminance Range"),
+            command("mask:new_entire_image", "Entire Image"),
         ],
     ),
     (

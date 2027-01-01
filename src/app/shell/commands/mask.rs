@@ -43,6 +43,7 @@ impl Editor {
             MaskSource::Subject | MaskSource::Sky | MaskSource::Background => {
                 Err(Error::new("invalid_request", "AI masks run asynchronously"))
             }
+            MaskSource::EntireImage => Ok(MaskShape::EntireImage),
             MaskSource::LuminanceRange { low, high, falloff } => {
                 Ok(MaskShape::LuminanceRange { low, high, falloff })
             }

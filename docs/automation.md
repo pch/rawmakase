@@ -235,7 +235,8 @@ on the photo is refused with `already_exists`. Each edit may advance the revisio
 use `--state` to obtain the next target guards from the same reply.
 
 `create-mask` and `add-mask-component` accept `subject`, `sky`, `background`,
-`luminance-range`, `color-range`, `linear` and `radial`. AI masks (`subject`,
+`entire-image` (the whole photo, with no fields of its own), `luminance-range`,
+`color-range`, `linear` and `radial`. AI masks (`subject`,
 `sky`, `background`) run through the bundled AI Masks extension on a cataloged
 photo and wait up to 60 seconds by default (`--no-wait` returns `selection_id`
 immediately for polling with `selection <ID>`; `--timeout` sets the wait limit).
@@ -405,7 +406,7 @@ use target guards for a sequence that must refer to the same edit.
 | `preview`, `export` | absolute `path`, optional `max_edge`, optional `target`; `export` also optional `fit` (`mode`, sizes and optional `unit`), `color_space` (`srgb`, `adobe-rgb` or `prophoto`, TIFF only), `quality` (1–100, JPEG/JPEG XL only), `ppi` (1–10000, default 240), and `output_sharpening` (`media`, `amount` or custom parameters) | Captured output job |
 | `measure` | optional `max_edge` (1…16384, default 1600) or `full: true`, optional `color_space`: `srgb` (default), `melissa`, `adobe-rgb` or `prophoto`, optional `histogram: true`, optional `regions` (up to 32 `{label?, x, y, width, height}` in `[0, 1]`), optional `target` | Captured in-memory measurement job (`measurement` on completion) |
 | `job` | `job_id` | Output status |
-| `create_mask` | `kind` (`subject`, `sky`, `background`, `luminance_range`, `color_range`, `linear`, `radial`) with its fields, optional `name`, optional `target` (without `mask`) | `mask`, `component` and `status: "completed"` for ranges/gradients, or `selection_id` and `status: "running"` for AI masks |
+| `create_mask` | `kind` (`subject`, `sky`, `background`, `entire_image`, `luminance_range`, `color_range`, `linear`, `radial`) with its fields, optional `name`, optional `target` (without `mask`) | `mask`, `component` and `status: "completed"` for the entire image, ranges and gradients, or `selection_id` and `status: "running"` for AI masks |
 | `add_mask_component` | `op` (`add`, `subtract`, `intersect`), `kind` with its fields, required `target` with `mask`, `generation` and `revision` | `mask`, `component` and `status: "completed"`, or `selection_id` and `status: "running"` |
 | `invert_mask` | optional `component`, required `target` with `mask`, `generation` and `revision` | `mask`, optional `component`, `status: "completed"` |
 | `delete_mask` | optional `component`, required `target` with `mask`, `generation` and `revision` | `mask`, optional `component`, `status: "completed"` |

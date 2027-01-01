@@ -401,6 +401,7 @@ names where they have one. Fixed commands keep their keys.
 | `mask:new_radial` | New radial gradient mask |
 | `mask:new_color_range` | New color range mask |
 | `mask:new_luminance_range` | New luminance range mask (no key by default) |
+| `mask:new_entire_image` | New entire image mask (no key by default) |
 | `mask:new_object` | New object mask (no key by default) |
 | `mask:new_subject` | New subject mask (no key by default) |
 | `mask:new_sky` | New sky mask (no key by default) |

@@ -2754,7 +2754,8 @@ impl Editor {
                 self.guided_keys(ctx);
             }
             // New masks: K brush, M linear, Shift+M radial, Shift+J color range,
-            // plus unbound-by-default luminance range and AI selection masks.
+            // plus unbound-by-default luminance range, entire image and AI
+            // selection masks.
             {
                 use crate::app::develop::tools::mask_tool::Kind;
                 use crate::app::develop::tools::subject_mask::Feature;
@@ -2769,6 +2770,8 @@ impl Editor {
                     Some(Kind::Color)
                 } else if self.keys(ctx).take(&b::NEW_LUMINANCE_RANGE_MASK).is_some() {
                     Some(Kind::Luminance)
+                } else if self.keys(ctx).take(&b::NEW_ENTIRE_IMAGE_MASK).is_some() {
+                    Some(Kind::EntireImage)
                 } else {
                     None
                 };

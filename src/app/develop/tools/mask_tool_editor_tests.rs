@@ -1842,6 +1842,32 @@ fn a_press_in_the_frame_of_the_key_that_drops_its_gradient_drags_nothing() {
     }
 }
 
+/// An Entire Image part has nothing on the photo to edit, so a click zooms
+/// while it is selected and changes nothing.
+#[test]
+fn a_click_zooms_with_an_entire_image_part_selected() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(
+        &ctx,
+        vec![MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::EntireImage)],
+            ..Default::default()
+        }],
+    );
+    editor.select_mask(Some(0), Some(0));
+    let before = editor.core.document.edit.recipe().masks.clone();
+    let at = Pos2::new(40., 160.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    photo_frame(&mut editor, vec![primary(at, false)]);
+    assert!(editor.view.zoom.on, "the click zooms");
+    assert_eq!(editor.core.document.edit.recipe().masks, before);
+    assert!(editor.selected_component().is_some(), "still selected");
+}
+
 /// The release of a spent press is no click: a click on the same spot right
 /// after it is a first click, and zooms.
 #[test]
@@ -4637,6 +4663,29 @@ fn a_waiting_tools_hint_says_all_of_it_on_hover() {
         h.run_steps(40);
         assert!(h.query_by_label(full).is_some(), "{kind:?}");
     }
+}
+
+/// Entire Image is made by one click, as a new mask and as a part of one, and
+/// has no settings card: nothing of it is set beyond how it combines.
+#[test]
+fn entire_image_is_made_at_once_as_a_mask_and_as_a_part() {
+    use crate::model::masks::{MaskOp, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut h = masking_harness(Vec::new());
+    click_through(&mut h, &["New Entire Image mask"]);
+    let made = masks_of(&h);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].name, "Entire Image");
+    assert_eq!(made[0].components[0].shape, MaskShape::EntireImage);
+    assert!(h.query_by_label("Amount").is_some());
+
+    let mut h = masking_harness(vec![brush_mask("Subject")]);
+    click_through(&mut h, &["Intersect", "Entire Image"]);
+    let part = &masks_of(&h)[0].components[1];
+    assert_eq!(
+        (part.op, &part.shape),
+        (MaskOp::Intersect, &MaskShape::EntireImage)
+    );
 }
 
 /// Clicks each of `labels` in turn, letting the drawer settle after each.

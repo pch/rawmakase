@@ -145,6 +145,7 @@ impl AppCore {
                             MaskOp::Intersect => "intersect",
                         };
                         let (kind, invert) = match &comp.shape {
+                            MaskShape::EntireImage => ("entire_image", comp.invert),
                             MaskShape::Brush { .. } => ("brush", comp.invert),
                             MaskShape::Linear { .. } => ("linear", comp.invert),
                             MaskShape::Radial { .. } => ("radial", comp.invert),

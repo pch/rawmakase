@@ -823,6 +823,14 @@ impl Recipe {
             .flat_map(|m| &m.components)
             .any(|c| c.invert_after)
     }
+    /// Whether a mask holds an Entire Image component: it is saved in a format
+    /// releases before it refuse (`saved_format::schema_for`).
+    pub fn uses_entire_image_mask(&self) -> bool {
+        self.masks
+            .iter()
+            .flat_map(|m| &m.components)
+            .any(|c| matches!(c.shape, crate::model::masks::MaskShape::EntireImage))
+    }
     /// Whether a mask holds a Color Range area sample: it is saved in a format
     /// releases before area samples refuse (`saved_format::schema_for`).
     pub fn uses_area_samples(&self) -> bool {

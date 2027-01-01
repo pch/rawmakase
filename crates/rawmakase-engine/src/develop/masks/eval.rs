@@ -394,6 +394,7 @@ impl RasterCache {
     }
 }
 enum Shape {
+    EntireImage,
     Brush(Arc<Raster>),
     /// Start and direction over its squared length, in long-edge units.
     Linear([f32; 2], [f32; 2]),
@@ -508,6 +509,7 @@ impl Weigher {
                     invert_after: c.invert_after,
                     opacity: c.opacity,
                     shape: match &c.shape {
+                        MaskShape::EntireImage => Shape::EntireImage,
                         MaskShape::Brush { strokes } => {
                             let auto = strokes.iter().any(|s| s.auto_mask);
                             let make = || brush::rasterize(strokes, space, auto.then_some(&guide));
@@ -614,6 +616,7 @@ impl Weigher {
                 continue;
             }
             let v = match &c.shape {
+                Shape::EntireImage => 1.,
                 Shape::Brush(r) => r.sample(q),
                 Shape::Linear(a, d) => {
                     let t = (q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1];

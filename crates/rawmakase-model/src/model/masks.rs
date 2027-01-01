@@ -204,6 +204,11 @@ impl MaskComponent {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum MaskShape {
+    /// Full coverage everywhere, at every position: an adjustment of the whole
+    /// photo kept apart from the global sliders, or the start of a mask that
+    /// Subtract takes parts from. Releases before it can't read it, so an edit
+    /// with one is saved as [`crate::model::saved_format::ENTIRE_IMAGE_SCHEMA`].
+    EntireImage,
     Brush {
         strokes: Vec<BrushStroke>,
     },
@@ -336,6 +341,7 @@ pub const FEATURE_OBJECT: &str = "rawmakase.ai-masks/object";
 impl MaskShape {
     pub fn kind(&self) -> &'static str {
         match self {
+            MaskShape::EntireImage => "Entire Image",
             MaskShape::Brush { .. } => "Brush",
             MaskShape::Linear { .. } => "Linear Gradient",
             MaskShape::Radial { .. } => "Radial Gradient",
@@ -481,6 +487,7 @@ impl BrushStroke {
 impl MaskShape {
     fn validate(&self) -> Result<()> {
         match self {
+            MaskShape::EntireImage => {}
             MaskShape::Brush { strokes } => {
                 ensure!(strokes.len() <= MAX_STROKES, "Too many brush strokes");
                 strokes.iter().try_for_each(BrushStroke::validate)?;
@@ -1182,6 +1189,7 @@ mod tests {
                     high: 0.5,
                     falloff: [0., 0.25],
                 },
+                MaskShape::EntireImage,
             ]
             .map(MaskComponent::new)
             .into(),
@@ -1215,6 +1223,7 @@ mod tests {
                 component("Add", serde_json::json!({"LuminanceRange": {
                     "low": 0.0, "high": 0.5, "falloff": [0.0, 0.25],
                 }})),
+                component("Add", serde_json::json!("EntireImage")),
             ],
             "invert": false,
             "amount": 1.0,

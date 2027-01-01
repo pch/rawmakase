@@ -1701,6 +1701,14 @@ fn unbound_mask_shortcuts_work_when_bound() {
         .set("mask:new_object", &[Chord::new(KeyCode::F8, Mods::NONE)])
         .expect("set object");
 
+    e.core
+        .keymap
+        .set(
+            "mask:new_entire_image",
+            &[Chord::new(KeyCode::F9, Mods::NONE)],
+        )
+        .expect("set entire image");
+
     // Luminance range opens Masking and creates a LuminanceRange mask.
     frame(
         &mut e,
@@ -1722,6 +1730,17 @@ fn unbound_mask_shortcuts_work_when_bound() {
     assert!(e.core.document.edit.recipe().masks[0].invert);
     e.undo();
     assert!(!e.core.document.edit.recipe().masks[0].invert);
+
+    // Entire image makes its mask at once, as luminance range does.
+    frame(
+        &mut e,
+        vec![press(Key::F9, Modifiers::NONE), release(Key::F9)],
+    );
+    assert_eq!(
+        e.core.document.edit.recipe().masks[1].components[0].shape,
+        MaskShape::EntireImage
+    );
+    e.undo();
 
     // Object mask opens Masking and warns when unavailable (no catalog photo here).
     e.view.set_tool(Tool::None);
