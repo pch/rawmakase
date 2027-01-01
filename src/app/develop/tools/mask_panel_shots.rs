@@ -416,6 +416,63 @@ fn shots_mask_panel() {
             h.run_steps(4);
         },
     );
+    // A mask's White Balance row on a RAW photo: relative, in kelvin, its menu open, its
+    // selector out, and on a JPEG the mask was pasted to.
+    let lit = |kelvin: bool, raw: bool| {
+        move |e: &mut Editor| {
+            let metadata = crate::camera_data::Metadata {
+                wb: if raw { [2., 1., 1.5] } else { [1.; 3] },
+                source: if raw {
+                    crate::camera_data::Source::Raw
+                } else {
+                    crate::camera_data::Source::Rendered
+                },
+                ..Default::default()
+            };
+            e.core.document.metadata = Some(metadata);
+            let mut mask = group("Window light", vec![linear()]);
+            mask.adjust.temperature = -0.45;
+            mask.adjust.tint = 0.12;
+            let recipe = e.core.document.edit.setup_mut();
+            recipe.temperature = 5200.;
+            recipe.tint = 6.;
+            if kelvin {
+                mask.use_kelvin(5200., 6.);
+            }
+            recipe.masks = vec![mask];
+            e.select_mask(Some(0), Some(0));
+        }
+    };
+    let tone_closed = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        super::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+        h.run_steps(4);
+    };
+    drawer_after(
+        "mask-panel-wb-relative",
+        620.,
+        lit(false, true),
+        tone_closed,
+    );
+    drawer_after("mask-panel-wb-kelvin", 620., lit(true, true), tone_closed);
+    drawer_after(
+        "mask-panel-wb-kelvin-jpeg",
+        620.,
+        lit(true, false),
+        tone_closed,
+    );
+    drawer_after("mask-panel-wb-menu", 620., lit(true, true), |h| {
+        use egui_kittest::kittest::Queryable;
+        tone_closed(h);
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Mask white balance")
+            .click();
+        h.run_steps(4);
+    });
+    drawer_after("mask-panel-wb-picking", 620., lit(false, true), |h| {
+        use egui_kittest::kittest::Queryable;
+        tone_closed(h);
+        h.get_by_label("Mask white balance selector").click();
+        h.run_steps(4);
+    });
     // All four adjustment subsections collapsed, showing edited indicators and
     // per-group reset buttons only on the modified groups (Tone and Presence).
     drawer_after(

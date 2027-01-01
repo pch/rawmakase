@@ -579,9 +579,16 @@ impl Editor {
             }
             Operation::ControlValue(param, value) => {
                 let param = self.for_photo(param, target);
+                // A mask with a light of its own takes Temp and Tint over the photo's range.
+                let mask_range = target.mask.is_some_and(|m| {
+                    let masks = &self.core.document.edit.recipe().masks;
+                    !masks
+                        .get(m)
+                        .is_some_and(|m| param.in_photo_units(&m.adjust))
+                });
                 self.command_parameter(
                     param,
-                    Some(param.control_value(value, target.mask.is_some())),
+                    Some(param.control_value(value, mask_range)),
                     0,
                     target,
                     turn_gesture,

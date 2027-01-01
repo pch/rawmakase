@@ -949,12 +949,13 @@ impl ViewState {
         matches!(self.tool(), Tool::Remove | Tool::AiRetouch)
     }
     /// An eyedropper is active: White Balance, the Fringe Color Selector, Point
-    /// Color's dropper or the film base picker.
+    /// Color's dropper, the film base picker or, in Masking, a mask's own White
+    /// Balance.
     pub(crate) fn picks_color(&self) -> bool {
         matches!(
             self.tool(),
             Tool::WhiteBalance | Tool::Defringe | Tool::PointColor | Tool::FilmBase
-        )
+        ) || (self.is(Tool::Mask) && self.masking.light_pick().is_some())
     }
     /// What the eyedropper's loupe asks for.
     pub(crate) fn loupe_prompt(&self) -> &'static str {

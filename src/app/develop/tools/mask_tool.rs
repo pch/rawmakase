@@ -8,6 +8,7 @@ use crate::app::develop::tools::mask_gradient::{
     HANDLE_REACH, Handle, clamp_delta, clamp_pos, cursor, draw_shape, grip, handles, move_handle,
     new_shape, pivot, shifted,
 };
+use crate::app::develop::tools::mask_white_balance;
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::spent_press::SpentPress;
 use crate::app::image_buffer::Rect2;
@@ -23,7 +24,7 @@ use crate::model::masks::{
     BrushStroke, ColorSample, LocalAdjust, LocalCurves, MAX_COLOR_SAMPLES, MAX_POINTS, MAX_STROKES,
     MaskComponent, MaskGroup, MaskId, MaskOp, MaskShape,
 };
-use crate::model::params::LocalParameterId;
+use crate::model::params::{LocalParameterId, ParameterId};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use std::sync::Arc;
 
@@ -171,6 +172,9 @@ pub(in crate::app) struct MaskTool {
     /// while they are drawn; each editor frame starts with neither.
     hovered_pin: Option<usize>,
     hovered_row: Option<usize>,
+    /// The mask whose White Balance selector is out: the photo's next click picks
+    /// its light instead of working on its shapes.
+    light_pick: Option<MaskId>,
     /// Whether the pointer is over, pressing, or clicking a mask row's
     /// visibility eye button, which hides all mask overlays so before/after
     /// toggling shows the photo itself.
@@ -310,6 +314,7 @@ impl Default for MaskTool {
             last_row_click: None,
             hovered_pin: None,
             hovered_row: None,
+            light_pick: None,
             hovered_eye: false,
             focused_eye: false,
             eye_suppressed: false,
@@ -401,6 +406,7 @@ impl MaskTool {
             self.spent.spend_held();
         }
         self.end_drag();
+        self.light_pick = None;
         self.box_source = None;
         self.forget_strokes();
         self.leave();
@@ -424,6 +430,7 @@ impl MaskTool {
         self.component = None;
         self.pending = None;
         self.spent = SpentPress::default();
+        self.light_pick = None;
         self.drag = Drag::None;
         self.renaming = None;
         self.last_row_click = None;
@@ -509,6 +516,14 @@ impl MaskTool {
         self.hovered_row = index;
     }
     /// Whether the pointer is over, pressing, or clicking a mask row's eye button.
+    pub(in crate::app) fn light_pick(&self) -> Option<MaskId> {
+        self.light_pick
+    }
+
+    pub(in crate::app) fn set_light_pick(&mut self, mask: Option<MaskId>) {
+        self.light_pick = mask;
+    }
+
     pub(in crate::app) fn hovered_eye(&self) -> bool {
         self.hovered_eye
     }
@@ -587,6 +602,7 @@ impl MaskTool {
         }
         self.selected = mask;
         self.component = component;
+        self.light_pick = None;
         self.renaming = None;
         self.auto_select = false;
     }
@@ -757,9 +773,11 @@ impl Editor {
             .mask_index(self.view.masking.selected?)
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
-    /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
+    /// waiting to be drawn, nor an eyedropper out. Only then does the cursor show it,
+    /// and the wheel size it.
     pub(in crate::app) fn mask_brush_shown(&self) -> bool {
         self.waiting_shape().is_none()
+            && self.light_pick_mask().is_none()
             && self.selected_component().is_some_and(|(m, c)| {
                 matches!(
                     self.core.document.edit.recipe().masks[m].components[c].shape,
@@ -783,6 +801,7 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         // A gradient or range box being drawn is not made of what is chosen now.
         self.view.masking.end_pending_drag();
+        self.view.masking.light_pick = None;
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
@@ -911,10 +930,13 @@ impl Editor {
             }
         }
         if keys.take(&b::MASK_BACK).is_some() {
-            // First Escape cancels a running selection, closes the Refine Edge
-            // popover, stops a tile or menu waiting for its first part, or
-            // drops a shape waiting to be drawn; the next closes Masking.
-            if self.selection.running().is_some() {
+            // First Escape puts the mask's eyedropper away, cancels a running
+            // selection, closes the Refine Edge popover, stops a tile or menu
+            // waiting for its first part, or drops a shape waiting to be drawn;
+            // the next closes Masking.
+            if self.light_pick_mask().is_some() {
+                self.view.masking.light_pick = None;
+            } else if self.selection.running().is_some() {
                 self.cancel_selection();
             } else if self.close_active_edge_popover() {
             } else if self.selection.waits_for_a_part() {
@@ -967,6 +989,13 @@ impl Editor {
         let Some(im) = self.core.document.full().cloned() else {
             return false;
         };
+        // The eyedropper takes the photo's clicks, and no shape covers what it picks
+        // from (`viewport_ui` picks).
+        if self.light_pick_mask().is_some() {
+            self.egui_views.mask_overlay = true;
+            self.view.masking.hovered_pin = None;
+            return false;
+        }
         let recipe = self.effective_recipe();
         let map = ViewMapping::new(&im, &recipe);
         let space = map.frame().long_edges();
@@ -4055,6 +4084,10 @@ impl Editor {
         self.egui_views.mask_adjustments = true;
         let saved_curves = self.saved_curves();
         let mut draft = self.begin_draft();
+        let photo_light =
+            mask_white_balance::PhotoLight::of(&draft, self.core.document.metadata.as_ref());
+        let picking_light = self.light_pick_mask() == Some(m);
+        let mut light_pick_clicked = false;
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
@@ -4408,10 +4441,12 @@ impl Editor {
             }
             let a = &mut draft.masks[m].adjust;
             let mut open = widgets::section_is_open(ui, group.key);
-            let edited = group
-                .sliders
-                .iter()
-                .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
+            let holds_light = group.sliders.contains(&LocalParameterId::Temperature);
+            let edited = (holds_light && a.white_balance.is_some())
+                || group
+                    .sliders
+                    .iter()
+                    .any(|&id| id.value_mut(a).abs() > f32::EPSILON);
             let solo = LocalSoloContext {
                 filters_shown,
                 has_mask_filters,
@@ -4430,11 +4465,41 @@ impl Editor {
                 for &id in group.sliders {
                     *id.value_mut(a) = 0.;
                 }
+                if holds_light {
+                    a.white_balance = None;
+                }
                 step.name(format!("{mask_name}: Reset {}", group.title), String::new());
             }
             prev_open = open;
             if open {
+                if holds_light {
+                    light_pick_clicked = mask_white_balance::row(
+                        ui,
+                        &mut step,
+                        &mut draft.masks[m],
+                        &mask_name,
+                        photo_light,
+                        picking_light,
+                    );
+                }
+                let a = &mut draft.masks[m].adjust;
                 for &id in group.sliders {
+                    let photo_id = match id {
+                        LocalParameterId::Temperature => Some(ParameterId::Temperature),
+                        LocalParameterId::Tint => Some(ParameterId::Tint),
+                        _ => None,
+                    };
+                    if let (Some(photo_id), Some(light)) = (photo_id, &mut a.white_balance) {
+                        mask_white_balance::light_slider(
+                            ui,
+                            &mut step,
+                            photo_id,
+                            light,
+                            photo_light,
+                            moved == Some(id),
+                        );
+                        continue;
+                    }
                     let color_hue = a.color[0];
                     local_setting_slider(
                         ui,
@@ -4449,6 +4514,7 @@ impl Editor {
             }
             // Place Color Grading directly after Color (before Curve, Presence and Detail).
             if g == 1 {
+                let a = &mut draft.masks[m].adjust;
                 ui.add_space(if prev_open { space::M } else { space::XS });
                 let has_grading = !a.grading.is_default();
                 let other_open_in_solo = widgets::solo_mode_active(ui)
@@ -4541,6 +4607,9 @@ impl Editor {
                 crate::app::develop::gestures::id::MASK_ADJUST_SLIDERS
             };
             self.commit_pointer_draft(gesture_id, primary_down, drag_cancelled, step.take(), draft);
+        }
+        if light_pick_clicked && let Some(id) = mask_id {
+            self.toggle_light_pick(id);
         }
         if let Some(choice) = curve_choice {
             self.choose_point_curve(choice);

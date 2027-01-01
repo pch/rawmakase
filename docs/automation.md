@@ -249,7 +249,9 @@ external control affects only the open photo and never opens an Auto Sync
 confirmation dialog.
 
 Mask Temperature and Tint use local −100…100 units, rather than global kelvin
-and tint units, and fail on a mask that has a light of its own in kelvin. Local Exposure is −4…4 EV. Unsupported local parameters fail;
+and tint units. On a mask whose White Balance is set to Kelvin they use kelvin and tint
+units, as the photo's do; its values in the state are then in those units too.
+Local Exposure is −4…4 EV. Unsupported local parameters fail;
 they never fall back to changing the global recipe.
 
 Mutations fail while a dialog or blocking activity is active. Parameter edits

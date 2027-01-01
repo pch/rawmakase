@@ -228,6 +228,15 @@ model's; removing the sky model removes it.
   modified headers. History names them like "Mask 2: Exposure", "Mask 2: Shadow
   Hue & Saturation", "Mask 2: Curve", "Mask 2: Refine Saturation", or "Mask 2:
   Reset Curve".
+- On a color RAW photo, **White Balance** above Temp and Tint chooses what they mean. With
+  **Relative**, as in Lightroom, they shift the photo's white balance. With
+  **Kelvin**, the mask has a white balance of its own, whatever the photo's is:
+  useful where two lights meet, such as a window and a lamp. Switching starts
+  from the mask's present look, or the nearest relative values on the way back.
+  Under an Amount of 100 the two fade a little differently. The eyedropper beside
+  it sets the mask to Kelvin from a click on something neutral and leaves Masking
+  open; **Escape** puts it away. A Kelvin mask pasted to a JPEG or monochrome photo
+  has no effect there, and White Balance can make it Relative again.
 - Clicks that no mask shape needs still zoom and pan; hold **Space** to pan while
   painting.
 
@@ -279,7 +288,7 @@ model's; removing the sky model removes it.
   - Temp and Tint scale the camera channels by the white balance change of a
     ±50 mired or ±50 tint shift at ±100.
   - A mask can instead have a light of its own (`LocalAdjust::white_balance`, a
-    Temperature in kelvin and a Tint; RAW photos only, no controls for it yet). The
+    Temperature in kelvin and a Tint; RAW photos only). The
     masked area's camera stage then runs at that white balance: channel gains, camera
     matrix and HueSatMap blend, as the photo's would (`masks::light`). Changing the
     photo's white balance leaves that stage's result as it is where the mask is full;

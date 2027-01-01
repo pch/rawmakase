@@ -1073,6 +1073,7 @@ impl Editor {
     pub(in crate::app) fn request_feature_selection(&mut self, feature: Feature) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.view.masking.end_pending_drag();
+        self.view.masking.set_light_pick(None);
         if self.selection.running().is_some() {
             self.core.messages.warn("Another selection is running");
             return;

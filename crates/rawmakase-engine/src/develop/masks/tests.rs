@@ -2112,3 +2112,31 @@ fn a_mask_light_does_nothing_where_kelvin_means_nothing() {
     let masked = develop_masked(&im, &r, &[(light(3200., 8.), 1., 255)]);
     assert!(furthest(&masked, &plain) < 1e-6);
 }
+/// Switching a mask's relative Temp and Tint to kelvin keeps its look: what is left is the
+/// profile's matrix, which follows a light but not relative sliders. Under an Amount of
+/// 100 the two also fade differently (a light blends, a relative gain shrinks), so only
+/// full ones are held to this.
+#[test]
+fn switching_a_mask_to_kelvin_keeps_its_look() {
+    let (im, photo) = lit_photo(5200., 5.);
+    let plain = develop_masked(&im, &photo, &[]);
+    for (temperature, tint) in [(0.5, 0.), (-0.5, 0.), (0., 0.4), (0.3, -0.3), (-1., 0.)] {
+        for amount in [1., 1.5] {
+            let mut mask = MaskGroup {
+                amount,
+                ..group(vec![])
+            };
+            mask.adjust.temperature = temperature;
+            mask.adjust.tint = tint;
+            let relative = develop_masked(&im, &photo, &[(mask.adjust, amount, 255)]);
+            mask.use_kelvin(photo.temperature, photo.tint);
+            let kelvin = develop_masked(&im, &photo, &[(mask.adjust, amount, 255)]);
+            let moved = furthest(&relative, &plain);
+            let off = furthest(&relative, &kelvin);
+            assert!(
+                off < 0.12 * moved,
+                "{temperature} {tint} x{amount}: {off} of {moved}"
+            );
+        }
+    }
+}
