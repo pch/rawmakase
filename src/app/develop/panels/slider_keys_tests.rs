@@ -561,7 +561,7 @@ fn moving_a_masks_slider_hides_its_overlay_only_while_held() {
         .change(None, |r| r.masks.push(Default::default()));
     e.view.set_tool(Tool::Mask);
     e.select_mask(Some(0), None);
-    e.view.masking.overlay = true;
+    e.view.masking.overlay_choice = Some(true);
     e.view.slider_keys.on = true;
     frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
     assert!(
@@ -577,7 +577,7 @@ fn moving_a_masks_slider_hides_its_overlay_only_while_held() {
         crate::app::worker::Overlay::None,
         "hidden while moving the slider"
     );
-    assert!(e.view.masking.overlay, "user overlay toggle stays on");
+    assert!(e.mask_overlay_on(), "user overlay toggle stays on");
     frame(&mut e, vec![release(Key::S)]);
     assert!(
         matches!(
@@ -601,7 +601,7 @@ fn moving_a_masks_slider_hides_its_overlay_only_while_held() {
         "quick step with same-frame release keeps overlay visible"
     );
     // With the overlay toggled off, it stays off after releasing the key.
-    e.view.masking.overlay = false;
+    e.view.masking.overlay_choice = Some(false);
     frame(&mut e, vec![press(Key::S, Modifiers::NONE)]);
     frame(&mut e, vec![press(Key::ArrowUp, Modifiers::NONE)]);
     assert_eq!(e.overlay(), crate::app::worker::Overlay::None);

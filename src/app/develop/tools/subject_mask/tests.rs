@@ -464,7 +464,7 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
     let mut f = fixture(0.2);
     let e = &mut f.editor;
     e.view.set_tool(crate::app::develop::state::Tool::Mask);
-    e.view.masking.overlay = false;
+    e.view.masking.overlay_choice = Some(false);
     let g = begin(e, subject(e));
     let renders = e.preview.task.id();
     finish(e, g, Ok(generated(10)));
@@ -493,7 +493,7 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
         "Select Subject"
     );
     assert_eq!(e.selected_mask(), Some(0));
-    assert!(e.view.masking.overlay);
+    assert!(e.mask_overlay_on());
     assert!(e.core.document.edit.save_state().needs_save());
     assert!(e.selection.running().is_none());
     // Undo removes it in one step.

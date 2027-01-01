@@ -245,6 +245,7 @@ fn a_peek_at_a_masks_slider_leaves_its_overlay_on_but_out_of_the_way() {
         e.view.set_tool(Tool::Mask);
         let mask = e.core.document.edit.mask_id(0).expect("a mask");
         e.view.masking.select_after_selection(mask, 0, &e.context);
+        e.view.masking.overlay_choice = Some(true);
     });
     assert!(matches!(w.e.overlay(), Overlay::Mask { .. }));
     w.at_label("Exposure");
@@ -253,7 +254,7 @@ fn a_peek_at_a_masks_slider_leaves_its_overlay_on_but_out_of_the_way() {
     assert!(matches!(w.e.overlay(), Overlay::None));
     w.button(false);
     assert_eq!(w.shown().masks[0].adjust.exposure, 1.);
-    assert!(w.e.view.masking.overlay);
+    assert!(w.e.mask_overlay_on());
 }
 
 #[test]

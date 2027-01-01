@@ -2645,12 +2645,12 @@ fn slider_drag_defers_library_thumbnail_until_gesture_settles() -> anyhow::Resul
     e3.preview.library_thumbnail = Some(e3.core.document.edit.recipe().clone());
     e3.core.session.sdr_rendition = crate::model::hdr::SdrRenditionMode::CameraRaw;
     e3.view.set_tool(crate::app::develop::state::Tool::Mask);
-    e3.view.masking.overlay = true;
     e3.change_edit(None, |r| {
         r.hdr.enabled = true;
         r.masks.push(crate::model::masks::MaskGroup::default());
     });
     e3.select_mask(Some(0), None);
+    e3.view.masking.overlay_choice = Some(true);
     assert!(matches!(
         e3.overlay(),
         crate::app::worker::Overlay::Mask { .. }
@@ -2688,7 +2688,7 @@ fn slider_drag_defers_library_thumbnail_until_gesture_settles() -> anyhow::Resul
         "deferred thumbnail debt stays armed while Overlay::Mask overrides HDR SDR rendition"
     );
     // Clearing the mask overlay flushes the deferred thumbnail refresh cleanly.
-    e3.view.masking.overlay = false;
+    e3.view.masking.overlay_choice = Some(false);
     e3.flush_deferred_library_thumbnail();
     let cleared_id = e3.preview.task.id();
     assert_ne!(cleared_id, mask_drag_id);

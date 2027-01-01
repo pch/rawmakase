@@ -15,7 +15,7 @@ are not implemented yet.
 Four tiles above the Create row (Subject, Sky, Background and Object; also in each
 mask's Add, Subtract and Intersect menus) make a mask from the photo, with models
 running on this computer. Subject, Sky and Background take one click. The result is one named mask and one History step with
-neutral sliders and its overlay shown.
+neutral sliders, its overlay shown until the first adjustment.
 
 - **Subject** is the people and animals in the photo (as many as there are, up to
   eight). A panoptic model (DETR, trained on COCO) finds each one; Segment Anything 2 is
@@ -218,13 +218,19 @@ model's; removing the sky model removes it.
   sizes, a curved one where a drag turns. Hold **Shift** while drawing for a
   linear gradient straight across or down the photo, or a radial one that is a
   circle.
-- **O** toggles the selected mask's red overlay, which is on by default. Painting,
-  erasing, and resetting sliders keep the choice made with **O** or the Show
-  overlay switch. Holding or dragging one of the mask's adjustment sliders,
-  dragging a point on its curve (or its Input/Output fields), or holding Slider
-  Keys to move a slider hides the overlay for the duration of the adjustment so
-  the change shows, then restores your toggle choice when you let go. Hovering a
-  mask's row or pin still previews its overlay.
+- **The red overlay** shows a mask only while nothing else tells where it is. An
+  Entire Image or a single gradient never turns it on by itself: the one is
+  everywhere, the other has its outline on the photo. Any other mask (a brush, a
+  range, a selection, or several parts together) shows in red until its first
+  adjustment, so the effect isn't covered, and again once its edits are reset.
+  Hovering a mask's row or pin previews its overlay at any time.
+- **O** or the **Overlay** switch turns the selected mask's overlay on or off
+  whatever the rule says. The choice lasts through painting, erasing and
+  adjusting until another mask is selected. The switch shows what is on the
+  photo, and is dimmed with no mask selected. An overlay turned on still hides
+  while you hold or drag one of the mask's adjustment sliders, drag a point on its
+  curve (or its Input/Output fields), or hold Slider Keys to move a slider, and
+  returns when you let go.
 - Adjustments sit under **Amount** in six collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
   Tint, Hue, Saturation, Color Hue, Color Sat), **Color Grading** (Shadows,
