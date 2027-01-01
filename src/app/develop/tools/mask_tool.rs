@@ -577,8 +577,10 @@ impl MaskTool {
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
     /// made to draw it, so it is spent ([`SpentPress::spend`]).
-    /// A gradient or range box being drawn for it is drawn no further.
+    /// A gradient or range box being drawn for it is drawn no further. The White
+    /// Balance selector, which waits for the photo's next click too, goes with it.
     pub(in crate::app) fn drop_waiting(&mut self, ctx: &egui::Context) {
+        self.drop_light_pick(ctx);
         if self.pending.take().is_some() {
             self.spent.spend(ctx);
             self.end_pending_drag();

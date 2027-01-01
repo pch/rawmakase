@@ -1543,6 +1543,33 @@ fn aiming_at_something_new_starts_with_no_parts() {
     assert!(e.selection.prompting.is_none());
 }
 
+/// Choosing Object from a menu puts a mask's White Balance selector away: the photo's next
+/// click is the object's.
+#[test]
+fn aiming_puts_a_masks_white_balance_selector_away() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    let g = begin(e, sky(e));
+    finish(e, g, Ok(generated(120)));
+    for target in [
+        Target::NewMask,
+        Target::Component {
+            mask: id(e, 0),
+            op: MaskOp::Add,
+        },
+    ] {
+        e.view.set_tool(crate::app::develop::state::Tool::Mask);
+        e.select_mask(Some(0), Some(0));
+        let mask = id(e, 0);
+        e.view.masking.set_light_pick(Some(mask));
+        assert_eq!(e.light_pick_mask(), Some(0));
+        e.request_selection(tile(e, "Object", target));
+        assert!(e.selection.prompting.is_some());
+        assert_eq!(e.light_pick_mask(), None);
+        e.selection.end_prompting();
+    }
+}
+
 #[test]
 fn sky_is_a_plain_mask_of_its_own_and_background_is_the_inverted_subject() {
     let mut f = fixture(0.2);
