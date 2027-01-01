@@ -804,6 +804,8 @@ impl Editor {
     }
     /// The selected mask's first adjustment after [`Self::compose_selected_mask`]
     /// ends its composing for good: setting the slider back doesn't resume it.
+    /// So does giving the part up, which a later Undo can't then mistake for
+    /// having made it. One that waits for its generator's setup is kept.
     pub(in crate::app) fn end_adjusted_composing(&mut self) {
         let selected = self.selected_mask();
         let Some(composing) = &mut self.view.masking.composing else {
@@ -814,6 +816,9 @@ impl Editor {
             // An Undo that brings a deleted part back counts it again.
             Some(mask) => composing.parts = composing.parts.max(mask.components.len()),
             None => self.view.masking.composing = None,
+        }
+        if !self.selection.waits_for_setup() && !selected.is_some_and(|m| self.composing_mask(m)) {
+            self.view.masking.composing = None;
         }
     }
     /// Whether mask `m`, the selected one, is being given a part: one is waited
@@ -3854,6 +3859,15 @@ impl Editor {
     }
     fn remove_component_part(&mut self, m: usize, c: usize) {
         let selected_this_mask = self.selected_mask() == Some(m);
+        // New parts go last: deleting one before the part being given leaves
+        // that part still given, among fewer. Counted before the edit, which
+        // checks it ([`Self::end_adjusted_composing`]).
+        if selected_this_mask
+            && let Some(composing) = &mut self.view.masking.composing
+            && c + 1 < composing.parts
+        {
+            composing.parts -= 1;
+        }
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(m) {
                 mask.remove_component(c);
@@ -3863,13 +3877,6 @@ impl Editor {
         // component belonged to the currently selected mask.
         if selected_this_mask {
             let t = &mut self.view.masking;
-            // New parts go last: deleting one before the part being given
-            // leaves that part still given, among fewer.
-            if let Some(composing) = &mut t.composing
-                && c + 1 < composing.parts
-            {
-                composing.parts -= 1;
-            }
             t.component = match t.component {
                 Some(selected) if selected != c => Some(selected - usize::from(selected > c)),
                 _ => Some(0),
@@ -6082,6 +6089,17 @@ mod tests {
         assert!(e.mask_overlay_on());
         undo(&mut e);
         assert!(!e.mask_overlay_on());
+        // A part given up, then an Undo that brings an older one back.
+        give(&mut e, Kind::Luminance);
+        adjust(&mut e, 0.7);
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.remove_component(0, 0));
+        frame(&mut e, vec![]);
+        give(&mut e, Kind::Linear);
+        assert!(e.mask_overlay_on());
+        e.view.masking.drop_waiting(&ctx);
+        frame(&mut e, vec![]);
+        undo(&mut e);
+        assert!(!e.mask_overlay_on(), "nothing was added");
         // Deleting the new part itself ends it.
         give(&mut e, Kind::Luminance);
         let new = e.core.document.edit.recipe().masks[0].components.len() - 1;

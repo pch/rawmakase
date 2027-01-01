@@ -1028,6 +1028,10 @@ impl Selection {
             .as_ref()
             .is_some_and(|p| p.parts.made.is_none())
     }
+    /// Whether a request is kept until its generator is set up.
+    pub(in crate::app) fn waits_for_setup(&self) -> bool {
+        self.prompt.is_some()
+    }
     /// The photo changed: nothing asked for the previous one applies.
     pub(in crate::app) fn clear_document(&mut self) {
         self.cancel_with("stale_target", "The photo changed while selecting");
