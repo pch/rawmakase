@@ -224,8 +224,8 @@ model's; removing the sky model removes it.
   range, a selection, or several parts together) shows in red until its first
   adjustment, so the effect isn't covered, and again once its edits are reset.
   **Add**, **Subtract** and **Intersect** bring it back to any mask, from the click
-  on the kind of part until the next adjustment; a part given up (Escape) or undone
-  leaves it as it was.
+  on the kind of part until the next adjustment, as does a command that adds a part.
+  Giving the part up (Escape), or any Undo, Redo or click in History, ends that.
   Hovering a mask's row or pin previews its overlay at any time; hovering the row
   of one of its parts previews what that part covers by itself, before it is
   added, subtracted or intersected.

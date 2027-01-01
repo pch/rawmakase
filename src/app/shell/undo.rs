@@ -171,6 +171,9 @@ impl Editor {
         if dropped {
             return false;
         }
+        if applied {
+            self.end_composing();
+        }
         let log = &mut self.core.undo_log;
         match (direction, applied) {
             (Direction::Undo, true) | (Direction::Redo, false) => log.push_redo(command),

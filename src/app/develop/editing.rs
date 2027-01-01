@@ -38,7 +38,7 @@ impl Editor {
     /// tools without mutating the recipe, History or save state.
     fn reconcile_view_invariants(&mut self) {
         self.leave_compare_for_tools();
-        self.end_adjusted_composing();
+        self.settle_composing();
         // The Guided tool goes with the mode, however it was left: a reset, an undo, a
         // preset, with the Transform panel open or not.
         if self.view.is(crate::app::develop::state::Tool::Guided)
@@ -188,6 +188,7 @@ impl Editor {
         self.finish_wheel_gesture();
         self.end_command_turn();
         if self.core.jump_history_core(at) {
+            self.end_composing();
             self.ensure_analysis();
             self.schedule_after_edit(true);
             true

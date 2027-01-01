@@ -272,12 +272,15 @@ impl SyncedMaskDeletion {
         }
     }
 }
-/// A mask given another part: what it was when the part was asked for.
+/// The selected mask being given another part, from the choice of its kind until
+/// an adjustment, an Undo or Redo, or giving the part up ends it.
 struct Composing {
-    /// Its adjustments then, without its parts.
+    /// The mask's adjustments as it began, without its parts.
     edits: MaskGroup,
-    /// How many parts it has once the new one is made.
-    parts: usize,
+    /// The fewest parts the mask had while the part was waited for.
+    before: usize,
+    /// Whether the part was made.
+    made: bool,
 }
 /// The mask the vectorscope is pinned to, by its identity: the pin stays on
 /// it wherever deletes, duplicates or History move it, and holds nothing
@@ -797,49 +800,67 @@ impl Editor {
                 components: Vec::new(),
                 ..mask.clone()
             },
-            parts: mask.components.len() + 1,
+            before: mask.components.len(),
+            made: false,
         };
         self.view.masking.composing = Some(composing);
         self.view.masking.overlay_choice = None;
     }
-    /// The selected mask's first adjustment after [`Self::compose_selected_mask`]
-    /// ends its composing for good: setting the slider back doesn't resume it.
-    /// So does giving the part up, which a later Undo can't then mistake for
-    /// having made it. One that waits for its generator's setup is kept.
-    pub(in crate::app) fn end_adjusted_composing(&mut self) {
-        let selected = self.selected_mask();
-        let Some(composing) = &mut self.view.masking.composing else {
-            return;
-        };
-        let mask = selected.map(|m| &self.core.document.edit.recipe().masks[m]);
-        match mask.filter(|mask| same_edits(mask, &composing.edits)) {
-            // An Undo that brings a deleted part back counts it again.
-            Some(mask) => composing.parts = composing.parts.max(mask.components.len()),
-            None => self.view.masking.composing = None,
-        }
-        if !self.selection.waits_for_setup() && !selected.is_some_and(|m| self.composing_mask(m)) {
-            self.view.masking.composing = None;
+    /// As [`Self::compose_selected_mask`], for a part already made, as a command
+    /// makes one.
+    pub(in crate::app) fn composed_selected_mask(&mut self) {
+        self.compose_selected_mask();
+        if let Some(composing) = &mut self.view.masking.composing {
+            composing.made = true;
         }
     }
-    /// Whether mask `m`, the selected one, is being given a part: one is waited
-    /// for or was made, and no adjustment followed. A part given up, or taken
-    /// back by Undo, leaves the mask as it was.
+    /// Ends the composing [`Self::compose_selected_mask`] began once the mask is
+    /// adjusted, for good: setting the slider back doesn't resume it. Giving the
+    /// part up before it was made ends it too. Runs with the view's invariants.
+    pub(in crate::app) fn settle_composing(&mut self) {
+        let Some(mut composing) = self.view.masking.composing.take() else {
+            return;
+        };
+        let Some(m) = self.selected_mask() else {
+            return;
+        };
+        let mask = &self.core.document.edit.recipe().masks[m];
+        if !same_edits(mask, &composing.edits) {
+            return;
+        }
+        let parts = mask.components.len();
+        if parts > composing.before {
+            // Even while more of it can be picked, as an Object's parts are.
+            composing.made = true;
+        } else if self.part_waited_for(m) {
+            composing.before = parts;
+        } else if !composing.made {
+            return;
+        }
+        self.view.masking.composing = Some(composing);
+    }
+    /// Ends composing for an Undo, Redo or History click: they bring back what
+    /// the mask was, rather than give it a part.
+    pub(in crate::app) fn end_composing(&mut self) {
+        self.view.masking.composing = None;
+    }
+    /// Whether mask `m`, the selected one, is being given a part.
     fn composing_mask(&self, m: usize) -> bool {
-        use crate::app::develop::tools::subject_mask::Target;
         let Some(composing) = &self.view.masking.composing else {
             return false;
         };
         let mask = &self.core.document.edit.recipe().masks[m];
-        let waits = |target: Target| matches!(target, Target::Component { mask: id, .. } if Some(id) == mask.id);
-        let made = mask.components.len() >= composing.parts;
-        let waited_for = self.waiting_shape().is_some_and(|p| p.op.is_some())
-            || self.selection.running().is_some_and(|r| waits(r.target))
-            || self
-                .selection
-                .prompting
-                .as_ref()
-                .is_some_and(|p| waits(p.request.target));
-        (made || waited_for) && same_edits(mask, &composing.edits)
+        same_edits(mask, &composing.edits)
+            && (composing.made
+                || mask.components.len() > composing.before
+                || self.part_waited_for(m))
+    }
+    /// Whether a part for mask `m`, the selected one, is still to be drawn,
+    /// picked or found, or waits for its generator's setup.
+    fn part_waited_for(&self, m: usize) -> bool {
+        let id = self.core.document.edit.recipe().masks[m].id;
+        self.waiting_shape().is_some_and(|p| p.op.is_some())
+            || id.is_some_and(|id| self.selection.waits_to_add_to(id))
     }
     /// Whether the brush is in use: a brush component is selected and no new shape is
     /// waiting to be drawn. Only then does the cursor show it, and the wheel size it.
@@ -3859,14 +3880,11 @@ impl Editor {
     }
     fn remove_component_part(&mut self, m: usize, c: usize) {
         let selected_this_mask = self.selected_mask() == Some(m);
-        // New parts go last: deleting one before the part being given leaves
-        // that part still given, among fewer. Counted before the edit, which
-        // checks it ([`Self::end_adjusted_composing`]).
-        if selected_this_mask
-            && let Some(composing) = &mut self.view.masking.composing
-            && c + 1 < composing.parts
-        {
-            composing.parts -= 1;
+        // New parts go last: deleting the one just made takes it back.
+        let made = self.view.masking.composing.as_ref().is_some_and(|c| c.made);
+        let parts = self.core.document.edit.recipe().masks.get(m);
+        if selected_this_mask && made && parts.is_some_and(|mask| c + 1 == mask.components.len()) {
+            self.end_composing();
         }
         self.change_edit(None, |r| {
             if let Some(mask) = r.masks.get_mut(m) {
@@ -6075,8 +6093,8 @@ mod tests {
         assert!(e.mask_overlay_on());
         e.view.masking.drop_waiting(&ctx);
         assert!(!e.mask_overlay_on());
-        // Deleting an older part leaves the new one being given; taking both
-        // back doesn't.
+        // Deleting an older part leaves the new one being given. An Undo or
+        // Redo ends it, whatever it brings back.
         give(&mut e, Kind::Luminance);
         let undo = |e: &mut Editor| {
             crate::app::testing::in_edit_frame(&ctx, e, |e| e.undo());
@@ -6086,8 +6104,11 @@ mod tests {
         frame(&mut e, vec![]);
         assert!(e.mask_overlay_on(), "the new part is still there");
         undo(&mut e);
-        assert!(e.mask_overlay_on());
+        assert!(!e.mask_overlay_on());
         undo(&mut e);
+        assert!(!e.mask_overlay_on());
+        crate::app::testing::in_edit_frame(&ctx, &mut e, |e| e.redo());
+        frame(&mut e, vec![]);
         assert!(!e.mask_overlay_on());
         // A part given up, then an Undo that brings an older one back.
         give(&mut e, Kind::Luminance);
@@ -6098,6 +6119,7 @@ mod tests {
         assert!(e.mask_overlay_on());
         e.view.masking.drop_waiting(&ctx);
         frame(&mut e, vec![]);
+        assert!(!e.mask_overlay_on());
         undo(&mut e);
         assert!(!e.mask_overlay_on(), "nothing was added");
         // Deleting the new part itself ends it.

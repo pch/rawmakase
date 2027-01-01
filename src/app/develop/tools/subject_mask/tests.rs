@@ -483,6 +483,19 @@ fn picking_an_object_for_an_adjusted_mask_shows_it_in_red_until_it_ends() {
     assert!(e.mask_overlay_on(), "waiting for another try");
     e.selection.cancel_waiting();
     assert!(!e.mask_overlay_on());
+    // Picked, then an older part deleted while more could be picked.
+    e.compose_selected_mask();
+    let request = tile(e, "Object", target);
+    aim(e, request.clone());
+    let g = begin_aimed(e, request);
+    finish(e, g, Ok(generated_object(40)));
+    assert!(e.selection.prompting.is_some());
+    assert!(e.mask_overlay_on());
+    e.remove_component(0, 0);
+    e.end_aiming_off_mask();
+    e.reconcile_view();
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert!(e.mask_overlay_on(), "the object is still there");
 }
 
 /// A selection given to an adjusted mask from its Add menu shows the mask in red
@@ -5132,7 +5145,12 @@ fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
     assert_eq!(state.masks[0].components[0].kind, "background");
     assert!(!state.masks[0].components[0].invert);
 
-    // Subtract Sky onto mask 0.
+    // Subtract Sky onto mask 0, adjusted and with its overlay turned off.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.overlay_choice = Some(false);
+    let state = e.command_state();
     let started2 = serde_json::to_value(
         e.execute_command(
             Command {
@@ -5153,7 +5171,11 @@ fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
     )
     .unwrap();
     let id2 = started2["selection_id"].as_u64().unwrap();
+    assert!(e.mask_overlay_on(), "shown while the part is found");
+    e.select_mask(None, None);
     pump(e, "subtract sky control selection", settled);
+    assert_eq!(e.selected_mask(), Some(0));
+    assert!(e.mask_overlay_on(), "and once it is in");
     let done2 = serde_json::to_value(
         e.execute_command(Command::new(Operation::Selection(id2)), &ctx)
             .unwrap(),
