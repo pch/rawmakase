@@ -147,16 +147,21 @@ fn converted_model(provider: Provider) -> Option<String> {
 }
 
 /// Every provider a loader may be asked for.
-fn every_provider() -> [Provider; 4] {
+fn every_provider() -> [Provider; 5] {
     // A provider added to the runtime is added here: the match fails to build until it is.
     match Provider::Cpu {
-        Provider::Cpu | Provider::Cuda | Provider::CoreML | Provider::NeuralEngine => {}
+        Provider::Cpu
+        | Provider::Cuda
+        | Provider::CoreML
+        | Provider::NeuralEngine
+        | Provider::WebGpu => {}
     }
     [
         Provider::Cpu,
         Provider::Cuda,
         Provider::CoreML,
         Provider::NeuralEngine,
+        Provider::WebGpu,
     ]
 }
 
@@ -214,17 +219,7 @@ pub fn model_tag() -> String {
 /// cache scope `build`. Used by startup garbage collection to prune entries
 /// from older models, assembly versions or Neural Engine conversions.
 pub fn is_current_cache_key(key: &str, build: &str) -> bool {
-    let providers: &[Provider] = if cfg!(target_vendor = "apple") {
-        &[
-            Provider::Cpu,
-            Provider::Cuda,
-            Provider::CoreML,
-            Provider::NeuralEngine,
-        ]
-    } else {
-        &[Provider::Cpu, Provider::Cuda, Provider::CoreML]
-    };
-    providers.iter().any(|&provider| {
+    providers_here().iter().any(|&provider| {
         let converted = converted_model(provider)
             .map(|m| format!("-{m}"))
             .unwrap_or_default();
@@ -243,11 +238,10 @@ pub fn finished(cache: &AiCache, file: &crate::storage::Identity) -> Option<Stri
     finished_with(cache, |provider| key(cache, file, provider))
 }
 
-/// The first of the keys `key` gives each provider whose result `cache` has.
-fn finished_with(cache: &AiCache, key: impl Fn(Provider) -> String) -> Option<String> {
-    // The Neural Engine runs on Apple platforms alone: elsewhere it has no results to
-    // look for.
-    let providers: &[Provider] = if cfg!(target_vendor = "apple") {
+/// The providers this system may have results of: the Neural Engine runs on Apple
+/// platforms alone, and WebGPU is not offered there.
+fn providers_here() -> &'static [Provider] {
+    if cfg!(target_vendor = "apple") {
         &[
             Provider::Cpu,
             Provider::Cuda,
@@ -255,9 +249,18 @@ fn finished_with(cache: &AiCache, key: impl Fn(Provider) -> String) -> Option<St
             Provider::NeuralEngine,
         ]
     } else {
-        &[Provider::Cpu, Provider::Cuda, Provider::CoreML]
-    };
-    providers
+        &[
+            Provider::Cpu,
+            Provider::Cuda,
+            Provider::CoreML,
+            Provider::WebGpu,
+        ]
+    }
+}
+
+/// The first of the keys `key` gives each provider whose result `cache` has.
+fn finished_with(cache: &AiCache, key: impl Fn(Provider) -> String) -> Option<String> {
+    providers_here()
         .iter()
         .map(|provider| key(*provider))
         .find(|key| cache.contains(key))
@@ -569,12 +572,18 @@ mod ensure_worker_hook {
 impl Service {
     /// The app's service: the RAW decoders, the first of the ONNX Runtime
     /// libraries `runtime` that loads (which the program found, in the order to
-    /// try them; without one, a job fails saying so) and `cache`, on the
-    /// [`preferred_provider`]. Where that is the Neural Engine, it runs there once
-    /// the user chooses it ([`Service::set_neural_engine`]) and on CoreML's GPU
+    /// try them; without one, a job fails saying so) and `cache`, on WebGPU where
+    /// the user installed its plugin ([`rawmakase_inference::webgpu_offered`]), else
+    /// on the [`preferred_provider`]. Where that is the Neural Engine, it runs there
+    /// once the user chooses it ([`Service::set_neural_engine`]) and on CoreML's GPU
     /// until then.
     pub fn new(cache: AiCache, runtime: Vec<PathBuf>) -> Self {
-        let service = Self::on(cache, preferred_provider(), runtime);
+        let provider = if rawmakase_inference::webgpu_offered(&runtime) {
+            Provider::WebGpu
+        } else {
+            preferred_provider()
+        };
+        let service = Self::on(cache, provider, runtime);
         service.set_neural_engine(false);
         service
     }
@@ -659,8 +668,8 @@ impl Service {
                 self.usable(queue, Provider::CoreML)
             }
             Provider::Cpu | Provider::NeuralEngine => provider,
-            Provider::Cuda | Provider::CoreML if queue.gpu_off => Provider::Cpu,
-            Provider::Cuda | Provider::CoreML => provider,
+            Provider::Cuda | Provider::CoreML | Provider::WebGpu if queue.gpu_off => Provider::Cpu,
+            Provider::Cuda | Provider::CoreML | Provider::WebGpu => provider,
         }
     }
     /// The cache key of the file `id` names run on `provider` by this service's loader.
@@ -945,9 +954,14 @@ impl Service {
                         return;
                     }
                     if queue.unload {
+                        // Without the queue: a WebGPU model may wait for AI Upscale's
+                        // turn on the GPU, and the app asks `busy` meanwhile.
+                        drop(queue);
                         models.clear();
+                        queue = self.queue();
                         queue.unload = false;
                         self.shared.changed.notify_all();
+                        continue;
                     }
                     // A job nobody wants any more goes: no Develop request wants it,
                     // and no export waits for it (one cancelled has left).
@@ -987,6 +1001,11 @@ impl Service {
             }))
             .unwrap_or_else(|_| Err(anyhow!(STOPPED_UNEXPECTEDLY)));
             let _working = Working(self);
+            // A provider given up is not used again: its model's memory goes before the
+            // next provider needs its own.
+            if result.as_ref().is_err_and(|e| e.is::<AcceleratorFailed>()) {
+                models.retain(|(_, provider), _| *provider != job.provider);
+            }
             self.finish(job, result);
         }
     }
@@ -1053,8 +1072,11 @@ impl Service {
                     // The Neural Engine's model is converted for it: the GPU runs the
                     // installed one instead. A load that failed while the job was being
                     // cancelled (the model removed, the app quitting) says nothing of the
-                    // Neural Engine.
-                    if job.provider == Provider::NeuralEngine && !cancel.is_cancelled() {
+                    // Neural Engine. WebGPU's plugin is the user's own and may find no
+                    // GPU: the CPU runs the model instead.
+                    if matches!(job.provider, Provider::NeuralEngine | Provider::WebGpu)
+                        && !cancel.is_cancelled()
+                    {
                         anyhow::Error::new(AcceleratorFailed(format!(
                             "its model could not be loaded: {why}"
                         )))
@@ -1147,7 +1169,8 @@ impl Service {
                 anyhow::Error::new(AcceleratorFailed(why))
             }
             // Any error of Core ML's on the Neural Engine: the GPU runs the installed model.
-            e if job.provider == Provider::NeuralEngine => {
+            // Any error of WebGPU's (a lost device, too little memory): the CPU does.
+            e if matches!(job.provider, Provider::NeuralEngine | Provider::WebGpu) => {
                 anyhow::Error::new(AcceleratorFailed(e.to_string()))
             }
             e => anyhow!("AI Denoise failed: {e}"),
@@ -1209,13 +1232,16 @@ impl Service {
                 // Retried on the next provider down under its key; the one that failed
                 // is not used again.
                 let mut queue = self.queue();
+                // The reason alone: what the sentinel wraps, not its own wording.
+                let why = e
+                    .downcast_ref::<AcceleratorFailed>()
+                    .map_or_else(|| format!("{e:#}"), |failed| failed.0.clone());
                 if job.provider == Provider::NeuralEngine {
-                    // The reason alone: what the sentinel wraps, not its own wording.
-                    let why = e
-                        .downcast_ref::<AcceleratorFailed>()
-                        .map_or_else(|| format!("{e:#}"), |failed| failed.0.clone());
                     queue.neural_engine_failed = Some(why);
                 } else {
+                    if job.provider == Provider::WebGpu {
+                        eprintln!("AI Denoise runs on the CPU, not WebGPU: {why}");
+                    }
                     queue.gpu_off = true;
                 }
                 let after_neural_engine = queue.neural_engine_failed.clone();

@@ -94,6 +94,7 @@ pub const RAWNIND: DenoiseSpec = DenoiseSpec {
     providers: &[
         crate::runtime::Provider::Cpu,
         crate::runtime::Provider::CoreML,
+        crate::runtime::Provider::WebGpu,
     ],
     license: "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), one of the author's two \
               licences for the weights (GPL-3.0 or CC BY 4.0); RAWmakase takes CC BY 4.0.",
@@ -204,6 +205,7 @@ pub const SPAN_X2: UpscaleSpec = UpscaleSpec {
     providers: &[
         crate::runtime::Provider::Cpu,
         crate::runtime::Provider::CoreML,
+        crate::runtime::Provider::WebGpu,
     ],
     license: "Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).",
     attribution: SPAN_X2_CREDIT,
