@@ -175,7 +175,9 @@ impl Editor {
         step: Option<crate::app::history::Step>,
     ) {
         self.ensure_aspect_read();
+        let depth_parts = self.depth_target_parts();
         let changed = self.core.replace_edit_core(recipe, step);
+        self.settle_depth_target(depth_parts);
         self.ensure_analysis();
         self.schedule_after_edit(changed);
     }
@@ -189,7 +191,9 @@ impl Editor {
         self.end_command_turn();
         // The step already shown counts too.
         self.end_composing();
+        let depth_parts = self.depth_target_parts();
         if self.core.jump_history_core(at) {
+            self.settle_depth_target(depth_parts);
             self.ensure_analysis();
             self.schedule_after_edit(true);
             true
@@ -245,7 +249,9 @@ impl Editor {
         step: Option<crate::app::history::Step>,
     ) -> bool {
         self.ensure_aspect_read();
+        let depth_parts = self.depth_target_parts();
         let changed = self.core.replace_gesture_core(id, hold, recipe, step);
+        self.settle_depth_target(depth_parts);
         self.schedule_after_edit(changed);
         changed
     }

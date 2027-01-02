@@ -190,6 +190,11 @@ impl Editor {
                     generation,
                     result,
                 } => self.film_dust_detected(id, generation, result),
+                Event::DepthGenerated {
+                    id,
+                    generation,
+                    result,
+                } => self.depth_generated(id, generation, result),
                 Event::FilmDustHealed {
                     id,
                     generation,
@@ -346,6 +351,34 @@ impl Editor {
                             .fail(format!("AI Film Dust model not removed: {e}")),
                     }
                 }
+                Event::DepthModelInstalled(result) => {
+                    self.core.depth_model.finished(&result);
+                    match result {
+                        Ok(()) => {
+                            self.core.messages.done("Depth model installed");
+                            self.maybe_start_pending_depth_generation();
+                        }
+                        Err(crate::model_install::InstallError::Cancelled) => {
+                            self.cancel_depth_request();
+                            self.core.messages.note("Depth model download cancelled");
+                        }
+                        Err(e) => {
+                            self.core
+                                .messages
+                                .fail(format!("Depth model download failed: {e}"));
+                        }
+                    }
+                }
+                Event::DepthModelRemoved(result) => {
+                    self.core.depth_model.removed();
+                    match result {
+                        Ok(()) => self.core.messages.done("Depth model removed"),
+                        Err(e) => self
+                            .core
+                            .messages
+                            .fail(format!("Depth model not removed: {e}")),
+                    }
+                }
                 Event::XmpLibrary { scan, library } => self.presets_scanned(scan, library),
                 Event::PresetScanFailed { scan, error } => self.preset_scan_failed(scan, error),
                 Event::Profiles {
@@ -465,9 +498,11 @@ impl Editor {
                     self.core.document.finish_load(id);
                     // An Upright mode chosen before the photo decoded still needs analysing.
                     self.ensure_analysis();
-                    // A dust detection requested alongside model download may
-                    // have waited for this full-resolution decode.
+                    // A dust detection or depth estimation requested alongside
+                    // model download or half-size RAW load may have waited for
+                    // this full-resolution decode.
                     self.maybe_start_pending_film_dust_detection();
+                    self.maybe_start_pending_depth_generation();
                     if !self.core.document.edit.save_state().is_protected() {
                         // A raw default that could not be used stays explained.
                         let text: String = match self.defaults_note() {
@@ -708,6 +743,7 @@ impl Editor {
                     self.core.messages.fail_on(Topic::Load, error);
                     self.preview.refining_full = false;
                     self.core.document.film_dust_detect_after_install = None;
+                    self.cancel_depth_request();
                     self.core.document.finish_load(id);
                     // No render is coming to take over from the stored preview,
                     // or from the camera's: the photo shows it couldn't be opened.
@@ -1197,6 +1233,7 @@ impl Editor {
         }
         self.preview.refining_full = false;
         self.core.document.film_dust_detect_after_install = None;
+        self.cancel_depth_request();
         self.core.document.finish_load(id);
         self.preview.stand_in = None;
         if self.preview.embedded {

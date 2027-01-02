@@ -1108,7 +1108,9 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
                     (*low <= 0. || *low - falloff[0] >= -1e-6)
                         && (*high >= 1. || *high + falloff[1] <= 1. + 1e-6)
                 }
-                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => false,
+                MaskShape::ColorRange { .. }
+                | MaskShape::Bitmap(_)
+                | MaskShape::DepthRange { .. } => false,
             }
     });
     if !all_components_exact {
@@ -1358,7 +1360,9 @@ pub(crate) fn write_mask_group_based_corrections(
                     );
                     mask_idx += 1;
                 }
-                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => {}
+                MaskShape::ColorRange { .. }
+                | MaskShape::Bitmap(_)
+                | MaskShape::DepthRange { .. } => {}
             }
         }
         if masks_xml.is_empty() {

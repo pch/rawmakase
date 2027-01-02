@@ -1,0 +1,24 @@
+[package]
+name = "rawmakase-depth"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Local monocular depth estimation for RAWmakase Depth Range masks: pinned Depth Anything V2 Small ONNX pack, preprocessing and ONNX Runtime session"
+license.workspace = true
+publish = false
+
+[dependencies]
+rawmakase-cancel = { path = "../rawmakase-cancel", version = "0.1.0" }
+# The ONNX Runtime loader, the session helpers and InferenceError.
+rawmakase-inference = { path = "../rawmakase-inference", version = "0.1.0" }
+# Pinned release files and installation receipt.
+rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
+# The same release as rawmakase-inference's, which opens the runtime library:
+# `load-dynamic` links none.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

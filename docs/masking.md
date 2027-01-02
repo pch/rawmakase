@@ -6,9 +6,9 @@ against Lightroom yet, and details may change.
 The Masking tool (Shift+W) works like Lightroom Classic's Masking panel for the
 masks that need no AI model: Brush, Linear Gradient, Radial Gradient, Color Range and
 Luminance Range, plus **Entire Image**, which Lightroom doesn't have, and
-**Select Subject**, **Select Sky**, **Select Background** and
-**Select Object**, which run models on this computer (below). People and Depth masks
-are not implemented yet.
+**Select Subject**, **Select Sky**, **Select Background**, **Select Object** and
+**Depth Range**, which run models on this computer (below). People masks are not
+implemented yet.
 
 ## Select Subject, Sky, Background and Objects
 
@@ -168,6 +168,14 @@ model's; removing the sky model removes it.
   refused, keeping the five). Luminance
   Range starts at the brightest half and has Range and Falloff sliders; click a
   tone to select tones like it, or drag a box to select the tones in it.
+- **Depth Range** selects by distance, on a slider from Near to Far with a falloff
+  on each side. A model that runs on this computer (Depth Anything V2 Small, a
+  download of about 99 MB) estimates the photo's depth, so the camera needs to
+  record none. With the Depth Range selected, click the photo to select depths near
+  that point's, or drag a box to set the range to the depths inside it (the 5th to
+  95th percentile of a grid of samples). Either selects everything at those distances, also outside the
+  box. **Show Depth Map** draws the estimate over the photo, near bright and far
+  dark. The part's **⋯** menu has **Regenerate depth map**.
 - **Entire Image** covers the whole photo, at once and with nothing to set. Its
   adjustments add to the global sliders instead of changing them, so a look or a
   second grade can have its own name, eye and Amount, and go to other photos by

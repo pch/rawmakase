@@ -904,8 +904,11 @@ def check_gain_map(dec, path, sdr_path, master, meta, lossy):
     # documents: the flag set, and no alternate color encoding or ICC to read.
     if not iso["use_base_colour_space"] or bundle["colour_encoding"] or bundle["icc"]:
         fails.append("the map doesn't apply in the base's color space, or an alternate color space is given")
-    if iso["base_headroom"] != 0 or abs(iso["alternate_headroom"] - math.log2(meta["peak"])) > 1e-3:
-        fails.append(f"headrooms {iso['base_headroom']} / {iso['alternate_headroom']}, want 0 / {math.log2(meta['peak'])}")
+    # The alternate's is that of the photo's brightest pixel, which readers need above the base's.
+    light = luminance(np.maximum(master @ prophoto_to("rec709").T, 0), "rec709")
+    headroom = min(max(math.log2(max(float(light.max()), 1e-9)), 1 / 256), 16)
+    if iso["base_headroom"] != 0 or abs(iso["alternate_headroom"] - headroom) > 1e-3:
+        fails.append(f"headrooms {iso['base_headroom']} / {iso['alternate_headroom']}, want 0 / {headroom}")
     map_file = dec.work / "tmp" / "map.jxl"
     map_file.parent.mkdir(exist_ok=True)
     map_file.write_bytes(bundle["codestream"])

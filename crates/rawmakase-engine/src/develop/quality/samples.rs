@@ -509,7 +509,7 @@ pub fn local_curve_input_with_weights(
         &toned.image,
         &resolved_r.masks,
         develop::masks::Selection::One(mask_index),
-    );
+    )?;
     let w = weigher.weights(
         &toned.image,
         resolved_r,

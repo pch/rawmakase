@@ -16,6 +16,7 @@ pub(in crate::app) use rawmakase_app::app::develop::clipping;
 #[cfg(test)]
 mod clipping_editor_tests;
 pub(in crate::app) use rawmakase_app::app::develop::curve_histogram;
+pub(in crate::app) use rawmakase_app::app::develop::depth_mask;
 pub(in crate::app) use rawmakase_app::app::develop::document;
 pub(in crate::app) mod editing;
 pub(in crate::app) use rawmakase_app::app::develop::editing_core;

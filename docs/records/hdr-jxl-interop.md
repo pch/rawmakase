@@ -117,7 +117,9 @@ Gain-map checks:
 - The `jhgm` bundle, parsed independently: version 0, the 61-byte ISO 21496-1
   metadata with no trailing bytes, no alternate color encoding or ICC, and
   `use_base_colour_space` set.
-- The headrooms: base 0, alternate log2 of the limit's peak.
+- The headrooms: base 0, alternate log2 of the limit's peak. (Since 2027-01-01 exports state
+  the photo's own, log2 of its brightest pixel's luminance, from 1/256 to 16 stops, and the
+  harness checks that; the runs recorded here are from before.)
 - Base-only decoding: `djxl` and jxl-oxide must give exactly the SDR export's samples
   (0 codes), and so must Chrome and ImageIO, which show the base.
 - The reconstruction, computed with ISO 21496-1's formula at display headrooms 0, 1,
