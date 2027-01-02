@@ -7,8 +7,7 @@
 use crate::model::recipe::Recipe;
 use crate::xmp::local::Node;
 use crate::xmp::look::LookAmount;
-use anyhow::{Context, Result, bail, ensure};
-use std::collections::BTreeMap;
+use anyhow::{Context, Result, ensure};
 use std::path::PathBuf;
 /// A look's own `ConvertToGrayscale`, as [`crate::xmp::look::GRAYSCALE`] holds it, from
 /// the settings the catalog stores with the look (`Look = { Name = …, Parameters = { … } }`).
@@ -289,7 +288,9 @@ pub fn convert_develop(
                     Err(e) => warnings.push(format!("{key}: {e:#}")),
                 }
             } else if matches!(key.as_str(), "PointColors" | "ColorVariance") {
-                match point_color_list(key, value) {
+                match crate::lua::table(value)
+                    .and_then(|list| crate::xmp::local::point_color_list(key, &list))
+                {
                     Ok(list) => {
                         preset.settings.insert(key.clone(), list);
                     }
@@ -904,59 +905,6 @@ fn apply_accepted(
         }
     }
     Err(err)
-}
-
-/// Keep every swatch in place until [`crate::model::point_color::parse_list`]
-/// pairs it with its `ColorVariance` and checks whether Camera Raw accepts it.
-fn point_color_list(key: &str, value: &str) -> Result<String> {
-    use crate::model::point_color::LIST_SEPARATOR;
-    let Node::List(entries) = crate::lua::table(value)? else {
-        bail!("Expected a list");
-    };
-    let mut items = Vec::with_capacity(entries.len());
-    for entry in entries {
-        items.push(match entry {
-            Node::Text(text) => text,
-            Node::Record(swatch) if key == "PointColors" => point_color_swatch(&swatch)?,
-            _ => bail!("Invalid list entry"),
-        });
-    }
-    // A flat list of numbers has no swatch boundaries, unlike records and XMP strings.
-    if key == "PointColors" && items.iter().all(|i| !i.contains(',')) {
-        items = items.chunks(19).map(|c| c.join(", ")).collect();
-    }
-    Ok(items.join(LIST_SEPARATOR))
-}
-
-/// Lightroom Classic stores the same units as XMP, but names the 19 values.
-fn point_color_swatch(swatch: &BTreeMap<String, Node>) -> Result<String> {
-    fn number<'a>(record: &'a BTreeMap<String, Node>, key: &str) -> Result<&'a str> {
-        match record.get(key) {
-            Some(Node::Text(v)) if v.trim().parse::<f32>().is_ok() => Ok(v),
-            _ => bail!("Expected a number for {key}"),
-        }
-    }
-    let mut values = Vec::with_capacity(19);
-    for key in [
-        "SrcHue",
-        "SrcSat",
-        "SrcLum",
-        "HueShift",
-        "SatScale",
-        "LumScale",
-        "RangeAmount",
-    ] {
-        values.push(number(swatch, key)?);
-    }
-    for key in ["HueRange", "SatRange", "LumRange"] {
-        let Some(Node::Record(range)) = swatch.get(key) else {
-            bail!("Expected a table for {key}");
-        };
-        for point in ["LowerNone", "LowerFull", "UpperFull", "UpperNone"] {
-            values.push(number(range, point).context(key)?);
-        }
-    }
-    Ok(values.join(", "))
 }
 
 /// Process version 2003/2010 basic controls in process version 2012, as Lightroom 5's

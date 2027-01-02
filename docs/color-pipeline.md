@@ -75,7 +75,7 @@ An export is written in sRGB (the default), Adobe RGB (1998) or ProPhoto RGB, ch
 | Sharpening (`quality/detail.rs`) | Encoded 0–1 | Detail of luminance with the destination's primaries |
 | Masks' Noise (`local_noise`) | None | Edges by the destination's luminance |
 | Post-crop vignette (`effects/vignette.rs`) | Decoded and encoded 0–1 | Decoded and encoded with the destination's curve, Highlights' protection by its luminance; the slider and mask mappings, measured on sRGB renders, are the same |
-| Grain (`effects.rs`) | Encoded 0–1 | Strength by the destination's luminance |
+| Grain, with the masks' (`effects.rs`) | Encoded 0–1 | Strength by the destination's luminance |
 | Resize | None | Per channel, unchanged |
 | Watermark (`watermark::Ready::apply`) | None (alpha-over) | The mark's sRGB colors (text, shadow, graphic) converted first, so a red mark is the same red; a graphic's own profile is still ignored |
 | HDR watermark (`watermark::Ready::apply_hdr`) | None (alpha-over in sRGB primaries and the sRGB encoding continued above white) | The mark at graphics white (1.0), never the HDR peak; covered pixels go to linear sRGB and back to the master's ProPhoto ([HDR export](hdr.md#watermarks)) |

@@ -12,6 +12,7 @@ pub(in crate::app) use rawmakase_app::app::develop::tools::live_brush;
 mod live_brush_tests;
 mod live_brush_textures;
 pub(in crate::app) mod mask_gradient;
+pub(in crate::app) mod mask_point_color;
 pub(in crate::app) mod mask_tool;
 pub(in crate::app) mod mask_white_balance;
 pub(in crate::app) mod overlay;

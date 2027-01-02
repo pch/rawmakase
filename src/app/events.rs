@@ -14,8 +14,9 @@ impl Editor {
         self.core.poll_autosave_core();
         self.drain_settled_autosaves();
         // A Point Color sample stops as soon as its tab is no longer where the photo is
-        // edited (the Library, Before, another tab), whichever way that happened.
-        if self.core.document.point_color_pick.is_running() && !self.point_color_tab_shown() {
+        // edited (the Library, Before, another tab), whichever way that happened, and a
+        // mask's as soon as its dropper is put away.
+        if self.core.document.point_color_pick.is_running() && !self.samples_point_color() {
             self.core.document.point_color_pick.invalidate();
         }
         while let Ok(event) = self.core.rx.try_recv() {
@@ -158,13 +159,14 @@ impl Editor {
                 Event::PointColorSample {
                     id,
                     generation,
+                    mask,
                     sampled,
                     result,
                 } if id == self.core.document.load_id()
                     && self.core.document.point_color_pick.is_running()
                     && self.core.document.point_color_pick.id() == generation =>
                 {
-                    self.point_color_sample_ready(&sampled, result)
+                    self.point_color_sample_ready(mask, &sampled, result)
                 }
                 Event::TargetedSample {
                     id,

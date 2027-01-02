@@ -1,5 +1,6 @@
 //! Rendering a recipe's [`Effects`]: the post-crop vignette, grain, manual lens
 //! Vignetting and Defringe.
+use crate::develop::masks::{MaskWeights, local::slot};
 use crate::model::effects::{Effects, VignetteStyle};
 use crate::model::recipe::Recipe;
 use crate::rendered::Rendered;
@@ -122,7 +123,7 @@ fn defringe_strength(amount: f32, chroma: f32) -> f32 {
 /// [`PostCropVignette::apply_hdr`] through `tone`, the photo's HDR response, then grain
 /// added to each channel's sRGB-curve-encoded value, extended above 1, by the encoded
 /// ProPhoto luminance the pixel had before the spatial vignette, as in SDR
-/// ([`GrainField::noise_hdr`]). Highlight Priority and Color Priority darkening run in
+/// ([`GrainField::noise_hdr`]), at the Amount the masks' `weights` leave. Highlight Priority and Color Priority darkening run in
 /// `S3` / `S4` inside the per-pixel pipeline, so they are skipped here.
 pub(crate) fn hdr_spatial_finish(
     im: &mut Rendered,
@@ -131,13 +132,15 @@ pub(crate) fn hdr_spatial_finish(
     full: [u32; 2],
     scale: f32,
     tone: Option<&HdrResponse>,
+    weights: Option<&MaskWeights>,
 ) {
     use crate::color::{srgb_decode, srgb_encode};
     let e = &r.effects;
     let vignette = PostCropVignette::is_hdr_spatial_active(e)
         .then(|| PostCropVignette::new(e, full))
         .flatten();
-    if e.grain == 0. && vignette.is_none() {
+    let mask_grain = mask_grain(weights);
+    if e.grain == 0. && mask_grain.is_none() && vignette.is_none() {
         return;
     }
     let edge = full[0].max(full[1]) as f32 / scale;
@@ -152,7 +155,11 @@ pub(crate) fn hdr_spatial_finish(
             let ny = ((y as f32 + 0.5) / full[1] as f32 - 0.5) * 2.;
             *p = v.apply_hdr(*p, v.mask(nx, ny), tone);
         }
-        if e.grain == 0. {
+        let grain = match mask_grain {
+            Some(w) => grain.with_masks(w.slider(i, slot::GRAIN)),
+            None => grain,
+        };
+        if grain.amount == 0. {
             return;
         }
         let (gx, gy) = if scale == 1. {
@@ -169,13 +176,26 @@ pub(crate) fn hdr_spatial_finish(
     });
 }
 pub fn spatial_finish(im: &mut Rendered, r: &Recipe, origin: [u32; 2], full: [u32; 2]) {
-    spatial_finish_scaled(im, r, origin, full, 1., crate::color::OutputSpace::Srgb);
+    spatial_finish_scaled(
+        im,
+        r,
+        origin,
+        full,
+        1.,
+        crate::color::OutputSpace::Srgb,
+        None,
+    );
+}
+/// `weights` where a mask changes the grain.
+fn mask_grain(weights: Option<&MaskWeights>) -> Option<&MaskWeights> {
+    weights.filter(|w| w.uses(&[slot::GRAIN]))
 }
 /// Vignettes and grain for an output with `scale` pixels per full-resolution pixel.
 /// Grain keeps its full-resolution pattern and, like the full render resized, loses
 /// amplitude where a preview pixel averages several grains. `im` is encoded in
 /// `space`, whose curve the vignette decodes with and whose primaries weigh the
-/// luminance grain follows.
+/// luminance grain follows. `weights` are the masks' over `im`, whose Grain adds to the
+/// photo's.
 pub(crate) fn spatial_finish_scaled(
     im: &mut Rendered,
     r: &Recipe,
@@ -183,10 +203,12 @@ pub(crate) fn spatial_finish_scaled(
     full: [u32; 2],
     scale: f32,
     space: crate::color::OutputSpace,
+    weights: Option<&MaskWeights>,
 ) {
     let e = &r.effects;
     let vignette = PostCropVignette::paint_overlay(e, full);
-    if e.grain == 0. && vignette.is_none() {
+    let mask_grain = mask_grain(weights);
+    if e.grain == 0. && mask_grain.is_none() && vignette.is_none() {
         return;
     }
     // `full` is the whole output, `scale` its pixels per full-resolution pixel.
@@ -208,6 +230,10 @@ pub(crate) fn spatial_finish_scaled(
                 (x as f32 + 0.5) / scale - 0.5,
                 (y as f32 + 0.5) / scale - 0.5,
             )
+        };
+        let grain = match mask_grain {
+            Some(w) => grain.with_masks(w.slider(i, slot::GRAIN)),
+            None => grain,
         };
         let noise = grain.noise(gx, gy, scale, l);
         for v in p {

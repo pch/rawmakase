@@ -139,6 +139,9 @@ pub(crate) mod slot {
         MASK_GRADES: 1,
         MASK_CURVES: 1,
         MASK_LIGHTS: 1,
+        // The masks' Point Color table (-1 when no active mask has swatches): 1 when one
+        // shows its selection, then each mask's swatches' offset and number.
+        MASK_POINTS: 1,
         EXPOSURE_EV: 1,
         LOCAL_WB: 6,
         LOCAL_TONE: 1,
@@ -427,6 +430,7 @@ impl PixelParams {
         };
         p.set(slot::MASK_GRADES, &[-1.]);
         p.set(slot::MASK_CURVES, &[-1.]);
+        p.set(slot::MASK_POINTS, &[-1.]);
         for (at, v) in values {
             p.set(at.clone(), v);
         }
@@ -946,6 +950,7 @@ fn fill(r: &Recipe, lut: CurveSet, camera: Camera) -> Option<PixelParams> {
     p.set(slot::DEFRINGE, &e.defringe);
     p.set(slot::DEFRINGE_RANGES, e.defringe_ranges.as_flattened());
     p.set(slot::MASK_CURVES, &[-1.]);
+    p.set(slot::MASK_POINTS, &[-1.]);
     p.set(slot::HDR, &[-1., 0., 0., 0., 0.]);
     p.set(slot::HDR_PROFILE, &[profile.is_hdr() as u8 as f32]);
     p.set(
@@ -1109,6 +1114,20 @@ impl PixelParams {
         } else {
             self.set(slot::MASK_CURVES, &[-1.]);
         }
+        // Black & white leaves Point Color out.
+        let points = if w.has_point_colors() && !r.effects.monochrome {
+            let mut table = vec![w.visualizes_range() as u8 as f32];
+            for swatches in &w.point_colors {
+                table.extend(match swatches {
+                    Some(p) => [self.push(p.params()), p.len() as f32],
+                    None => [-1., 0.],
+                });
+            }
+            self.push(table)
+        } else {
+            -1.
+        };
+        self.set(slot::MASK_POINTS, &[points]);
         let math = local::LocalMath::new(&im.metadata, r);
         self.set(slot::LOCAL_WB, math.white_balance.as_flattened());
         if w.deltas.iter().any(|d| local::uses(d, &local::SCENE_SLOTS)) {

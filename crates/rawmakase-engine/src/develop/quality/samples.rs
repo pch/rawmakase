@@ -228,21 +228,42 @@ pub fn point_color_pick(
     v: f32,
     cancel: Cancel<'_>,
 ) -> Result<[f32; 3]> {
-    let [mean] = stage_means(
-        im,
-        r,
-        u,
-        v,
-        [develop::pipeline::PixelOutput::PointColor],
-        false,
-        cancel,
-    )?;
-    let [h, s, v] = crate::color::hsv::rgb_to_hsv(mean);
-    Ok([
+    let output = develop::pipeline::PixelOutput::PointColor;
+    let [mean] = stage_means(im, r, u, v, [output], false, cancel)?;
+    Ok(swatch_source(mean))
+}
+/// As [`point_color_pick`], for the dropper of mask `index`'s own Point Color: the color
+/// a new swatch of that mask sees there, after the photo's swatches, the masks' before
+/// it and the ones it already has. Those count in full wherever it is taken, as the
+/// mask's weight blends their result in afterwards.
+pub fn mask_point_color_pick(
+    im: &CameraImage,
+    r: &Recipe,
+    index: usize,
+    u: f32,
+    v: f32,
+    cancel: Cancel<'_>,
+) -> Result<[f32; 3]> {
+    let mut before = r.clone();
+    for mask in before.masks.iter_mut().skip(index) {
+        mask.point_colors.clear();
+    }
+    let output = develop::pipeline::PixelOutput::MaskPointColor;
+    let [mean] = stage_means(im, &before, u, v, [output], false, cancel)?;
+    let own = r
+        .masks
+        .get(index)
+        .and_then(develop::point_color::PointColors::for_mask);
+    Ok(swatch_source(own.map_or(mean, |p| p.apply_prophoto(mean))))
+}
+/// Linear ProPhoto RGB as a swatch's `source`.
+fn swatch_source(pro: [f32; 3]) -> [f32; 3] {
+    let [h, s, v] = crate::color::hsv::rgb_to_hsv(pro.map(|v| v.max(0.)));
+    [
         (h / std::f32::consts::TAU * 6.).rem_euclid(6.),
         s.clamp(0., 1.),
         v.clamp(0., 1.),
-    ])
+    ]
 }
 /// The Targeted Adjustment Tool at (`u`, `v`) of the shown photo: what the tone
 /// curve, the color mixer and the black & white mix see there, averaged over 5×5
@@ -489,7 +510,7 @@ pub fn local_curve_input_with_weights(
         plain.sharpening = 0.;
         plain.effects.vignette = 0.;
         plain.effects.grain = 0.;
-        crate::model::point_color::without_visualization(&mut plain.point_colors);
+        plain.without_visualization();
         plain.hdr.enabled = false;
         plain.hdr.sdr = Default::default();
         let (plain_toned, plain_tonal) =
@@ -616,7 +637,10 @@ fn stage_means<const N: usize>(
         let out = develop::pipeline::stage_samples(&toned, &tonal, &g, region, output, cancel)?;
         let n = out.pixels.len() as f32;
         // ProPhoto RGB without negative channels, as Point Color and the mixer see it.
-        let floor = if matches!(output, PixelOutput::PointColor | PixelOutput::MixerInput) {
+        let floor = if matches!(
+            output,
+            PixelOutput::PointColor | PixelOutput::MaskPointColor | PixelOutput::MixerInput
+        ) {
             0.
         } else {
             f32::NEG_INFINITY

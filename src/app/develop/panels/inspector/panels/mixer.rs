@@ -116,12 +116,17 @@ pub(in crate::app::develop::panels::inspector) fn show(
             );
         });
         if view.mixer_tab == MixerTab::PointColor {
-            crate::app::develop::panels::point_color_panel::point_color_panel(
+            let picking = view.is(Tool::PointColor);
+            if crate::app::develop::panels::point_color_panel::point_color_panel(
                 ui,
                 step,
                 &mut r.point_colors,
-                view,
-            );
+                &mut view.point_color,
+                "Point Color",
+                picking,
+            ) {
+                view.toggle(Tool::PointColor);
+            }
             return;
         }
         ui.add_space(space::XS);

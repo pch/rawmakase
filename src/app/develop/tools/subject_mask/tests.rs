@@ -545,6 +545,26 @@ fn a_selection_added_to_an_adjusted_mask_shows_it_in_red() {
     assert!(!e.mask_overlay_on());
 }
 
+/// A Point Color swatch is an adjustment as a slider is: it ends the red a new part
+/// brought back, which would cover what the swatch changes.
+#[test]
+fn a_point_color_swatch_ends_the_red_a_new_part_brought_back() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(10)));
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    e.composed_selected_mask();
+    assert!(e.mask_overlay_on());
+    e.change_edit(None, |r| {
+        r.masks[0].point_colors = vec![crate::model::point_color::PointColor::sampled([
+            2., 0.6, 0.3,
+        ])];
+    });
+    assert!(!e.mask_overlay_on());
+}
+
 #[test]
 fn a_selection_becomes_one_named_mask_and_one_history_step() {
     let mut f = fixture(0.2);
@@ -1647,7 +1667,9 @@ fn aiming_puts_a_masks_white_balance_selector_away() {
         e.view.set_tool(crate::app::develop::state::Tool::Mask);
         e.select_mask(Some(0), Some(0));
         let mask = id(e, 0);
-        e.view.masking.set_light_pick(Some(mask));
+        e.take_mask_eyedropper(Some(
+            crate::app::develop::tools::mask_tool::MaskEyedropper::WhiteBalance(mask),
+        ));
         assert_eq!(e.light_pick_mask(), Some(0));
         e.request_selection(tile(e, "Object", target));
         assert!(e.selection.prompting.is_some());
@@ -1668,7 +1690,9 @@ fn a_running_selection_puts_a_masks_white_balance_selector_away() {
         e.view.set_tool(crate::app::develop::state::Tool::Mask);
         e.select_mask(Some(0), Some(0));
         let mask = id(e, 0);
-        e.view.masking.set_light_pick(Some(mask));
+        e.take_mask_eyedropper(Some(
+            crate::app::develop::tools::mask_tool::MaskEyedropper::WhiteBalance(mask),
+        ));
         assert_eq!(e.light_pick_mask(), Some(0));
     };
     let fail = |e: &mut Editor| {
@@ -4220,7 +4244,9 @@ fn stepping_object_candidate_re_asks_with_requested_scope_and_hides_after_undo()
     // Selecting candidate 0 re-asks for 0 and preserves the initial anchor bounds. The
     // mask's White Balance selector gives way to it.
     let mask = id(e, 0);
-    e.view.masking.set_light_pick(Some(mask));
+    e.take_mask_eyedropper(Some(
+        crate::app::develop::tools::mask_tool::MaskEyedropper::WhiteBalance(mask),
+    ));
     e.select_candidate(0);
     assert_eq!(e.light_pick_mask(), None);
     let pending = e.selection.pending.as_ref().expect("selecting starts job");

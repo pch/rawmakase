@@ -1125,10 +1125,10 @@ impl Editor {
             let v = (pos.y - rect.top()) / rect.height();
             self.pick_film_base(u, v);
         }
-        // Point Color's dropper adds a swatch of the color under the pointer and
-        // selects it; the top bar says why when it can't. The preview must show the
+        // Point Color's dropper, the photo's or a mask's, adds a swatch of the color under
+        // the pointer and selects it; the top bar says why when it can't. The preview must show the
         // settings the sample is taken with, or the clicked color isn't the one sampled.
-        if self.view.is(Tool::PointColor)
+        if (self.view.is(Tool::PointColor) || self.point_color_pick_mask().is_some())
             && picking
             && response.clicked()
             && let Some(pos) = response.interact_pointer_pos()
@@ -1908,7 +1908,7 @@ impl crate::app::Editor {
         refuse(
             self.sdr_clipping().any()
                 || self.overlay() != crate::app::worker::Overlay::None
-                || self.visualized_swatch().is_some(),
+                || self.visualized_range().is_some(),
             "a visualization is shown",
         )
     }

@@ -406,7 +406,7 @@ fn tier1_per_photo_fallbacks_keep_gpu_active() -> Result<()> {
     assert_eq!(backend.status().gpu_renders, 1);
     assert_eq!(handle.calls.load(Ordering::SeqCst), 2);
 
-    // Photo #3a..#3f: unsupported recipes (range mask, local Clarity/Texture/Sharpness/Noise,
+    // Photo #3a..#3f: unsupported recipes (range mask, local Clarity/Texture/Sharpness/Noise/Grain,
     // unresolved non-profile recipe) -> Tier-1 CPU fallback without invoking GPU driver.
     let mut range_mask = profiled_recipe(&im);
     range_mask.masks.push(MaskGroup {
@@ -469,6 +469,18 @@ fn tier1_per_photo_fallbacks_keep_gpu_active() -> Result<()> {
         },
         ..Default::default()
     });
+    let mut local_grain = profiled_recipe(&im);
+    local_grain.masks.push(MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.1, 0.5],
+            to: [0.9, 0.5],
+        })],
+        adjust: LocalAdjust {
+            grain: 0.6,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
     // Unresolved non-profile recipe (metadata without cam_xyz has no default matrix profile).
     let mut no_matrix_im = synthetic_photo(32, 24);
     no_matrix_im.metadata.cam_xyz = [[0.; 3]; 3];
@@ -480,6 +492,7 @@ fn tier1_per_photo_fallbacks_keep_gpu_active() -> Result<()> {
         (&im, local_texture),
         (&im, local_sharpness),
         (&im, local_noise),
+        (&im, local_grain),
         (&no_matrix_im, no_profile),
     ] {
         let v = r.checked()?;
@@ -502,7 +515,7 @@ fn tier1_per_photo_fallbacks_keep_gpu_active() -> Result<()> {
         backend
             .status()
             .fallback_count(ExportFallbackKind::UnsupportedRecipe),
-        6
+        7
     );
     assert!(backend.status().gpu_active);
 

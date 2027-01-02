@@ -211,6 +211,8 @@ pub enum Event {
         /// The sampling task's generation; a later sample or a put-away dropper
         /// supersedes it.
         generation: u64,
+        /// The mask the swatch is for, or `None` for the photo's own list.
+        mask: Option<crate::model::masks::MaskId>,
         sampled: Box<Recipe>,
         result: Result<[f32; 3], String>,
     },

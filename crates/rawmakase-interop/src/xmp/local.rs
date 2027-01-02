@@ -499,6 +499,7 @@ fn correction(c: &Node, frame: &Frame) -> Result<Option<MaskGroup>> {
         hidden: c.flag("CorrectionActive") == Some(false),
         adjust: adjustments(c)?,
         curves: local_curves(c)?,
+        point_colors: local_point_colors(c)?,
         ..Default::default()
     };
     for mask in c.get("CorrectionMasks").map_or(&[][..], Node::items) {
@@ -705,7 +706,6 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
     for key in [
         "LocalMoire",
         "LocalDefringe",
-        "LocalGrain",
         "LocalExposure",
         "LocalBrightness",
         "LocalContrast",
@@ -736,6 +736,7 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
         saturation: unit("LocalSaturation"),
         sharpness: unit("LocalSharpness"),
         noise: unit("LocalLuminanceNoise"),
+        grain: unit("LocalGrain"),
         color: [
             (v("LocalToningHue") / 360.).rem_euclid(1.),
             v("LocalToningSaturation").clamp(0., 1.),
@@ -877,6 +878,77 @@ fn local_curves(c: &Node) -> Result<LocalCurves> {
     }
     curves.validate()?;
     Ok(curves)
+}
+
+/// A correction's own Point Color swatches, in the photo's own form
+/// ([`parse_list`](crate::model::point_color::parse_list)).
+fn local_point_colors(c: &Node) -> Result<Vec<crate::model::point_color::PointColor>> {
+    let list = |key: &str| {
+        c.get(key)
+            .filter(|n| !n.is_empty())
+            .map(|n| point_color_list(key, n).with_context(|| format!("Invalid {key}")))
+            .transpose()
+    };
+    let Some(points) = list("LocalPointColors")? else {
+        return Ok(Vec::new());
+    };
+    crate::model::point_color::parse_list(&points, list("LocalColorVariance")?.as_deref())
+}
+
+/// The text form of a list of swatches or of their variances
+/// ([`parse_list`](crate::model::point_color::parse_list)), from XMP's rows or a Lightroom
+/// catalog's records. Every swatch keeps its place, so that `parse_list` can pair it with
+/// its variance and check whether Camera Raw accepts it.
+pub(crate) fn point_color_list(key: &str, list: &Node) -> Result<String> {
+    use crate::model::point_color::LIST_SEPARATOR;
+    let swatches = key.ends_with("PointColors");
+    let Node::List(entries) = list else {
+        bail!("Expected a list");
+    };
+    let mut items = Vec::with_capacity(entries.len());
+    for entry in entries {
+        items.push(match entry {
+            Node::Text(text) => text.clone(),
+            Node::Record(swatch) if swatches => point_color_swatch(swatch)?,
+            _ => bail!("Invalid list entry"),
+        });
+    }
+    // A flat list of numbers has no swatch boundaries, unlike records and XMP strings.
+    if swatches && items.iter().all(|i| !i.contains(',')) {
+        items = items.chunks(19).map(|c| c.join(", ")).collect();
+    }
+    Ok(items.join(LIST_SEPARATOR))
+}
+
+/// Lightroom Classic stores the same units as XMP, but names the 19 values.
+fn point_color_swatch(swatch: &BTreeMap<String, Node>) -> Result<String> {
+    fn number<'a>(record: &'a BTreeMap<String, Node>, key: &str) -> Result<&'a str> {
+        match record.get(key) {
+            Some(Node::Text(v)) if v.trim().parse::<f32>().is_ok() => Ok(v),
+            _ => bail!("Expected a number for {key}"),
+        }
+    }
+    let mut values = Vec::with_capacity(19);
+    for key in [
+        "SrcHue",
+        "SrcSat",
+        "SrcLum",
+        "HueShift",
+        "SatScale",
+        "LumScale",
+        "RangeAmount",
+    ] {
+        values.push(number(swatch, key)?);
+    }
+    for key in ["HueRange", "SatRange", "LumRange"] {
+        let Some(Node::Record(range)) = swatch.get(key) else {
+            bail!("Expected a table for {key}");
+        };
+        for point in ["LowerNone", "LowerFull", "UpperFull", "UpperNone"] {
+            values.push(number(range, point).context(key)?);
+        }
+    }
+    Ok(values.join(", "))
 }
 
 /// Formats `v` with six decimals without a negative zero.
@@ -1511,6 +1583,13 @@ pub(crate) fn write_mask_group_based_corrections(
                 fmt6(g.balance * 100.),
             );
         }
+        if adj.grain != 0. {
+            let _ = write!(
+                items,
+                "\n{indent}    {crs}:LocalGrain=\"{}\"",
+                fmt6(adj.grain)
+            );
+        }
         if !group.curves.is_default() {
             let _ = write!(
                 items,
@@ -1536,6 +1615,16 @@ pub(crate) fn write_mask_group_based_corrections(
         write_local_curve(&mut items, "MainCurve", &group.curves.master);
         for (i, name) in ["RedCurve", "GreenCurve", "BlueCurve"].iter().enumerate() {
             write_local_curve(&mut items, name, &group.curves.channels[i]);
+        }
+        if !group.point_colors.is_empty() {
+            super::write::swatch_lists(
+                &mut items,
+                &format!("{indent}   "),
+                crs,
+                rdf,
+                ["LocalPointColors", "LocalColorVariance"],
+                crate::model::point_color::format_list(&group.point_colors),
+            );
         }
         let _ = write!(
             items,

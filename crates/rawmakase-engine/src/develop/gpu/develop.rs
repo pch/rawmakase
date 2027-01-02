@@ -30,6 +30,8 @@ pub(crate) struct Variant {
     pub(crate) masks: bool,
     /// Per-mask point curves (`P_MASK_CURVES >= 0`).
     pub(crate) local_curves: bool,
+    /// Masks' own Point Color swatches (`P_MASK_POINTS >= 0`).
+    pub(crate) local_points: bool,
     /// The color mixer, Point Color, a look's RGB table, color grading and the color
     /// controls (`ADJUST`).
     pub(crate) color: bool,
@@ -86,6 +88,7 @@ impl Variant {
     pub(crate) const FULL: Self = Self {
         masks: true,
         local_curves: true,
+        local_points: true,
         color: true,
         local: true,
         dehaze: true,
@@ -111,6 +114,7 @@ impl Variant {
     pub(crate) const HDR: Self = Self {
         masks: false,
         local_curves: false,
+        local_points: false,
         color: false,
         local: false,
         dehaze: false,
@@ -193,9 +197,10 @@ impl Variant {
              }\n"
         };
         format!(
-            "const V_MASKS: bool = {};\nconst V_LOCAL_CURVES: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RAW_HSL: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\nconst V_VIGNETTE: bool = {};\n{lut_helpers}",
+            "const V_MASKS: bool = {};\nconst V_LOCAL_CURVES: bool = {};\nconst V_LOCAL_POINTS: bool = {};\nconst V_COLOR: bool = {};\nconst V_LOCAL: bool = {};\nconst V_DEHAZE: bool = {};\nconst V_HDR: bool = {};\nconst V_OUTPUT_SPACE: u32 = {}u;\nconst V_JUDGED: bool = {};\nconst V_LINEAR_REC2020: bool = {};\nconst V_KEPT_READ: bool = {};\nconst V_LOOK: bool = {};\nconst V_ENH: bool = {};\nconst V_ENH_CURVE: bool = {};\nconst V_RAW_VIBRANCE: bool = {};\nconst V_RAW_HSL: bool = {};\nconst V_RENDERED_TONE: bool = {};\nconst V_TONE_UNIFORM: bool = {};\nconst V_CURVES: bool = {};\nconst V_CLARITY: bool = {};\nconst V_VIGNETTE: bool = {};\n{lut_helpers}",
             self.masks,
             self.local_curves,
+            self.local_points,
             self.color,
             self.local,
             self.dehaze,
@@ -248,6 +253,7 @@ impl Variant {
         Self {
             masks,
             local_curves: masks && at(slot::MASK_CURVES),
+            local_points: masks && at(slot::MASK_POINTS),
             color: at(slot::MIXER)
                 || at(slot::POINT)
                 || (at(slot::RGB) && params.get(slot::RGB)[5] != 0.)

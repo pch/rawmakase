@@ -1,8 +1,6 @@
 use super::*;
 use crate::color::hsv::{hsv_to_rgb, rgb_to_hsv};
-use crate::model::point_color::{
-    MAX_SWATCHES, PointColor, SwatchView, visualize_range, without_visualization,
-};
+use crate::model::point_color::{MAX_SWATCHES, PointColor, SwatchView, visualize_range};
 
 fn swatch(values: [f32; 19], variance: f32) -> PointColor {
     PointColor {
@@ -248,9 +246,12 @@ fn visualize_range_shows_the_selection_in_color_and_the_rest_gray() {
     let green = [0.05, 0.3, 0.04];
     assert_eq!(op.render_prophoto(green).selection, Some(0.));
     assert_eq!(plain.render_prophoto(green).selection, None);
-    let mut cleared = list.clone();
-    without_visualization(&mut cleared);
-    assert_eq!(cleared, vec![first, second]);
+    let mut cleared = crate::model::recipe::Recipe {
+        point_colors: list.clone(),
+        ..Default::default()
+    };
+    cleared.without_visualization();
+    assert_eq!(cleared.point_colors, vec![first, second]);
     // On the finished color: gray where nothing is selected.
     let out = visualize([0.8, 0.4, 0.2], 0.);
     assert!(out.iter().all(|v| (v - out[0]).abs() < 1e-6));

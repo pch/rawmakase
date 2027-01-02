@@ -137,10 +137,7 @@ pub(crate) fn render_base(
     let mut base = r.clone();
     base.sharpening = 0.;
     let im = toned.source();
-    let visualize_range = base
-        .point_colors
-        .iter()
-        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    let visualize_range = base.visualizes_range();
     let run_sdr_display_filters =
         !base.hdr.is_active() && filters.has_display() && !visualize_range;
     let output_kind = if run_sdr_display_filters {
@@ -368,10 +365,10 @@ pub(crate) fn render_display(
         Some(&mut *stages),
         cancel,
     )?;
-    // Local Sharpness and Noise finish on the CPU.
+    // Local Sharpness, Noise and Grain finish on the CPU.
     if weights
         .as_ref()
-        .is_some_and(|w| w.uses(&[slot::SHARPNESS, slot::NOISE]))
+        .is_some_and(|w| w.uses(&local::FINISH_SLOTS))
         || !params.set_masks(im, &base, weights.as_deref())
     {
         return Ok(None);
@@ -526,7 +523,7 @@ pub(crate) fn mask_weights_for_key(
         // export is in: a mask selects the same pixels in every space.
         plain.effects.vignette = 0.;
         plain.effects.grain = 0.;
-        crate::model::point_color::without_visualization(&mut plain.point_colors);
+        plain.without_visualization();
         // An HDR master's range masks select from its SDR rendition, as the mask
         // overlay shows them: the selection is the edit's, whichever rendering shows it.
         plain.hdr.enabled = false;
@@ -892,6 +889,9 @@ fn develop_samples_to(
     let math = weights.map(|_| LocalMath::new(&im.metadata, r));
     let lights = weights.and_then(|w| MaskLights::new(&im.metadata, r, w));
     let has_hdr_hue = lut.hdr.is_some() && weights.is_some_and(MaskWeights::has_hdr_hue);
+    // Black & white leaves the masks' Point Color out, as it does the photo's.
+    let has_points = !r.effects.monochrome && weights.is_some_and(MaskWeights::has_point_colors);
+    let visualizes = has_points && weights.is_some_and(MaskWeights::visualizes_range);
     let has_finish = weights.is_some_and(MaskWeights::has_curves_or_grades);
     let mut pixels = vec![[0.; 3]; samples.pixels.len()];
     pixels.par_iter_mut().enumerate().for_each(|(i, out)| {
@@ -899,9 +899,15 @@ fn develop_samples_to(
             return;
         }
         let pos = samples.positions[i];
-        let delta = weights.and_then(|w| w.delta(i));
+        // While a mask's swatch shows its selection, the pixels outside every mask are
+        // grayed too, so they need the masks' stages without an adjustment.
+        let delta = weights.and_then(|w| {
+            w.delta(i)
+                .or_else(|| visualizes.then_some([0.; local::LEN]))
+        });
         let hdr_hue = has_hdr_hue.then(|| weights.unwrap().hdr_hue_at(i));
         let finish = has_finish.then(|| (weights.unwrap(), i));
+        let points = has_points.then(|| (weights.unwrap(), i));
         let light = lights.as_ref().and_then(|l| l.at(weights.unwrap(), i));
         let local = delta
             .as_ref()
@@ -912,6 +918,7 @@ fn develop_samples_to(
                 light,
                 hdr_hue,
                 finish,
+                points,
             });
         *out = if pos[0].is_nan() {
             [1.; 3]

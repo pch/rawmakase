@@ -244,18 +244,28 @@ model's; removing the sky model removes it.
   while you hold or drag one of the mask's adjustment sliders, drag a point on its
   curve (or its Input/Output fields), or hold Slider Keys to move a slider, and
   returns when you let go.
-- Adjustments sit under **Amount** in six collapsible subsections—**Tone**
+- Adjustments sit under **Amount** in seven collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
-  Tint, Hue, Saturation, Color Hue, Color Sat), **Color Grading** (Shadows,
+  Tint, Hue, Saturation, Color Hue, Color Sat), **Point Color** (the mask's own
+  swatches; collapsed by default without any), **Color Grading** (Shadows,
   Midtones, Highlights and Global wheels with Luminance, Blending and Balance;
   collapsed by default when unedited), **Curve** (RGB, Red, Green and Blue point
   curves, the Point Curve preset menu, and Refine Saturation; collapsed by
   default on uncurved masks and expanded automatically when edited),
-  **Presence** (Texture, Clarity, Dehaze), and **Detail** (Sharpness, Noise)—
+  **Presence** (Texture, Clarity, Dehaze, Grain), and **Detail** (Sharpness, Noise)—
   following Develop's Solo Mode, with an active indicator and per-group Reset on
   modified headers. History names them like "Mask 2: Exposure", "Mask 2: Shadow
   Hue & Saturation", "Mask 2: Curve", "Mask 2: Refine Saturation", or "Mask 2:
   Reset Curve".
+- **Point Color** works as the Color Mixer's tab does ([color
+  mixer](color-mixer.md#point-color)), on the mask only: its dropper adds a swatch
+  of the color clicked in the photo, up to eight to a mask, with Masking left open.
+  The color is taken as the swatch will see it, after the photo's own Point Color and
+  that of the masks before it. Visualize Range grays out everything the selected
+  swatch doesn't select, the photo outside the mask included, and hides the
+  mask's overlay. In black & white, Point Color has no effect and is off.
+- **Grain** adds to the photo's Grain Amount inside the mask, or below zero takes
+  some of it away. Size and Roughness are the photo's, in Effects.
 - On a color RAW photo, **White Balance** above Temp and Tint chooses what they mean. With
   **Relative**, as in Lightroom, they shift the photo's white balance. With
   **Kelvin**, the mask has a white balance of its own, whatever the photo's is:
@@ -285,7 +295,7 @@ model's; removing the sky model removes it.
   Entire Image is full coverage at every position, and
   ranges from the pixel's developed color without local adjustments (Oklab
   chromaticity for Color Range, Oklab lightness for Luminance Range).
-- A recipe with an Entire Image part is saved as schema 23, so releases before it
+- A recipe with an Entire Image part is saved as schema 25, so releases before it
   refuse the edit rather than fail on the mask; a catalog keeps catalog version 7,
   as with a box sample below. XMP has no such mask: a sidecar holds a luminance
   range over every tone (`LumRange` 0 0 1 1), which covers the same pixels in
@@ -381,15 +391,26 @@ model's; removing the sky model removes it.
       Mask Color Grading renders in HDR masters across Amount 0–200%; mask Point
       Tone Curves render across Amount 0–200% for `[0, 1]` curves (curves ending
       left of white render up to Amount 100%; [HDR masks](hdr.md#masks)).
+  - Mask Point Color runs in the color stage, right after the photo's own Point
+    Color and before black & white, a look's table, Color Grading and every mask's
+    curves. Each mask's swatches run in mask order on the result of the one before
+    (`PointColors::for_mask`); `CorrectionAmount` scales the three shifts and Variance
+    (clamped to ±100) and the mask's weight blends the result in linear ProPhoto RGB.
+    Black & white leaves it out, as it does the photo's.
+  - Mask Grain times Amount times weight adds to the photo's Grain Amount at each
+    pixel, kept within 0–100 (`effects::grain`), over the same pattern: Size,
+    Roughness and the seed are the photo's. A mask's Grain shows with the photo's
+    Amount at 0.
+  - Recipes with mask Point Color or Grain save as schema 27.
   - Sharpness adds to the finishing sharpening per pixel (below zero it softens);
     Noise blends in an edge-aware average (positive values only).
 - **GPU:** mask weights (one byte per mask and pixel, up to 16 masks) and
   pre-scaled local curve LUTs go to the develop shader, which applies every
-  slider (including mask Color Grading and local point curves) except Texture,
-  Clarity, Sharpness and Noise; those run around it on the CPU. Local curves
+  slider (including mask Point Color, Color Grading and local point curves) except
+  Texture, Clarity, Sharpness, Noise and Grain; those run around it on the CPU. Local curves
   leave the cached S1 camera color intact. A hardware test checks the GPU
   against the CPU (largest difference 2e-5). Masks with ranges,
-  Texture, Clarity, Sharpness or Noise sample the photo on the CPU instead of
+  Texture, Clarity, Sharpness, Noise or Grain sample the photo on the CPU instead of
   keeping it on the device.
 - Weights are cached per region by the masks' shapes, so dragging a slider reuses
   them; range masks also depend on the rest of the recipe.
@@ -407,6 +428,11 @@ model's; removing the sky model removes it.
   against Camera Raw in SDR: Contrast, Highlights, Shadows, Whites and Dehaze reuse the
   global measurements; Temp, Tint, Hue (SDR), Saturation (SDR), Color, Texture, positive
   Clarity, Sharpness and Noise are our own approximations of Lightroom's behaviour.
+- Mask Point Color and Grain are read from and written to the fields Adobe's own
+  presets use, but their rendering is not measured: where they run, how masks combine,
+  what Amount does to them and Grain's range (−100 to 100) are our reading of
+  Lightroom's behaviour. The swatch and grain operators are the photo's, which are
+  measured.
 - Lightroom's gradient and brush feather profiles, Flow build-up and Auto Mask edge
   detection are approximations.
 - Color Range's Refine and Luminance Range's smoothness are not calibrated to

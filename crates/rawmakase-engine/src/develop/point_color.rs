@@ -204,6 +204,39 @@ impl PointColors {
             .collect();
         (!swatches.is_empty()).then_some(Self { swatches })
     }
+    /// A mask's own swatches, their shifts and Variance times its Amount. `None` when
+    /// none of them renders.
+    pub(crate) fn for_mask(mask: &crate::model::masks::MaskGroup) -> Option<Self> {
+        let scaled: Vec<_> = mask
+            .point_colors
+            .iter()
+            .map(|p| p.scaled(mask.amount))
+            .collect();
+        Self::new(&scaled)
+    }
+    /// Whether one of the swatches shows its selection.
+    pub(crate) fn visualizes_range(&self) -> bool {
+        self.swatches
+            .iter()
+            .any(|s| s.view == SwatchView::VisualizeRange)
+    }
+    /// The swatches on an HDR master's linear ProPhoto RGB (1 = graphics white). Camera
+    /// Raw 18.7 applies them to each channel taken into color grading's HDR domain
+    /// (`color_grade_curves::to_hdr_domain`, 16 times white at 1) and back, where they
+    /// clip at 1 as SDR's clip at white (docs/hdr.md#point-color). A pixel brighter than
+    /// 16 is taken with its brightest channel at 16 and scaled back.
+    pub(crate) fn apply_hdr_prophoto(&self, pro: [f32; 3]) -> [f32; 3] {
+        use crate::develop::color_grade_curves::{HDR_TOP, from_hdr_domain, to_hdr_domain};
+        let k = pro.into_iter().fold(HDR_TOP, f32::max) / HDR_TOP;
+        let u = pro.map(|v| if v > 0. { to_hdr_domain(v / k) } else { v / k });
+        self.render_prophoto(u).color.map(|u| {
+            if u > 0. {
+                from_hdr_domain(u.min(1.)) * k
+            } else {
+                u * k
+            }
+        })
+    }
     /// Flattened for the GPU: the fitted constants (`CONSTANT_PARAMS`), then
     /// `SWATCH_PARAMS` values per swatch.
     pub(crate) fn params(&self) -> Vec<f32> {

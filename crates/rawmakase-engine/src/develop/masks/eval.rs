@@ -6,6 +6,7 @@ use super::{LocalCurveLut, LocalDelta};
 use crate::develop::Geometry;
 use crate::develop::color_grade_curves::ChannelCurves;
 use crate::develop::masks::local::LocalDeltas;
+use crate::develop::point_color::{PointColors, Rendered as PointColored};
 use crate::model::image_frame::ImageFrame;
 use crate::model::image_frame::LongEdge;
 use crate::model::masks::{MaskGroup, MaskOp, MaskShape};
@@ -29,6 +30,8 @@ pub(crate) struct MaskWeights {
     pub(crate) hdr_hue: Vec<super::local::HdrHueMask>,
     pub(crate) grades: Vec<Option<ChannelCurves>>,
     pub(crate) curves: Vec<Option<LocalCurveLut>>,
+    /// Each mask's own Point Color swatches, their shifts times its Amount.
+    pub(crate) point_colors: Vec<Option<PointColors>>,
     pub(crate) group_indices: Vec<usize>,
     pub(crate) data: Arc<Vec<u8>>,
     packed: Arc<std::sync::OnceLock<Arc<Vec<u32>>>>,
@@ -55,6 +58,7 @@ impl MaskWeights {
             hdr_hue,
             vec![None; n],
             vec![None; n],
+            vec![None; n],
             group_indices,
             data,
         )
@@ -64,6 +68,7 @@ impl MaskWeights {
         hdr_hue: Vec<super::local::HdrHueMask>,
         grades: Vec<Option<ChannelCurves>>,
         curves: Vec<Option<LocalCurveLut>>,
+        point_colors: Vec<Option<PointColors>>,
         group_indices: Vec<usize>,
         data: Arc<Vec<u8>>,
     ) -> Self {
@@ -72,6 +77,7 @@ impl MaskWeights {
             hdr_hue,
             grades,
             curves,
+            point_colors,
             group_indices,
             data,
             packed: Default::default(),
@@ -107,6 +113,83 @@ impl MaskWeights {
     /// Whether any active mask carries a local point curve or Color Grading.
     pub(crate) fn has_curves_or_grades(&self) -> bool {
         self.has_curves() || self.has_grades()
+    }
+    /// Whether any active mask carries Point Color swatches that render.
+    pub(crate) fn has_point_colors(&self) -> bool {
+        self.point_colors.iter().any(Option::is_some)
+    }
+    /// Whether a mask's swatch shows its selection (Visualize Range), which changes
+    /// the pixels no mask reaches too.
+    pub(crate) fn visualizes_range(&self) -> bool {
+        self.point_colors
+            .iter()
+            .flatten()
+            .any(PointColors::visualizes_range)
+    }
+    /// Each active mask's Point Color swatches on linear ProPhoto RGB, in mask-list
+    /// order: `render` takes a color through one mask's swatches, and the mask's weight
+    /// blends the result in, as its curves and Color Grading are
+    /// ([`Self::apply_curves_and_grades`]). That order and blend follow theirs and are
+    /// not measured against Camera Raw.
+    fn blend_point_colors(
+        &self,
+        pixel: usize,
+        mut pro: [f32; 3],
+        render: impl Fn(&PointColors, [f32; 3]) -> PointColored,
+    ) -> PointColored {
+        let n = self.deltas.len();
+        let weights = &self.data[pixel * n..(pixel + 1) * n];
+        let mut selection = self.visualizes_range().then_some(0.);
+        for (swatches, &byte) in self.point_colors.iter().zip(weights) {
+            let Some(swatches) = swatches.as_ref().filter(|_| byte > 0) else {
+                continue;
+            };
+            let weight = byte as f32 / 255.;
+            let out = render(swatches, pro);
+            if let Some(selected) = out.selection {
+                selection = Some(selected * weight);
+            }
+            for c in 0..3 {
+                pro[c] += (out.color[c] - pro[c]) * weight;
+            }
+        }
+        PointColored {
+            color: pro,
+            selection,
+        }
+    }
+    /// The masks' Point Color on linear display RGB, and how much a swatch showing its
+    /// selection selects the pixel, times its mask's weight.
+    pub(crate) fn apply_point_colors(&self, pixel: usize, rgb: [f32; 3]) -> PointColored {
+        let n = self.deltas.len();
+        let reached = self
+            .point_colors
+            .iter()
+            .zip(&self.data[pixel * n..(pixel + 1) * n])
+            .any(|(swatches, &byte)| swatches.is_some() && byte > 0);
+        // A pixel no mask reaches keeps its exact color, without the matrices' rounding.
+        if !reached {
+            return PointColored {
+                color: rgb,
+                selection: self.visualizes_range().then_some(0.),
+            };
+        }
+        let pro = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+        let out = self.blend_point_colors(pixel, pro, |p, pro| p.render_prophoto(pro));
+        PointColored {
+            color: crate::color::mul(crate::camera_profiles::PRO_TO_RGB, out.color),
+            ..out
+        }
+    }
+    /// [`Self::apply_point_colors`] on an HDR master's linear ProPhoto RGB, each mask's
+    /// swatches working as the photo's do there
+    /// ([`PointColors::apply_hdr_prophoto`]).
+    pub(crate) fn apply_point_colors_hdr(&self, pixel: usize, pro: [f32; 3]) -> [f32; 3] {
+        self.blend_point_colors(pixel, pro, |p, pro| PointColored {
+            color: p.apply_hdr_prophoto(pro),
+            selection: None,
+        })
+        .color
     }
     /// Applies each active mask's point curves and Color Grading sequentially in
     /// mask-list order in linear ProPhoto RGB.
@@ -283,6 +366,16 @@ impl MaskWeights {
         }
         Some(sum)
     }
+    /// The summed value of one slider at pixel `i`. Not for [`super::local::slot::HUE`],
+    /// whose masks are capped one by one.
+    pub(crate) fn slider(&self, i: usize, slot: usize) -> f32 {
+        let n = self.deltas.len();
+        self.deltas
+            .iter()
+            .zip(&self.data[i * n..(i + 1) * n])
+            .map(|(d, v)| d[slot] * (*v as f32 / 255.))
+            .sum()
+    }
     /// Whether any mask changes one of `slots`.
     pub(crate) fn uses(&self, slots: &[usize]) -> bool {
         self.deltas.iter().any(|d| super::local::uses(d, slots))
@@ -299,6 +392,7 @@ impl MaskWeights {
             + packed
             + n * super::local::LEN * 4
             + n * 4 * 4
+            + self.point_colors.len() * std::mem::size_of::<Option<PointColors>>()
             + self.grades.len() * std::mem::size_of::<Option<ChannelCurves>>()
             + curve_bytes
     }
@@ -316,6 +410,7 @@ impl MaskWeights {
         let mut hdr_hue = Vec::with_capacity(self.groups());
         let mut grades = Vec::with_capacity(self.groups());
         let mut curves = Vec::with_capacity(self.groups());
+        let mut point_colors = Vec::with_capacity(self.groups());
         let mut group_indices = Vec::with_capacity(self.groups());
         for (idx, m) in super::active_masks(masks, filters) {
             group_indices.push(idx);
@@ -323,6 +418,7 @@ impl MaskWeights {
             hdr_hue.push(super::local::hdr_hue_delta(m.adjust.hue, m.amount));
             grades.push(ChannelCurves::for_local(&m.adjust.grading, m.amount));
             curves.push(LocalCurveLut::from_curves(&m.curves, m.amount));
+            point_colors.push(PointColors::for_mask(m));
         }
         if deltas.len() != self.groups() {
             return None;
@@ -332,6 +428,7 @@ impl MaskWeights {
             hdr_hue,
             grades,
             curves,
+            point_colors,
             group_indices,
             data: self.data.clone(),
             packed: self.packed.clone(),
@@ -499,6 +596,7 @@ pub(crate) struct Weigher {
     hdr_hue: Vec<super::local::HdrHueMask>,
     grades: Vec<Option<ChannelCurves>>,
     curves: Vec<Option<LocalCurveLut>>,
+    point_colors: Vec<Option<PointColors>>,
     ranges: bool,
 }
 impl Weigher {
@@ -543,6 +641,7 @@ impl Weigher {
         let mut hdr_hue = Vec::new();
         let mut grades = Vec::new();
         let mut curves = Vec::new();
+        let mut point_colors = Vec::new();
         let selected: Vec<(usize, &MaskGroup)> = match selection {
             Selection::Active(filters) => super::active_masks(masks, filters).collect(),
             Selection::One(k) => masks
@@ -636,6 +735,10 @@ impl Weigher {
                 Selection::Active(_) => ChannelCurves::for_local(&m.adjust.grading, m.amount),
                 Selection::One(_) => None,
             });
+            point_colors.push(match selection {
+                Selection::Active(_) => PointColors::for_mask(m),
+                Selection::One(_) => None,
+            });
             curves.push(match selection {
                 Selection::Active(_) => LocalCurveLut::from_curves(&m.curves, m.amount),
                 Selection::One(_) => None,
@@ -652,6 +755,7 @@ impl Weigher {
             hdr_hue,
             grades,
             curves,
+            point_colors,
             ranges,
         })
     }
@@ -794,6 +898,7 @@ impl Weigher {
             self.hdr_hue.clone(),
             self.grades.clone(),
             self.curves.clone(),
+            self.point_colors.clone(),
             self.group_indices.clone(),
             Arc::new(data),
         )

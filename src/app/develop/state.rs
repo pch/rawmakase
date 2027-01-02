@@ -404,7 +404,7 @@ pub(in crate::app) struct RenderModes {
     pub(in crate::app) before_match_lens_profile: bool,
     pub(in crate::app) zoom: bool,
     /// The swatch Point Color's Visualize Range shows.
-    pub(in crate::app) visualized: Option<usize>,
+    pub(in crate::app) visualized: Option<(Option<usize>, usize)>,
 }
 
 /// How long a new zoom level takes to ease in, in seconds.
@@ -950,12 +950,12 @@ impl ViewState {
     }
     /// An eyedropper is active: White Balance, the Fringe Color Selector, Point
     /// Color's dropper, the film base picker or, in Masking, a mask's own White
-    /// Balance.
+    /// Balance selector or Point Color dropper.
     pub(crate) fn picks_color(&self) -> bool {
         matches!(
             self.tool(),
             Tool::WhiteBalance | Tool::Defringe | Tool::PointColor | Tool::FilmBase
-        ) || (self.is(Tool::Mask) && self.masking.light_pick().is_some())
+        ) || (self.is(Tool::Mask) && self.masking.eyedropper().is_some())
     }
     /// What the eyedropper's loupe asks for.
     pub(crate) fn loupe_prompt(&self) -> &'static str {
@@ -963,6 +963,7 @@ impl ViewState {
             Tool::Defringe => "Pick a purple or green fringe",
             Tool::PointColor => "Pick a color to adjust",
             Tool::FilmBase => "Click the clear film edge",
+            Tool::Mask if self.masking.point_color_pick().is_some() => "Pick a color to adjust",
             _ => "Pick a target neutral",
         }
     }

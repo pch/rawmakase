@@ -11,6 +11,8 @@ pub(crate) struct Local<'a> {
     pub(crate) light: Option<PixelLight>,
     pub(crate) hdr_hue: Option<local::HdrHueDelta>,
     pub(crate) finish: Option<(&'a MaskWeights, usize)>,
+    /// The weights of masks with Point Color swatches of their own, and the pixel.
+    pub(crate) points: Option<(&'a MaskWeights, usize)>,
 }
 pub(super) fn process_pixel(
     p: [f32; 3],
@@ -452,14 +454,26 @@ pub(super) fn color_stage(
         PixelOutput::Display
         | PixelOutput::DisplayLinearRec2020
         | PixelOutput::LocalCurveInput
+        | PixelOutput::MaskPointColor
         | PixelOutput::ColorInput
         | PixelOutput::AutoBasis => {}
         PixelOutput::SceneInput | PixelOutput::SceneOutput => {
             unreachable!("process_pixel returns the scene stage's taps")
         }
     }
+    // The masks' own swatches follow the photo's, on the color those leave.
+    let (rgb, selection) = match local.and_then(|l| l.points) {
+        Some((weights, pixel)) => {
+            let out = weights.apply_point_colors(pixel, rgb);
+            (out.color, out.selection.or(mixed.selection))
+        }
+        None => (rgb, mixed.selection),
+    };
+    if lut.output == PixelOutput::MaskPointColor {
+        return mul(crate::camera_profiles::RGB_TO_PRO, rgb);
+    }
     if let Some(grid) = &lut.gray_grid {
-        return black_white_stage(rgb, grid, r, lut, local, mixed.selection);
+        return black_white_stage(rgb, grid, r, lut, local, selection);
     }
     // A look's RGB table runs after the color mixer and before local
     // Hue/Saturation and color grading, matching Camera Raw (#1187, #1622).
@@ -498,9 +512,7 @@ pub(super) fn color_stage(
     let out = finish_color_in(rgb, lut.space);
     // Visualize Range grays what the swatch leaves out after every color control, so
     // none of them tints it.
-    mixed
-        .selection
-        .map_or(out, |w| crate::develop::point_color::visualize(out, w))
+    selection.map_or(out, |w| crate::develop::point_color::visualize(out, w))
 }
 /// Per-mask Point Curves and Color Grading in mask-list order, immediately after
 /// global Color Grading and look split toning, before SDR rendition.
@@ -615,6 +627,10 @@ pub(crate) enum PixelOutput {
     /// Linear ProPhoto RGB after the swatches already there: what Point Color's
     /// dropper samples.
     PointColor,
+    /// Linear ProPhoto RGB after the photo's swatches and the masks': what a mask's own
+    /// Point Color dropper samples, with the later masks' swatches left out of the
+    /// recipe.
+    MaskPointColor,
     /// The tone curves' input: each channel of encoded ProPhoto RGB after Contrast, a
     /// mask's tone and Levels, before the parametric and point curves. The Tone
     /// Curve's Targeted Adjustment Tool samples its luma, and its histogram counts it.

@@ -16,7 +16,7 @@ use crate::camera_profiles::{CameraProfile, RGB_TO_PRO};
 use crate::color::{mul, srgb_decode};
 use crate::develop::pipeline::{CurveSet, camera_stage, process_pixel_pointwise};
 use crate::develop::rendered::scene_from_rendered;
-use crate::model::{point_color, recipe::Recipe, white_balance};
+use crate::model::{recipe::Recipe, white_balance};
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::fmt::Write as _;
@@ -241,7 +241,7 @@ fn adapt_recipe_for_lut(
     r.lens_builtin = false;
     r.lens_profile = false;
     r.lens_file_correction = false;
-    point_color::without_visualization(&mut r.point_colors);
+    r.without_visualization();
     r.hdr.enabled = false;
 
     r

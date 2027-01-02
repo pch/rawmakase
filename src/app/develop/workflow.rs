@@ -480,6 +480,30 @@ impl Editor {
         pc.selected
             .filter(|i| shown && *i < self.core.document.edit.recipe().point_colors.len())
     }
+    /// The selected mask and the swatch of its own Visualize Range shows, while its Point
+    /// Color section is open. Not while [`Self::visualized_swatch`] wouldn't show the
+    /// photo's, nor for a mask that renders nothing.
+    pub(in crate::app) fn visualized_mask_swatch(&self) -> Option<(usize, usize)> {
+        let pc = &self.view.masking.point_color_view;
+        let shown = pc.visualize
+            && self.view.masking.point_color_shown
+            && self.mask_point_color_available()
+            && !self.view.picks_color()
+            && self.view.alt_view.is_none();
+        let m = self.selected_mask().filter(|_| shown)?;
+        let mask = &self.core.document.edit.recipe().masks[m];
+        let renders = !mask.hidden && mask.amount > 0. && !mask.components.is_empty();
+        pc.selected
+            .filter(|i| renders && *i < mask.point_colors.len())
+            .map(|i| (m, i))
+    }
+    /// What Visualize Range shows: the mask, or `None` for the photo's own list, and the
+    /// swatch in it.
+    pub(in crate::app) fn visualized_range(&self) -> Option<(Option<usize>, usize)> {
+        self.visualized_mask_swatch()
+            .map(|(m, i)| (Some(m), i))
+            .or_else(|| self.visualized_swatch().map(|i| (None, i)))
+    }
     /// What the active tool draws into the rendered preview.
     pub(in crate::app) fn overlay(&self) -> crate::app::worker::Overlay {
         use crate::app::{
@@ -498,13 +522,14 @@ impl Editor {
                 Overlay::Spots(self.view.retouch.threshold)
             }
             // It would cover what a held slider label or active slider drag shows,
-            // the photo when toggling a mask's visibility eye, or the colors its
-            // White Balance selector picks from.
+            // the photo when toggling a mask's visibility eye, the colors its
+            // eyedroppers pick from, or the range its Point Color selects.
             Tool::Mask
                 if self.preview.peek.is_peeking()
                     || self.view.masking.hovered_eye()
                     || self.view.masking.dragging_slider()
-                    || self.light_pick_mask().is_some()
+                    || self.mask_eyedropper_out()
+                    || self.visualized_mask_swatch().is_some()
                     || self.view.slider_keys.moving_mask() =>
             {
                 Overlay::None
@@ -597,9 +622,13 @@ impl Editor {
             // Visualize Range renders the selected swatch's selection instead of its
             // adjustment; never as the photo's thumbnail.
             let mut recipe = effective_recipe;
-            let visualize = self
-                .visualized_swatch()
-                .and_then(|i| crate::model::point_color::visualize_range(&recipe.point_colors, i));
+            let visualize = self.visualized_range().and_then(|(mask, i)| {
+                let list = match mask {
+                    Some(m) => &recipe.masks.get(m)?.point_colors,
+                    None => &recipe.point_colors,
+                };
+                Some((mask, crate::model::point_color::visualize_range(list, i)?))
+            });
             let visualizing = visualize.is_some();
             let overlay = self.overlay();
             let mask_overrides_sdr = self.mask_overrides_sdr(overlay, &recipe);
@@ -623,8 +652,10 @@ impl Editor {
             if thumbnail_deferred {
                 self.preview.deferred_library_thumbnail = true;
             }
-            if let Some(list) = visualize {
-                recipe.point_colors = list;
+            match visualize {
+                Some((Some(m), list)) => recipe.masks[m].point_colors = list,
+                Some((None, list)) => recipe.point_colors = list,
+                None => {}
             }
             // A mask's overlay is read from the rendered pixels, and range masks select
             // from the rendition without the SDR rendition's sliders: while it shows,
@@ -766,7 +797,7 @@ impl Editor {
             return;
         }
         let overlay = self.overlay();
-        if self.visualized_swatch().is_some()
+        if self.visualized_range().is_some()
             || overlay.replaces_photo()
             || self.mask_overrides_sdr(overlay, self.core.document.edit.recipe())
         {

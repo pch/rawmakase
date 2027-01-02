@@ -1542,6 +1542,7 @@ fn mask_color_grading_amount_extrapolates_and_clamps_before_weight() {
         vec![[0.; 4]],
         vec![Some(c2.clone())],
         vec![None],
+        vec![None],
         vec![0],
         Arc::new(vec![128]),
     );
@@ -2370,5 +2371,270 @@ fn switching_a_mask_to_kelvin_keeps_its_look() {
                 "{temperature} {tint} x{amount}: {off} of {moved}"
             );
         }
+    }
+}
+
+/// A colorful photo, its hue turning from left to right.
+fn colors(width: u32, height: u32) -> CameraImage {
+    let mut im = image(width, height);
+    im.pixels = (0..width * height)
+        .map(|i| {
+            let hue = (i % width) as f32 / width as f32 * std::f32::consts::TAU;
+            crate::color::hsv::hsv_to_rgb(hue, 0.6, 0.3)
+        })
+        .collect();
+    im
+}
+/// A mask over the top half of the photo, full above and nothing below.
+fn top_half() -> MaskGroup {
+    MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.499],
+            to: [0.5, 0.501],
+        })],
+        ..Default::default()
+    }
+}
+/// A mask over the whole photo.
+fn everywhere() -> MaskGroup {
+    MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 3.],
+            to: [0.5, 3.1],
+        })],
+        ..Default::default()
+    }
+}
+fn rendered(im: &CameraImage, r: &Recipe) -> Vec<[f32; 3]> {
+    crate::develop::render(im, &r.checked().unwrap(), 0, Cancel::NEVER)
+        .unwrap()
+        .pixels
+}
+fn assert_close(a: &[[f32; 3]], b: &[[f32; 3]], what: &str) {
+    assert_eq!(a.len(), b.len());
+    for (i, (p, q)) in a.iter().zip(b).enumerate() {
+        assert!(
+            (0..3).all(|c| (p[c] - q[c]).abs() < 1e-4),
+            "{what} at {i}: {p:?} {q:?}"
+        );
+    }
+}
+/// The swatch of what the photo shows at `u`, moved by `shift`.
+fn picked(
+    im: &CameraImage,
+    r: &Recipe,
+    u: f32,
+    shift: [f32; 3],
+) -> crate::model::point_color::PointColor {
+    let source = crate::develop::quality::point_color_pick(im, r, u, 0.25, Cancel::NEVER).unwrap();
+    crate::model::point_color::PointColor {
+        shift,
+        ..crate::model::point_color::PointColor::sampled(source)
+    }
+}
+
+/// A mask's Point Color renders inside the mask what the photo's own renders there and
+/// leaves the rest alone; the mask's Amount scales its shifts and its weight blends the
+/// result. Black & white leaves it out, as it does the photo's.
+#[test]
+fn mask_point_color_renders_as_the_photos_own_inside_the_mask() {
+    let im = colors(64, 32);
+    let plain = Recipe {
+        sharpening: 0.,
+        ..Default::default()
+    };
+    let swatch = picked(&im, &plain, 0.3, [0.4, 0.5, -0.4]);
+    let before = rendered(&im, &plain);
+    let mut global = plain.clone();
+    global.point_colors = vec![swatch];
+    let global_pixels = rendered(&im, &global);
+    assert_ne!(global_pixels, before);
+
+    let mut masked = plain.clone();
+    masked.masks = vec![MaskGroup {
+        point_colors: vec![swatch],
+        ..top_half()
+    }];
+    let out = rendered(&im, &masked);
+    assert_close(&out[..64 * 15], &global_pixels[..64 * 15], "inside");
+    assert_eq!(out[64 * 17..], before[64 * 17..], "outside");
+
+    // Amount 50 is half of each shift.
+    masked.masks[0].amount = 0.5;
+    let mut half = plain.clone();
+    half.point_colors = vec![swatch.scaled(0.5)];
+    assert_close(
+        &rendered(&im, &masked)[..64 * 15],
+        &rendered(&im, &half)[..64 * 15],
+        "Amount 50",
+    );
+    let mut gray = plain.clone();
+    gray.effects.monochrome = true;
+    masked.effects.monochrome = true;
+    assert_close(
+        &rendered(&im, &masked),
+        &rendered(&im, &gray),
+        "black & white",
+    );
+    // Within reach of a soft edge the result lies between the two.
+    let mut soft = plain.clone();
+    soft.masks = vec![MaskGroup {
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.5, 0.],
+            to: [0.5, 1.],
+        })],
+        point_colors: vec![swatch],
+        ..Default::default()
+    }];
+    let (before, out) = (rendered(&im, &plain), rendered(&im, &soft));
+    let change = |row: usize| {
+        let i = row * 64 + 19;
+        (0..3)
+            .map(|c| (out[i][c] - before[i][c]).abs())
+            .sum::<f32>()
+    };
+    assert!(change(1) > change(16) && change(16) > change(29), "fades");
+}
+
+/// Masks' swatches run in the order of the mask list, each on what the ones before
+/// left, after the photo's own.
+#[test]
+fn mask_point_colors_run_in_mask_order_after_the_photos() {
+    let im = colors(64, 32);
+    let mut plain = Recipe {
+        sharpening: 0.,
+        ..Default::default()
+    };
+    let swatches = [
+        picked(&im, &plain, 0.3, [0.8, 0., 0.]),
+        picked(&im, &plain, 0.35, [0.8, 0.3, 0.]),
+        picked(&im, &plain, 0.4, [0., -0.7, 0.4]),
+    ];
+    let mut global = plain.clone();
+    global.point_colors = swatches.to_vec();
+    plain.point_colors = vec![swatches[0]];
+    plain.masks = swatches[1..]
+        .iter()
+        .map(|p| MaskGroup {
+            point_colors: vec![*p],
+            ..everywhere()
+        })
+        .collect();
+    assert_close(&rendered(&im, &plain), &rendered(&im, &global), "in order");
+    let in_order = rendered(&im, &plain);
+    plain.masks.reverse();
+    assert_ne!(rendered(&im, &plain), in_order);
+}
+
+/// Visualize Range on a mask's swatch grays what the swatch leaves out and everything
+/// outside the mask, and an export never shows it.
+#[test]
+fn a_masks_visualize_range_grays_the_rest_of_the_photo() {
+    use crate::model::point_color::visualize_range;
+    let im = colors(64, 32);
+    let mut r = Recipe {
+        sharpening: 0.,
+        ..Default::default()
+    };
+    let swatch = picked(&im, &r, 0.3, [0.; 3]);
+    let plain = rendered(&im, &r);
+    r.masks = vec![MaskGroup {
+        point_colors: visualize_range(&[swatch], 0).unwrap(),
+        ..top_half()
+    }];
+    let out = rendered(&im, &r);
+    let chroma =
+        |p: [f32; 3]| p.into_iter().fold(0f32, f32::max) - p.into_iter().fold(1f32, f32::min);
+    let at = |x: usize, y: usize| out[y * 64 + x];
+    assert!(chroma(at(19, 5)) > 0.9 * chroma(plain[5 * 64 + 19]));
+    assert!(chroma(at(50, 5)) < 2e-3, "another color");
+    assert!(chroma(at(19, 25)) < 2e-3, "outside the mask");
+
+    let export = |r: &Recipe| {
+        crate::develop::render_export(
+            &im,
+            &r.checked().unwrap(),
+            None,
+            0,
+            crate::color::OutputSpace::Srgb,
+            Cancel::NEVER,
+        )
+        .unwrap()
+    };
+    let unedited = Recipe {
+        sharpening: 0.,
+        ..Default::default()
+    };
+    assert_eq!(export(&r).pixels(), export(&unedited).pixels());
+}
+
+/// A mask's dropper samples the color its next swatch works on: after the photo's
+/// swatches, the earlier masks' and its own, and not the later masks'.
+#[test]
+fn a_masks_dropper_samples_what_its_next_swatch_sees() {
+    let im = colors(64, 32);
+    let mut r = Recipe::default();
+    let gray = picked(&im, &r, 0.3, [0., -1., 0.]);
+    let pick = |r: &Recipe, index: usize, v: f32| {
+        crate::develop::quality::mask_point_color_pick(&im, r, index, 0.3, v, Cancel::NEVER)
+            .unwrap()
+    };
+    r.masks = vec![everywhere(), top_half(), everywhere()];
+    let before = pick(&r, 1, 0.25);
+    assert!(
+        (0..3).all(|c| (before[c] - gray.source[c]).abs() < 1e-3),
+        "{before:?} {gray:?}"
+    );
+    for (mask, seen) in [(0, true), (1, true), (2, false)] {
+        let mut edited = r.clone();
+        edited.masks[mask].point_colors = vec![gray];
+        for v in [0.25, 0.75] {
+            let grayed = pick(&edited, 1, v)[1] < 0.7 * before[1];
+            assert_eq!(grayed, seen, "mask {mask} at {v}");
+        }
+    }
+}
+
+/// A mask's Grain adds to the photo's within 0 to 100 and keeps its Size, Roughness and
+/// pattern; it renders with the photo's at 0 and leaves the rest of the photo alone.
+#[test]
+fn mask_grain_changes_the_photos_grain_inside_the_mask() {
+    let im = image(64, 32);
+    let mut plain = Recipe {
+        sharpening: 0.,
+        ..Default::default()
+    };
+    plain.effects.grain_size = 0.4;
+    plain.effects.grain_roughness = 0.7;
+    let with = |grain: f32| {
+        let mut r = plain.clone();
+        r.effects.grain = grain;
+        r
+    };
+    for (own, mask, amount, total) in [
+        (0., 0.5, 1., 0.5),
+        (0.3, 0.4, 1., 0.7),
+        (0.3, 0.2, 2., 0.7),
+        (0.6, -0.6, 1., 0.),
+        (0.2, -1., 1., 0.),
+        (0.8, 0.8, 1., 1.),
+    ] {
+        let mut r = with(own);
+        r.masks = vec![MaskGroup {
+            adjust: LocalAdjust {
+                grain: mask,
+                ..Default::default()
+            },
+            amount,
+            ..top_half()
+        }];
+        let out = rendered(&im, &r);
+        let what = format!("{own} and {mask}");
+        assert_close(
+            &out[..64 * 15],
+            &rendered(&im, &with(total))[..64 * 15],
+            &what,
+        );
+        assert_eq!(out[64 * 17..], rendered(&im, &with(own))[64 * 17..]);
     }
 }

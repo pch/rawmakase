@@ -112,6 +112,15 @@ pub struct MaskGroup {
     /// schemas serialize identically.
     #[serde(default, skip_serializing_if = "LocalCurves::is_default")]
     pub curves: LocalCurves,
+    /// The mask's own Point Color swatches, at most
+    /// [`MAX_SWATCHES`](crate::model::point_color::MAX_SWATCHES). Omitted when
+    /// there are none so other masks keep their earlier stored form.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::model::point_color::read_list"
+    )]
+    pub point_colors: Vec<crate::model::point_color::PointColor>,
     /// Hidden masks are kept but not rendered (the eye icon in Lightroom's mask list).
     pub hidden: bool,
     /// Ordered extension filter instances attached to this mask group.
@@ -129,6 +138,7 @@ impl PartialEq for MaskGroup {
             amount,
             adjust,
             curves,
+            point_colors,
             hidden,
             filters,
         } = self;
@@ -138,6 +148,7 @@ impl PartialEq for MaskGroup {
             && *amount == other.amount
             && *adjust == other.adjust
             && *curves == other.curves
+            && *point_colors == other.point_colors
             && *hidden == other.hidden
             && *filters == other.filters
     }
@@ -152,6 +163,7 @@ impl Default for MaskGroup {
             amount: 1.,
             adjust: LocalAdjust::default(),
             curves: LocalCurves::default(),
+            point_colors: Vec::new(),
             hidden: false,
             filters: Vec::new(),
         }
@@ -502,6 +514,14 @@ pub struct LocalAdjust {
     /// keep their earlier stored form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub white_balance: Option<MaskWhiteBalance>,
+    /// Lightroom's mask Grain, −1 to 1: added to the photo's own Grain Amount, whose
+    /// Size and Roughness it shares. Omitted at 0 so other masks keep their earlier
+    /// stored form.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub grain: f32,
+}
+fn is_zero(v: &f32) -> bool {
+    *v == 0.
 }
 impl LocalAdjust {
     pub fn is_neutral(&self) -> bool {
@@ -531,6 +551,7 @@ impl LocalAdjust {
                 self.saturation,
                 self.sharpness,
                 self.noise,
+                self.grain,
             ]
             .into_iter()
             .all(unit)
@@ -663,11 +684,21 @@ impl MaskGroup {
             crate::model::filters::MAX_MASK_FILTERS,
         )?;
         self.curves.validate()?;
+        ensure!(
+            self.point_colors.len() <= crate::model::point_color::MAX_SWATCHES,
+            "More than 8 Point Color swatches in a mask"
+        );
+        ensure!(
+            self.point_colors
+                .iter()
+                .all(crate::model::point_color::PointColor::is_valid),
+            "Invalid Point Color swatch in a mask"
+        );
         self.adjust.validate()
     }
     /// Whether the mask renders built-in adjustments or curves at all: visible,
-    /// with components, positive amount, and a non-neutral built-in adjustment
-    /// or non-identity curve.
+    /// with components, positive amount, and a non-neutral built-in adjustment,
+    /// a non-identity curve or a Point Color swatch that changes the picture.
     ///
     /// Extension filters attached to this mask are resolved separately by the
     /// engine's single active-mask selector so missing or skipped filters never
@@ -676,7 +707,9 @@ impl MaskGroup {
         !self.hidden
             && !self.components.is_empty()
             && self.amount > 0.
-            && (!self.adjust.is_neutral() || !self.curves.is_identity())
+            && (!self.adjust.is_neutral()
+                || !self.curves.is_identity()
+                || self.point_colors.iter().any(|p| p.renders()))
     }
     /// Whether this mask group stores any extension filter instances (enabled or disabled).
     pub fn has_saved_filters(&self) -> bool {
@@ -1531,6 +1564,46 @@ mod tests {
             let light = MaskWhiteBalance::from_relative([relative; 2], at, 140. * relative);
             light.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn mask_point_color_and_grain_are_omitted_when_unset_and_validated() {
+        use crate::model::point_color::{MAX_SWATCHES, PointColor, visualize_range};
+        let mut mask = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.; 2],
+                to: [1.; 2],
+            })],
+            ..Default::default()
+        };
+        let stored = serde_json::to_value(&mask).unwrap();
+        assert!(stored.get("point_colors").is_none() && stored["adjust"].get("grain").is_none());
+
+        // A swatch that moves nothing renders nothing until it shows its selection.
+        let still = PointColor::sampled([1.5, 0.6, 0.3]);
+        mask.point_colors = vec![still];
+        assert!(!mask.is_active());
+        mask.point_colors = visualize_range(&[still], 0).unwrap();
+        assert!(mask.is_active());
+        mask.point_colors = vec![PointColor {
+            variance: 0.2,
+            ..still
+        }];
+        assert!(mask.is_active());
+        let json = serde_json::to_value(&mask).unwrap();
+        assert_eq!(serde_json::from_value::<MaskGroup>(json).unwrap(), mask);
+        mask.validate().unwrap();
+        mask.point_colors = vec![still; MAX_SWATCHES + 1];
+        assert!(mask.validate().is_err());
+        mask.point_colors = vec![PointColor { range: 2., ..still }];
+        assert!(mask.validate().is_err());
+
+        mask.point_colors.clear();
+        mask.adjust.grain = -0.3;
+        assert!(mask.is_active());
+        mask.validate().unwrap();
+        mask.adjust.grain = 1.5;
+        assert!(mask.validate().is_err());
     }
 
     #[test]

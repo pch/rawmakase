@@ -14,7 +14,10 @@
 //!   runs the global curve after the profile, at the pixel's slider values.
 //! - Texture and Clarity scale the local-contrast detail of the camera image.
 //! - Hue and Saturation rotate and scale Oklab chroma after the color mixer.
-//! - Sharpness and Noise change the finishing sharpening and noise reduction.
+//! - Point Color swatches run after the photo's own, mask by mask
+//!   ([`MaskWeights::apply_point_colors`](super::eval::MaskWeights::apply_point_colors)).
+//! - Sharpness and Noise change the finishing sharpening and noise reduction, and Grain
+//!   the Amount of the photo's grain.
 use crate::color::curve::{CurveLut, ToneCurve};
 use crate::color::hdr_curve::HdrPointCurve;
 use crate::model::masks::{LOCAL_TINT_UNITS, LocalAdjust, LocalCurves, warmest_local_reciprocal};
@@ -149,8 +152,11 @@ pub(crate) mod slot {
     /// `coverage * amount` at `1.0` (`(hue * amount * w).clamp(-|hue|, |hue|)`)
     /// rather than capping `amount` before coverage.
     pub(crate) const HUE_MAX: usize = 18;
+    pub(crate) const GRAIN: usize = 19;
 }
-pub(crate) const LEN: usize = 19;
+pub(crate) const LEN: usize = 20;
+/// The slots applied after the per-pixel stage, which only the CPU's finish reads.
+pub(crate) const FINISH_SLOTS: [usize; 3] = [slot::SHARPNESS, slot::NOISE, slot::GRAIN];
 /// Slider values at one pixel, summed over its masks.
 pub(crate) type LocalDelta = [f32; LEN];
 
@@ -191,6 +197,7 @@ impl LocalDeltas for LocalAdjust {
         d[slot::SATURATION] = self.saturation;
         d[slot::SHARPNESS] = self.sharpness;
         d[slot::NOISE] = self.noise;
+        d[slot::GRAIN] = self.grain;
         let [hue, saturation] = self.color;
         if saturation > 0. {
             // A hue at unit luminance, blended in by the swatch's saturation.

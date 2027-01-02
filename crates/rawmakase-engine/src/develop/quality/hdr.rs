@@ -367,15 +367,11 @@ pub struct CameraRawSdrRender {
 /// Returns a copy of `r` with Point Color's Visualize Range view stripped, or `None`
 /// if no swatch has it active (matching [`crate::develop::render_export_with_sharpening`]).
 fn stripped_visualize_range(r: &ValidRecipe) -> Option<Recipe> {
-    use crate::model::point_color::{SwatchView, without_visualization};
-    r.point_colors
-        .iter()
-        .any(|p| p.view != SwatchView::Adjust)
-        .then(|| {
-            let mut recipe = (**r).clone();
-            without_visualization(&mut recipe.point_colors);
-            recipe
-        })
+    r.visualizes_range().then(|| {
+        let mut recipe = (**r).clone();
+        recipe.without_visualization();
+        recipe
+    })
 }
 
 /// Renders an SDR export in `space` using Camera Raw–style HDR-to-SDR tone mapping
@@ -1034,7 +1030,8 @@ fn master_unlimited(
     // Highlight Priority and Color Priority darkening already ran in S3 / S4.
     let spatial_vignette =
         crate::develop::effects::PostCropVignette::is_hdr_spatial_active(&r.effects);
-    let effects = r.effects.grain != 0. || spatial_vignette;
+    let mask_grain = weights.as_ref().is_some_and(|w| w.uses(&[slot::GRAIN]));
+    let effects = r.effects.grain != 0. || mask_grain || spatial_vignette;
     let finish_effects = |out: &mut crate::rendered::Rendered| -> Result<()> {
         let response = if spatial_vignette {
             let neutral = develop::pipeline::hdr_neutral_response(toned.source(), &tonal_recipe);
@@ -1050,6 +1047,7 @@ fn master_unlimited(
             finish_full,
             scale,
             response.as_ref(),
+            weights.as_deref(),
         );
         Ok(())
     };
@@ -2120,6 +2118,84 @@ mod tests {
                     .flatten()
                     .all(|v| v.is_finite() && *v >= 0.)
         );
+        Ok(())
+    }
+
+    /// A mask's own Point Color and Grain render in the master what the photo's render,
+    /// inside the mask only, a region's the same as the whole frame's.
+    #[test]
+    fn a_masks_point_color_and_grain_render_in_the_master() -> Result<()> {
+        use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+        use crate::model::point_color::PointColor;
+        let im = patches(&[[0.1, 0.08, 0.07], [1.5, 1.2, 1.], [0.3, 0.5, 0.8]]);
+        let base = hdr_recipe(&im);
+        let render =
+            |r: &Recipe| render_hdr(&im, &r.checked().unwrap(), None, 0, Cancel::NEVER).unwrap();
+        // Left of the middle of the photo, with a hard edge.
+        let left = MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.499, 0.5],
+                to: [0.501, 0.5],
+            })],
+            ..Default::default()
+        };
+        let plain = render(&base);
+        let (w, h) = (plain.width as usize, plain.height as usize);
+        let swatch = |hue| PointColor {
+            shift: [0.5, 0.8, 0.3],
+            saturation_range: [0., 0., 1., 1.],
+            luminance_range: [0., 0., 1., 1.],
+            ..PointColor::sampled([hue, 0.4, 0.3])
+        };
+        let (mut point, mut point_mask) = (base.clone(), base.clone());
+        point.point_colors = vec![swatch(0.5), swatch(3.5)];
+        point_mask.masks = vec![MaskGroup {
+            point_colors: point.point_colors.clone(),
+            ..left.clone()
+        }];
+        let (mut grain, mut grain_mask) = (base.clone(), base);
+        grain.effects.grain = 0.6;
+        grain_mask.masks = vec![MaskGroup {
+            adjust: LocalAdjust {
+                grain: 0.6,
+                ..Default::default()
+            },
+            ..left
+        }];
+        for (global, masked, what) in [
+            (point, point_mask, "Point Color"),
+            (grain, grain_mask, "Grain"),
+        ] {
+            let (global, out) = (render(&global), render(&masked));
+            let mut changed = 0;
+            for (i, p) in out.pixels.iter().enumerate() {
+                let x = i % w;
+                if (w / 2).abs_diff(x) < 2 {
+                    continue;
+                }
+                let inside = x < w / 2;
+                let q = if inside { &global } else { &plain }.pixels[i];
+                assert!(
+                    (0..3).all(|c| (p[c] - q[c]).abs() <= 2e-3 * q[c].max(0.05)),
+                    "{what} at {x}: {p:?} {q:?}"
+                );
+                let before = plain.pixels[i];
+                changed += usize::from(
+                    inside && (0..3).any(|c| (p[c] - before[c]).abs() > 0.01 * before[c]),
+                );
+            }
+            assert!(changed > w * h / 8, "{what} changed {changed} pixels");
+            let region = [1, 1, w as u32 - 2, h as u32 - 2];
+            let part = render_hdr_region(&im, &masked.checked()?, None, region, Cancel::NEVER)?;
+            for (i, p) in part.pixels.iter().enumerate() {
+                let (x, y) = (i % (w - 2) + 1, i / (w - 2) + 1);
+                let q = out.pixels[y * w + x];
+                assert!(
+                    (0..3).all(|c| (p[c] - q[c]).abs() <= 1e-3 * q[c].max(0.05)),
+                    "{what} region at {x}, {y}: {p:?} {q:?}"
+                );
+            }
+        }
         Ok(())
     }
 

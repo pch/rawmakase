@@ -100,12 +100,20 @@ pub const ENTIRE_IMAGE_SCHEMA: u32 = 25;
 /// ([`LocalAdjust`](crate::model::masks::LocalAdjust) denies unknown fields) and
 /// preserve the edit untouched.
 pub const MASK_WHITE_BALANCE_SCHEMA: u32 = 26;
+/// The version a recipe with Point Color swatches or Grain in a mask is written as in
+/// saved envelopes: releases before them read up to [`MASK_WHITE_BALANCE_SCHEMA`] and
+/// refuse it rather than render the mask without them. In a catalog they fail on the
+/// unknown `point_colors` or `grain` field and preserve the edit untouched, as for
+/// [`MASK_WHITE_BALANCE_SCHEMA`].
+pub const MASK_POINT_COLOR_GRAIN_SCHEMA: u32 = 27;
 /// The newest version this release reads.
-pub const NEWEST: u32 = MASK_WHITE_BALANCE_SCHEMA;
+pub const NEWEST: u32 = MASK_POINT_COLOR_GRAIN_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_mask_white_balance() {
+    if recipe.uses_mask_point_color_or_grain() {
+        MASK_POINT_COLOR_GRAIN_SCHEMA
+    } else if recipe.uses_mask_white_balance() {
         MASK_WHITE_BALANCE_SCHEMA
     } else if recipe.uses_entire_image_mask() {
         ENTIRE_IMAGE_SCHEMA
@@ -1069,6 +1077,38 @@ mod tests {
         assert!(super::reads(&saved, super::NEWEST));
         let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
         assert_eq!(back.masks, r.masks);
+    }
+
+    #[test]
+    fn mask_point_color_and_grain_are_saved_as_schema_27() {
+        use crate::model::masks::{MaskGroup, MaskWhiteBalance};
+        use crate::model::point_color::PointColor;
+        use crate::model::recipe::Recipe;
+
+        let mut plain = Recipe::default();
+        plain.masks.push(MaskGroup::default());
+        // Newer than any other setting's, so they win over it.
+        plain.masks[0].adjust.white_balance = Some(MaskWhiteBalance {
+            temperature: 3200.,
+            tint: 8.,
+        });
+        assert_eq!(super::schema_for(&plain), super::MASK_WHITE_BALANCE_SCHEMA);
+        let mut swatch = plain.clone();
+        swatch.masks[0].point_colors = vec![PointColor::sampled([1.5, 0.6, 0.3])];
+        let mut grain = plain.clone();
+        grain.masks[0].adjust.grain = -0.4;
+        for r in [swatch, grain] {
+            assert_eq!(super::schema_for(&r), super::MASK_POINT_COLOR_GRAIN_SCHEMA);
+            let saved = serde_json::json!({
+                "schema": super::schema_for(&r),
+                "pipeline": super::schema_for(&r),
+                "recipe": &r,
+            });
+            assert!(!super::reads(&saved, super::MASK_WHITE_BALANCE_SCHEMA));
+            assert!(super::reads(&saved, super::NEWEST));
+            let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+            assert_eq!(back.masks, r.masks);
+        }
     }
 
     #[test]

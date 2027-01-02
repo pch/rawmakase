@@ -742,6 +742,7 @@ fn render(
         r.effects.vignette = 0.;
         for mask in &mut r.masks {
             mask.adjust.sharpness = 0.;
+            mask.adjust.grain = 0.;
         }
         edit
     });

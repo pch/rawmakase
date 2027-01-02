@@ -727,6 +727,92 @@ fn shots_mask_color_grading() {
 }
 
 #[test]
+fn shots_mask_point_color() {
+    use crate::app::develop::tools::mask_tool::MaskEyedropper;
+    use crate::model::point_color::PointColor;
+
+    let swatches = || {
+        vec![
+            PointColor {
+                shift: [0.35, -0.2, 0.15],
+                variance: -0.3,
+                ..PointColor::sampled([3.6, 0.55, 0.35])
+            },
+            PointColor::sampled([0.4, 0.6, 0.4]),
+            PointColor::sampled([2., 0.5, 0.2]),
+        ]
+    };
+    let open = |h: &mut egui_kittest::Harness<'_, Option<Editor>>| {
+        for i in 0..4 {
+            super::MaskTool::set_group_collapsed(&h.ctx, i, true);
+        }
+        h.ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<std::collections::BTreeSet<String>>(
+                crate::app::ui::widgets::expanded_sections_id(),
+            )
+            .insert(super::MASK_POINT_COLOR_SECTION_KEY.to_string());
+        });
+        h.run_steps(2);
+    };
+    let mask = move |e: &mut Editor, name: &str, points: Vec<PointColor>| {
+        let mut sky = group(name, vec![linear()]);
+        sky.point_colors = points;
+        e.core.document.edit.setup_mut().masks = vec![sky];
+        e.select_mask(Some(0), Some(0));
+    };
+    drawer_after(
+        "mask-panel-points-empty",
+        560.,
+        |e| mask(e, "Sky", vec![]),
+        open,
+    );
+    drawer_after(
+        "mask-panel-points-picking",
+        560.,
+        |e| mask(e, "Sky", vec![]),
+        |h| {
+            open(h);
+            // Once its section is open: the dropper is put away with a folded one.
+            let e = h.state_mut().as_mut().expect("the editor");
+            let id = e.core.document.edit.mask_id(0).expect("a mask");
+            e.take_mask_eyedropper(Some(MaskEyedropper::PointColor(id)));
+            h.run_steps(2);
+        },
+    );
+    drawer_after(
+        "mask-panel-points-selected",
+        1000.,
+        |e| {
+            mask(e, "The sky behind the lighthouse, colder", swatches());
+            e.view.masking.point_color_view.selected = Some(0);
+            e.view.masking.point_color_view.visualize = true;
+            e.view.masking.point_color_view.ranges = true;
+        },
+        open,
+    );
+    drawer_after(
+        "mask-panel-points-black-and-white",
+        860.,
+        |e| {
+            mask(e, "Sky", swatches());
+            e.core.document.edit.setup_mut().effects.monochrome = true;
+            e.view.masking.point_color_view.selected = Some(0);
+        },
+        open,
+    );
+    // Every group as it opens on a fresh mask, with Grain under Dehaze.
+    drawer_after(
+        "mask-panel-grain",
+        1150.,
+        |e| {
+            mask(e, "Sky", vec![]);
+            e.core.document.edit.setup_mut().masks[0].adjust.grain = 0.4;
+        },
+        |_| {},
+    );
+}
+
+#[test]
 fn shots_mask_curve() {
     use crate::app::develop::tools::mask_tool::{MASK_CURVE_SECTION_KEY, MaskTool};
     use crate::app::ui::widgets;

@@ -773,6 +773,7 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
         && m.amount == old.amount
         && m.filters == old.filters
         && m.adjust == old.adjust
+        && m.point_colors == old.point_colors
         && m.curves != old.curves
     {
         let what =
@@ -782,6 +783,15 @@ fn mask_step(before: &Recipe, after: &Recipe) -> Step {
                 "Curve"
             };
         return Step::new(format!("{name}: {what}"), "");
+    }
+    if m.point_colors != old.point_colors
+        && *m
+            == (model::masks::MaskGroup {
+                point_colors: m.point_colors.clone(),
+                ..old.clone()
+            })
+    {
+        return Step::new(format!("{name}: Point Color"), "");
     }
     Step::new(name, "")
 }
@@ -847,6 +857,13 @@ mod tests {
         both.masks[0].curves.master.points = vec![[0., 0.], [0.5, 0.7], [1., 1.]];
         both.masks[0].adjust.exposure = 0.5;
         assert_eq!(describe(&before, &both).name, "Sky");
+
+        let mut swatch = before.clone();
+        swatch.masks[0].point_colors =
+            vec![model::point_color::PointColor::sampled([1.5, 0.6, 0.3])];
+        assert_eq!(describe(&before, &swatch).name, "Sky: Point Color");
+        swatch.masks[0].curves = curved.masks[0].curves.clone();
+        assert_eq!(describe(&before, &swatch).name, "Sky");
     }
 
     #[test]

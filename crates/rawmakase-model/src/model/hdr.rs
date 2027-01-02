@@ -241,7 +241,8 @@ const CLARITY_MAX: f32 = 0.5;
 /// (the SDR operators, unclipped),
 /// Point Color (its swatches in color grading's HDR domain),
 /// masks whose sliders are Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites,
-/// Blacks, Texture, Color, Sharpness, Noise, Hue, Saturation, and Color Grading (at any
+/// Blacks, Texture, Color, Sharpness, Noise, Hue, Saturation, Point Color and Grain
+/// (both by the photo's measured operators), and Color Grading (at any
 /// Amount 0–200%), Point Tone Curves up to Amount 200% for `[0, 1]` curves (and up to
 /// Amount 100% for curves ending left of white, within the global point-curve bounds),
 /// and Clarity and Dehaze within [`masked_clarity_measured`] and

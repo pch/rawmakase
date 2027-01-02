@@ -144,6 +144,6 @@ fn a_panicking_point_color_sample_still_reports_and_stops_running() {
         result,
         Err("Cannot sample a color: sampling failed unexpectedly".to_string())
     );
-    e.point_color_sample_ready(&sampled, result);
+    e.point_color_sample_ready(None, &sampled, result);
     assert!(!e.core.document.point_color_pick.is_running());
 }
