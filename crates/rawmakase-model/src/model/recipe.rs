@@ -622,7 +622,7 @@ impl Recipe {
                 && (0.1..=4.).contains(&self.midtone),
             "Invalid levels"
         );
-        self.curve.validate()?;
+        self.curve.validate_extended()?;
         ensure!(
             self.hsl
                 .iter()
@@ -844,6 +844,32 @@ impl Recipe {
     /// version 6). Values kept while HDR is off do not count.
     pub fn uses_hdr(&self) -> bool {
         self.hdr.is_active() || self.profile.as_ref().is_some_and(|p| p.is_hdr())
+    }
+    /// How far the tone curves' axes go for the photo `m` is of, for the editor, its histogram
+    /// and what samples them alike: to white, or four stops above it
+    /// ([`crate::color::curve::TOP`]) where the edit renders a raw's HDR master, not only its
+    /// SDR rendition ([`crate::model::hdr::renders`]), which also takes a profile for the
+    /// camera. An HDR file's master has no curves ([`crate::model::hdr::check_hdr_file`]), so
+    /// there they are the SDR rendition's. Without `m`, while a photo opens, as the edit says.
+    pub fn curve_top(&self, m: Option<&Metadata>) -> f32 {
+        let has_master = |m: &Metadata| {
+            let profile = match &self.profile {
+                Some(profile) => profile.ensure_camera(m).is_ok(),
+                None => crate::camera_profiles::CameraProfile::camera_matrix_default(m).is_some(),
+            };
+            profile && m.hdr_source.is_none() && !m.is_rendered()
+        };
+        if crate::model::hdr::renders(self) && m.is_none_or(has_master) {
+            crate::color::curve::TOP
+        } else {
+            1.
+        }
+    }
+    /// Whether a point of the edit's own curves lies above white: it is saved in a format
+    /// releases before those refuse (`saved_format::schema_for`).
+    pub fn uses_extended_curves(&self) -> bool {
+        (std::iter::once(&self.curve).chain(&self.effects.channels))
+            .any(crate::color::curve::ToneCurve::reaches_above_white)
     }
     /// Whether the edit names a Lensfun lens, in use or not, resolved or not: it is
     /// saved in a format releases before Lensfun refuse (`saved_format::schema_for`,

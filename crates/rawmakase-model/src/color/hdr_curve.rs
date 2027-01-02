@@ -12,6 +12,9 @@
 //!   ends steeper than the identity brightens highlights and one that overshoots
 //!   white and comes back to it darkens them. A curve whose last point is left of
 //!   white continues from that point, below white too, where SDR holds its value.
+//!   Its points can also lie above white, up to four stops
+//!   ([`crate::color::curve::TOP`]): Camera Raw's extended point curve, the same spline
+//!   on the same encoding. It isn't cut at white or at that top between its points.
 //!   Because [`decode`] turns linear above ~16.29× white (`hdr_look::KNEE`), steep
 //!   extensions grow linearly rather than exponentially above 16× white (for example,
 //!   `(128, 100)` renders scene 11.8 as 25.76 against Camera Raw's 25.80).
@@ -24,14 +27,14 @@
 //! (including steep left-of-white endpoints down to `(128, 255)`), four channel
 //! curves, and nine parametric settings. Every master and channel point curve matches
 //! Camera Raw 19.0.1 to 0.0001–0.0005 stop median error across the full HDR range up
-//! to the 10,000-nit PQ ceiling (and channel curves hold at [`PARAMETRIC_TOP`], 16×
-//! white). The parametric rule renders each within 0.063 stop (median ≤ 0.016) below
-//! and above white, and applies before the point curve, as in SDR.
+//! to the 10,000-nit PQ ceiling. The parametric rule renders each within 0.063 stop
+//! (median ≤ 0.016) below and above white, and applies before the point curve, as in SDR.
 //!
 //! - **A channel's point curve** renders by the master curve's rule, after it, on that
-//!   channel of encoded ProPhoto RGB, as in SDR; its output holds at 16 ([`channel`]).
+//!   channel of encoded ProPhoto RGB, as in SDR, but light up to four stops above white
+//!   isn't taken past that ([`HdrChannelCurve`]).
 pub use crate::camera_profiles::hdr_look::{decode, encode};
-use crate::color::curve::{CurveLut, ToneCurve};
+use crate::color::curve::{CurveLut, TOP, ToneCurve};
 
 /// The value the parametric curve's axis ends at: four stops above graphics white.
 pub const PARAMETRIC_TOP: f32 = crate::camera_profiles::hdr_look::PEAK;
@@ -51,9 +54,9 @@ pub fn renders_identity(curve: &ToneCurve) -> bool {
 /// A point curve as it renders in HDR, on [`encode`]d values.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HdrPointCurve {
+    /// Over 0 to white, or to `start` when that is above white.
     lut: CurveLut,
-    /// Where the curve's extension starts: white, or its last point when that is left
-    /// of white.
+    /// Where the curve's extension starts: its last point.
     start: f32,
     /// The curve's value at `start`.
     value: f32,
@@ -63,11 +66,8 @@ pub struct HdrPointCurve {
 impl HdrPointCurve {
     pub fn new(curve: &ToneCurve) -> Self {
         let slope = curve.end_slope();
-        let lut = CurveLut::new(curve);
-        let (start, value) = match curve.points.last() {
-            Some(&[x, y]) if x < 1. => (x, y),
-            _ => (1., lut.evaluate(1.)),
-        };
+        let [start, value] = curve.points.last().copied().unwrap_or([1.; 2]);
+        let lut = CurveLut::hdr(curve, start.max(1.));
         Self {
             start,
             value,
@@ -81,12 +81,17 @@ impl HdrPointCurve {
     pub fn extension(&self) -> [f32; 3] {
         [self.start, self.value, self.slope]
     }
-    /// The encoded output for the encoded input `e`: the curve up to white, or to its
-    /// last point when that is left of white, and on along its slope there above it.
-    /// The result can fall below 0, which [`decode`] reads as 0.
+    /// The curve's samples, even over 0 to white, or to where its extension starts when
+    /// that is above white, for the GPU port.
+    pub fn into_samples(self) -> CurveLut {
+        self.lut
+    }
+    /// The encoded output for the encoded input `e`: the curve up to its last point, and
+    /// on along its slope there above it. The result can fall below 0, which [`decode`]
+    /// reads as 0.
     pub fn evaluate(&self, e: f32) -> f32 {
         if e <= self.start {
-            self.lut.evaluate(e)
+            self.lut.evaluate(e / self.start.max(1.))
         } else {
             self.value + self.slope * (e - self.start)
         }
@@ -108,11 +113,41 @@ impl HdrPointCurve {
     }
 }
 
-/// The linear value one channel's curve renders the encoded value `e` as: the curve's
-/// HDR rendering ([`HdrPointCurve::evaluate`]), held at [`PARAMETRIC_TOP`] (16), as
-/// Camera Raw holds a channel's output there, and not below 0.
-pub fn channel(curve: &HdrPointCurve, e: f32) -> f32 {
-    decode(curve.evaluate(e)).min(PARAMETRIC_TOP)
+/// A channel's point curve as it renders in HDR: [`HdrPointCurve`], but inputs up to
+/// [`TOP`] give at most that. Above it the curve goes on along its slope, or stays there
+/// when it was past it already.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HdrChannelCurve {
+    curve: HdrPointCurve,
+    stays: bool,
+}
+
+impl HdrChannelCurve {
+    pub fn new(curve: &ToneCurve) -> Self {
+        let curve = HdrPointCurve::new(curve);
+        Self {
+            // One that ends there goes on, whatever its samples round to.
+            stays: curve.evaluate(TOP) > TOP + 1e-4,
+            curve,
+        }
+    }
+    /// The curve without that limit.
+    pub fn curve(&self) -> &HdrPointCurve {
+        &self.curve
+    }
+    /// Whether inputs above [`TOP`] stay at it.
+    pub fn stays(&self) -> bool {
+        self.stays
+    }
+    /// The encoded output for the encoded input `e`, as [`HdrPointCurve::evaluate`]'s.
+    pub fn evaluate(&self, e: f32) -> f32 {
+        let y = self.curve.evaluate(e);
+        if e <= TOP || self.stays {
+            y.min(TOP)
+        } else {
+            y
+        }
+    }
 }
 
 /// Camera Raw 18.7's master point curve with Refine Saturation (`amount` in 0–1; values
@@ -275,8 +310,7 @@ mod tests {
             let expected = y0 + slope * (e - x0);
             assert!((hdr.evaluate(e) - expected).abs() < 1e-5, "{e}");
         }
-        // A channel's curve on the diagonal renders its channel as the identity too,
-        // not held at 16.
+        // A channel's curve on the diagonal renders its channel as the identity too.
         assert!(renders_identity(&identity));
         assert!(!renders_identity(&curve));
         let lut = CurveLut::new(&curve);
@@ -415,14 +449,123 @@ mod tests {
             ),
         ];
         for (points, measured) in cases {
-            let curve = HdrPointCurve::new(&natural(points));
+            let curve = HdrChannelCurve::new(&natural(points));
             for (x, want) in measured {
-                let got = channel(&curve, encode(x));
+                let got = decode(curve.evaluate(encode(x)));
                 let stops = (got / want).log2().abs();
-                // Far above white Camera Raw drifts toward the input, as for the master
-                // curve: red at 11.8 departs by 0.09 stop.
-                let allowed = if x > 10. { 0.28 } else { 0.03 };
+                // Far above white Camera Raw 18.7 drifts toward the input, by 0.09 stop in
+                // red at 11.8; 19.1 no longer does (below).
+                let allowed = if x > 10. { 0.1 } else { 0.03 };
                 assert!(stops < allowed, "{points:?} at {x}: {got} against {want}");
+            }
+        }
+    }
+
+    /// Camera Raw 19.1, above four stops over white (16): a channel's curve that is past
+    /// it there already stays, one that isn't goes on along its slope. Below, it is the point
+    /// curve's own, held there, also between two points a step apart.
+    #[test]
+    fn channel_curves_stay_within_four_stops_of_white_up_to_there() {
+        let through = |points: &[[f32; 2]]| HdrChannelCurve::new(&natural(points));
+        let steep = through(&[[0., 0.], [128., 90.], [255., 255.]]);
+        let extended = through(&[[0., 0.], [120., 170.], [300., 360.], [500., 500.]]);
+        for (curve, measured) in [
+            (
+                &steep,
+                [(4., 8.103), (8., 16.005), (24., 16.002), (40., 16.001)],
+            ),
+            (
+                &extended,
+                [(4., 6.421), (8., 10.294), (24., 21.063), (40., 31.161)],
+            ),
+        ] {
+            for (x, want) in measured {
+                let got = decode(curve.evaluate(encode(x)));
+                assert!(
+                    (got / want).log2().abs() < 0.01,
+                    "{x}: {got} against {want}"
+                );
+            }
+        }
+        let step = through(&[[0., 0.], [127., 0.], [128., 500.]]);
+        assert!((step.evaluate(128. / 255.) - TOP).abs() < 0.01);
+        for curve in [&steep, &extended, &step] {
+            for i in 0..=1960 {
+                let e = i as f32 / 1000.;
+                assert_eq!(curve.evaluate(e), curve.curve().evaluate(e).min(TOP));
+            }
+        }
+    }
+
+    /// Camera Raw 19.1's gray ramp through extended point curves, HDR limit 8, a linear
+    /// profile: the input, and the rendered value. The first pulls the top end down, the
+    /// next two brighten from below white, the fourth lifts black, and the last two
+    /// overshoot white and four stops above it between their points, which nothing holds.
+    #[test]
+    fn curves_above_white_render_as_camera_raw_renders_them() {
+        type Case<'a> = (&'a [[f32; 2]], &'a [(f32, f32)]);
+        let cases: [Case; 6] = [
+            (
+                &[[0., 0.], [255., 255.], [500., 476.]],
+                &[
+                    (0.22365, 0.2327),
+                    (1.0698, 1.06597),
+                    (4.20697, 3.69176),
+                    (13.09324, 9.97591),
+                    (37.03555, 29.60333),
+                ],
+            ),
+            (
+                &[
+                    [0., 0.],
+                    [123., 162.],
+                    [209., 309.],
+                    [344., 452.],
+                    [411., 500.],
+                ],
+                &[
+                    (0.22365, 0.42204),
+                    (1.0698, 3.67797),
+                    (4.20697, 13.37477),
+                    (13.09324, 26.28403),
+                ],
+            ),
+            (&[[0., 0.], [90., 500.]], &[(0.04669, 2.33664)]),
+            (
+                &[[40., 0.], [255., 255.], [400., 450.]],
+                &[
+                    (0.22365, 0.13663),
+                    (1.0698, 1.09096),
+                    (4.20697, 7.33284),
+                    (13.09324, 29.27458),
+                ],
+            ),
+            (
+                &[[0., 0.], [128., 220.], [255., 255.]],
+                &[
+                    (0.25153, 0.7802),
+                    (0.75216, 1.0173),
+                    (0.95118, 1.00423),
+                    (7.86842, 0.86561),
+                ],
+            ),
+            (
+                &[[0., 0.], [200., 480.], [500., 500.]],
+                &[
+                    (0.19895, 2.1524),
+                    (0.69579, 16.66318),
+                    (2.95846, 29.65706),
+                    (12.10724, 18.8715),
+                ],
+            ),
+        ];
+        for (points, measured) in cases {
+            let curve = natural(points);
+            curve.validate_extended().unwrap();
+            for (x, want) in measured {
+                let got = render(&curve, *x);
+                let stops = (got / want).log2().abs();
+                assert!(stops < 0.002, "{points:?} at {x}: {got} against {want}");
             }
         }
     }

@@ -746,7 +746,8 @@ impl Preset {
                 ["Red", "Green", "Blue"].map(|name| self.curves.get(&format!("{prefix}{name}")));
             Some([red?, green?, blue?])
         };
-        if let Some(set) = keys.iter().find_map(|prefix| channel_set(prefix)) {
+        let set = (self.channel_curve_keys().into_iter()).find_map(channel_set);
+        if let Some(set) = set {
             r.effects.channels = set.map(Clone::clone);
         }
         Ok(())

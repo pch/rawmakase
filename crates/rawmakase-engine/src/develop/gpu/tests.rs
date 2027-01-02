@@ -3113,15 +3113,24 @@ fn hdr_recipes(image: &crate::camera_data::CameraImage) -> Vec<Recipe> {
         refine_60,
         together,
     ]);
-    // A steep master curve, whose output the hold takes back above 16 times white.
+    // Steep curves: the master's, and two channels', which stay at 16 times white, one
+    // from a single step on.
     let mut steep = base.clone();
     steep.curve.points = vec![[0., 0.], [0.5, 0.3], [1., 1.]];
+    steep.effects.channels[1].points = [[0, 0], [127, 100], [128, 500]]
+        .map(|p| p.map(|v: i32| v as f32 / 255.))
+        .to_vec();
+    steep.effects.channels[2].points = vec![[0., 0.], [0.5, 0.35], [1., 1.]];
     // Curves whose last point is left of white, continued from it: the master's, and
     // a channel's.
     let mut left = base.clone();
     left.curve.points = vec![[0., 0.], [0.5, 0.5], [0.9, 0.94]];
     left.effects.channels[0].points = vec![[0., 0.], [0.78, 0.8]];
-    let variants: Vec<Recipe> = variants.into_iter().chain([steep, left]).collect();
+    // Curves with points above white: the master's, and a channel's.
+    let mut above = base.clone();
+    above.curve.points = vec![[0., 0.], [0.48, 0.64], [0.82, 1.21], [1.6, 1.96]];
+    above.effects.channels[1].points = vec![[0., 0.], [1., 0.9], [1.96, 1.8]];
+    let variants: Vec<Recipe> = (variants.into_iter()).chain([steep, left, above]).collect();
     // Looks, a table and a curve: one that lifts and ends at white (Lifted), one that
     // ends below it (Extended); and an HDR profile with 3D tables.
     let profile = base.profile.as_deref().unwrap().clone();

@@ -37,8 +37,8 @@ pub(in crate::app) struct TargetDrag {
     /// How the drag moves its controls, once the sample is in.
     action: Option<TargetAction>,
     /// For a Tone Curve drag, the sampled pixel's input on `curve_mode`'s curve
-    /// (0–1), once the sample is in. The panel marks it there for the whole drag,
-    /// wherever the pointer goes.
+    /// ([`curve_input_value`]), once the sample is in. The panel marks it there for the
+    /// whole drag, wherever the pointer goes.
     grabbed: Option<f32>,
     pointer: Pointer,
 }
@@ -48,7 +48,7 @@ pub(in crate::app) struct TargetDrag {
 pub(in crate::app) struct CurveGrab {
     /// The curve that was open when the drag started.
     pub(in crate::app) mode: CurveMode,
-    /// The grabbed pixel's input on that curve, 0–1.
+    /// The grabbed pixel's input on that curve ([`curve_input_value`]).
     pub(in crate::app) input: f32,
     pub(in crate::app) action: TargetAction,
 }
@@ -364,8 +364,10 @@ impl Editor {
             _ => {}
         }
         drag.action = Some(action);
-        drag.grabbed = (drag.target == Target::ToneCurve)
-            .then(|| curve_input_value(sample.curve_input, drag.curve_mode, sampled));
+        drag.grabbed = (drag.target == Target::ToneCurve).then(|| {
+            let mode = drag.curve_mode;
+            curve_input_value(sample.curve_input, mode, sampled, sample.curve_top)
+        });
         if drag.pointer == Pointer::Released {
             let drag = self.view.targeted.take().expect("checked above");
             if drag.travel != 0.

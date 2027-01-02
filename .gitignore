@@ -13,3 +13,4 @@
 *.rawmakase-*
 __pycache__/
 *.pyc
+*.stackdump

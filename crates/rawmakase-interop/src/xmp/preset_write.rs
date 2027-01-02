@@ -1,6 +1,6 @@
 //! Writes a Lightroom Develop preset: the chosen setting groups of a recipe as an XMP
 //! file Lightroom and Camera Raw read, laid out as the presets Lightroom writes.
-use super::write::{curve, settings};
+use super::write::{curves, settings};
 use crate::xml::{escape_text, ns::CRS, xmpmeta};
 use crate::{camera_data::Metadata, model::recipe::Recipe};
 use crate::{
@@ -197,14 +197,7 @@ pub fn preset(r: &Recipe, shown: &Metadata, info: &PresetInfo, groups: &GroupSel
     }
     out.extend(look);
     if groups.contains(SettingGroup::ToneCurve) {
-        curve(&mut out, "ToneCurvePV2012", &r.curve);
-        for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
-            curve(
-                &mut out,
-                &format!("ToneCurvePV2012{name}"),
-                &r.effects.channels[i],
-            );
-        }
+        curves(&mut out, &r.curve, &r.effects.channels);
     }
     if groups.contains(SettingGroup::ColorAdjustments) {
         super::write::point_colors(&mut out, r, super::write::NoPointColors::EmptySelection);
@@ -220,10 +213,7 @@ pub fn point_curve(rgb: &ToneCurve, channels: &[ToneCurve; 3]) -> String {
         "  <rdf:Description rdf:about=\"\"\n    xmlns:crs=\"{CRS}\"\n   crs:Version=\"15.4\"\n   crs:ProcessVersion=\"{pv}\"\n   crs:ToneCurveName2012=\"Custom\"\n   crs:HasSettings=\"True\">\n",
         pv = super::PROCESS_VERSION
     );
-    curve(&mut out, "ToneCurvePV2012", rgb);
-    for (channel, name) in channels.iter().zip(["Red", "Green", "Blue"]) {
-        curve(&mut out, &format!("ToneCurvePV2012{name}"), channel);
-    }
+    curves(&mut out, rgb, channels);
     out.push_str("  </rdf:Description>\n");
     xmpmeta(&out)
 }

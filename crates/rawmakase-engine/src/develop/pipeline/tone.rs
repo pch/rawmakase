@@ -1,5 +1,6 @@
 //! Tone preparation: the curve tables a render looks up, and what it measures from the photo first (the scene tone stage's measures, the contrast pivot).
 use super::*;
+use crate::color::hdr_curve::{HdrChannelCurve, HdrPointCurve};
 
 pub(crate) struct CurveSet {
     /// Where the stage stops.
@@ -42,7 +43,8 @@ pub(crate) struct CurveSet {
     pub(super) photo: crate::develop::basic_tone::PhotoTone,
     /// The measured parametric curve, when a region is set.
     pub(super) parametric: Option<crate::develop::tone_lut::ToneLut>,
-    /// The master point curve, when it is not the identity.
+    /// The master point curve, when it is not the identity: cut at white in SDR, in an
+    /// HDR master as [`HdrPointCurve`] has it.
     pub(super) master: Option<CurveLut>,
     /// Each channel's curve: the user's, then in SDR the look's ([`channel_curves`]);
     /// `None` when the channel is the identity.
@@ -99,10 +101,10 @@ struct HdrCurves {
     /// Black point, white point and midtone, when they are not the default.
     levels: Option<[f32; 3]>,
     parametric: Option<crate::develop::tone_lut::ToneLut>,
-    master: Option<crate::color::hdr_curve::HdrPointCurve>,
+    master: Option<HdrPointCurve>,
     /// Red, green and blue's own curves, each when it is not the identity; when none
     /// is, `None`.
-    channels: Option<[Option<crate::color::hdr_curve::HdrPointCurve>; 3]>,
+    channels: Option<[Option<HdrChannelCurve>; 3]>,
     /// Refine Saturation (0 to 1) on the master curve.
     refine: f32,
     /// The look's Red, Green and Blue curves (its `channels`, on
@@ -138,7 +140,6 @@ impl LookChannels {
 }
 impl HdrCurves {
     fn new(r: &Recipe) -> Option<Self> {
-        use crate::color::hdr_curve::HdrPointCurve;
         let parametric = parametric_curve(r);
         let levels = [r.black_point, r.white_point, r.midtone];
         let levels = (levels != [0., 1., 1.]).then_some(levels);
@@ -149,7 +150,7 @@ impl HdrCurves {
             r.effects
                 .channels
                 .each_ref()
-                .map(|c| (!renders_identity(c)).then(|| HdrPointCurve::new(c)))
+                .map(|c| (!renders_identity(c)).then(|| HdrChannelCurve::new(c)))
         });
         let master = (!renders_identity(&r.curve)).then(|| HdrPointCurve::new(&r.curve));
         let look = LookChannels::new(r);
@@ -170,14 +171,20 @@ impl HdrCurves {
             look,
         })
     }
+    /// What the curves take in for linear ProPhoto RGB: it encoded, after Levels.
+    fn input(&self, pro: [f32; 3]) -> [f32; 3] {
+        let p = pro.map(crate::color::hdr_curve::encode);
+        match self.levels {
+            Some([black, white, midtone]) => {
+                p.map(|e| crate::color::hdr_curve::levels(e, black, white, midtone))
+            }
+            None => p,
+        }
+    }
     /// Linear ProPhoto RGB (1 = graphics white, not negative) through the curves.
     fn apply(&self, pro: [f32; 3]) -> [f32; 3] {
-        use crate::color::hdr_curve::{CEILING, channel, decode, encode, levels, parametric};
-        let p = pro.map(encode);
-        let p = match self.levels {
-            Some([black, white, midtone]) => p.map(|e| levels(e, black, white, midtone)),
-            None => p,
-        };
+        use crate::color::hdr_curve::{CEILING, decode, parametric};
+        let p = self.input(pro);
         let p = match &self.parametric {
             Some(curve) => rgb_tone(p, |e| parametric(e, |x| curve.eval(x))),
             None => p,
@@ -190,9 +197,12 @@ impl HdrCurves {
         };
         // An identity channel curve leaves its channel as the master curve renders it.
         let channels = self.channels.as_ref();
-        let p = std::array::from_fn(|c| match channels.and_then(|curves| curves[c].as_ref()) {
-            Some(curve) => channel(curve, p[c]),
-            None => decode(p[c]).min(CEILING),
+        let p = std::array::from_fn(|c| {
+            let e = match channels.and_then(|curves| curves[c].as_ref()) {
+                Some(curve) => curve.evaluate(p[c]),
+                None => p[c],
+            };
+            decode(e).min(CEILING)
         });
         match &self.look {
             Some(look) => look.apply(p),
@@ -370,10 +380,17 @@ pub(crate) struct HdrCurvesGpu {
     pub(crate) master: Option<[f32; 3]>,
 }
 
+/// A channel's curve in an HDR master: its extension, and whether it stays four stops above
+/// white beyond that ([`HdrChannelCurve`]).
+pub(crate) struct HdrChannelGpu {
+    pub(crate) extension: [f32; 3],
+    pub(crate) stays: bool,
+}
+
 pub(crate) struct HdrFinishGpu<'a> {
     pub(crate) contrast: Option<(&'a [f32], f32, f32)>,
     pub(crate) curves: Option<HdrCurvesGpu>,
-    pub(crate) channels: Option<[Option<[f32; 3]>; 3]>,
+    pub(crate) channels: Option<[Option<HdrChannelGpu>; 3]>,
     /// The look's channel curves, after the user's: their samples and HDR rules.
     pub(crate) look: Option<(
         &'a [CurveLut; 3],
@@ -392,7 +409,14 @@ impl HdrFinish {
                 .curves
                 .as_ref()
                 .and_then(|c| c.channels.as_ref())
-                .map(|curves| curves.each_ref().map(|c| c.as_ref().map(|c| c.extension()))),
+                .map(|curves| {
+                    curves.each_ref().map(|c| {
+                        c.as_ref().map(|c| HdrChannelGpu {
+                            extension: c.curve().extension(),
+                            stays: c.stays(),
+                        })
+                    })
+                }),
             look: self
                 .curves
                 .as_ref()
@@ -474,6 +498,10 @@ impl HdrFinish {
             Some(d) if local::uses(d, &local::TONE_SLOTS) => local::tone_hdr(d, pro, &lut.photo),
             _ => pro,
         };
+        if lut.output == PixelOutput::CurveInput {
+            let encode = crate::color::hdr_curve::encode;
+            return (self.curves.as_ref()).map_or_else(|| pro.map(encode), |c| c.input(pro));
+        }
         let pro = self.curves.as_ref().map_or(pro, |c| c.apply(pro));
         let local_blacks = local_delta.filter(|d| d[slot::BLACKS] != 0.);
         // The color mixer and the black & white mix follow Contrast and the tone
@@ -1112,7 +1140,10 @@ impl CurveSet {
                 r.effects.shadow_tint,
             ),
             parametric: parametric_curve(r),
-            master: (!r.curve.is_identity()).then(|| CurveLut::new(&r.curve)),
+            master: (!r.curve.is_identity()).then(|| match hdr {
+                Some(_) => HdrPointCurve::new(&r.curve).into_samples(),
+                None => CurveLut::new(&r.curve),
+            }),
             channels: channel_curves(r, hdr.is_none()),
             measures: Default::default(),
             scene: if build_scene {
@@ -1160,7 +1191,9 @@ fn channel_curves(r: &Recipe, sdr: bool) -> [Option<CurveLut>; 3] {
                     }))
                 }
             }
-            None => (!user_id).then(|| CurveLut::new(&r.effects.channels[c])),
+            None if user_id => None,
+            None if sdr => Some(CurveLut::new(&r.effects.channels[c])),
+            None => Some(HdrPointCurve::new(&r.effects.channels[c]).into_samples()),
         }
     })
 }
@@ -2362,9 +2395,10 @@ pub(super) fn contrast_pivot(
 /// curves: the RGB curve's input (after the parametric curves, the user's and then
 /// the look's) and each channel curve's (after the RGB curve too), as
 /// [`apply_reference_curves`] applies them. `r` is the edit as saved: the look is
-/// layered here, at its Profile Amount, as the render layers it. Builds its tables
-/// per call, for one pixel at a time.
-pub(crate) fn point_curve_inputs(p: [f32; 3], r: &Recipe) -> ([f32; 3], [f32; 3]) {
+/// layered here, at its Profile Amount, as the render layers it. With `hdr` they are the
+/// HDR master's, which go on above white. Builds its tables per call, for one pixel at a
+/// time.
+pub(crate) fn point_curve_inputs(p: [f32; 3], r: &Recipe, hdr: bool) -> ([f32; 3], [f32; 3]) {
     // Only the look's parametric sliders are read, at the Profile Amount: this runs
     // on every hover frame, and [`Recipe::with_profile_adjustments`] would rescale
     // the look's tables to get them.
@@ -2373,7 +2407,21 @@ pub(crate) fn point_curve_inputs(p: [f32; 3], r: &Recipe) -> ([f32; 3], [f32; 3]
         .as_ref()
         .and_then(|p| p.enhanced.as_ref())
         .map(|look| (look.parametric_at(r.profile_amount), look.settings.splits));
-    let rgb = parametric_curves(r, look).map_or(p, |curve| curve.apply(p));
+    let parametric = parametric_curves(r, look);
+    if hdr {
+        use crate::color::hdr_curve;
+        let rgb = parametric.map_or(p, |curve| {
+            let rendered = |e| hdr_curve::parametric(e, |x| curve.eval(x));
+            rgb_tone(p, rendered)
+        });
+        if hdr_curve::renders_identity(&r.curve) {
+            return (rgb, rgb);
+        }
+        let master = HdrPointCurve::new(&r.curve);
+        let channels = hdr_curve::apply_master(rgb, |e| master.evaluate(e), r.curve_saturation);
+        return (rgb, channels);
+    }
+    let rgb = parametric.map_or(p, |curve| curve.apply(p));
     let channels = if r.curve.is_identity() {
         rgb
     } else {

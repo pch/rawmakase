@@ -480,30 +480,31 @@ fn encoded_curve(curve: u32, e: f32) -> f32 {
         }
         return lut(offset(P_PARAMETRIC_LUT), 1024u, max(e, 0.0) / top) * top;
     }
-    // HdrPointCurve::evaluate: the curve up to white (or its last point left of
-    // white), then on along its end slope.
+    // HdrPointCurve::evaluate: the curve up to its last point, then on along its end
+    // slope. Its samples go up to white, or to that point when it is above white.
     let start = p(P_HDR_CURVES + 2u);
     if e <= start {
-        return lut(offset(P_MASTER), 4096u, e);
+        return lut(offset(P_MASTER), 4096u, e / max(start, 1.0));
     }
     return p(P_HDR_CURVES + 3u) + p(P_HDR_CURVES + 4u) * (e - start);
 }
 // HdrCurves::apply's last step on channel `c`'s encoded value: its own curve, when it
-// applies (hdr_curve::channel: the samples up to white or its last point left of it,
-// then on along its end slope, held at 16), else the master curve's output decoded.
+// applies (HdrChannelCurve::evaluate), decoded.
 fn hdr_channel(c: u32, e: f32) -> f32 {
     let at = P_HDR_CHANNELS + 4u * c;
-    if p(at) == 0.0 {
-        return min(look_decode(e), HDR_CURVE_CEILING);
+    var q = e;
+    if p(at) != 0.0 {
+        let start = p(at + 1u);
+        if e <= start {
+            q = lut(offset(P_CHANNELS + c), 4096u, e / max(start, 1.0));
+        } else {
+            q = p(at + 2u) + p(at + 3u) * (e - start);
+        }
+        if e <= HDR_CURVE_TOP || p(at) == 2.0 {
+            q = min(q, HDR_CURVE_TOP);
+        }
     }
-    var q = 0.0;
-    let start = p(at + 1u);
-    if e <= start {
-        q = lut(offset(P_CHANNELS + c), 4096u, e);
-    } else {
-        q = p(at + 2u) + p(at + 3u) * (e - start);
-    }
-    return min(look_decode(q), LOOK_PEAK);
+    return min(look_decode(q), HDR_CURVE_CEILING);
 }
 // hdr_curve::levels on a look-encoded value: the SDR Levels up to white, then on
 // along their slope there.
