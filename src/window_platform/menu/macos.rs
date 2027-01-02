@@ -49,6 +49,11 @@ struct Menu {
     receive: Receiver<Action>,
     /// The key equivalents last set on the items that follow the key map.
     keys: Vec<(Action, Option<KeyEquivalent>)>,
+    /// The names and hover tips Open Recent last showed; none until it has
+    /// been set.
+    recent: Option<Vec<(String, String)>>,
+    /// Choices taken from `receive` while the list changed, still to hand over.
+    waiting: Vec<Action>,
 }
 
 impl Menu {
@@ -80,6 +85,8 @@ impl Menu {
             items: Vec::new(),
             receive,
             keys: Vec::new(),
+            recent: None,
+            waiting: Vec::new(),
         };
         let preferences = menu.item(Action::Preferences, "Preferences…");
         application.insertItem_atIndex(&preferences, 2);
@@ -177,8 +184,42 @@ impl Menu {
         self.keys = keys.to_vec();
     }
 
-    fn take_actions(&self) -> Vec<Action> {
-        self.receive.try_iter().collect()
+    /// Gives Open Recent's items the names and hover tips of `recent` where it changed, hides the
+    /// rest, and turns the submenu off while there are none.
+    fn set_recent(&mut self, recent: Vec<(String, String)>) {
+        if self.recent.as_ref() == Some(&recent) {
+            return;
+        }
+        // A catalog chosen from the list as it was may have another's place now.
+        let chosen = self.receive.try_iter();
+        self.waiting
+            .extend(chosen.filter(|a| !matches!(a, Action::OpenRecent(_))));
+        for (action, item) in &self.items {
+            match action {
+                Action::OpenRecent(index) => {
+                    let catalog = recent.get(*index);
+                    item.setHidden(catalog.is_none());
+                    if let Some((name, tip)) = catalog {
+                        item.setTitle(&NSString::from_str(name));
+                        item.setToolTip(Some(&NSString::from_str(tip)));
+                    }
+                }
+                Action::ClearRecent => {
+                    // SAFETY: a plain getter; the item is alive and on the main thread.
+                    if let Some(submenu) = unsafe { item.parentItem() } {
+                        submenu.setEnabled(!recent.is_empty());
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.recent = Some(recent);
+    }
+
+    fn take_actions(&mut self) -> Vec<Action> {
+        let mut chosen = std::mem::take(&mut self.waiting);
+        chosen.extend(self.receive.try_iter());
+        chosen
     }
 
     fn update(&self, state: impl Fn(Action) -> (bool, bool)) {
@@ -247,12 +288,19 @@ fn modifier_mask(key: &KeyEquivalent) -> NSEventModifierFlags {
 }
 
 pub(crate) fn take_actions() -> Vec<Action> {
-    MENU.with_borrow(|menu| menu.as_ref().map(Menu::take_actions).unwrap_or_default())
+    MENU.with_borrow_mut(|menu| menu.as_mut().map(Menu::take_actions).unwrap_or_default())
 }
 pub(crate) fn set_key_equivalents(keys: &[(Action, Option<KeyEquivalent>)]) {
     MENU.with_borrow_mut(|menu| {
         if let Some(menu) = menu {
             menu.set_keys(keys);
+        }
+    });
+}
+pub(crate) fn set_recent(recent: Vec<(String, String)>) {
+    MENU.with_borrow_mut(|menu| {
+        if let Some(menu) = menu {
+            menu.set_recent(recent);
         }
     });
 }

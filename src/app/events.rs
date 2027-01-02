@@ -1046,6 +1046,7 @@ impl Editor {
                 if let Some(library) = &mut self.core.library {
                     library.start_initial_availability();
                 }
+                self.remember_open_catalog();
                 let _ = self.save_session();
             }
             Err(e) => {

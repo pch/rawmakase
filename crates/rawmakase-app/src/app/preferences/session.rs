@@ -350,6 +350,8 @@ pub struct SessionState {
     unknown: Unknown,
     /// The path the session opened with, saved while no catalog or photo is open.
     fallback_path: Option<PathBuf>,
+    /// The catalogs opened last, for Open Recent.
+    pub recent_catalogs: super::recent_catalogs::RecentCatalogs,
     /// The Library's place and layout, as last remembered.
     place: CatalogPlace,
     layout: LibraryLayout,
@@ -412,6 +414,9 @@ impl SessionState {
             guard,
             unknown: session.unknown.clone(),
             fallback_path,
+            recent_catalogs: super::recent_catalogs::RecentCatalogs::from_session(
+                &session.recent_catalogs,
+            ),
             place,
             layout,
             maximized: session.maximized,
@@ -484,6 +489,7 @@ impl SessionState {
     fn assemble(&self, owned: Session, path: Option<PathBuf>) -> Session {
         Session {
             last_path: path.or_else(|| self.fallback_path.clone()),
+            recent_catalogs: self.recent_catalogs.to_session(),
             maximized: self.maximized,
             masks_floating: self.masks_floating,
             collapsed: self.collapsed.clone(),

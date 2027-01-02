@@ -3,7 +3,7 @@
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{clear, install, set_key_equivalents, take_actions, update};
+pub(crate) use macos::{clear, install, set_key_equivalents, set_recent, take_actions, update};
 
 use crate::platform::menu::Action;
 
@@ -37,6 +37,30 @@ pub(crate) const MENUS: &[(&str, Option<&str>, &[Entry])] = &[
         &[
             (Action::NewCatalog, "New Catalog…"),
             (Action::OpenCatalog, "Open Catalog…"),
+        ],
+    ),
+    (
+        "File",
+        Some("Open Recent"),
+        // The catalogs' names are set as the list changes.
+        &[
+            (Action::OpenRecent(0), ""),
+            (Action::OpenRecent(1), ""),
+            (Action::OpenRecent(2), ""),
+            (Action::OpenRecent(3), ""),
+            (Action::OpenRecent(4), ""),
+            (Action::OpenRecent(5), ""),
+            (Action::OpenRecent(6), ""),
+            (Action::OpenRecent(7), ""),
+            (Action::OpenRecent(8), ""),
+            (Action::OpenRecent(9), ""),
+            (Action::ClearRecent, "Clear Menu"),
+        ],
+    ),
+    (
+        "File",
+        None,
+        &[
             (Action::AddFolder, "Add Folder…"),
             (Action::ImportPhotos, "Import Photos…"),
             (Action::FindMissingPhotos, "Find Missing Photos"),
@@ -320,6 +344,7 @@ pub(crate) fn separated(action: Action) -> bool {
     matches!(
         action,
         Action::Cut
+            | Action::ClearRecent
             | Action::Sidebar
             | Action::Fullscreen
             | Action::Export

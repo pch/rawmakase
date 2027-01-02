@@ -1431,6 +1431,7 @@ impl Editor {
             self.catalog_dialog(CatalogDialog::Open, ctx);
             ui.close();
         }
+        self.open_recent_menu(ui, ctx);
         if menu_row(ui, Icon::Add, "New Catalog…", true).clicked() {
             self.catalog_dialog(CatalogDialog::Create, ctx);
             ui.close();
@@ -1456,6 +1457,28 @@ impl Editor {
             ui.close();
         }
         ui.add_space(space::XS);
+    }
+    /// The Catalog menu's Open Recent: the catalogs opened last, but for the
+    /// open one, and Clear Menu.
+    fn open_recent_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::app::ui::icons::Icon;
+        let recent = self.recent_catalogs();
+        submenu_row(ui, Icon::Folder, "Open Recent", !recent.is_empty(), |ui| {
+            ui.set_width(268.);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if let Some(path) = recent_rows(ui, &recent) {
+                self.load_catalog(path, ctx);
+                ui.close();
+            }
+            menu_separator(ui);
+            if menu_row(ui, Icon::Close, "Clear Menu", true)
+                .on_hover_text("Forgets this list; the catalogs stay where they are")
+                .clicked()
+            {
+                self.clear_recent_catalogs();
+                ui.close();
+            }
+        });
     }
     /// Starts an explicit full-catalog availability scan across every local and
     /// network folder, reporting the result and showing Offline Photographs
@@ -3714,6 +3737,33 @@ fn drop_overlay(ctx: &egui::Context, area: egui::Rect, catalog: Option<&str>) {
     );
 }
 
+/// Open Recent's rows, and the catalog clicked. Each row is its catalog's
+/// wherever it is in the list, so a click begun on one catalog never opens
+/// another that took its place.
+pub(in crate::app) fn recent_rows(
+    ui: &mut egui::Ui,
+    recent: &[crate::app::preferences::recent_catalogs::RecentCatalog],
+) -> Option<std::path::PathBuf> {
+    let mut chosen = None;
+    for catalog in recent {
+        let id = ui.id().with(&catalog.path);
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), MENU_ROW),
+            egui::Sense::hover(),
+        );
+        let response = ui.interact(rect, id, egui::Sense::click());
+        let icon = crate::app::ui::icons::Icon::Folder;
+        if finish_menu_row(ui, response, icon, &catalog.label, true)
+            .on_hover_text(crate::app::ui::widgets::pretty_path(&catalog.path))
+            .clicked()
+        {
+            chosen = Some(catalog.path.clone());
+        }
+    }
+    chosen
+}
+/// The height of a [`menu_row`].
+const MENU_ROW: f32 = 26.;
 /// A row of a menu: an icon in its column, then the label; the whole row
 /// highlights and takes the click.
 fn menu_row(
@@ -3722,14 +3772,80 @@ fn menu_row(
     label: &str,
     enabled: bool,
 ) -> egui::Response {
-    let palette = theme::palette(ui.ctx());
     let sense = if enabled {
         egui::Sense::click()
     } else {
         egui::Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.), sense);
-    let hovered = enabled && response.hovered();
+    let size = Vec2::new(ui.available_width(), MENU_ROW);
+    let (_, response) = ui.allocate_exact_size(size, sense);
+    finish_menu_row(ui, response, icon, label, enabled)
+}
+/// Names and paints the [`menu_row`] `response` is for.
+fn finish_menu_row(
+    ui: &egui::Ui,
+    response: egui::Response,
+    icon: crate::app::ui::icons::Icon,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let lit = response.hovered();
+    paint_menu_row(ui, response.rect, icon, label, enabled, lit, 0.);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+/// A [`menu_row`] that opens `add` as a submenu, with a chevron at its end;
+/// it stays highlighted while the submenu is open.
+fn submenu_row(
+    ui: &mut egui::Ui,
+    icon: crate::app::ui::icons::Icon,
+    label: &str,
+    enabled: bool,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    const CHEVRON: f32 = 12.;
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), MENU_ROW), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    let open = enabled
+        && egui::containers::menu::SubMenu::new()
+            .show(ui, &response, add)
+            .is_some();
+    let lit = open || response.hovered();
+    paint_menu_row(ui, rect, icon, label, enabled, lit, CHEVRON + space::S);
+    crate::app::ui::icons::paint_at(
+        ui.painter(),
+        crate::app::ui::icons::Icon::ChevronRight,
+        egui::pos2(rect.right() - space::L - CHEVRON / 2., rect.center().y),
+        CHEVRON,
+        theme::palette(ui.ctx()).tone(if enabled {
+            Tone::SECONDARY
+        } else {
+            Tone::OUTLINE_STRONG
+        }),
+    );
+}
+/// Paints a [`menu_row`] in `rect`, its label cut short with an ellipsis where
+/// it would reach the row's last `trailing` points.
+fn paint_menu_row(
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: crate::app::ui::icons::Icon,
+    label: &str,
+    enabled: bool,
+    lit: bool,
+    trailing: f32,
+) {
+    let palette = theme::palette(ui.ctx());
+    let hovered = enabled && lit;
     if hovered {
         ui.painter().rect_filled(
             rect.shrink2(Vec2::new(4., 1.)),
@@ -3754,18 +3870,19 @@ fn menu_row(
             palette.tone(Tone::OUTLINE_STRONG)
         },
     );
-    ui.painter().text(
-        egui::pos2(rect.left() + 40., y),
-        egui::Align2::LEFT_CENTER,
-        label,
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
         egui::FontId::proportional(text::BODY),
         color,
     );
-    if enabled {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    }
+    job.wrap =
+        egui::text::TextWrapping::truncate_at_width(rect.width() - 40. - space::L - trailing);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 40., y - galley.size().y / 2.),
+        galley,
+        color,
+    );
 }
 /// A quiet full-width-split button in the catalog sidebar's footer
 /// (`Import…` and `Export…`): icon and label centred together.

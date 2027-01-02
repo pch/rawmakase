@@ -517,10 +517,46 @@ where
     Ok(T::deserialize(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
 
+/// A catalog in [`Session::recent_catalogs`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedCatalog {
+    /// Where it was opened, which is what Open Recent shows and opens.
+    pub path: PathBuf,
+    /// The file `path` led to then, through links, where that is another path:
+    /// it tells that two paths are one catalog without asking the drive.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub file: Option<PathBuf>,
+    /// What a later release keeps about the catalog, written back as it was
+    /// read, as [`Session::unknown`] is.
+    #[serde(flatten)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<PathBuf> for SavedCatalog {
+    fn from(path: PathBuf) -> Self {
+        Self {
+            path,
+            file: None,
+            unknown: Default::default(),
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 pub struct Session {
     #[serde(default, deserialize_with = "lenient")]
     pub last_path: Option<PathBuf>,
+    /// The catalogs opened last, newest first, for Open Recent.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub recent_catalogs: Vec<SavedCatalog>,
     /// Preferences > Monitor profile: a chosen ICC profile; none follows the
     /// system, or with `monitor_srgb` shows sRGB as it is.
     #[serde(default, deserialize_with = "lenient")]
@@ -1668,7 +1704,35 @@ mod copy_groups_tests {
 
 #[cfg(test)]
 mod external_editing_tests {
-    use super::Session;
+    use super::{SavedCatalog, Session};
+    use std::path::PathBuf;
+
+    #[test]
+    fn recent_catalogs_round_trip_and_old_or_malformed_ones_read_none() {
+        let session = Session {
+            recent_catalogs: vec![
+                SavedCatalog {
+                    path: "/link.rawmakase".into(),
+                    file: Some("/b.rawmakase".into()),
+                    unknown: Default::default(),
+                },
+                PathBuf::from("/a.rawmakase").into(),
+            ],
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.recent_catalogs, session.recent_catalogs);
+
+        let old: Session = serde_json::from_str(r#"{"auto_advance":true}"#).unwrap();
+        assert!(old.recent_catalogs.is_empty());
+        let empty = serde_json::to_value(&old).unwrap();
+        assert!(empty.get("recent_catalogs").is_none());
+
+        let malformed: Session =
+            serde_json::from_str(r#"{"recent_catalogs":7,"auto_advance":true}"#).unwrap();
+        assert!(malformed.recent_catalogs.is_empty() && malformed.auto_advance);
+    }
 
     /// The external editors and the TIFF's color space survive a save; a
     /// session without them, or with a malformed list, reads as none and
