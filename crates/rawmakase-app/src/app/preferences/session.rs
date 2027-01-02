@@ -367,6 +367,8 @@ pub struct SessionState {
     pub demosaic: crate::camera_data::Demosaic,
     /// Preferences > General > Develop: how HDR edits render SDR outputs and previews.
     pub sdr_rendition: crate::model::hdr::SdrRenditionMode,
+    /// Preferences > General > Develop: HDR previews are held to the display's peak.
+    pub hdr_limit_to_display: bool,
     pub auto_advance: bool,
     /// Preferences > General > Develop: a reduced preview before a slow render.
     pub draft_previews: bool,
@@ -422,6 +424,7 @@ impl SessionState {
             onboarding_done,
             demosaic: session.demosaic,
             sdr_rendition: session.sdr_rendition,
+            hdr_limit_to_display: session.hdr_limit_to_display,
             auto_advance: session.auto_advance,
             draft_previews: session.draft_previews,
             checksums_paused: session.pause_checksums,
@@ -495,6 +498,7 @@ impl SessionState {
             develop: self.place.module == crate::session::Module::Develop,
             demosaic: self.demosaic,
             sdr_rendition: self.sdr_rendition,
+            hdr_limit_to_display: self.hdr_limit_to_display,
             auto_advance: self.auto_advance,
             draft_previews: self.draft_previews,
             no_auto_black_white_mix: self.first_conversion == FirstConversion::KeepMix,

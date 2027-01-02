@@ -17,6 +17,11 @@ pub(in crate::app) struct HdrDisplay {
     pub(in crate::app) hdr_switched_off: bool,
     /// The surface holds floats, but the backend presents them as plain sRGB.
     pub(in crate::app) sdr_float_surface: bool,
+    /// Light above `headroom` still reaches the display, which decides what to make of it:
+    /// Windows composes scRGB and sends PQ up to 10,000 cd/m², whatever peak the
+    /// display's EDID gives. Elsewhere the system holds light to the headroom itself, or
+    /// isn't known not to.
+    pub(in crate::app) passes_peak: bool,
 }
 impl Default for HdrDisplay {
     fn default() -> Self {
@@ -26,6 +31,7 @@ impl Default for HdrDisplay {
             float_surface: false,
             hdr_switched_off: false,
             sdr_float_surface: false,
+            passes_peak: false,
         }
     }
 }
@@ -42,6 +48,21 @@ impl HdrDisplay {
             self.headroom.max(1.)
         } else {
             1.
+        }
+    }
+    /// The headroom an HDR master's preview is held to: the display's, or, where light past
+    /// it still reaches the display and the user hasn't chosen to `limit` it, the signal's.
+    pub(in crate::app) fn master_headroom(&self, limit: bool) -> f32 {
+        /// Eight stops, the highest HDR limit an edit can have (`model::hdr`). It also
+        /// passes every color PQ and Rec. 2020 hold unchanged: with SDR white at 80
+        /// cd/m², the dimmest Windows has, 10,000 cd/m² is 125, and the red of
+        /// Rec. 2020 at that level 208 in the preview's linear sRGB. Windows clips what
+        /// the signal can't hold.
+        const SIGNAL: f32 = 256.;
+        if self.passes_peak && !limit && self.available() {
+            self.headroom.max(SIGNAL)
+        } else {
+            self.headroom
         }
     }
     /// Why an HDR photo shows as its SDR rendition here, if it does.
@@ -110,6 +131,7 @@ impl HdrDisplay {
             float_surface,
             hdr_switched_off,
             sdr_float_surface,
+            passes_peak: cfg!(windows),
         }
     }
 }

@@ -1418,4 +1418,34 @@ mod compatibility_tests {
         );
         Ok(())
     }
+
+    /// General's HDR highlights: not held to the display's peak by default and then not
+    /// written, kept once chosen.
+    #[test]
+    fn the_hdr_display_limit_preference_persists() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("session.json");
+        let ctx = eframe::egui::Context::default();
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(path.clone()));
+        assert!(!e.core.session.hdr_limit_to_display);
+        e.save_session()?;
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(json.get("hdr_limit_to_display").is_none());
+        e.set_hdr_limit_to_display(true);
+        assert!(!e.core.messages.has_entry_with("HDR highlights not saved"));
+        let back: Session = serde_json::from_slice(&std::fs::read(&path)?)?;
+        assert!(back.hdr_limit_to_display);
+        let e = Editor::with_context(&ctx, None, back, None);
+        assert!(e.core.session.hdr_limit_to_display);
+
+        // A file where the session's folder would be: the choice holds for now, and the
+        // failure to save it is said.
+        std::fs::write(dir.path().join("blocked"), b"")?;
+        let blocked = dir.path().join("blocked/session.json");
+        let mut e = Editor::with_context(&ctx, None, Session::default(), Some(blocked));
+        e.set_hdr_limit_to_display(true);
+        assert!(e.core.session.hdr_limit_to_display);
+        assert!(e.core.messages.has_entry_with("HDR highlights not saved: "));
+        Ok(())
+    }
 }

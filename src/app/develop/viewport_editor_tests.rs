@@ -611,6 +611,45 @@ fn the_hdr_overlay_is_due_wherever_the_master_renders() {
     assert_eq!(e.hdr_overlay_due().unwrap_err(), "HDR is off");
 }
 
+/// Where light past the display's peak still reaches it (Windows), the master is due at a
+/// headroom that holds all the signal does, unless Preferences limits it to the
+/// display's. What judges light, such as the clipping warning, goes on using the
+/// display's, and an SDR display shows no master either way.
+#[test]
+fn the_master_goes_past_the_displays_peak_where_the_display_gets_it() {
+    use crate::app::shell::display::HdrDisplay;
+    let ctx = egui::Context::default();
+    let (mut e, _) = crate::app::testing::editor_with_blue_photo(&ctx, Default::default(), true);
+    e.preview.last_fit_edge = 64;
+    e.view.viewport = egui::Vec2::new(16., 12.);
+    e.core.document.edit.setup_mut().hdr.enabled = true;
+    let headroom = |e: &crate::app::Editor| e.hdr_preview_due().unwrap().key.headroom();
+    e.view.hdr_display = HdrDisplay {
+        headroom: 4.,
+        potential: 4.,
+        float_surface: true,
+        ..HdrDisplay::default()
+    };
+    assert_eq!(headroom(&e), 4., "held by the system");
+    e.view.hdr_display.passes_peak = true;
+    assert_eq!(headroom(&e), 256.);
+    assert_eq!(e.view.hdr_display.shown_headroom(), 4.);
+    e.view
+        .clipping
+        .toggle(crate::app::develop::clipping::ClipSide::Highlights);
+    let job = e.hdr_job().unwrap();
+    assert_eq!(job.headroom, 256.);
+    assert_eq!(job.marks.unwrap().headroom, 4., "the clipping warning's");
+    e.core.session.hdr_limit_to_display = true;
+    assert_eq!(headroom(&e), 4.);
+    e.core.session.hdr_limit_to_display = false;
+    e.view.hdr_display = HdrDisplay {
+        passes_peak: true,
+        ..HdrDisplay::default()
+    };
+    assert!(e.hdr_preview_due().is_err(), "an SDR display");
+}
+
 /// The clipping warning (J) of an HDR edit whose master renders judges the master, as
 /// Lightroom Classic 15.6's does while its SDR preview is off and as the threshold
 /// view does: drawn over the master, which still shows, as Visualize HDR's overlay

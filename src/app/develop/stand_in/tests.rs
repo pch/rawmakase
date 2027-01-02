@@ -582,6 +582,7 @@ fn online_raw_loupe_falls_back_to_develop_on_edit_change_unsaved_edit_and_hdr() 
         float_surface: true,
         hdr_switched_off: false,
         sdr_float_surface: false,
+        passes_peak: false,
     };
     e.loupe_stored_preview();
     assert_eq!(

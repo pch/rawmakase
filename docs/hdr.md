@@ -105,9 +105,9 @@ with the reason when the master can't render.
 
 **Coverage.** Light above SDR white has been seen on macOS (on a MacBook Pro XDR
 display) and on Linux under Wayland (on Hyprland 0.57.2 with an NVIDIA RTX 3080 and an
-OLED HDR monitor, #1703 / #1721). Windows (Advanced Color, scRGB) and other Wayland
-compositors have HDR display paths tested in code and, for Windows, in a virtual
-machine without an HDR display; neither has been seen on a real HDR display. Linux
+OLED HDR monitor, #1703 / #1721), and on Windows 11 (Advanced Color, scRGB) with an
+NVIDIA GeForce RTX 5090 and an HDR display, measured with a waveform scope reading the
+composed desktop. Other Wayland compositors have HDR display paths tested only in code. Linux
 under X11 has no HDR display path: an HDR edit shows its SDR rendition there, and the
 Basic panel's note says the display shows no HDR. On every platform an HDR edit's
 master renders for HDR export and its SDR rendition for SDR views and outputs, with
@@ -188,6 +188,20 @@ white, so the last pass multiplies by the SDR content brightness over 80 cd/m²
 Windows shows 1.0 as the display's white and nothing is scaled. HDR is on when the
 display's DXGI output is in BT.2100 PQ (`IDXGIOutput6::GetDesc1`, as Microsoft's
 guidance has it), and the headroom is that output's peak luminance over the SDR white.
+Windows can use [display calibration data](https://learn.microsoft.com/en-us/windows/win32/wcs/display-calibration-mhc#supplemental-st2086-hdr-static-metadata)
+to override the peak in the display's EDID when reporting `MaxLuminance`.
+
+By default on Windows, Develop lets highlights above that peak through to the
+composed desktop. The preview rolls off each linear sRGB channel toward the higher
+of 256 times SDR white, the highest HDR limit an edit can have, and the reported peak
+(`HdrDisplay::master_headroom`). That passes every color the signal holds unchanged: with
+SDR white at 80 cd/m², PQ's 10,000 cd/m² is 125 times white, and Rec. 2020's red at that
+level 208 in linear sRGB. Windows converts the composed desktop to the display signal
+afterward and clips what it can't hold.
+Preferences > General > Develop > HDR highlights restores the roll-off at the
+reported headroom. Either way, that headroom determines whether a master is due
+and what the clipping warning, histogram, readout and Basic panel report.
+
 A display that can show HDR with its switch off says HDR is off in Windows' display
 settings. A backend that presents a float surface only as plain sRGB (wgpu's OpenGL,
 which RAWmakase falls back to where DirectX 12 and Vulkan don't start, or a Vulkan
@@ -211,8 +225,10 @@ advanced color info says it can show HDR (or when that info can't be read).
 Measured in a virtual machine whose display shows no HDR: the interface on the scRGB
 surface matches the 8-bit surface to two code values, and with SDR white and the
 headroom forced, the HDR preview's light above white keeps its ratio to the
-interface's white. Light above SDR white on a real Windows HDR display has not been
-seen yet.
+interface's white. On a real HDR display (2026-12-29, SDR white at 80 cd/m²) an edit's
+highlights measured 2,600 to 3,000 cd/m² in the composed desktop; pushed further they
+stopped flat at 3,372 cd/m² while the preview was held to the display's reported peak,
+and go on past it now that it isn't.
 
 While the display can show HDR, an edit with HDR on whose master renders is shown
 as its master in Develop: in Fit, zoomed out, and
@@ -224,9 +240,9 @@ presents it with each SDR frame of the same view, drafts during slider drags
 included: a render job asks for it at the headroom and marks due (`RenderJob::hdr`),
 and the viewport draws it over the SDR picture it came with while the master is
 still due at that headroom and marks (or unmarked while marks render). The status
-line then says `GPU HDR`. A headroom that moves by a tenth of a stop, a change in
-marks, or a master that becomes due or stops being due, renders the view again
-(`Editor::follow_hdr_display`; Before's job compares its own).
+line then says `GPU HDR`. Develop renders the view again when the preview headroom
+changes by a tenth of a stop, the marks change, or a master becomes due or stops
+being due (`Editor::follow_hdr_display`). Before's job compares its own inputs.
 
 Elsewhere, and until a first GPU frame lands for a view, the CPU master shows
 (`app::develop::hdr_preview`). Where the GPU presented the last view and its next
@@ -241,8 +257,9 @@ that part of the full-size master (`develop::render_hdr_region`). AI Denoise ble
 in the result the SDR rendition shows, partial or final, reduced with the photo for
 a whole photo; each result renders the master again. The master is
 converted to linear sRGB primaries, with negative values kept, as extended sRGB
-keeps them. Each channel is rolled off to the display's current headroom with the
-HDR limit's roll-off and sRGB-encoded into a half-float texture.
+keeps them. Each channel is rolled off to the preview headroom with the HDR
+limit's roll-off and sRGB-encoded into a half-float texture. On macOS and Wayland
+the preview headroom always follows the display's current headroom.
 
 Each place a master can show is a slot: the edit's whole photo and region, and the
 other side's. One worker renders them, the latest request of each slot only, the
@@ -304,7 +321,7 @@ then a look's RGB table on overrange-encoded values (`RgbTable::apply_hdr`) and 
 grading in its HDR domain (`grade_hdr`); in black & white the gray, unclipped, comes
 first, and the table and grading tone it, as in SDR). It writes linear ProPhoto unclipped; `present_hdr.wgsl` sharpens it on
 sRGB-curve-encoded values with ProPhoto luminance, applies the limit, and encodes
-extended sRGB held to the display's headroom (`color::hdr_output::extended_srgb`,
+extended sRGB held to the same preview headroom (`color::hdr_output::extended_srgb`,
 which the CPU preview uses too). The HDR tone curve runs analytically on the GPU
 (`HdrTone::Extended` in `look_encode`/`look_decode` space, matching the CPU); Whites'
 gains are read as the CPU reads them.

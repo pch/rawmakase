@@ -1988,7 +1988,9 @@ impl crate::app::Editor {
             recipe,
             region,
             max_edge,
-            self.view.hdr_display.headroom,
+            self.view
+                .hdr_display
+                .master_headroom(self.core.session.hdr_limit_to_display),
         )
     }
     /// As [`Self::hdr_due_for`], for a master shown at `headroom`, once it isn't

@@ -557,6 +557,15 @@ impl Editor {
         }
     }
 
+    /// Holds HDR previews to the display's peak or not and saves the session.
+    pub(in crate::app) fn set_hdr_limit_to_display(&mut self, on: bool) {
+        self.core.session.hdr_limit_to_display = on;
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("HDR highlights not saved: {e:#}"));
+        }
+    }
     /// Updates the HDR-to-SDR rendition preference, saves the session,
     /// invalidates HDR previews in the Library, and schedules a Develop refresh.
     pub(in crate::app) fn set_sdr_rendition(&mut self, mode: crate::model::hdr::SdrRenditionMode) {
@@ -662,6 +671,25 @@ impl Editor {
         });
         if sdr_rendition != self.core.session.sdr_rendition {
             self.set_sdr_rendition(sdr_rendition);
+        }
+        if cfg!(windows) {
+            form_row(ui, "HDR highlights", |ui| {
+                // Develop renders again by itself, as for a display change
+                // (`Editor::follow_hdr_display`).
+                let mut on = self.core.session.hdr_limit_to_display;
+                if ui
+                    .checkbox(&mut on, "Limit to the peak this display reports")
+                    .changed()
+                {
+                    self.set_hdr_limit_to_display(on);
+                }
+            });
+            form_row(ui, "", |ui| {
+                hint(
+                    ui,
+                    "Off, Develop sends highlights as edited, up to 10,000 nits, and the display decides what to do with those it can't reach. Exports are the same either way.",
+                );
+            });
         }
         gap(ui);
         group(ui, "Locations");
@@ -2546,6 +2574,30 @@ mod tests {
             x0(&combo_naming)
         );
     }
+    /// Preferences > General > Develop's HDR highlights, off as by default and on.
+    #[test]
+    #[cfg(windows)]
+    fn shots_of_the_hdr_highlights_preference() {
+        for (name, on) in [
+            ("preferences-general-hdr-highlights", false),
+            ("preferences-general-hdr-highlights-on", true),
+        ] {
+            crate::app::ui::shots::shot(
+                name,
+                Vec2::new(1100., 900.),
+                move |e, _| {
+                    e.core.session.hdr_limit_to_display = on;
+                    e.preferences.scroll_for_tests = Some(620.);
+                    e.onboarding.visible = false;
+                    e.open_preferences(Tab::General);
+                },
+                |e, ctx| {
+                    e.preferences_window(ctx);
+                },
+            );
+        }
+    }
+
     /// Visual shots of the HDR-to-SDR rendition preference in Preferences > General >
     /// Develop, in both `HDR-off` and `Camera Raw` states.
     #[test]
