@@ -300,6 +300,11 @@ impl EditSource {
             // Not "-fit": before AI Denoise was told apart, Develop kept its renders
             // with the result under the edit's plain tag. They are not shown again.
             PreviewAi::Plain => format!("{tag}-fit-noai"),
+            // The others keep theirs: an offline photo's couldn't be made again.
+            PreviewAi::Finished if self.measures_ca_on_ai() => {
+                let ca = crate::develop::ca_rendered_with_ai();
+                format!("{tag}-fit-ai-{model}-{ca}")
+            }
             PreviewAi::Finished => format!("{tag}-fit-ai-{model}"),
         }
     }
@@ -321,6 +326,11 @@ impl EditSource {
     /// Whether this edit renders AI Denoise.
     pub fn renders_ai_denoise(&self) -> bool {
         matches!(self, Self::Recipe(saved) if saved.recipe.as_rendered().ai_denoise.renders())
+    }
+    /// Whether Remove Chromatic Aberration measures AI Denoise's result for this edit.
+    fn measures_ca_on_ai(&self) -> bool {
+        matches!(self, Self::Recipe(saved) if saved.recipe.as_rendered().lens_ca)
+            && self.renders_ai_denoise()
     }
     /// Whether this edit renders AI Upscale.
     pub fn renders_ai_upscale(&self) -> bool {
