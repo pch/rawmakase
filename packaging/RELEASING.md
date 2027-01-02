@@ -11,7 +11,7 @@ notarization must pass before anything is published. No AUR pushes occur.
 | macOS Apple Silicon | `rawmakase-vVERSION-macos-arm64.dmg` | macOS 15+ |
 | Debian / Ubuntu x86_64 and arm64 | `.deb` | Ubuntu 24.04+ or Debian 13+ |
 | Fedora x86_64 and aarch64 | `.rpm` | Fedora 43+ |
-| Arch x86_64 | `.pkg.tar.zst` | Current Arch system dependencies |
+| Arch x86_64 and aarch64 (Arch Linux ARM) | `.pkg.tar.zst` | Current Arch or Arch Linux ARM system dependencies |
 | Linux archive | `rawmakase-VERSION-x86_64-linux.tar.gz`, `rawmakase-VERSION-aarch64-linux.tar.gz` | Same system baseline as DEB/RPM; not a universal static binary |
 | Linux headless CLI | `rawmakase-cli-VERSION-x86_64-linux.tar.gz`, `rawmakase-cli-VERSION-aarch64-linux.tar.gz` | Linux glibc 2.34+ (Amazon Linux 2023 / AWS Lambda, RHEL 9, Ubuntu 22.04+, Debian 12+); no GUI, Vulkan or SQLite dependencies |
 | Linux AppImage | `rawmakase-VERSION-x86_64.AppImage`, `rawmakase-VERSION-aarch64.AppImage` | Same payload and system baseline as the archive; does not extend support to older distributions. Each has a `.zsync` file beside it for AppImage updaters |
@@ -382,6 +382,50 @@ AppImage updaters fetch the newest stable release's `.zsync` file, which the
 release publishes beside it. Never rename either file. The app's own updater
 still only points AppImage users at the release page.
 
+### Arch Linux ARM container image
+
+The aarch64 Arch package is built in `menci/archlinuxarm`, a community image
+built daily from Arch Linux ARM's packages, since Arch Linux ARM publishes no
+image of its own. `.github/workflows/release.yml` (the `arch` job) and
+`.github/workflows/ci.yml` (the `package` job) pin the same dated tag and
+digest, and Dependabot does not update it. When `pacman -Syu` can no longer
+update from the pinned image, pick a newer `base-devel-DATE` tag, take the
+digest of its multi-architecture index
+(`docker buildx imagetools inspect menci/archlinuxarm:TAG`), check the image
+as below, and change both workflows together.
+
+The image is a third party's, and what it builds is signed and attested with
+the rest of the release, so each new pin is checked before it is used:
+
+- **Where it was built.** The number that ends the tag is the GitHub Actions
+  run that pushed it. `gh api repos/Menci/docker-archlinuxarm/actions/runs/RUN_ID`
+  must show a `schedule` run of `.github/workflows/build.yaml` on `main`.
+  Read that workflow and the Dockerfile at the run's `head_sha` for anything
+  other than installing Arch Linux ARM's packages.
+- **Package signatures.** `/etc/pacman.conf` sets `SigLevel` to `Required`
+  for packages, no repository overrides it, and the repositories are Arch
+  Linux ARM's own (`core`, `extra`, `alarm`, `aur`).
+- **Mirrors.** `/etc/pacman.d/mirrorlist` names only
+  `mirror.archlinuxarm.org` hosts.
+- **Keyring.** `/usr/share/pacman/keyrings/archlinuxarm-trusted` names only
+  Arch Linux ARM's build system key,
+  `68B3537F39A313B3E574D06777193F152BDBE6A6`.
+- **Certificates.** `/etc/ca-certificates/trust-source/anchors` is empty.
+- **Installed files.**
+  `pacman -Qkk pacman archlinuxarm-keyring gcc coreutils` reports no altered
+  files.
+
+Run the checks in the arm64 image by digest, on an ARM machine or under
+emulation, for example
+`docker run --rm --platform linux/arm64 menci/archlinuxarm@sha256:DIGEST pacman -Qkk pacman`.
+The index also holds an x86_64 image, which Docker picks on an x86_64 machine
+when `--platform` is left out. The checks
+catch a careless or plainly altered image, not a careful one, which could
+change its package database to match: using the image at all is trusting its
+publisher. Building the lane from Arch Linux ARM's signed root filesystem
+archive would end that, at the cost of a lane that no longer shares the
+x86_64 one's steps.
+
 ### Homebrew tap
 
 After GitHub publication, `.github/workflows/homebrew.yml` updates
@@ -410,7 +454,8 @@ only after this workflow succeeds and the tap contains the expected version.
 ## AUR pause and updates
 
 GitHub includes the Arch binary package and a recipe archive containing a
-checksum-filled `PKGBUILD` and `.SRCINFO`. Install the binary with:
+checksum-filled `PKGBUILD` and `.SRCINFO`. Install the binary (`aarch64` in
+place of `x86_64` on Arch Linux ARM) with:
 
 ```sh
 sudo pacman -U ./rawmakase-VERSION-1-x86_64.pkg.tar.zst
@@ -435,7 +480,7 @@ releases always require signing.
 Release CI installs/removes DEB/RPM packages in clean Ubuntu 24.04, Debian 13,
 Fedora 43 and Fedora 44 containers on both x86_64 and arm64 runners; checks linked and dynamically loaded GUI
 libraries; and verifies removal preserves user data. It also builds `rawmakase-cli` in `amazonlinux:2023` on both x86_64 and arm64, checks `ldd` and `objdump -T` against the glibc 2.34 ceiling, and runs CPU and AI Denoise renders inside a clean `amazonlinux:2023` container. Arch builds its exact
-tagged source recipe, installs it, runs the CLI and loads the bundled ONNX Runtime. Windows installs the finished
+tagged source recipe on x86_64 (Arch Linux) and aarch64 (Arch Linux ARM), installs it, runs the CLI and loads the bundled ONNX Runtime. Windows installs the finished
 setup program silently, checks the installed app's `--version` and marker, and
 uninstalls it (`packaging/windows/verify.ps1`); pull requests that touch packaging
 run the same build and check and keep the installer as an Actions artifact. Existing CI covers Rust

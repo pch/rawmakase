@@ -249,21 +249,44 @@ jobs:
           path: dist/upload/*
           if-no-files-found: error
 
+  # One package per architecture, each built natively by its own distribution:
+  # Arch Linux for x86_64, Arch Linux ARM for aarch64. Arch Linux ARM publishes
+  # no container image, so that lane uses menci/archlinuxarm, which is built
+  # daily from Arch Linux ARM's packages. It is pinned by digest, as the actions
+  # are; move the dated tag and the digest together when pacman can no longer
+  # update from it.
   arch:
-    name: Arch package and source recipe
+    name: Arch package (${{ matrix.arch }})
     needs: prepare
-    runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            image: archlinux:base-devel
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            image: menci/archlinuxarm:base-devel-20261227.52067703066@sha256:412a088b974201e3a0400b214340d7f02d231a7750768a9da478a0cd76941b54
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - name: Dependencies
-        run: >-
-          pacman -Syu --noconfirm --needed rust git pkgconf
-          hicolor-icon-theme libxkbcommon vulkan-icd-loader wayland namcap
-          libxkbcommon-x11 libx11 libxcb libxcursor libxi libxrandr libglvnd
+        run: |
+          # pacman cannot apply the filesystem part of its download sandbox
+          # (Landlock) in this container on the hosted arm64 runners, and then
+          # refuses to download at all. Only that part is turned off, and only
+          # for this command; the syscall filter stays on.
+          set --
+          if [ "$ARCH" = aarch64 ]; then set -- --disable-sandbox-filesystem; fi
+          pacman -Syu "$@" --noconfirm --needed rust git pkgconf gcc-libs \
+            hicolor-icon-theme libxkbcommon vulkan-icd-loader wayland namcap \
+            libxkbcommon-x11 libx11 libxcb libxcursor libxi libxrandr libglvnd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -277,8 +300,11 @@ jobs:
           useradd -m builder
           chown -R builder dist
           # CI runs the tests on this exact commit; check() stays in the recipe
-          # for anyone building it themselves.
-          su builder -c "cd '$GITHUB_WORKSPACE/dist/arch' && makepkg --noconfirm --nocheck && makepkg --printsrcinfo > .SRCINFO"
+          # for anyone building it themselves. Arch Linux ARM's makepkg.conf
+          # compresses with xz; PKGEXT gives both packages the same name.
+          su builder -c "cd '$GITHUB_WORKSPACE/dist/arch' && PKGEXT=.pkg.tar.zst makepkg --noconfirm --nocheck && makepkg --printsrcinfo > .SRCINFO"
+          # The container's architecture, not the runner's, names the package.
+          test -f "dist/arch/rawmakase-$VERSION-1-$ARCH.pkg.tar.zst"
           namcap dist/arch/PKGBUILD dist/arch/*.pkg.tar.zst
           pacman -U --noconfirm dist/arch/*.pkg.tar.zst
           rawmakase --version
@@ -298,12 +324,16 @@ jobs:
           test ! -e /usr/lib/rawmakase/libonnxruntime.so
           for program in "${programs[@]}"; do test ! -e "$program"; done
           cp dist/arch/*.pkg.tar.zst dist/upload/
-          cp "dist/arch/rawmakase-$VERSION.tar.gz" "dist/upload/rawmakase-$VERSION-source.tar.gz"
-          tar -C dist/arch -czf "dist/upload/rawmakase-$VERSION-arch-recipe.tar.gz" PKGBUILD .SRCINFO
+          # The source archive and the recipe serve both architectures; publish
+          # merges every release-* artifact into one folder, so one lane adds them.
+          if [ "$ARCH" = x86_64 ]; then
+            cp "dist/arch/rawmakase-$VERSION.tar.gz" "dist/upload/rawmakase-$VERSION-source.tar.gz"
+            tar -C dist/arch -czf "dist/upload/rawmakase-$VERSION-arch-recipe.tar.gz" PKGBUILD .SRCINFO
+          fi
           # AUR pushes are intentionally disabled. GitHub is the distribution channel.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-arch
+          name: release-arch-${{ matrix.arch }}
           path: dist/upload/*
           if-no-files-found: error
 

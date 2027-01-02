@@ -425,25 +425,48 @@ jobs:
             cargo check --locked --target "$target" -p rawmakase-catalog -p rawmakase-selection -p rawmakase-install
           done
 
+  # Both architectures the release workflow's arch job packages, in the same
+  # containers; see the note on that job for the Arch Linux ARM image.
   package:
-    name: Build, install and run Arch package
-    runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    name: Build, install and run Arch package (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: x86_64
+            image: archlinux:base-devel
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            image: menci/archlinuxarm:base-devel-20261227.52067703066@sha256:412a088b974201e3a0400b214340d7f02d231a7750768a9da478a0cd76941b54
     steps:
       - name: Install dependencies
-        run: >-
-          pacman -Syu --noconfirm --needed rust git pkgconf namcap
-          hicolor-icon-theme libxkbcommon vulkan-icd-loader wayland
-          libxkbcommon-x11 libx11 libxcb libxcursor libxi libxrandr libglvnd
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          # pacman cannot apply the filesystem part of its download sandbox
+          # (Landlock) in this container on the hosted arm64 runners, and then
+          # refuses to download at all. Only that part is turned off, and only
+          # for this command; the syscall filter stays on.
+          set --
+          if [ "$ARCH" = aarch64 ]; then set -- --disable-sandbox-filesystem; fi
+          pacman -Syu "$@" --noconfirm --needed rust git pkgconf namcap gcc-libs \
+            hicolor-icon-theme libxkbcommon vulkan-icd-loader wayland \
+            libxkbcommon-x11 libx11 libxcb libxcursor libxi libxrandr libglvnd
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source-ref || github.sha }}
       # makepkg rebuilds its source folder, so the build goes to target-arch outside it,
-      # and that and the cargo registry are cached between runs.
+      # and that and the cargo registry are cached between runs. Only x86_64
+      # caches target-arch: a second ~800 MiB release target would push the
+      # repository past GitHub's 10 GiB cache cap, so aarch64 builds cold.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: ". -> target-arch"
+          cache-targets: ${{ matrix.arch == 'x86_64' }}
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.source-ref }}
       - name: makepkg (current checkout)
         run: |
@@ -456,7 +479,9 @@ jobs:
           sed -i "s|export CARGO_TARGET_DIR=target|export CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target-arch|" packaging/arch/rawmakase-git/PKGBUILD
           sed -i "s|make install DESTDIR|make install BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase MCP_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-mcp MIDI_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-midi AI_MASKS_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-ai-masks S3_BIN=$GITHUB_WORKSPACE/target-arch/release/rawmakase-s3-upload DESTDIR|" packaging/arch/rawmakase-git/PKGBUILD
           # The tests already run in the Linux test jobs; --nocheck skips a second full build.
-          su builder -c "export CARGO_HOME='$HOME/.cargo' && git config --global --add safe.directory '*' && cd packaging/arch/rawmakase-git && makepkg --noconfirm --nocheck"
+          # Arch Linux ARM's makepkg.conf compresses with xz; PKGEXT gives both
+          # packages the name the steps below expect.
+          su builder -c "export CARGO_HOME='$HOME/.cargo' && git config --global --add safe.directory '*' && cd packaging/arch/rawmakase-git && PKGEXT=.pkg.tar.zst makepkg --noconfirm --nocheck"
           namcap packaging/arch/rawmakase-git/PKGBUILD packaging/arch/rawmakase-git/*.pkg.tar.zst
       # The release build's smoke test: install the package and run it.
       - name: Install and run

@@ -89,13 +89,13 @@ Download the package for your architecture (`amd64`/`x86_64` or `arm64`/`aarch64
 | --- | --- | --- |
 | Ubuntu 24.04+ / Debian 13+ | `.deb` | `sudo apt install ./rawmakase_<version>_amd64.deb` |
 | Fedora 43+ | `.rpm` | `sudo dnf install ./rawmakase-<version>-1.x86_64.rpm` |
-| Arch Linux (x86_64) | `.pkg.tar.zst` | `sudo pacman -U ./rawmakase-<version>-1-x86_64.pkg.tar.zst` |
+| Arch Linux / Arch Linux ARM | `.pkg.tar.zst` | `sudo pacman -U ./rawmakase-<version>-1-x86_64.pkg.tar.zst` (`aarch64` in place of `x86_64` on Arch Linux ARM) |
 
 Arch packages use system dependencies. A working graphics driver is required; install your desktop's `xdg-desktop-portal` backend for native file dialogs.
 
 The DEB, RPM and Arch packages also install a thumbnailer (`/usr/share/thumbnailers/rawmakase.thumbnailer`), so file managers that use freedesktop thumbnailers (Nautilus, Folio, Thunar through tumbler) can show RAW files by their embedded previews, upright, with `rawmakase thumbnail`. Where another thumbnailer handles the same RAW types, the file manager picks one: tumbler prefers its own RAW thumbnailer when it has one. Nemo makes thumbnails only of files smaller than 1 MB unless Preferences › Preview allows larger ones. A file manager may keep the icons it already cached for RAW files; clear `~/.cache/thumbnails` to make them again. `make install` installs the thumbnailer only with a prefix under `/usr` (GNOME's thumbnailer sandbox sees `/usr` alone); the tarball and AppImage carry it but install nothing.
 
-**AUR publication is paused.** Install the Arch package directly, or (on Arch Linux ARM too) download and extract `rawmakase-<version>-arch-recipe.tar.gz` into an empty folder and build as a normal user:
+**AUR publication is paused.** Install the Arch package directly, or download and extract `rawmakase-<version>-arch-recipe.tar.gz` into an empty folder and build as a normal user:
 
 ```sh
 makepkg -si
