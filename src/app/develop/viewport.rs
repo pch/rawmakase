@@ -1103,6 +1103,17 @@ impl Editor {
             });
             self.view.set_tool(Tool::None);
         }
+        // A mask's own White Balance selector leaves Masking open.
+        if self.light_pick_mask().is_some()
+            && picking
+            && response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+            && rect.contains(pos)
+        {
+            let u = (pos.x - rect.left()) / rect.width();
+            let v = (pos.y - rect.top()) / rect.height();
+            self.pick_mask_light(u, v);
+        }
         // The film base picker reads the decoded scan, which every photo shown has.
         if self.view.is(Tool::FilmBase)
             && picking

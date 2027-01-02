@@ -8,10 +8,11 @@
 //! source is the absolute position of its centre (`SourceX`, `OffsetY`), and a brushed
 //! spot's source is where its first dab copies from. Gradient, radial and brush masks
 //! are assumed to use the same frame and units; their shape details are not verified.
+use super::MASK_WHITE_BALANCE_KEY;
 use crate::model::image_frame::ImageFrame;
 use crate::model::masks::{
     BrushStroke, LocalAdjust, LocalCurves, MAX_GROUPS, MaskComponent, MaskGroup, MaskOp, MaskShape,
-    add_mask, fit_name,
+    MaskWhiteBalance, add_mask, fit_name,
 };
 use crate::model::red_eye::{EyeKind, RedEyeOp};
 use crate::model::retouch::{RetouchMode, RetouchOp, RetouchShape};
@@ -92,8 +93,8 @@ impl Node {
         }
     }
     /// A CRS element's value: a list for `rdf:Seq`/`Bag`/`Alt`, a record for an
-    /// `rdf:Description` or an element with CRS attributes, text otherwise. Its
-    /// own [`ENTIRE_IMAGE_KEY`] is kept beside them, under its prefix.
+    /// `rdf:Description` or an element with CRS attributes, text otherwise. RAWmakase's
+    /// own attributes join a record under their prefix.
     pub(crate) fn from_xml(node: roxmltree::Node<'_, '_>) -> Node {
         use crate::xml::ns::{CRS, RDF};
         if let Some(seq) = node.children().find(|n| {
@@ -129,8 +130,13 @@ impl Node {
             .into_iter()
             .map(|a| (a.name().to_string(), Node::Text(a.value().to_string())))
             .collect();
-        if let Some(v) = node.attribute((crate::xml::ns::RAWMAKASE, ENTIRE_IMAGE)) {
-            record.insert(ENTIRE_IMAGE_KEY.into(), Node::Text(v.to_string()));
+        for a in node.attributes() {
+            if a.namespace() == Some(crate::xml::ns::RAWMAKASE) {
+                record.insert(
+                    format!("{}{}", super::RAWMAKASE_PREFIX, a.name()),
+                    Node::Text(a.value().to_string()),
+                );
+            }
         }
         for c in children {
             record.insert(c.tag_name().name().to_string(), Node::from_xml(c));
@@ -687,6 +693,15 @@ fn ai_kind(mask: &Node) -> &'static str {
 fn adjustments(c: &Node) -> Result<LocalAdjust> {
     let v = |key: &str| c.num(key).unwrap_or(0.);
     let unit = |key: &str| v(key).clamp(-1., 1.);
+    let white_balance = mask_white_balance(c);
+    // Beside a light of the mask's own, the relative values only stand in for it.
+    let relative = |key: &str| {
+        if white_balance.is_some() {
+            0.
+        } else {
+            unit(key)
+        }
+    };
     for key in [
         "LocalMoire",
         "LocalDefringe",
@@ -705,8 +720,8 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
     let grade_lum = |key: &str| (v(key) / 100.).clamp(-1., 1.) + 0.;
     let grade = |h: &str, s: &str, l: &str| [grade_hue(h), grade_sat(s), grade_lum(l)];
     Ok(LocalAdjust {
-        temperature: unit("LocalTemperature"),
-        tint: unit("LocalTint"),
+        temperature: relative("LocalTemperature"),
+        tint: relative("LocalTint"),
         // Normalised to ±1 for ±4 EV, as Camera Raw renders it.
         exposure: (v("LocalExposure2012") * 4.).clamp(-4., 4.),
         contrast: unit("LocalContrast2012"),
@@ -750,7 +765,28 @@ fn adjustments(c: &Node) -> Result<LocalAdjust> {
             blending: (c.num("LocalColorGradeBlending").unwrap_or(50.) / 100.).clamp(0., 1.) + 0.,
             balance: (v("LocalColorGradeBalance") / 100.).clamp(-1., 1.) + 0.,
         },
+        white_balance,
     })
+}
+/// A correction's own light ([`MASK_WHITE_BALANCE_KEY`]); `None` without one, for one that
+/// can't be read, and when the relative values beside it were changed since.
+fn mask_white_balance(c: &Node) -> Option<MaskWhiteBalance> {
+    let values: Vec<f32> = c
+        .text(MASK_WHITE_BALANCE_KEY)?
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let [temperature, tint, temp_written, tint_written] = values[..] else {
+        return None;
+    };
+    // Within half a step of Lightroom's sliders, as it may round what it rewrites.
+    let kept = |key: &str, written: f32| (c.num(key).unwrap_or(0.) - written).abs() < 0.005;
+    let light = MaskWhiteBalance { temperature, tint };
+    (kept("LocalTemperature", temp_written)
+        && kept("LocalTint", tint_written)
+        && light.validate().is_ok())
+    .then_some(light)
 }
 fn normalize_zero(v: f32) -> f32 {
     if v == 0. { 0. } else { v }
@@ -1163,9 +1199,12 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
 /// Entire Image as a luminance range over every tone, [`ENTIRE_IMAGE`]) and
 /// their local adjustments, curves, and color grading as
 /// `<crs:MaskGroupBasedCorrections>`, or `None` when no group is losslessly
-/// representable in Camera Raw's XMP format.
+/// representable in Camera Raw's XMP format. `photo_light` is the photo's Temperature and
+/// Tint, which a mask with a light of its own is written relative to for Lightroom;
+/// `None` for a photo such a light does nothing to.
 pub(crate) fn write_mask_group_based_corrections(
     groups: &[MaskGroup],
+    photo_light: Option<[f32; 2]>,
     image: ImageFrame,
     indent: &str,
     crs: &str,
@@ -1370,6 +1409,14 @@ pub(crate) fn write_mask_group_based_corrections(
         }
         let adj = &group.adjust;
         let g = &adj.grading;
+        let [temperature, tint] = match (&adj.white_balance, photo_light) {
+            // Lightroom applies Amount past 100 to these too, and a light stops at it.
+            (Some(light), Some([t, tint])) => {
+                light.relative_to(t, tint, group.amount).map(|v| v + 0.)
+            }
+            (Some(_), None) => [0.; 2],
+            (None, _) => [adj.temperature, adj.tint],
+        };
         let _ = write!(
             items,
             "{indent}  <{rdf}:li>\n\
@@ -1400,8 +1447,8 @@ pub(crate) fn write_mask_group_based_corrections(
             if group.hidden { "false" } else { "true" },
             escape_attr_clean(&group.name),
             sync_id("correction", gi, 0),
-            fmt6(adj.temperature),
-            fmt6(adj.tint),
+            fmt6(temperature),
+            fmt6(tint),
             fmt6(adj.exposure / 4.),
             fmt6(adj.contrast),
             fmt6(adj.highlights),
@@ -1418,6 +1465,18 @@ pub(crate) fn write_mask_group_based_corrections(
             fmt6(adj.color[0] * 360.),
             fmt6(adj.color[1]),
         );
+        if let Some(light) = &adj.white_balance {
+            let _ = write!(
+                items,
+                "\n{indent}    xmlns:rawmakase=\"{}\"\n\
+                 {indent}    {MASK_WHITE_BALANCE_KEY}=\"{} {} {} {}\"",
+                crate::xml::ns::RAWMAKASE,
+                light.temperature,
+                light.tint,
+                fmt6(temperature),
+                fmt6(tint),
+            );
+        }
         if !g.is_default() {
             let _ = write!(
                 items,

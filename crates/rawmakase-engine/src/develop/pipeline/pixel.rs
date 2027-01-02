@@ -7,6 +7,8 @@ use crate::develop::effects::EffectsRendering;
 pub(crate) struct Local<'a> {
     pub(crate) delta: &'a LocalDelta,
     pub(crate) math: &'a LocalMath,
+    /// The light of the masks that have one of their own.
+    pub(crate) light: Option<PixelLight>,
     pub(crate) hdr_hue: Option<local::HdrHueDelta>,
     pub(crate) finish: Option<(&'a MaskWeights, usize)>,
 }
@@ -98,20 +100,22 @@ fn scene_input(
     let scene = exposure_stage(color, lut, local);
     let clarity_scene = if lut.local.is_some()
         && local.is_some_and(|l| {
-            local::uses(
-                l.delta,
-                &[
-                    slot::TEMPERATURE,
-                    slot::TINT,
-                    slot::EXPOSURE,
-                    slot::COLOR,
-                    slot::COLOR + 1,
-                    slot::COLOR + 2,
-                ],
-            )
+            l.light.is_some()
+                || local::uses(
+                    l.delta,
+                    &[
+                        slot::TEMPERATURE,
+                        slot::TINT,
+                        slot::EXPOSURE,
+                        slot::COLOR,
+                        slot::COLOR + 1,
+                        slot::COLOR + 2,
+                    ],
+                )
         }) {
-        let color = if local.is_some_and(|l| local::uses(l.delta, &[slot::TEMPERATURE, slot::TINT]))
-        {
+        let color = if local.is_some_and(|l| {
+            l.light.is_some() || local::uses(l.delta, &[slot::TEMPERATURE, slot::TINT])
+        }) {
             scene_color(p, r, lut, camera, None)
         } else {
             color
@@ -148,6 +152,19 @@ pub(super) fn scene_color(
             p[c]
         }
     };
+    if let Some(PixelLight { coverage, light }) = local.and_then(|l| l.light) {
+        // The photo's white balance over what the masks' lights leave of the pixel.
+        let rest = 1. - coverage;
+        let sample = std::array::from_fn(|c| held(c) * wb[c]);
+        let photo = mul(camera.matrix, std::array::from_fn(|c| sample[c] * r.wb[c]));
+        let lit = mul(light.camera, sample);
+        let rgb = std::array::from_fn(|c| rest * photo[c] + lit[c]);
+        let color = r.profile.as_ref().map_or(rgb, |profile| {
+            let weight = rest * profile.weight(r.temperature) + light.hue_weight;
+            profile.table_color(rgb, weight, camera.open_gamut_clamp)
+        });
+        return lut.calibration.apply(color);
+    }
     let p = std::array::from_fn(|c| held(c) * r.wb[c] * wb[c]);
     let color = r.profile.as_ref().map_or_else(
         || mul(camera.matrix, p),

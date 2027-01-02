@@ -1082,6 +1082,7 @@ impl Editor {
     pub(in crate::app) fn request_feature_selection(&mut self, feature: Feature) {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         self.view.masking.end_pending_drag();
+        self.view.masking.drop_light_pick(&self.context);
         if self.selection.running().is_some() {
             self.core.messages.warn("Another selection is running");
             return;
@@ -1892,6 +1893,9 @@ impl Editor {
         edge_open: bool,
         cached_input: Option<mask_generator::CachedInput>,
     ) {
+        // Every selection started in the window comes through here, one that runs by itself
+        // or is tried again included: a mask's White Balance selector gives way to it.
+        self.view.masking.drop_light_pick(&self.context);
         self.start_selection_full(
             request,
             input,

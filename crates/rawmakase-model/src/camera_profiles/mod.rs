@@ -639,7 +639,8 @@ impl CameraProfile {
         }
         Some(crate::camera_profiles::temperature::from_xy(xy))
     }
-    fn weight(&self, t: f32) -> f32 {
+    /// How far between its two illuminants' tables the profile is at `t` kelvin.
+    pub fn weight(&self, t: f32) -> f32 {
         weight(t, self.kelvin1, self.kelvin2)
     }
     /// [`Self::camera_matrix`] at the white `temperature` and `tint`. A profile without
@@ -738,15 +739,19 @@ impl CameraProfile {
         t: f32,
         open_gamut_clamp: bool,
     ) -> [f32; 3] {
-        let mut rgb = mul(matrix, p);
+        self.table_color(mul(matrix, p), self.weight(t), open_gamut_clamp)
+    }
+    /// The rest of [`Self::camera_color_with_clamp`] once the camera matrix is applied:
+    /// linear ProPhoto RGB in, the HueSatMaps blended by `weight` ([`Self::weight`]).
+    pub fn table_color(&self, mut rgb: [f32; 3], weight: f32, open_gamut_clamp: bool) -> [f32; 3] {
         if open_gamut_clamp {
             rgb = clamp_gamut_hue_preserving(rgb);
         }
         if let Some(table) = &self.hue1 {
             rgb = if self.is_hdr() {
-                table.apply_overrange(rgb, self.hue2.as_ref(), self.weight(t))
+                table.apply_overrange(rgb, self.hue2.as_ref(), weight)
             } else {
-                table.apply(rgb, self.hue2.as_ref(), self.weight(t))
+                table.apply(rgb, self.hue2.as_ref(), weight)
             };
         }
         mul(PRO_TO_RGB, rgb).map(|v| v * 2f32.powf(self.exposure))

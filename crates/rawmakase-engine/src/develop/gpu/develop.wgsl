@@ -74,8 +74,45 @@ const L_COLOR: u32 = 15u;
 const L_HUE_MAX: u32 = 18u;
 var<private> delta: array<f32, 19>;
 var<private> masked: bool;
+// masks::light: how much of the pixel the masks' own lights take, and their camera
+// stage (the rows of camera RGB to linear RGB, and the HueSatMaps' blend), each light
+// times its share.
+var<private> light_coverage: f32;
+var<private> light_camera: array<vec3<f32>, 3>;
+var<private> light_hue: f32;
+const LIGHT_PARAMS: u32 = 11u;
+fn load_lights(i: u32, n: u32, words: u32) {
+    light_coverage = 0.0;
+    let base = offset(P_MASK_LIGHTS);
+    if base < 0 {
+        return;
+    }
+    light_camera = array(vec3(0.0), vec3(0.0), vec3(0.0));
+    light_hue = 0.0;
+    var total = 0.0;
+    for (var g = 0u; g < n; g++) {
+        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
+        let at = base + i32(g * LIGHT_PARAMS);
+        let share = table(at) * f32(byte) / 255.0;
+        if share > 0.0 {
+            total += share;
+            for (var row = 0; row < 3; row++) {
+                let k = at + 1 + row * 3;
+                light_camera[row] += share * vec3(table(k), table(k + 1), table(k + 2));
+            }
+            light_hue += share * table(at + 10);
+        }
+    }
+    let over = max(total, 1.0);
+    for (var row = 0; row < 3; row++) {
+        light_camera[row] /= over;
+    }
+    light_hue /= over;
+    light_coverage = min(total, 1.0);
+}
 fn load_delta(i: u32) {
     masked = false;
+    light_coverage = 0.0;
     if !V_MASKS {
         return;
     }
@@ -87,6 +124,7 @@ fn load_delta(i: u32) {
         return;
     }
     let words = u32(p(P_MASK_WORDS));
+    load_lights(i, n, words);
     let base = offset(P_MASK_DELTAS);
     for (var g = 0u; g < n; g++) {
         let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
@@ -2592,6 +2630,14 @@ fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     let held = select(sample, clip, sample > clip);
     let c = held * vec3(p(P_WB), p(P_WB + 1u), p(P_WB + 2u)) * wb;
     var pro = matrix(P_CAMERA) * c;
+    var hue_weight = p(P_HUE_WEIGHT);
+    if V_MASKS && masked && apply_local && light_coverage > 0.0 {
+        // The photo's white balance over what the masks' lights leave of the pixel.
+        let lit = held * wb;
+        let rest = 1.0 - light_coverage;
+        pro = rest * pro + vec3(dot(light_camera[0], lit), dot(light_camera[1], lit), dot(light_camera[2], lit));
+        hue_weight = rest * hue_weight + light_hue;
+    }
     if p(P_OPEN_GAMUT_CLAMP) != 0.0 {
         pro = clamp_gamut_hue_preserving(pro);
     }
@@ -2599,9 +2645,9 @@ fn scene_color(sample_in: vec3<f32>, apply_local: bool) -> vec3<f32> {
     if hue >= 0 {
         // An HDR profile's tables look up overrange-encoded values (`camera_color`).
         if p(P_HDR_PROFILE) != 0.0 {
-            pro = table_apply_overrange(table_at(P_HUE), pro, offset(P_HUE2), p(P_HUE_WEIGHT));
+            pro = table_apply_overrange(table_at(P_HUE), pro, offset(P_HUE2), hue_weight);
         } else {
-            pro = table_apply(table_at(P_HUE), pro, offset(P_HUE2), p(P_HUE_WEIGHT));
+            pro = table_apply(table_at(P_HUE), pro, offset(P_HUE2), hue_weight);
         }
     }
     return calibrate(PRO_TO_RGB * pro * p(P_PROFILE_SCALE));
@@ -2778,10 +2824,11 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     // Local tone (Shadows/Highlights base and Clarity) reads fine detail on the same
     // pre-mask basis as its measured map.
     if V_LOCAL && V_MASKS && masked {
-        if delta[L_TEMPERATURE] != 0.0 || delta[L_TINT] != 0.0 || delta[L_EXPOSURE] != 0.0
+        if light_coverage > 0.0
+            || delta[L_TEMPERATURE] != 0.0 || delta[L_TINT] != 0.0 || delta[L_EXPOSURE] != 0.0
             || delta[L_COLOR] != 0.0 || delta[L_COLOR + 1u] != 0.0 || delta[L_COLOR + 2u] != 0.0 {
             var original = color;
-            if delta[L_TEMPERATURE] != 0.0 || delta[L_TINT] != 0.0 {
+            if light_coverage > 0.0 || delta[L_TEMPERATURE] != 0.0 || delta[L_TINT] != 0.0 {
                 original = scene_color(vec3(samples[i * 3u], samples[i * 3u + 1u], samples[i * 3u + 2u]), false);
             }
             clarity_scene = exposure_stage(original, false);

@@ -1,5 +1,6 @@
 use super::masks::{
     LocalDelta, LocalMath, MaskWeights,
+    light::{MaskLights, PixelLight},
     local::{self, slot},
 };
 use super::{Geometry, mul, srgb_encode};

@@ -794,6 +794,11 @@ impl Recipe {
     pub fn uses_mask_color_grading(&self) -> bool {
         self.masks.iter().any(|m| !m.adjust.grading.is_default())
     }
+    /// Whether a mask has a light of its own, requiring
+    /// [`crate::model::saved_format::MASK_WHITE_BALANCE_SCHEMA`].
+    pub fn uses_mask_white_balance(&self) -> bool {
+        self.masks.iter().any(|m| m.adjust.white_balance.is_some())
+    }
     /// Whether any mask holds non-default local point curves or Refine Saturation,
     /// requiring [`crate::model::saved_format::LOCAL_CURVES_SCHEMA`].
     pub fn uses_local_curves(&self) -> bool {

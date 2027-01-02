@@ -7215,3 +7215,259 @@ fn mask_curve_solo_mode_with_color_grading_and_hidden_panel_mid_drag() {
         "reopening mask panel after releasing curve drag while hidden must clear dragging_slider"
     );
 }
+
+/// A RAW photo in Masking with a brush over it, its first mask selected.
+fn lit_editor(ctx: &egui::Context) -> Editor {
+    let metadata = Metadata {
+        width: 400,
+        height: 400,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.52],
+        ],
+        ..Default::default()
+    };
+    // Something neutral under a light warmer than the photo's.
+    let pixels = vec![[0.3, 0.2, 0.08]; 160000];
+    let mut editor = masking_on(
+        ctx,
+        pixels,
+        metadata.clone(),
+        vec![gradient_a(), brush_mask("B")],
+    );
+    *editor.core.document.edit.setup_mut() = {
+        let mut r = crate::model::recipe::Recipe::for_metadata(&metadata);
+        r.temperature = 6500.;
+        r.update_wb(&metadata);
+        r.masks = vec![gradient_a(), brush_mask("B")];
+        r
+    };
+    editor.select_mask(Some(0), Some(0));
+    photo_frame(&mut editor, vec![]);
+    editor
+}
+
+fn click_photo(editor: &mut Editor, at: Pos2) {
+    photo_frame(
+        editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    photo_frame(editor, vec![primary(at, false)]);
+    photo_frame(editor, vec![]);
+}
+
+/// A click with a mask's White Balance selector gives that mask the light the photo's own
+/// selector would give the photo, in one History step, and leaves Masking open.
+#[test]
+fn a_masks_white_balance_selector_sets_its_light_and_keeps_masking_open() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut editor = lit_editor(&ctx);
+    let before = editor.core.document.edit.recipe().clone();
+    let id = editor.core.document.edit.mask_id(0).unwrap();
+    editor.toggle_light_pick(id);
+    assert!(editor.view.picks_color());
+    assert_eq!(editor.overlay(), crate::app::worker::Overlay::None);
+    // On A's pin, which a click or drag would otherwise take.
+    click_photo(&mut editor, Pos2::new(100., 100.));
+
+    let im = editor.core.document.full().cloned().unwrap();
+    let mut photo = before.clone();
+    let gains = crate::develop::neutral_pick(&im, &before, 0.5, 0.5);
+    photo.pick_white_balance(gains, &im.metadata);
+    let recipe = editor.core.document.edit.recipe().clone();
+    let light = recipe.masks[0].adjust.white_balance.expect("a light");
+    assert_eq!(
+        [light.temperature, light.tint],
+        [photo.temperature, photo.tint]
+    );
+    assert!(light.temperature < before.temperature - 500., "{light:?}");
+    let mut expected = before.clone();
+    expected.masks[0].set_light(light);
+    assert_eq!(recipe, expected, "nothing else moved");
+    assert!(editor.view.is(Tool::Mask), "Masking stays open");
+    assert_eq!(editor.selected_mask(), Some(0));
+    assert!(!editor.view.picks_color(), "one click puts it away");
+    editor.undo();
+    assert_eq!(*editor.core.document.edit.recipe(), before, "one step");
+}
+
+/// Drags with the selector out move and paint nothing.
+#[test]
+fn a_masks_white_balance_selector_keeps_drags_off_its_shapes() {
+    let ctx = egui::Context::default();
+    let mut editor = lit_editor(&ctx);
+    for m in [0, 1] {
+        editor.select_mask(Some(m), Some(0));
+        let before = editor.core.document.edit.recipe().clone();
+        let id = editor.core.document.edit.mask_id(m).unwrap();
+        editor.toggle_light_pick(id);
+        assert!(!editor.mask_brush_shown());
+        let at = Pos2::new(100., 100.);
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        drag_on_from(&mut editor, at);
+        assert_eq!(*editor.core.document.edit.recipe(), before);
+    }
+}
+
+/// A press made to pick a mask's light does nothing once the selector is put away while it
+/// is held: its release paints no dab and, with Masking left, picks the photo no white
+/// balance.
+#[test]
+fn a_press_held_as_the_light_selector_is_put_away_does_nothing() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let puts_away: [fn(&mut Editor); 3] = [
+        |e| {
+            let escape = egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            photo_frame(e, vec![escape]);
+        },
+        |e| e.select_mask(Some(1), Some(0)),
+        |e| e.view.toggle(Tool::WhiteBalance),
+    ];
+    for (n, put_away) in puts_away.into_iter().enumerate() {
+        let mut editor = lit_editor(&ctx);
+        editor.select_mask(Some(1), Some(0));
+        let id = editor.core.document.edit.mask_id(1).unwrap();
+        editor.toggle_light_pick(id);
+        let before = editor.core.document.edit.recipe().clone();
+        let at = Pos2::new(60., 140.);
+        photo_frame(
+            &mut editor,
+            vec![egui::Event::PointerMoved(at), primary(at, true)],
+        );
+        put_away(&mut editor);
+        assert_eq!(editor.view.masking.light_pick(), None, "{n}");
+        photo_frame(&mut editor, vec![primary(at, false)]);
+        photo_frame(&mut editor, vec![]);
+        assert_eq!(*editor.core.document.edit.recipe(), before, "{n}");
+    }
+}
+
+/// Escape, another mask, a new shape, leaving Masking and the mask's own deletion each put
+/// the selector away; Escape leaves Masking open.
+#[test]
+fn a_masks_white_balance_selector_is_put_away() {
+    use crate::app::develop::state::Tool;
+    use crate::app::develop::tools::mask_tool::Kind;
+    let ctx = egui::Context::default();
+    let out = || {
+        let mut editor = lit_editor(&ctx);
+        let id = editor.core.document.edit.mask_id(0).unwrap();
+        editor.toggle_light_pick(id);
+        assert_eq!(editor.light_pick_mask(), Some(0));
+        editor
+    };
+    let mut editor = out();
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    photo_frame(&mut editor, vec![escape]);
+    assert!(!editor.view.picks_color());
+    assert!(editor.view.is(Tool::Mask), "Escape keeps Masking open");
+
+    type Act = fn(&mut Editor);
+    let acts: [(&str, Act); 5] = [
+        ("another mask", |e| e.select_mask(Some(1), None)),
+        ("a new shape", |e| e.create_mask(Kind::Linear, None)),
+        ("deleted", |e| {
+            e.delete_mask_direct(0);
+            e.settle_mask_selection();
+        }),
+        ("another tool", |e| e.view.toggle(Tool::WhiteBalance)),
+        ("toggled", |e| {
+            let id = e.core.document.edit.mask_id(0).unwrap();
+            e.toggle_light_pick(id);
+        }),
+    ];
+    for (why, act) in acts {
+        let mut editor = out();
+        act(&mut editor);
+        assert_eq!(editor.view.masking.light_pick(), None, "{why}");
+    }
+}
+
+/// The White Balance menu switches a mask to kelvin and back, Temp showing in kelvin
+/// meanwhile, and the group's Reset takes the light away.
+#[test]
+fn the_white_balance_menu_switches_a_mask_to_kelvin_and_back() {
+    use egui_kittest::kittest::Queryable;
+    let mut mask = gradient_a();
+    mask.adjust.temperature = -0.4;
+    let mut h = mask_palette_harness(vec![mask]);
+    h.set_size(egui::vec2(1600., 1150.));
+    {
+        let e = h.state_mut().as_mut().unwrap();
+        e.core.document.metadata = Some(Metadata::default());
+        let r = e.core.document.edit.setup_mut();
+        r.temperature = 5000.;
+        r.tint = 0.;
+    }
+    super::MaskTool::set_group_collapsed(&h.ctx, 0, true);
+    h.run_steps(4);
+    let adjust = |h: &egui_kittest::Harness<'_, Option<Editor>>| {
+        h.state()
+            .as_ref()
+            .unwrap()
+            .core
+            .document
+            .edit
+            .recipe()
+            .masks[0]
+            .adjust
+    };
+    let choose = |h: &mut egui_kittest::Harness<'_, Option<Editor>>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Mask white balance")
+            .click();
+        h.run_steps(4);
+        h.get_by_label(name).click();
+        h.run_steps(4);
+    };
+    choose(&mut h, "Kelvin");
+    let light = adjust(&h).white_balance.expect("a light");
+    // 200 mired, 20 more for Temp −40.
+    assert!((light.temperature - 1e6 / 220.).abs() < 1., "{light:?}");
+    assert_eq!(adjust(&h).temperature, 0.);
+    choose(&mut h, "Relative");
+    assert_eq!(adjust(&h).white_balance, None);
+    assert!((adjust(&h).temperature + 0.4).abs() < 1e-3);
+    choose(&mut h, "Kelvin");
+    assert!(adjust(&h).white_balance.is_some());
+    h.get_by_label("Reset Color").click();
+    h.run_steps(4);
+    assert!(adjust(&h).is_neutral());
+
+    // Neither a JPEG nor a monochrome RAW shows the row.
+    for metadata in [
+        Metadata {
+            source: crate::camera_data::Source::Rendered,
+            ..Default::default()
+        },
+        Metadata {
+            monochrome: true,
+            ..Default::default()
+        },
+    ] {
+        h.state_mut().as_mut().unwrap().core.document.metadata = Some(metadata);
+        h.run_steps(4);
+        assert!(
+            h.query_by_role_and_label(egui::accesskit::Role::ComboBox, "Mask white balance")
+                .is_none()
+        );
+    }
+}

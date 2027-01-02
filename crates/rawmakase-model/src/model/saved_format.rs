@@ -92,12 +92,22 @@ pub const DEPTH_RANGE_SCHEMA: u32 = 24;
 /// catalogs store masks without an envelope; their earlier readers fail to read
 /// the mask and keep the edit's rows as stored.
 pub const ENTIRE_IMAGE_SCHEMA: u32 = 25;
+/// The version a recipe with a mask that has a light of its own
+/// ([`MaskWhiteBalance`](crate::model::masks::MaskWhiteBalance)) is written as in saved
+/// envelopes: releases before it read up to [`ENTIRE_IMAGE_SCHEMA`] and refuse it rather
+/// than render the mask without its light. In a catalog, which stores masks without an
+/// envelope, they fail on the unknown `white_balance` field
+/// ([`LocalAdjust`](crate::model::masks::LocalAdjust) denies unknown fields) and
+/// preserve the edit untouched.
+pub const MASK_WHITE_BALANCE_SCHEMA: u32 = 26;
 /// The newest version this release reads.
-pub const NEWEST: u32 = ENTIRE_IMAGE_SCHEMA;
+pub const NEWEST: u32 = MASK_WHITE_BALANCE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_entire_image_mask() {
+    if recipe.uses_mask_white_balance() {
+        MASK_WHITE_BALANCE_SCHEMA
+    } else if recipe.uses_entire_image_mask() {
         ENTIRE_IMAGE_SCHEMA
     } else if recipe.uses_depth_range() {
         DEPTH_RANGE_SCHEMA
@@ -1030,6 +1040,35 @@ mod tests {
         }
 
         const { assert!(super::MASK_COLOR_GRADING_SCHEMA > super::EXTENSION_FILTERS_SCHEMA) };
+    }
+
+    #[test]
+    fn a_mask_light_is_saved_as_schema_26() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape, MaskWhiteBalance};
+        use crate::model::recipe::Recipe;
+
+        let mut r = Recipe::default();
+        r.masks.push(MaskGroup::default());
+        assert_eq!(super::schema_for(&r), super::SCHEMA);
+        // Newer than any other setting's, so it wins over them.
+        r.masks[0]
+            .components
+            .push(MaskComponent::new(MaskShape::EntireImage));
+        assert_eq!(super::schema_for(&r), super::ENTIRE_IMAGE_SCHEMA);
+        r.masks[0].adjust.white_balance = Some(MaskWhiteBalance {
+            temperature: 3200.,
+            tint: 8.,
+        });
+        assert_eq!(super::schema_for(&r), super::MASK_WHITE_BALANCE_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": &r,
+        });
+        assert!(!super::reads(&saved, super::ENTIRE_IMAGE_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(back.masks, r.masks);
     }
 
     #[test]

@@ -700,6 +700,9 @@ pub struct SidecarDevelop {
     /// binds custom prefixes.
     pub(crate) recipe: Box<Recipe>,
     pub(crate) image_frame: ImageFrame,
+    /// The photo's Temperature and Tint, where a mask's own light can be told apart
+    /// from them; `None` for a rendered or monochrome photo.
+    pub(crate) photo_light: Option<[f32; 2]>,
 }
 
 impl SidecarDevelop {
@@ -762,6 +765,7 @@ pub fn sidecar_develop(
         orientation: final_orientation.exif(),
         recipe: Box::new(r.clone()),
         image_frame: base_frame,
+        photo_light: (!m.is_rendered() && !m.monochrome).then_some([r.temperature, r.tint]),
     }
 }
 
@@ -796,6 +800,7 @@ impl SidecarDevelop {
         }
         if let Some(xml) = super::local::write_mask_group_based_corrections(
             &self.recipe.masks,
+            self.photo_light,
             self.image_frame,
             indent,
             crs,

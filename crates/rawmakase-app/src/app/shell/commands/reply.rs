@@ -88,6 +88,9 @@ pub struct MaskState {
     pub hidden: bool,
     pub invert: bool,
     pub components: Vec<MaskComponentState>,
+    /// What `temperature` and `tint` in `values` are: `relative` to the photo's, or the
+    /// mask's own in `kelvin` and tint units ([`Parameter::kelvin_mask`]).
+    pub white_balance: &'static str,
     pub values: BTreeMap<String, f32>,
 }
 #[derive(Debug, Serialize)]
@@ -276,4 +279,14 @@ pub struct Parameter {
     pub mask_unit: &'static str,
     pub mask_min: f32,
     pub mask_max: f32,
+    /// What replaces `mask_unit`, `mask_min` and `mask_max` on a mask whose
+    /// [`MaskState::white_balance`] is `kelvin`, for the parameters that differ there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kelvin_mask: Option<ParameterRange>,
+}
+#[derive(Debug, Serialize)]
+pub struct ParameterRange {
+    pub unit: &'static str,
+    pub min: f32,
+    pub max: f32,
 }

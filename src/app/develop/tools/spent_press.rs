@@ -2,9 +2,9 @@
 //! the viewport's frame-by-frame account of it.
 use eframe::egui::{self, NUM_POINTER_BUTTONS, PointerButton, Pos2};
 
-/// A press made to draw a waiting shape that was then dropped (an Undo or
-/// another History move, Delete, Escape, another mask chosen, Masking
-/// closed). It starts no drag on the photo in Masking, and its release is
+/// A press made to draw a waiting shape, or to pick a mask's light, whose
+/// shape or selector was then dropped (an Undo or another History move,
+/// Delete, Escape, another mask chosen, Masking closed). It starts no drag on the photo in Masking, and its release is
 /// neither a click on the photo nor the photo's zoom, whichever tool is
 /// open by then. It lasts from the drop until every button is up, so a
 /// second button pressed meanwhile is part of it; a press after that is

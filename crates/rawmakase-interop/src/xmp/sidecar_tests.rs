@@ -2118,3 +2118,103 @@ fn xmp_dm_pick_merge_updates_both_representations_and_resolves_conflicts() {
     assert!(xml.contains("xmpDM:pick=\"1\""), "{xml}");
     assert_eq!(descriptive::read(&xml).unwrap().flag, Some(1));
 }
+
+/// A mask's own light is written beside the nearest relative Temp and Tint, which is what
+/// Lightroom shows, and read back exactly; when another application changed those, they
+/// count instead.
+#[test]
+fn a_mask_light_round_trips_beside_lightrooms_relative_values() {
+    use crate::camera_data::Metadata;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape, MaskWhiteBalance};
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.52],
+        ],
+        ..Default::default()
+    };
+    let light = MaskWhiteBalance {
+        temperature: 5000.,
+        tint: 10.,
+    };
+    let mut recipe = Recipe {
+        temperature: 5500.,
+        tint: -15.,
+        ..Default::default()
+    };
+    recipe.masks = vec![MaskGroup {
+        name: "Window".into(),
+        adjust: LocalAdjust {
+            white_balance: Some(light),
+            exposure: 0.5,
+            ..Default::default()
+        },
+        components: vec![MaskComponent::new(MaskShape::Linear {
+            from: [0.1, 0.5],
+            to: [0.9, 0.5],
+        })],
+        ..Default::default()
+    }];
+    let write = |recipe: &Recipe, m: &Metadata| {
+        let data = SidecarMetadata {
+            now: "2027-01-01T12:00:00Z".into(),
+            develop: Some(DevelopAction::Settings(crate::xmp::write::sidecar_develop(
+                recipe,
+                m,
+                "LIGHT.ARW",
+                None,
+            ))),
+            ..Default::default()
+        };
+        let xml = write_new(&data);
+        assert_eq!(
+            merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+            MergeOutcome::Unchanged
+        );
+        xml
+    };
+    let read = |xml: &str| {
+        crate::xmp::parse_photo_settings(Path::new("light.xmp"), xml)
+            .unwrap()
+            .apply(
+                &Recipe::default(),
+                &m,
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap()
+            .masks[0]
+            .adjust
+    };
+    let xml = write(&recipe, &m);
+    assert!(xml.contains("crs:LocalTemperature=\"-0.363636\""), "{xml}");
+    assert!(xml.contains("crs:LocalTint=\"0.500000\""), "{xml}");
+    assert_eq!(read(&xml), recipe.masks[0].adjust);
+
+    // Lightroom moved Temp and kept the attribute it doesn't know.
+    let moved = xml.replace(
+        "crs:LocalTemperature=\"-0.363636\"",
+        "crs:LocalTemperature=\"0.200000\"",
+    );
+    let back = read(&moved);
+    assert_eq!(back.white_balance, None);
+    assert_eq!((back.temperature, back.tint), (0.2, 0.5));
+    // A light that can't be read leaves the relative values.
+    let bad = xml.replace("LocalWhiteBalance=\"5000", "LocalWhiteBalance=\"5");
+    assert_eq!(read(&bad).white_balance, None);
+
+    // Lightroom multiplies by an Amount past 100, which a light stops at.
+    recipe.masks[0].amount = 2.;
+    assert!(write(&recipe, &m).contains("crs:LocalTint=\"0.250000\""));
+    // A mask without a light writes nothing of RAWmakase's.
+    recipe.masks[0].adjust.white_balance = None;
+    assert!(!write(&recipe, &m).contains("LocalWhiteBalance"));
+}

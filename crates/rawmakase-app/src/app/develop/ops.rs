@@ -317,8 +317,31 @@ impl Param {
         })
     }
 
+    /// This slider on the light of a mask that has its own: Temp in kelvin and Tint in
+    /// tint units, as the photo's. `None` for the other sliders, and on a mask whose
+    /// Temp and Tint are relative.
+    fn light_value(self, a: &mut LocalAdjust) -> Option<(ParameterId, &mut f32)> {
+        let light = a.white_balance.as_mut()?;
+        match self {
+            Self::Setting(id @ Temperature) => Some((id, &mut light.temperature)),
+            Self::Setting(id @ Tint) => Some((id, &mut light.tint)),
+            _ => None,
+        }
+    }
+
+    /// Whether the slider takes the photo's units on this mask rather than a mask's:
+    /// Temp and Tint on one with a light of its own.
+    pub fn in_photo_units(self, a: &LocalAdjust) -> bool {
+        self.light_value(&mut a.clone()).is_some()
+    }
+
+    /// The slider's number on a mask as it shows: kelvin and tint units where
+    /// [`Self::in_photo_units`], else EV or percent.
     pub fn local_shown(self, a: &LocalAdjust) -> Option<f32> {
         let mut copy = *a;
+        if let Some((id, v)) = self.light_value(&mut copy) {
+            return Some(id.shown(*v) as f32);
+        }
         self.local_value(&mut copy).map(|v| {
             *v * if self == Self::Setting(Exposure) {
                 1.
@@ -334,6 +357,10 @@ impl Param {
         shown: Option<f32>,
         ticks: i32,
     ) -> Result<String, ParamError> {
+        if let Some((id, v)) = self.light_value(a) {
+            *v = shown.map_or_else(|| id.turned(*v, ticks), |n| id.from_shown(n));
+            return Ok(id.text(*v));
+        }
         let v = self
             .local_value(a)
             .ok_or(ParamError::UnsupportedMaskParameter)?;
@@ -485,6 +512,10 @@ pub fn apply_key_steps(
         let before = m.adjust;
         let mut adjust = m.adjust;
         for &(size, amount) in steps {
+            if let Some((id, value)) = Param::Setting(id).light_value(&mut adjust) {
+                *value = id.key_stepped_by(*value, size, amount);
+                continue;
+            }
             let value = local.value_mut(&mut adjust);
             *value = local.key_stepped_by(*value, size, amount);
         }
@@ -537,6 +568,53 @@ pub fn apply_curve(recipe: &mut Recipe, channel: CurveChannel, curve: ToneCurve)
 mod tests {
     use super::*;
     use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+
+    /// On a mask with a light of its own, Temp and Tint are its kelvin and tint units,
+    /// however they are set; the other sliders stay a mask's.
+    #[test]
+    fn temp_and_tint_move_a_masks_own_light() {
+        let light = |temperature, tint| crate::model::masks::MaskWhiteBalance { temperature, tint };
+        let mut recipe = Recipe {
+            masks: vec![MaskGroup::default()],
+            ..Recipe::default()
+        };
+        recipe.masks[0].set_light(light(3200., 8.));
+        let temp = Param::Setting(Temperature);
+        let mut apply = |param, value, ticks| {
+            apply_param(&mut recipe, param, value, ticks, Some(0), 0, None)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(apply(temp, Some(4100.), 0).value, Temperature.text(4100.));
+        apply(Param::Setting(Tint), Some(-12.), 0);
+        apply(Param::Setting(Exposure), Some(1.), 0);
+        let adjust = recipe.masks[0].adjust;
+        assert_eq!(adjust.white_balance, Some(light(4100., -12.)));
+        assert_eq!([adjust.temperature, adjust.tint], [0.; 2]);
+        assert_eq!(adjust.exposure, 1.);
+        assert_eq!(temp.local_shown(&adjust), Some(4100.));
+        assert!(temp.in_photo_units(&adjust));
+        assert!(!Param::Setting(Exposure).in_photo_units(&adjust));
+        assert!(!temp.in_photo_units(&LocalAdjust::default()));
+
+        // A dial and Slider Keys step it as they step the photo's.
+        apply_param(&mut recipe, temp, None, 1, Some(0), 0, None).unwrap();
+        let turned = Temperature.turned(4100., 1);
+        assert_eq!(
+            temp.local_shown(&recipe.masks[0].adjust),
+            Some(Temperature.shown(turned) as f32)
+        );
+        let steps = [(KeyStep::Normal, 1.)];
+        let out = apply_key_steps(&mut recipe, Temperature, Some(0), &steps, None).unwrap();
+        let stepped = Temperature.key_stepped_by(turned, KeyStep::Normal, 1.);
+        assert!(out.changed);
+        assert_eq!(out.text, Temperature.text(stepped));
+        assert_eq!(
+            recipe.masks[0].adjust.white_balance.unwrap().temperature,
+            stepped
+        );
+        recipe.masks[0].adjust.validate().unwrap();
+    }
 
     #[test]
     fn apply_param_sets_global_and_mask_values_with_expected_steps() {

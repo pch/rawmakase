@@ -890,6 +890,7 @@ fn develop_samples_to(
     }
     let vignette_frame = lut.vignette.and(vignette_frame);
     let math = weights.map(|_| LocalMath::new(&im.metadata, r));
+    let lights = weights.and_then(|w| MaskLights::new(&im.metadata, r, w));
     let has_hdr_hue = lut.hdr.is_some() && weights.is_some_and(MaskWeights::has_hdr_hue);
     let has_finish = weights.is_some_and(MaskWeights::has_curves_or_grades);
     let mut pixels = vec![[0.; 3]; samples.pixels.len()];
@@ -901,12 +902,14 @@ fn develop_samples_to(
         let delta = weights.and_then(|w| w.delta(i));
         let hdr_hue = has_hdr_hue.then(|| weights.unwrap().hdr_hue_at(i));
         let finish = has_finish.then(|| (weights.unwrap(), i));
+        let light = lights.as_ref().and_then(|l| l.at(weights.unwrap(), i));
         let local = delta
             .as_ref()
             .zip(math.as_ref())
             .map(|(delta, math)| Local {
                 delta,
                 math,
+                light,
                 hdr_hue,
                 finish,
             });

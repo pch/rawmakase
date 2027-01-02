@@ -498,11 +498,13 @@ impl Editor {
                 Overlay::Spots(self.view.retouch.threshold)
             }
             // It would cover what a held slider label or active slider drag shows,
-            // or the photo when toggling a mask's visibility eye.
+            // the photo when toggling a mask's visibility eye, or the colors its
+            // White Balance selector picks from.
             Tool::Mask
                 if self.preview.peek.is_peeking()
                     || self.view.masking.hovered_eye()
                     || self.view.masking.dragging_slider()
+                    || self.light_pick_mask().is_some()
                     || self.view.slider_keys.moving_mask() =>
             {
                 Overlay::None

@@ -179,6 +179,11 @@ impl AppCore {
                     hidden: mask.hidden,
                     invert: mask.invert,
                     components,
+                    white_balance: if mask.adjust.white_balance.is_some() {
+                        "kelvin"
+                    } else {
+                        "relative"
+                    },
                     values,
                 }
             })

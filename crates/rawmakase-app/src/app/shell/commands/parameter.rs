@@ -1,9 +1,16 @@
 //! Protocol capabilities snapshot for [`crate::app::develop::ops::Param`].
 use crate::app::develop::ops::Param;
-use crate::model::masks::LocalAdjust;
+use crate::model::masks::{LocalAdjust, MaskWhiteBalance};
 use crate::model::params::ParameterId::*;
 
 pub fn capabilities() -> Vec<super::reply::Parameter> {
+    let kelvin = LocalAdjust {
+        white_balance: Some(MaskWhiteBalance {
+            temperature: 5500.,
+            tint: 0.,
+        }),
+        ..Default::default()
+    };
     Param::all()
         .into_iter()
         .map(|(name, param)| {
@@ -32,6 +39,9 @@ pub fn capabilities() -> Vec<super::reply::Parameter> {
                 },
                 mask_min,
                 mask_max,
+                kelvin_mask: param
+                    .in_photo_units(&kelvin)
+                    .then_some(super::reply::ParameterRange { unit, min, max }),
             }
         })
         .collect()
