@@ -6,6 +6,7 @@ pub mod auto_kind;
 pub mod autosave;
 pub mod clipping;
 pub mod curve_histogram;
+pub mod depth_mask;
 pub mod document;
 pub mod editing_core;
 pub mod film_dust;

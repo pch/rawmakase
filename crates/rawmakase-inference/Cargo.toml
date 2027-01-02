@@ -16,8 +16,9 @@ rawmakase-pack = { path = "../rawmakase-pack", version = "0.1.0" }
 # `download-binaries`-style build scripts; none of them are wanted. The `cuda`
 # and `coreml` features add nothing to link under `load-dynamic`; they compile
 # in the code that registers those providers with whatever runtime library was
-# opened, which fails with a real error when it cannot.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "coreml"] }
+# opened, which fails with a real error when it cannot. `api-22` is the plugin
+# providers' API, which WebGPU registers through; it needs ONNX Runtime 1.22 or newer.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "cuda", "coreml", "api-22"] }
 
 # AI Denoise on Apple's Neural Engine runs a converted model through Core ML
 # directly (`neural_engine`): ONNX Runtime's CoreML provider keeps the network in

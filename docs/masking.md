@@ -5,16 +5,17 @@ against Lightroom yet, and details may change.
 
 The Masking tool (Shift+W) works like Lightroom Classic's Masking panel for the
 masks that need no AI model: Brush, Linear Gradient, Radial Gradient, Color Range and
-Luminance Range, plus **Select Subject**, **Select Sky**, **Select Background** and
-**Select Object**, which run models on this computer (below). People and Depth masks
-are not implemented yet.
+Luminance Range, plus **Entire Image**, which Lightroom doesn't have, and
+**Select Subject**, **Select Sky**, **Select Background**, **Select Object** and
+**Depth Range**, which run models on this computer (below). People masks are not
+implemented yet.
 
 ## Select Subject, Sky, Background and Objects
 
 Four tiles above the Create row (Subject, Sky, Background and Object; also in each
 mask's Add, Subtract and Intersect menus) make a mask from the photo, with models
 running on this computer. Subject, Sky and Background take one click. The result is one named mask and one History step with
-neutral sliders and its overlay shown.
+neutral sliders, its overlay shown until the first adjustment.
 
 - **Subject** is the people and animals in the photo (as many as there are, up to
   eight). A panoptic model (DETR, trained on COCO) finds each one; Segment Anything 2 is
@@ -167,6 +168,21 @@ model's; removing the sky model removes it.
   refused, keeping the five). Luminance
   Range starts at the brightest half and has Range and Falloff sliders; click a
   tone to select tones like it, or drag a box to select the tones in it.
+- **Depth Range** selects by distance, on a slider from Near to Far with a falloff
+  on each side. A model that runs on this computer (Depth Anything V2 Small, a
+  download of about 99 MB) estimates the photo's depth, so the camera needs to
+  record none. With the Depth Range selected, click the photo to select depths near
+  that point's, or drag a box to set the range to the depths inside it (the 5th to
+  95th percentile of a grid of samples). Either selects everything at those distances, also outside the
+  box. **Show Depth Map** draws the estimate over the photo, near bright and far
+  dark. The part's **⋯** menu has **Regenerate depth map**.
+- **Entire Image** covers the whole photo, at once and with nothing to set. Its
+  adjustments add to the global sliders instead of changing them, so a look or a
+  second grade can have its own name, eye and Amount, and go to other photos by
+  itself (Sync and Copy with only that mask, or a preset). It combines like any
+  other part: start from it and **Subtract** a subject or a gradient for
+  "everything except". It has no key by default (`mask:new_entire_image`), no pin
+  and no settings card; clicks on the photo zoom and pan while it is selected.
 - **Mask list:** opens with the first mask selected when the photo already has
   masks. Click to select, click the selected mask again to select none (a clear
   view of the photo without leaving Masking), double-click to rename, the eye
@@ -189,7 +205,8 @@ model's; removing the sky model removes it.
   of its own (a brush, radial gradient's feather, color or luminance range, or
   an AI selection's Regenerate / Refine), they appear in a collapsible card
   pinned in the right drawer; click its header to collapse or re-expand it. A
-  Linear Gradient has no settings of its own, so no card is shown. Below the
+  Linear Gradient or Entire Image has no settings of its own, so no card is
+  shown. Below the
   divider, **Amount** and the local adjustment sliders scroll independently and
   keep their scroll position when switching masks.
 - **Brush:** **Paint** or **Erase**; drag to paint, and hold **Option/Alt** to
@@ -209,13 +226,24 @@ model's; removing the sky model removes it.
   sizes, a curved one where a drag turns. Hold **Shift** while drawing for a
   linear gradient straight across or down the photo, or a radial one that is a
   circle.
-- **O** toggles the selected mask's red overlay, which is on by default. Painting,
-  erasing, and resetting sliders keep the choice made with **O** or the Show
-  overlay switch. Holding or dragging one of the mask's adjustment sliders,
-  dragging a point on its curve (or its Input/Output fields), or holding Slider
-  Keys to move a slider hides the overlay for the duration of the adjustment so
-  the change shows, then restores your toggle choice when you let go. Hovering a
-  mask's row or pin still previews its overlay.
+- **The red overlay** shows a mask only while nothing else tells where it is. An
+  Entire Image or a single gradient never turns it on by itself: the one is
+  everywhere, the other has its outline on the photo. Any other mask (a brush, a
+  range, a selection, or several parts together) shows in red until its first
+  adjustment, so the effect isn't covered, and again once its edits are reset.
+  **Add**, **Subtract** and **Intersect** bring it back to any mask, from the click
+  on the kind of part until the next adjustment, as does a command that adds a part.
+  Giving the part up (Escape), or any Undo, Redo or click in History, ends that.
+  Hovering a mask's row or pin previews its overlay at any time; hovering the row
+  of one of its parts previews what that part covers by itself, before it is
+  added, subtracted or intersected.
+- **O** or the **Overlay** switch turns the selected mask's overlay on or off
+  whatever the rule says. The choice lasts through painting, erasing and
+  adjusting until another mask is selected or this one is given another part. The switch shows what is on the
+  photo, and is dimmed with no mask selected. An overlay turned on still hides
+  while you hold or drag one of the mask's adjustment sliders, drag a point on its
+  curve (or its Input/Output fields), or hold Slider Keys to move a slider, and
+  returns when you let go.
 - Adjustments sit under **Amount** in six collapsible subsections—**Tone**
   (Exposure, Contrast, Highlights, Shadows, Whites, Blacks), **Color** (Temp,
   Tint, Hue, Saturation, Color Hue, Color Sat), **Color Grading** (Shadows,
@@ -254,8 +282,16 @@ model's; removing the sky model removes it.
 - For every rendered pixel the weight of each mask is evaluated at its image
   position: gradients analytically, brushes from an image-space raster (at least four
   pixels per brush radius, up to 2048 on the long side, cached by the strokes), and
+  Entire Image is full coverage at every position, and
   ranges from the pixel's developed color without local adjustments (Oklab
   chromaticity for Color Range, Oklab lightness for Luminance Range).
+- A recipe with an Entire Image part is saved as schema 23, so releases before it
+  refuse the edit rather than fail on the mask; a catalog keeps catalog version 7,
+  as with a box sample below. XMP has no such mask: a sidecar holds a luminance
+  range over every tone (`LumRange` 0 0 1 1), which covers the same pixels in
+  Lightroom, marked `rawmakase:EntireImage`. Read back, a marked range that still
+  covers every tone is Entire Image; narrowed in Lightroom, or with the mark
+  dropped, it is a Luminance Range.
 - A box's Color Range sample is one sample, as in Lightroom: the box's main
   colors, up to four, each selecting as a click on it would with Refine. They
   are found by k-means over the box's pixels in the space Color Range compares

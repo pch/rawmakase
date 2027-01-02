@@ -13,11 +13,14 @@
 //! The map is one channel, computed in the base's color space (sRGB primaries, linear)
 //! from luminance: log2 of (HDR + offset) / (SDR + offset), with both offsets 1/64,
 //! scaled between its minimum and maximum over the image (gamma 1). The base's headroom
-//! is 0 and the alternate's log2 of the master's peak, so a display with that headroom
-//! shows the master and one with none the base.
+//! is 0 and the alternate's log2 of the master's brightest luminance (1/256 stop at least),
+//! so a display with that headroom shows the master and one with none the base.
 use crate::xml::{self, ns::RDF};
 use anyhow::{Context, Result, ensure};
 
+/// The most gain and headroom a map states, in stops: what this program reads
+/// (`raster::gain_map`).
+const MOST_STOPS: f32 = 16.;
 /// Both offsets, in linear units where 1 is graphics white.
 const OFFSET: f32 = 1. / 64.;
 /// Rational fields' denominator: 2^16 holds the offsets exactly and log2 values to
@@ -43,6 +46,10 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    /// The alternate's headroom as a multiple of graphics white.
+    pub fn peak(&self) -> f32 {
+        self.alternate_headroom.exp2()
+    }
     /// The metadata as ISO 21496-1 serialises it: versions, flags (base color space,
     /// one channel, a denominator per value), then the headrooms and the channel's
     /// minimum, maximum, gamma and offsets, each a numerator and a denominator.
@@ -96,9 +103,11 @@ fn numerator(v: f32) -> i32 {
 }
 
 /// The gain map of `hdr` over `sdr`, both linear sRGB-primaries RGB of the same size
-/// (1 = graphics white), as 8-bit samples, with its metadata; `peak` is the master's
-/// brightest value.
-pub fn compute(sdr: &[[f32; 3]], hdr: &[[f32; 3]], peak: f32) -> Result<(Vec<u8>, Metadata)> {
+/// (1 = graphics white), as 8-bit samples, with its metadata. The alternate's headroom is
+/// that of the photo's own light, its brightest pixel's luminance, as in Camera Raw's gain
+/// maps: a display with that much shows the map in full, and one with less a share of it, so
+/// more than the photo has would dim it there for nothing.
+pub fn compute(sdr: &[[f32; 3]], hdr: &[[f32; 3]]) -> Result<(Vec<u8>, Metadata)> {
     use rayon::prelude::*;
     ensure!(
         sdr.len() == hdr.len() && !sdr.is_empty(),
@@ -108,7 +117,7 @@ pub fn compute(sdr: &[[f32; 3]], hdr: &[[f32; 3]], peak: f32) -> Result<(Vec<u8>
     let gains: Vec<f32> = sdr
         .par_iter()
         .zip(hdr.par_iter())
-        .map(|(s, h)| ((lum(h) + OFFSET) / (lum(s) + OFFSET)).log2())
+        .map(|(s, h)| (((lum(h) + OFFSET) / (lum(s) + OFFSET)).log2()).min(MOST_STOPS))
         .collect();
     let (raw_min, mut max) = gains
         .par_iter()
@@ -121,6 +130,7 @@ pub fn compute(sdr: &[[f32; 3]], hdr: &[[f32; 3]], peak: f32) -> Result<(Vec<u8>
             || (f32::INFINITY, f32::NEG_INFINITY),
             |(lo_a, hi_a), (lo_b, hi_b)| (lo_a.min(lo_b), hi_a.max(hi_b)),
         );
+    let peak = hdr.par_iter().map(lum).reduce(|| 0., f32::max);
     let min = raw_min.min(0.);
     if max - min < 1. / 256. {
         max = min + 1. / 256.;
@@ -135,7 +145,8 @@ pub fn compute(sdr: &[[f32; 3]], hdr: &[[f32; 3]], peak: f32) -> Result<(Vec<u8>
             min,
             max,
             base_headroom: 0.,
-            alternate_headroom: peak.max(1.).log2(),
+            // Above the base's, which readers require, also without light above white.
+            alternate_headroom: peak.log2().clamp(1. / 256., MOST_STOPS),
         },
     ))
 }
@@ -520,12 +531,16 @@ mod tests {
     fn a_map_spans_its_gains_and_is_flat_without_highlights() {
         let sdr = vec![[0.5; 3], [1.; 3], [1.; 3]];
         let hdr = vec![[0.5; 3], [4.; 3], [1.; 3]];
-        let (map, m) = compute(&sdr, &hdr, 4.).unwrap();
+        let (map, m) = compute(&sdr, &hdr).unwrap();
         assert_eq!(map, [0, 255, 0]);
         assert_eq!(m.min, 0.);
         assert!((m.max - ((4. + OFFSET) / (1. + OFFSET)).log2()).abs() < 1e-5);
-        assert_eq!(m.alternate_headroom, 2.);
-        let (flat, _) = compute(&sdr, &sdr, 1.).unwrap();
+        assert!((m.alternate_headroom - 2.).abs() < 1e-5);
+        let (flat, m) = compute(&sdr, &sdr).unwrap();
         assert!(flat.iter().all(|v| *v == 0));
+        assert!(m.alternate_headroom > m.base_headroom && m.alternate_headroom < 0.01);
+        // Past what readers take, both end there.
+        let (_, m) = compute(&sdr, &vec![[1e6; 3]; sdr.len()]).unwrap();
+        assert_eq!((m.max, m.alternate_headroom), (MOST_STOPS, MOST_STOPS));
     }
 }

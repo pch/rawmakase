@@ -732,6 +732,9 @@ impl Editor {
                         .map(|mask| Target::Component { mask, op }),
                 };
                 if let Some(target) = target {
+                    if component.is_some() {
+                        self.compose_selected_mask();
+                    }
                     self.request_selection(Request {
                         generator: generator.clone(),
                         target,

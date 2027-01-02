@@ -164,7 +164,8 @@ enum Command {
         #[arg(long)]
         model: Option<PathBuf>,
         /// cpu, coreml or, on Apple Silicon, neural-engine (its model made from the ONNX
-        /// one the first time; the job falls back to coreml when that fails).
+        /// one the first time; the job falls back to coreml when that fails), or webgpu
+        /// (needs ONNX Runtime's WebGPU plugin; the job falls back to cpu).
         #[arg(long, default_value = "cpu")]
         provider: String,
         #[arg(long, default_value_t = 1.0)]
@@ -423,6 +424,12 @@ fn dump_fit(
 }
 
 fn main() -> Result<()> {
+    // ONNX Runtime's plugins (WebGPU) and newer releases report usage to Microsoft
+    // unless this is set before they load. `ort`'s switch doesn't reach a plugin.
+    // SAFETY: the process has no other thread yet.
+    unsafe {
+        std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
+    }
     #[cfg(windows)]
     attach_console();
     // Before anything else: this process may be the update helper.
@@ -764,6 +771,8 @@ fn main() -> Result<()> {
             let provider = match provider.as_str() {
                 "cpu" => rawmakase_inference::Provider::Cpu,
                 "coreml" => rawmakase_inference::Provider::CoreML,
+                "webgpu" if !cfg!(target_vendor = "apple") => rawmakase_inference::Provider::WebGpu,
+                "webgpu" => anyhow::bail!("WebGPU is not used on Apple's systems; try coreml"),
                 "neural-engine" if cfg!(target_vendor = "apple") => {
                     rawmakase_inference::Provider::NeuralEngine
                 }

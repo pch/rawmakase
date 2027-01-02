@@ -582,19 +582,58 @@ fn settings_with_frame(r: &Recipe, frame: ImageFrame, photo: Option<Frame<'_>>) 
     s
 }
 
-pub(super) fn curve(out: &mut String, name: &str, c: &ToneCurve) {
-    curve_with(out, "   ", "crs", "rdf", name, c);
+/// The master point curve and the Red, Green and Blue ones, as Camera Raw writes them.
+pub(super) fn curves(out: &mut String, rgb: &ToneCurve, channels: &[ToneCurve; 3]) {
+    curves_with(out, "   ", "crs", "rdf", rgb, channels);
+}
+
+fn curves_with(
+    out: &mut String,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+    rgb: &ToneCurve,
+    channels: &[ToneCurve; 3],
+) {
+    let all = [rgb, &channels[0], &channels[1], &channels[2]];
+    let names = ["", "Red", "Green", "Blue"];
+    // Curves that go on above white are written whole and once more cut at white, for
+    // programs that don't read those. All four, as Camera Raw reads either the one set
+    // or the other.
+    if all.iter().any(|c| c.reaches_above_white()) {
+        for (c, name) in all.iter().zip(names) {
+            let name = format!("ExtendedToneCurvePV2012{name}");
+            curve_with(out, indent, crs, rdf, &name, c);
+        }
+    }
+    for (c, name) in all.iter().zip(names) {
+        let name = format!("ToneCurvePV2012{name}");
+        curve_with(out, indent, crs, rdf, &name, &c.cut_at_white());
+    }
+}
+
+/// `c`'s points on the file's scale of whole steps, 255 at white. Points closer than a step
+/// move apart, as a file with two on the same input can't be read.
+pub(super) fn steps(c: &ToneCurve) -> Vec<[i32; 2]> {
+    let step = |p: &[f32; 2]| p.map(|v| (v * 255.).round() as i32);
+    let mut points: Vec<[i32; 2]> = c.points.iter().map(step).collect();
+    let last = points.last().map_or(0, |p| p[0]);
+    for i in 1..points.len() {
+        points[i][0] = points[i][0].max(points[i - 1][0] + 1);
+    }
+    // The last one stays where it was, and those before it make room.
+    let mut most = last.max(points.len() as i32 - 1);
+    for p in points.iter_mut().rev() {
+        p[0] = p[0].min(most);
+        most = p[0] - 1;
+    }
+    points
 }
 
 fn curve_with(out: &mut String, indent: &str, crs: &str, rdf: &str, name: &str, c: &ToneCurve) {
     let _ = write!(out, "{indent}<{crs}:{name}>\n{indent} <{rdf}:Seq>\n");
-    for [x, y] in &c.points {
-        let _ = writeln!(
-            out,
-            "{indent}  <{rdf}:li>{}, {}</{rdf}:li>",
-            (x * 255.).round() as i32,
-            (y * 255.).round() as i32
-        );
+    for [x, y] in steps(c) {
+        let _ = writeln!(out, "{indent}  <{rdf}:li>{x}, {y}</{rdf}:li>");
     }
     let _ = write!(out, "{indent} </{rdf}:Seq>\n{indent}</{crs}:{name}>\n");
 }
@@ -738,17 +777,8 @@ impl SidecarDevelop {
         if let Some(look) = look_element_with(&self.recipe, indent, crs, rdf) {
             out.push_str(&look);
         }
-        curve_with(out, indent, crs, rdf, "ToneCurvePV2012", &self.recipe.curve);
-        for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
-            curve_with(
-                out,
-                indent,
-                crs,
-                rdf,
-                &format!("ToneCurvePV2012{name}"),
-                &self.recipe.effects.channels[i],
-            );
-        }
+        let r = &self.recipe;
+        curves_with(out, indent, crs, rdf, &r.curve, &r.effects.channels);
         point_colors_with(out, indent, crs, rdf, &self.recipe, NoPointColors::Omit);
         if let Some(xml) = super::local::write_retouch_areas(
             &self.recipe.retouch,
@@ -1011,14 +1041,7 @@ fn packet_for(r: &Recipe, m: &Metadata, photo: &Photo, merged: Option<&MergedDng
     ));
     if photo.settings {
         out.extend(look_element(r));
-        curve(&mut out, "ToneCurvePV2012", &r.curve);
-        for (i, name) in ["Red", "Green", "Blue"].iter().enumerate() {
-            curve(
-                &mut out,
-                &format!("ToneCurvePV2012{name}"),
-                &r.effects.channels[i],
-            );
-        }
+        curves(&mut out, &r.curve, &r.effects.channels);
         point_colors(&mut out, r, NoPointColors::Omit);
     }
     out.push_str("  </rdf:Description>\n");

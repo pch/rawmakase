@@ -440,3 +440,161 @@ fn an_amount_rounded_back_to_before_keeps_its_white_balance() {
     assert_eq!(tiny.temperature, before.temperature);
     assert_eq!(tiny.wb, before.wb);
 }
+
+/// A preset's curve moves evenly with its Amount, from the one before over its own at 100% to
+/// 200%, as the edit renders it: with HDR off cut at white and held beyond its last point, in
+/// HDR on along its slope, and with HDR on but an adjustment only its SDR rendition renders
+/// as with HDR off.
+#[test]
+fn a_curve_does_not_jump_at_any_amount() {
+    let units = |p: &[[i32; 2]]| ToneCurve {
+        points: p.iter().map(|p| p.map(|v| v as f32 / 255.)).collect(),
+        ..Default::default()
+    };
+    let linear = units(&[[0, 0], [255, 255]]);
+    let lowered = units(&[[0, 0], [255, 255], [500, 476]]);
+    let lifted = units(&[[0, 0], [255, 382], [500, 500]]);
+    let short = units(&[[0, 0], [128, 100]]);
+    // On along their slope these two leave the scale.
+    let steep = units(&[[0, 0], [255, 382]]);
+    let steeper = units(&[[0, 0], [50, 255]]);
+    // Back to black four stops above white.
+    let falling = units(&[[0, 0], [255, 255], [500, 0]]);
+    // At linear's own inputs.
+    let faded = units(&[[0, 26], [255, 255]]);
+    // Both held from the same input on in SDR, and off the scale above 100%.
+    let raised = units(&[[0, 12], [200, 260]]);
+    let dimmed = units(&[[0, 0], [200, 190]]);
+    let m = metadata();
+    let shown = |r: &Recipe, curve: &ToneCurve, x: f32| {
+        if r.curve_top(Some(&m)) > 1. {
+            curve.unbounded(x)
+        } else {
+            curve.evaluate(x)
+        }
+    };
+    // No spline follows a curve held left of white all the way: it is compared at its end
+    // and at white.
+    let (whole, ends) = ([0.25, 0.5, 0.75, 1.], [128. / 255., 1., 1., 1.]);
+    for (hdr, clarity, before, preset, inputs) in [
+        (false, 0., &linear, &lifted, whole),
+        (false, 0., &linear, &lowered, whole),
+        (false, 0., &lowered, &linear, whole),
+        (false, 0., &lowered, &short, ends),
+        (false, 0., &lowered, &steep, whole),
+        (false, 0., &linear, &falling, whole),
+        (true, 0.6, &lowered, &short, ends),
+        (true, 0., &linear, &short, whole),
+        (true, 0., &linear, &lifted, whole),
+        (true, 0., &lowered, &short, whole),
+        (true, 0., &lowered, &steep, whole),
+        (true, 0., &linear, &steeper, whole),
+        (true, 0., &linear, &falling, whole),
+        (true, 0., &faded, &linear, whole),
+        (false, 0., &faded, &linear, whole),
+        (true, 0., &raised, &dimmed, whole),
+        (false, 0., &raised, &dimmed, whole),
+    ] {
+        let edit = |curve: &ToneCurve| {
+            let mut r = Recipe {
+                curve: curve.clone(),
+                ..Default::default()
+            };
+            r.effects.channels[1] = curve.clone();
+            r.effects.clarity = clarity;
+            r.hdr.enabled = hdr;
+            r
+        };
+        let blended = amount(&edit(before), &edit(preset));
+        let mut last = edit(before);
+        for percent in 1..=200 {
+            let r = blended.at(percent as f32 / 100., &m);
+            r.checked().unwrap();
+            let own = |r: &Recipe| [r.curve.clone(), r.effects.channels[1].clone()];
+            for (curve, was) in own(&r).iter().zip(&own(&last)) {
+                for x in inputs {
+                    let [from, to] = [before, preset].map(|c| shown(&r, c, x));
+                    let moved = (shown(&r, curve, x) - shown(&r, was, x)).abs();
+                    // About a hundredth of the way from one to the other.
+                    assert!(
+                        moved < 0.02 * (to - from).abs() + 0.005,
+                        "HDR {hdr}, {percent}%, {x}: {moved} of {from} to {to}, {was:?} {curve:?}"
+                    );
+                }
+            }
+            last = r;
+        }
+    }
+}
+
+/// A blend that goes on past the scale is a curve all the same, and right where it is on the
+/// scale: with as many inputs as a curve can have points, all of it below black, back on the
+/// scale past the last point of both, and passing all of the scale between two inputs.
+#[test]
+fn a_blend_past_the_scale_stays_a_curve() {
+    let of = |points: Vec<[f32; 2]>| ToneCurve {
+        points,
+        ..Default::default()
+    };
+    let units = |p: &[[i32; 2]]| of(p.iter().map(|p| p.map(|v| v as f32 / 255.)).collect());
+    let early = of(vec![[0., 0.], [0.5, TOP], [1., TOP]]);
+    let mut full = of((0..32).map(|i| [i as f32 / 31., 0.5]).collect());
+    full.points[23] = [0.75, TOP];
+    full.points.remove(16);
+    let [bright, gray] = [1., 0.4].map(|y| of(vec![[0., y], [1., y]]));
+    let lifted = units(&[[0, 0], [137, 498]]);
+    let late = units(&[[0, 0], [314, 136], [435, 298]]);
+    // Between two of the inputs the blend gets, so none lies on the scale there.
+    let rise = units(&[[118, 0], [123, 331]]);
+    let fall = units(&[[118, 331], [123, 0]]);
+    for (a, b, t) in [
+        (&early, &full, 0.4999),
+        (&early, &full, 0.5),
+        (&bright, &gray, 1.66),
+        (&bright, &gray, 1.67),
+        (&lifted, &late, 1.24),
+        (&ToneCurve::default(), &rise, 2.),
+        (&ToneCurve::default(), &fall, 2.),
+    ] {
+        let blended = curve(a, b, t, true);
+        blended.validate_extended().unwrap();
+        for x in [0., 0.25, 0.468, 0.4725, 0.477, 0.5, 1., 1.5, 1.84] {
+            let [from, to] = [a, b].map(|c| c.unbounded(x));
+            let exact = (from + (to - from) * t).clamp(0., TOP);
+            let is = blended.unbounded(x).clamp(0., TOP);
+            assert!((is - exact).abs() < 0.02, "{t} at {x}: {is} for {exact}");
+        }
+    }
+}
+
+/// Curves of straight segments, which end at white, blend within it, with HDR on too; and in
+/// SDR one that ends left of white goes on along its last segment, as it renders.
+#[test]
+fn curves_of_straight_segments_blend_as_they_render() {
+    let straight = |p: &[[i32; 2]], natural: bool| ToneCurve {
+        points: p.iter().map(|p| p.map(|v| v as f32 / 255.)).collect(),
+        smooth: false,
+        natural,
+    };
+    let units = |c: &ToneCurve| -> Vec<[i32; 2]> {
+        let units = |p: &[f32; 2]| p.map(|v| (v * 255.).round() as i32);
+        c.points.iter().map(units).collect()
+    };
+    let before = straight(&[[0, 0], [255, 200]], false);
+    let preset = straight(&[[0, 50], [255, 255]], false);
+    for hdr in [false, true] {
+        let twice = curve(&before, &preset, 2., hdr);
+        assert_eq!(units(&twice), [[0, 100], [255, 255]], "HDR {hdr}");
+    }
+    // One with a point above white blends into them, too, up to white.
+    let above = ToneCurve {
+        points: [[0., 0.], [1., 230. / 255.], [500. / 255., 490. / 255.]].to_vec(),
+        ..Default::default()
+    };
+    let bent = straight(&[[0, 0], [128, 70], [255, 255]], false);
+    let blended = curve(&above, &bent, 0.5, true);
+    assert_eq!(units(&blended), [[0, 0], [128, 91], [255, 243]]);
+    let half = straight(&[[0, 0], [128, 64]], true);
+    let blended = curve(&half, &ToneCurve::default(), 0.5, false);
+    assert_eq!(units(&blended), [[0, 0], [128, 96], [255, 191]]);
+}

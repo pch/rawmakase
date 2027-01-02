@@ -47,7 +47,7 @@ fn weights(im: &CameraImage, m: MaskGroup, range: Option<&crate::rendered::Rende
     let r = Recipe::default();
     let g = Geometry::new(im, &r, 0);
     let masks = [m];
-    let weigher = Weigher::new(im, &masks, Selection::One(0));
+    let weigher = Weigher::new(im, &masks, Selection::One(0)).unwrap();
     let w = weigher.weights(im, &r, &g, [0, 0, g.width, g.height], range);
     w.data.iter().map(|v| *v as f32 / 255.).collect()
 }
@@ -388,12 +388,52 @@ fn auto_mask_stops_at_edges() {
     assert!(w[50 * 200 + 90] > 0.99);
     assert!(w[50 * 200 + 110] < 0.01);
 }
+/// Entire Image covers every pixel without developed colors, and combines as
+/// any other component: Subtract takes a shape out of it, Intersect keeps the
+/// mask as it was, and inverted it covers nothing.
+#[test]
+fn entire_image_covers_every_pixel_and_combines() {
+    let im = image(200, 100);
+    let entire = || MaskComponent::new(MaskShape::EntireImage);
+    let radial = || {
+        MaskComponent::new(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.2, 0.2],
+            angle: 0.,
+            feather: 0.5,
+        })
+    };
+    let all = |w: Vec<f32>, v: f32| w.len() == 200 * 100 && w.iter().all(|w| *w == v);
+    assert!(all(weights(&im, group(vec![entire()]), None), 1.));
+    let inverted = MaskComponent {
+        invert: true,
+        ..entire()
+    };
+    assert!(all(weights(&im, group(vec![inverted]), None), 0.));
+    let with = |first: MaskComponent, op, second: MaskComponent| {
+        weights(
+            &im,
+            group(vec![first, MaskComponent { op, ..second }]),
+            None,
+        )
+    };
+    let alone = weights(&im, group(vec![radial()]), None);
+    let cut = with(entire(), MaskOp::Subtract, radial());
+    assert!(
+        cut.iter()
+            .zip(&alone)
+            .all(|(c, a)| (c - (1. - a)).abs() < 0.005)
+    );
+    assert_eq!((cut[50 * 200 + 100], cut[0]), (0., 1.));
+    assert_eq!(with(radial(), MaskOp::Intersect, entire()), alone);
+    assert!(all(with(radial(), MaskOp::Add, entire()), 1.));
+}
 /// Weights of `m` over the whole image, with brush rasters from `cache`.
 fn cached_weights(im: &Arc<CameraImage>, m: &MaskGroup, cache: &mut RasterCache) -> Vec<f32> {
     let r = Recipe::default();
     let g = Geometry::new(im, &r, 0);
     let masks = [m.clone()];
-    let weigher = Weigher::cached(im, &masks, Selection::One(0), Some(cache));
+    let weigher = Weigher::cached(im, &masks, Selection::One(0), Some(cache)).unwrap();
     let w = weigher.weights(im, &r, &g, [0, 0, g.width, g.height], None);
     w.data.iter().map(|v| *v as f32 / 255.).collect()
 }
@@ -879,7 +919,7 @@ fn a_bitmap_component_samples_its_raster_over_the_image_frame() {
     assert!(none[50 * 200 + 190] < 0.01 && none[50 * 200 + 10] > 0.99);
 }
 #[test]
-fn a_bitmap_contributes_nothing_outside_the_frame_or_without_its_raster() {
+fn an_inverted_bitmap_of_full_coverage_is_empty() {
     let (_, shape) = register(2, 2, vec![255; 4]);
     let mut inverted = MaskComponent::new(shape);
     inverted.invert = true;
@@ -887,18 +927,44 @@ fn a_bitmap_contributes_nothing_outside_the_frame_or_without_its_raster() {
     let im = image(60, 40);
     let w = weights(&im, group(vec![inverted]), None);
     assert!(w.iter().all(|v| *v < 0.01));
-    // A raster nothing can provide contributes zero, even inverted.
-    let missing = MaskShape::Bitmap(crate::model::masks::BitmapMask {
+}
+/// A raster can leave the store after an export's first check of it: weighing
+/// then fails rather than leaving the mask, or a part of it, out.
+#[test]
+fn weighing_a_mask_whose_raster_cannot_be_read_is_an_error() {
+    let im = image(60, 40);
+    let gone = crate::model::masks::BitmapMask {
         id: format!("sha256:{}", "ab".repeat(32)),
         width: 2,
         height: 2,
         sampling: crate::model::masks::BITMAP_SAMPLING,
         source: None,
-    });
-    let mut c = MaskComponent::new(missing);
-    c.invert = true;
-    let w = weights(&im, group(vec![c]), None);
-    assert!(w.iter().all(|v| *v == 0.));
+    };
+    let (_, stored) = register(2, 2, vec![255; 4]);
+    let MaskShape::Bitmap(mut resized) = stored else {
+        unreachable!()
+    };
+    resized.width = 3;
+    for (shape, why) in [
+        (MaskShape::Bitmap(gone.clone()), "missing"),
+        (MaskShape::Bitmap(resized), "damaged"),
+        (
+            MaskShape::DepthRange {
+                low: 0.,
+                high: 0.5,
+                falloff: [0., 0.1],
+                depth: gone,
+            },
+            "missing",
+        ),
+    ] {
+        let masks = [group(vec![MaskComponent::new(shape)])];
+        let filters = crate::develop::filters::ResolvedFilters::none();
+        for selection in [Selection::One(0), Selection::Active(&filters)] {
+            let error = Weigher::new(&im, &masks, selection).err().unwrap();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+    }
 }
 #[test]
 fn rendering_a_mask_whose_raster_is_missing_is_an_error_not_an_empty_mask() {
@@ -938,6 +1004,120 @@ fn rendering_a_mask_whose_raster_is_missing_is_an_error_not_an_empty_mask() {
     r.masks[0].hidden = false;
     r.masks[0].components[0].shape = shape;
     assert!(crate::develop::render(&im, &r.checked().unwrap(), 60, Cancel::NEVER).is_ok());
+}
+
+#[test]
+fn depth_range_selects_depth_band_with_falloff_and_rejects_missing_depth_map() {
+    let im = image(60, 40);
+    // Horizontal depth ramp: left = Near (0), right = Far (65535).
+    let (dw, dh) = (60u32, 40u32);
+    let mut bytes = Vec::with_capacity((dw * dh * 2) as usize);
+    for _y in 0..dh {
+        for x in 0..dw {
+            let v = ((x as f32 / (dw - 1) as f32) * 65_535.0).round() as u16;
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    let bitmap = rawmakase_model::storage::bitmaps::Bitmap {
+        width: dw,
+        height: dh,
+        channels: 1,
+        depth: 2,
+        data: bytes,
+    };
+    let hist = super::depth_histogram(&bitmap, 16);
+    assert_eq!(hist.len(), 16);
+    assert!(hist.iter().all(|&v| v > 0.5), "{hist:?}");
+    let id = rawmakase_model::storage::mask_assets::register(bitmap).unwrap();
+    let depth = crate::model::masks::BitmapMask {
+        id,
+        width: dw,
+        height: dh,
+        sampling: crate::model::masks::BITMAP_SAMPLING,
+        source: Some(crate::model::masks::BitmapSource {
+            feature: crate::model::masks::FEATURE_DEPTH.into(),
+            model: "test".into(),
+            input: "test".into(),
+        }),
+    };
+    let shape = MaskShape::DepthRange {
+        low: 0.0,
+        high: 0.3,
+        falloff: [0.0, 0.2],
+        depth: depth.clone(),
+    };
+    let w = weights(&im, group(vec![MaskComponent::new(shape)]), None);
+    // Near (left edge) = 1.0, mid falloff (x ~ 0.4) ~ 0.5, Far (right edge) = 0.0.
+    let at = |x: usize| w[20 * 60 + x];
+    assert!(at(2) > 0.99, "near={}", at(2));
+    assert!(at(24) > 0.2 && at(24) < 0.8, "mid={}", at(24));
+    assert!(at(57) < 0.01, "far={}", at(57));
+
+    // Missing depth map must fail rendering rather than silently drop the mask.
+    let mut missing_depth = depth;
+    missing_depth.id = format!("sha256:{}", "ab".repeat(32));
+    let r = Recipe {
+        masks: vec![group(vec![MaskComponent::new(MaskShape::DepthRange {
+            low: 0.0,
+            high: 0.5,
+            falloff: [0.0, 0.1],
+            depth: missing_depth,
+        })])],
+        ..Default::default()
+    };
+    let err = crate::develop::render(&im, &r.checked().unwrap(), 60, Cancel::NEVER)
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("missing"), "{err}");
+}
+
+/// Beside a mask that renders, one that doesn't (hidden, or at no Amount) needs
+/// neither its raster nor its depth map; shown again, it does.
+#[test]
+fn an_inactive_mask_without_its_raster_leaves_the_others_rendering() {
+    let im = image(60, 40);
+    let gone = crate::model::masks::BitmapMask {
+        id: format!("sha256:{}", "cd".repeat(32)),
+        width: 2,
+        height: 2,
+        sampling: crate::model::masks::BITMAP_SAMPLING,
+        source: None,
+    };
+    let linear = MaskShape::Linear {
+        from: [0., 0.5],
+        to: [1., 0.5],
+    };
+    for shape in [
+        MaskShape::Bitmap(gone.clone()),
+        MaskShape::DepthRange {
+            low: 0.,
+            high: 0.5,
+            falloff: [0., 0.1],
+            depth: gone,
+        },
+    ] {
+        let mut r = Recipe {
+            masks: vec![
+                group(vec![MaskComponent::new(linear.clone())]),
+                group(vec![MaskComponent::new(shape)]),
+            ],
+            ..Default::default()
+        };
+        let render =
+            |r: &Recipe| crate::develop::render(&im, &r.checked().unwrap(), 60, Cancel::NEVER);
+        let only_linear = Recipe {
+            masks: r.masks[..1].to_vec(),
+            ..Default::default()
+        };
+        let expected = render(&only_linear).unwrap().pixels;
+        r.masks[1].hidden = true;
+        assert_eq!(render(&r).unwrap().pixels, expected);
+        r.masks[1].hidden = false;
+        r.masks[1].amount = 0.;
+        assert_eq!(render(&r).unwrap().pixels, expected);
+        r.masks[1].amount = 1.;
+        assert!(render(&r).err().unwrap().to_string().contains("missing"));
+    }
 }
 
 #[test]

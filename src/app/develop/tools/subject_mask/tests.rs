@@ -459,12 +459,98 @@ fn a_generators_long_name_is_cut_to_the_longest_a_mask_holds() {
     }
 }
 
+/// An Object subtracted from an adjusted mask keeps it red for as long as the
+/// photo waits for a pick, a failed one included, and no longer.
+#[test]
+fn picking_an_object_for_an_adjusted_mask_shows_it_in_red_until_it_ends() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(10)));
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    let target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Subtract,
+    };
+    e.compose_selected_mask();
+    let request = tile(e, "Object", target);
+    aim(e, request.clone());
+    assert!(e.mask_overlay_on(), "waiting for the first pick");
+    let g = begin_aimed(e, request);
+    finish(e, g, Err(Failure::NothingThere));
+    assert!(e.selection.prompting.is_some());
+    assert!(e.mask_overlay_on(), "waiting for another try");
+    e.selection.cancel_waiting();
+    assert!(!e.mask_overlay_on());
+    // Picked, then an older part deleted while more could be picked.
+    e.compose_selected_mask();
+    let request = tile(e, "Object", target);
+    aim(e, request.clone());
+    let g = begin_aimed(e, request);
+    finish(e, g, Ok(generated_object(40)));
+    assert!(e.selection.prompting.is_some());
+    assert!(e.mask_overlay_on());
+    e.remove_component(0, 0);
+    e.end_aiming_off_mask();
+    e.reconcile_view();
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 1);
+    assert!(e.mask_overlay_on(), "the object is still there");
+}
+
+/// A selection given to an adjusted mask from its Add menu shows the mask in red
+/// while it runs and once it is in, until the next adjustment; a failed one
+/// leaves the mask as it was.
+#[test]
+fn a_selection_added_to_an_adjusted_mask_shows_it_in_red() {
+    let mut f = fixture(0.2);
+    let e = &mut f.editor;
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    let g = begin(e, subject(e));
+    finish(e, g, Ok(generated(10)));
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    assert!(!e.mask_overlay_on());
+    let target = Target::Component {
+        mask: id(e, 0),
+        op: MaskOp::Subtract,
+    };
+    for (result, added) in [(Err(Failure::NoSky), false), (Ok(generated(30)), true)] {
+        e.compose_selected_mask();
+        let g = begin(e, tile(e, "Sky", target));
+        assert!(e.mask_overlay_on(), "while it runs");
+        finish(e, g, result);
+        assert_eq!(e.mask_overlay_on(), added);
+    }
+    assert_eq!(e.core.document.edit.recipe().masks[0].components.len(), 2);
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 1.);
+    assert!(!e.mask_overlay_on());
+    // Asked for by a command while no mask was selected, then selected before
+    // it lands; O pressed meanwhile keeps the overlay off.
+    for pressed_o in [false, true] {
+        e.select_mask(None, None);
+        let g = begin(e, tile(e, "Sky", target));
+        e.select_mask(Some(0), Some(0));
+        if pressed_o {
+            e.view.masking.overlay_choice = Some(false);
+        }
+        finish(e, g, Ok(generated(50 + u8::from(pressed_o))));
+        assert_eq!(e.mask_overlay_on(), !pressed_o);
+    }
+    // A click on the History step already shown.
+    e.view.masking.overlay_choice = None;
+    e.composed_selected_mask();
+    assert!(e.mask_overlay_on());
+    let now = e.core.document.edit.history().mark();
+    e.jump_history(now);
+    assert!(!e.mask_overlay_on());
+}
+
 #[test]
 fn a_selection_becomes_one_named_mask_and_one_history_step() {
     let mut f = fixture(0.2);
     let e = &mut f.editor;
     e.view.set_tool(crate::app::develop::state::Tool::Mask);
-    e.view.masking.overlay = false;
+    e.view.masking.overlay_choice = Some(false);
     let g = begin(e, subject(e));
     let renders = e.preview.task.id();
     finish(e, g, Ok(generated(10)));
@@ -493,7 +579,7 @@ fn a_selection_becomes_one_named_mask_and_one_history_step() {
         "Select Subject"
     );
     assert_eq!(e.selected_mask(), Some(0));
-    assert!(e.view.masking.overlay);
+    assert!(e.mask_overlay_on());
     assert!(e.core.document.edit.save_state().needs_save());
     assert!(e.selection.running().is_none());
     // Undo removes it in one step.
@@ -5148,7 +5234,12 @@ fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
     assert_eq!(state.masks[0].components[0].kind, "background");
     assert!(!state.masks[0].components[0].invert);
 
-    // Subtract Sky onto mask 0.
+    // Subtract Sky onto mask 0, adjusted and with its overlay turned off.
+    e.view.set_tool(crate::app::develop::state::Tool::Mask);
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.overlay_choice = Some(false);
+    let state = e.command_state();
     let started2 = serde_json::to_value(
         e.execute_command(
             Command {
@@ -5169,7 +5260,11 @@ fn control_mask_commands_drive_ai_selections_and_handle_lifecycle_failures() {
     )
     .unwrap();
     let id2 = started2["selection_id"].as_u64().unwrap();
+    assert!(e.mask_overlay_on(), "shown while the part is found");
+    e.select_mask(None, None);
     pump(e, "subtract sky control selection", settled);
+    assert_eq!(e.selected_mask(), Some(0));
+    assert!(e.mask_overlay_on(), "and once it is in");
     let done2 = serde_json::to_value(
         e.execute_command(Command::new(Operation::Selection(id2)), &ctx)
             .unwrap(),

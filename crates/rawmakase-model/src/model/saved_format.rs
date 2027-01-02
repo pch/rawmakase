@@ -77,14 +77,29 @@ pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
 /// render at 1×.
 pub const AI_UPSCALE_SCHEMA: u32 = 22;
+/// The version a recipe whose point curves have points above white is written as:
+/// releases before those read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather than
+/// fail on a point they call invalid.
+pub const EXTENDED_CURVES_SCHEMA: u32 = 23;
+/// The version a recipe holding a Depth Range mask component is written as:
+/// releases before Depth Range read up to [`EXTENDED_CURVES_SCHEMA`] and refuse
+/// it rather than failing to read the unknown `MaskShape::DepthRange` variant.
+pub const DEPTH_RANGE_SCHEMA: u32 = 24;
+/// The version a recipe with an Entire Image mask component is written as in
+/// saved envelopes (native presets, legacy sidecars, CLI `--recipe`): releases
+/// before it read up to [`DEPTH_RANGE_SCHEMA`] and refuse it rather than fail
+/// on the unknown [`MaskShape`](crate::model::masks::MaskShape). Version-7
+/// catalogs store masks without an envelope; their earlier readers fail to read
+/// the mask and keep the edit's rows as stored.
+pub const ENTIRE_IMAGE_SCHEMA: u32 = 25;
 /// The version a recipe with a mask that has a light of its own
 /// ([`MaskWhiteBalance`](crate::model::masks::MaskWhiteBalance)) is written as in saved
-/// envelopes: releases before it read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather
+/// envelopes: releases before it read up to [`ENTIRE_IMAGE_SCHEMA`] and refuse it rather
 /// than render the mask without its light. In a catalog, which stores masks without an
 /// envelope, they fail on the unknown `white_balance` field
 /// ([`LocalAdjust`](crate::model::masks::LocalAdjust) denies unknown fields) and
 /// preserve the edit untouched.
-pub const MASK_WHITE_BALANCE_SCHEMA: u32 = 23;
+pub const MASK_WHITE_BALANCE_SCHEMA: u32 = 26;
 /// The newest version this release reads.
 pub const NEWEST: u32 = MASK_WHITE_BALANCE_SCHEMA;
 
@@ -92,6 +107,12 @@ pub const NEWEST: u32 = MASK_WHITE_BALANCE_SCHEMA;
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
     if recipe.uses_mask_white_balance() {
         MASK_WHITE_BALANCE_SCHEMA
+    } else if recipe.uses_entire_image_mask() {
+        ENTIRE_IMAGE_SCHEMA
+    } else if recipe.uses_depth_range() {
+        DEPTH_RANGE_SCHEMA
+    } else if recipe.uses_extended_curves() {
+        EXTENDED_CURVES_SCHEMA
     } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
     } else if recipe.uses_local_curves() {
@@ -288,14 +309,76 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
+        for version in 12..=super::NEWEST {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 24, "pipeline": 24, "recipe": {}});
+        let future = super::NEWEST + 1;
+        let mut v = serde_json::json!({"schema": future, "pipeline": future, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
+    }
+    #[test]
+    fn depth_range_is_saved_as_its_own_schema_only_when_set() {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskShape,
+        };
+        let plain = crate::model::recipe::Recipe::default();
+        assert!(super::schema_for(&plain) < super::DEPTH_RANGE_SCHEMA);
+
+        let mut with_depth = crate::model::recipe::Recipe::default();
+        with_depth.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::DepthRange {
+                low: 0.1,
+                high: 0.6,
+                falloff: [0.05, 0.15],
+                depth: BitmapMask {
+                    id: "deadbeef".repeat(8),
+                    width: 64,
+                    height: 64,
+                    sampling: BITMAP_SAMPLING,
+                    source: None,
+                },
+            })],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&with_depth), super::DEPTH_RANGE_SCHEMA);
+        let json = serde_json::to_value(&with_depth).unwrap();
+        let mut envelope = serde_json::json!({
+            "schema": super::DEPTH_RANGE_SCHEMA,
+            "pipeline": super::DEPTH_RANGE_SCHEMA,
+            "recipe": json,
+        });
+        super::migrate_recipe(&mut envelope).unwrap();
+        let back: crate::model::recipe::Recipe =
+            serde_json::from_value(envelope["recipe"].clone()).unwrap();
+        assert!(back.uses_depth_range());
+    }
+    /// A point curve that goes on above white is saved in a version earlier releases refuse,
+    /// and read back as it was; any other keeps its version.
+    #[test]
+    fn curves_above_white_need_their_own_version() {
+        use crate::model::recipe::Recipe;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        r.curve.points = vec![[0., 0.], [1., 0.9]];
+        assert_eq!(super::schema_for(&r), super::HDR_SCHEMA);
+        r.curve.points.push([crate::color::curve::TOP; 2]);
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        assert_eq!(
+            super::from_text(&super::to_text(&r)).unwrap().curve,
+            r.curve
+        );
+        r.checked().unwrap();
+        let mut r = Recipe::default();
+        r.effects.channels[2].points = vec![[0., 0.], [0.5, 1.2]];
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        r.checked().unwrap();
+        // A mask's curves end at white.
+        let mut mask = crate::model::masks::MaskGroup::default();
+        mask.curves.master.points = vec![[0., 0.], [0.5, 1.2]];
+        assert!(mask.curves.validate().is_err());
     }
     /// A recipe saved by an earlier release, with every setting that chose its engine
     /// or an operator: they are dropped, its sliders and a newer release's setting kept.
@@ -590,6 +673,45 @@ mod tests {
         assert!(read.unknown.is_empty());
         assert!(read.validate().is_ok());
         const { assert!(super::AI_UPSCALE_SCHEMA > super::LOCAL_CURVES_SCHEMA) };
+    }
+
+    /// An Entire Image mask needs schema 25, over every other setting's, and a
+    /// release that reads up to 24 refuses it; without one the version stays.
+    #[test]
+    fn an_entire_image_mask_is_saved_as_its_own_schema() {
+        use super::super::{
+            masks::{BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskShape},
+            recipe::Recipe,
+        };
+        let mut r = Recipe::default();
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::DepthRange {
+                low: 0.1,
+                high: 0.6,
+                falloff: [0.05, 0.15],
+                depth: BitmapMask {
+                    id: "deadbeef".repeat(4),
+                    width: 64,
+                    height: 64,
+                    sampling: BITMAP_SAMPLING,
+                    source: None,
+                },
+            })],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&r), super::DEPTH_RANGE_SCHEMA);
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::EntireImage)],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&r), super::ENTIRE_IMAGE_SCHEMA);
+        let text = super::to_text(&r);
+        let saved = serde_json::from_str(&text).unwrap();
+        assert!(!super::reads(&saved, super::DEPTH_RANGE_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read = super::from_text(&text).unwrap();
+        assert_eq!(read.masks, r.masks);
+        assert!(read.validate().is_ok());
     }
 
     /// HDR on needs schema 14, over AI Denoise's 13, and a release that reads up to 13
@@ -921,26 +1043,29 @@ mod tests {
     }
 
     #[test]
-    fn a_mask_light_is_saved_as_schema_23() {
-        use crate::model::masks::{MaskGroup, MaskWhiteBalance};
+    fn a_mask_light_is_saved_as_schema_26() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskShape, MaskWhiteBalance};
         use crate::model::recipe::Recipe;
 
         let mut r = Recipe::default();
         r.masks.push(MaskGroup::default());
         assert_eq!(super::schema_for(&r), super::SCHEMA);
+        // Newer than any other setting's, so it wins over them.
+        r.masks[0]
+            .components
+            .push(MaskComponent::new(MaskShape::EntireImage));
+        assert_eq!(super::schema_for(&r), super::ENTIRE_IMAGE_SCHEMA);
         r.masks[0].adjust.white_balance = Some(MaskWhiteBalance {
             temperature: 3200.,
             tint: 8.,
         });
-        // Newer than any other setting's, so it wins over them.
-        r.masks[0].curves.refine_saturation = 0.5;
         assert_eq!(super::schema_for(&r), super::MASK_WHITE_BALANCE_SCHEMA);
         let saved = serde_json::json!({
             "schema": super::schema_for(&r),
             "pipeline": super::schema_for(&r),
             "recipe": &r,
         });
-        assert!(!super::reads(&saved, super::AI_UPSCALE_SCHEMA));
+        assert!(!super::reads(&saved, super::ENTIRE_IMAGE_SCHEMA));
         assert!(super::reads(&saved, super::NEWEST));
         let back: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
         assert_eq!(back.masks, r.masks);

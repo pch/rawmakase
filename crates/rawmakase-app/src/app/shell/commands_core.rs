@@ -145,11 +145,13 @@ impl AppCore {
                             MaskOp::Intersect => "intersect",
                         };
                         let (kind, invert) = match &comp.shape {
+                            MaskShape::EntireImage => ("entire_image", comp.invert),
                             MaskShape::Brush { .. } => ("brush", comp.invert),
                             MaskShape::Linear { .. } => ("linear", comp.invert),
                             MaskShape::Radial { .. } => ("radial", comp.invert),
                             MaskShape::ColorRange { .. } => ("color_range", comp.invert),
                             MaskShape::LuminanceRange { .. } => ("luminance_range", comp.invert),
+                            MaskShape::DepthRange { .. } => ("depth_range", comp.invert),
                             MaskShape::Bitmap(b) => {
                                 use crate::app::develop::tools::subject_mask::types::{
                                     Feature, feature_of,

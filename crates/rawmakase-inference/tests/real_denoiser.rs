@@ -91,6 +91,13 @@ fn coreml_agrees_with_python_on_the_same_tile() {
 }
 
 #[test]
+#[cfg(not(target_vendor = "apple"))]
+#[ignore = "needs the denoiser, an ONNX Runtime with its WebGPU plugin beside it, a GPU and the Python reference tiles"]
+fn webgpu_agrees_with_python_on_the_same_tile() {
+    check(Provider::WebGpu);
+}
+
+#[test]
 #[ignore = "needs the denoiser and an ONNX Runtime"]
 fn a_raised_cancel_flag_stops_a_running_tile() {
     let mut denoiser = Denoiser::load_with(
@@ -113,6 +120,25 @@ fn a_raised_cancel_flag_stops_a_running_tile() {
         eprintln!("cancelled after {:?}", started.elapsed());
         assert_eq!(result.err(), Some(InferenceError::Cancelled));
     });
+}
+
+/// A session handed out bare takes no turns on the GPU, so WebGPU is refused before the
+/// model is read.
+#[test]
+#[ignore = "needs an ONNX Runtime"]
+fn a_bare_session_is_refused_on_webgpu() {
+    let environment = rawmakase_inference::runtime::load_runtime(&runtime()).unwrap();
+    let refused = rawmakase_inference::runtime::build_session(
+        &environment,
+        std::path::Path::new("no such model"),
+        1,
+        ort::session::builder::GraphOptimizationLevel::All,
+        Provider::WebGpu,
+    );
+    let Err(InferenceError::Failed(why)) = refused else {
+        panic!("not refused")
+    };
+    assert!(why.contains("only AI Denoise and AI Upscale"), "{why}");
 }
 
 #[test]

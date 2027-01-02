@@ -255,18 +255,25 @@ impl HdrOutput {
 }
 
 impl HdrOutput {
-    /// The light an encoded pixel holds: its transfer inverted, then its gamut's
-    /// linear RGB converted to linear ProPhoto (D50), 1 = graphics white, signed
+    /// The light an encoded pixel holds, 1 = graphics white, in its gamut's RGB: its
+    /// transfer inverted.
+    pub fn light(self, signal: [f32; 3]) -> [f32; 3] {
+        match self.transfer {
+            HdrTransfer::Pq => signal.map(|v| pq_decode(v) / GRAPHICS_WHITE_NITS),
+            HdrTransfer::Hlg => hlg_decode(signal, self.gamut.luminance()),
+            HdrTransfer::Linear => signal,
+        }
+    }
+    /// The light an encoded pixel holds ([`Self::light`]), converted from its gamut's
+    /// linear RGB to linear ProPhoto (D50), 1 = graphics white, signed
     /// values kept. The inverse of [`HdrOutput::encode`] inside what it represents;
     /// what `encode` clipped (out-of-gamut channels, PQ above 10,000 cd/m², HLG
     /// channels above 1 after its inverse OOTF) and rolled off doesn't come back.
     pub fn decode(self, signal: [f32; 3]) -> [f32; 3] {
-        let rgb = match self.transfer {
-            HdrTransfer::Pq => signal.map(|v| pq_decode(v) / GRAPHICS_WHITE_NITS),
-            HdrTransfer::Hlg => hlg_decode(signal, self.gamut.luminance()),
-            HdrTransfer::Linear => signal,
-        };
-        super::mul(super::inverse(self.gamut.prophoto_to_rgb()), rgb)
+        super::mul(
+            super::inverse(self.gamut.prophoto_to_rgb()),
+            self.light(signal),
+        )
     }
 }
 

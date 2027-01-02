@@ -1731,7 +1731,8 @@ fn masking_keys() {
     assert!(
         tap(Place::Mask, Key::O, NONE)
             .get("mask")
-            .is_some_and(|m| m.contains("overlay false"))
+            .is_some_and(|m| m.contains("overlay true")),
+        "a lone radial gradient shows no overlay until O asks for it"
     );
     assert!(tap(Place::Mask, Key::O, SHIFT).get("mask").is_none());
     assert!(

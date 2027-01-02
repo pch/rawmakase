@@ -43,6 +43,9 @@ pub struct Behaviour {
     pub gate: Mutex<()>,
     /// Panic when a loaded model is dropped, outside any job.
     panic_on_drop: bool,
+    /// Held while a loaded model is dropped, which raises `dropping` first.
+    drop_gate: Mutex<()>,
+    dropping: AtomicBool,
 }
 
 /// Nearest-neighbour stand-in for the network, at the model's own scale (×10⁶).
@@ -53,6 +56,8 @@ struct Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
+        self.behaviour.dropping.store(true, Ordering::SeqCst);
+        let _gate = self.behaviour.drop_gate.lock();
         if self.behaviour.panic_on_drop && !std::thread::panicking() {
             panic!("fake model panicked when dropped");
         }
@@ -157,7 +162,7 @@ pub fn named_fixture(
                 "the Neural Engine's model would not compile".into(),
             ));
         }
-        if provider == Provider::CoreML && b.gpu_load_fails {
+        if matches!(provider, Provider::CoreML | Provider::WebGpu) && b.gpu_load_fails {
             return Err(InferenceError::Failed(
                 "the GPU's model would not load".into(),
             ));
@@ -371,6 +376,58 @@ fn a_gpu_failure_after_good_tiles_reruns_on_the_cpu_under_the_cpus_key() {
     let (rx, _wanted) = f.request(&photo, &plain, None);
     assert!(matches!(until_final(&rx).last(), Some(State::Ready(_))));
     assert_eq!(f.behaviour.runs.load(Ordering::SeqCst), runs);
+}
+
+/// The app asks for WebGPU where its plugin is beside the runtime, keeps such results at
+/// startup and finds them again.
+#[test]
+fn an_installed_webgpu_plugin_is_used_and_its_results_kept() {
+    if cfg!(target_vendor = "apple") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("libonnxruntime.so");
+    let service = Service::new(testing(), vec![runtime.clone()]);
+    assert_eq!(service.shared.provider, Provider::Cpu);
+    for plugin in [
+        "libonnxruntime_providers_webgpu.so",
+        "onnxruntime_providers_webgpu.dll",
+    ] {
+        std::fs::write(dir.path().join(plugin), b"").unwrap();
+    }
+    let service = Service::new(testing(), vec![runtime]);
+    assert_eq!(service.shared.provider, Provider::WebGpu);
+    assert!(providers_here().contains(&Provider::WebGpu));
+}
+
+/// WebGPU's plugin is the user's own: where it doesn't load, finds no GPU or returns
+/// a value that isn't finite, the CPU gives the result and WebGPU isn't tried again.
+#[test]
+fn webgpu_that_fails_gives_way_to_the_cpu() {
+    for behaviour in [
+        Behaviour {
+            gpu_load_fails: true,
+            ..Default::default()
+        },
+        Behaviour {
+            gpu_poison_after: Some(1),
+            ..Default::default()
+        },
+    ] {
+        let f = fixture(Provider::WebGpu, behaviour);
+        for name in ["a.raw", "b.raw"] {
+            let photo = f.photo(name);
+            export(&f.service, &photo, &f.plain(), Cancel::NEVER).unwrap();
+            assert!(
+                f.service
+                    .cache()
+                    .contains(&key_at(&testing(), &photo, Provider::Cpu).unwrap())
+            );
+        }
+        let loads = f.behaviour.loads.lock().unwrap();
+        assert_eq!(loads[..2], [Provider::WebGpu, Provider::Cpu]);
+        assert!(!loads[2..].contains(&Provider::WebGpu));
+    }
 }
 
 /// An export alone on a GPU job that fails follows it to the CPU: the moved job
@@ -1127,8 +1184,8 @@ fn a_result_key_keeps_its_form() {
         )
     );
     let cache = AiCache::new(PathBuf::new(), 0, "release");
-    for provider in [Provider::Cpu, Provider::Cuda, Provider::CoreML] {
-        let k = key(&cache, &id, provider);
+    for provider in providers_here() {
+        let k = key(&cache, &id, *provider);
         assert!(is_current_cache_key(&k, "release"), "{k}");
         assert!(!is_current_cache_key(&k, "dev-1-2"), "{k}");
     }
@@ -1658,6 +1715,29 @@ fn a_loader_of_its_own_keeps_its_results_under_its_models_name() {
         key(f.service.cache(), &identity, Provider::Cpu),
         key_named(f.service.cache(), &identity, Provider::Cpu, None)
     );
+}
+
+/// A WebGPU model waits for its turn on the GPU to be dropped: the app's status checks
+/// don't wait with it.
+#[test]
+fn a_model_slow_to_drop_does_not_hold_the_queue() {
+    let f = fixture(Provider::WebGpu, Behaviour::default());
+    export(&f.service, &f.photo("a.raw"), &f.plain(), Cancel::NEVER).unwrap();
+    let gate = f.behaviour.drop_gate.lock().unwrap();
+    let unloading = {
+        let service = f.service.clone();
+        std::thread::spawn(move || service.unload())
+    };
+    while !f.behaviour.dropping.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let (tx, rx) = mpsc::channel();
+    let service = f.service.clone();
+    std::thread::spawn(move || tx.send(service.busy()));
+    let answered = rx.recv_timeout(Duration::from_secs(2));
+    drop(gate);
+    unloading.join().unwrap();
+    assert_eq!(answered, Ok(false));
 }
 
 #[test]

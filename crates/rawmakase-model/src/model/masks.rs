@@ -199,11 +199,20 @@ impl MaskComponent {
     /// sample beyond the crop) a raster adds nothing, inverted or not, while
     /// an inverted mask is fully on there.
     fn inverts_in_place(&self) -> bool {
-        (self.opacity - 1.).abs() < 1e-6 && !matches!(self.shape, MaskShape::Bitmap(_))
+        (self.opacity - 1.).abs() < 1e-6
+            && !matches!(
+                self.shape,
+                MaskShape::Bitmap(_) | MaskShape::DepthRange { .. }
+            )
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum MaskShape {
+    /// Full coverage everywhere, at every position: an adjustment of the whole
+    /// photo kept apart from the global sliders, or the start of a mask that
+    /// Subtract takes parts from. Releases before it can't read it, so an edit
+    /// with one is saved as [`crate::model::saved_format::ENTIRE_IMAGE_SCHEMA`].
+    EntireImage,
     Brush {
         strokes: Vec<BrushStroke>,
     },
@@ -237,7 +246,15 @@ pub enum MaskShape {
     /// Coverage painted by a model or imported, stored once in the bitmap store and
     /// named by its content ID (see [`crate::storage::mask_assets`]).
     Bitmap(BitmapMask),
-    // Later: Depth { low, high, falloff } from a depth map.
+    /// Depth range `[low, high]` (`0` = Near, `1` = Far) fading linearly over
+    /// `falloff` below and above, evaluated against a 16-bit normalized depth
+    /// map stored in [`crate::storage::mask_assets`].
+    DepthRange {
+        low: f32,
+        high: f32,
+        falloff: [f32; 2],
+        depth: BitmapMask,
+    },
 }
 /// One Color Range sample: the Oklab color a click picked, or the main colors of
 /// an area (Lightroom's dragged box), each of which selects as a click on it
@@ -329,6 +346,7 @@ pub struct BitmapSource {
 }
 pub const FEATURE_SUBJECT: &str = "subject";
 pub const FEATURE_SKY: &str = "sky";
+pub const FEATURE_DEPTH: &str = "depth";
 /// What the bundled AI masks extension's Object generator records: anything
 /// picked on the photo with clicks and boxes. Named here so a saved Object
 /// mask reads as one without the extension.
@@ -336,6 +354,7 @@ pub const FEATURE_OBJECT: &str = "rawmakase.ai-masks/object";
 impl MaskShape {
     pub fn kind(&self) -> &'static str {
         match self {
+            MaskShape::EntireImage => "Entire Image",
             MaskShape::Brush { .. } => "Brush",
             MaskShape::Linear { .. } => "Linear Gradient",
             MaskShape::Radial { .. } => "Radial Gradient",
@@ -347,6 +366,7 @@ impl MaskShape {
                 Some(FEATURE_OBJECT) => "Object",
                 _ => "Bitmap",
             },
+            MaskShape::DepthRange { .. } => "Depth Range",
         }
     }
     /// Whether it is a Color Range with an area sample, which releases before area
@@ -556,6 +576,7 @@ impl BrushStroke {
 impl MaskShape {
     fn validate(&self) -> Result<()> {
         match self {
+            MaskShape::EntireImage => {}
             MaskShape::Brush { strokes } => {
                 ensure!(strokes.len() <= MAX_STROKES, "Too many brush strokes");
                 strokes.iter().try_for_each(BrushStroke::validate)?;
@@ -601,6 +622,22 @@ impl MaskShape {
                     && (1..=crate::storage::mask_assets::MAX_SIDE).contains(&b.height)
                     && b.sampling == BITMAP_SAMPLING,
                 "Invalid bitmap mask"
+            ),
+            MaskShape::DepthRange {
+                low,
+                high,
+                falloff,
+                depth,
+            } => ensure!(
+                unit(*low)
+                    && unit(*high)
+                    && low <= high
+                    && falloff.iter().all(|f| unit(*f))
+                    && crate::storage::bitmaps::Bitmap::is_valid_id(&depth.id)
+                    && (1..=crate::storage::mask_assets::MAX_SIDE).contains(&depth.width)
+                    && (1..=crate::storage::mask_assets::MAX_SIDE).contains(&depth.height)
+                    && depth.sampling == BITMAP_SAMPLING,
+                "Invalid depth range"
             ),
         }
         Ok(())
@@ -806,6 +843,21 @@ impl MaskGroup {
             Err(ComponentsFull)
         }
     }
+    /// This mask with only its component at `index`, as that component covers
+    /// the photo by itself: with its own inversion and opacity, but not
+    /// subtracted from or intersected with the others, nor inverted with them.
+    pub fn only_component(&self, index: usize) -> Option<Self> {
+        let component = MaskComponent {
+            op: MaskOp::Add,
+            invert_after: false,
+            ..self.components.get(index)?.clone()
+        };
+        Some(Self {
+            components: vec![component],
+            invert: false,
+            ..self.clone()
+        })
+    }
     /// Puts `component` after the mask's components and returns its index,
     /// or refuses, changing nothing, when the mask has no room for another
     /// ([`MaskGroup::room_for_another`]). When the mask is inverted, the
@@ -969,32 +1021,47 @@ pub fn fit_name(name: &str) -> &str {
 fn cut(name: &str, bytes: usize) -> &str {
     &name[..name.floor_char_boundary(bytes)]
 }
-/// The content IDs of the rasters `groups` refer to, in order, with repeats.
+/// The content IDs of the rasters `groups` refer to (both coverage bitmaps and
+/// depth maps), in order, with repeats.
 pub fn bitmap_ids(groups: &[MaskGroup]) -> impl Iterator<Item = &str> {
     groups
         .iter()
         .flat_map(|g| &g.components)
         .filter_map(|c| match &c.shape {
             MaskShape::Bitmap(b) => Some(b.id.as_str()),
+            MaskShape::DepthRange { depth, .. } => Some(depth.id.as_str()),
             _ => None,
         })
 }
 impl MaskGroup {
-    /// Whether any component is a raster, which belongs to the photo it was made
-    /// from and cannot travel in a preset or to another photo.
+    /// Whether any component is a raster (coverage bitmap or depth map), which
+    /// belongs to the photo it was made from and cannot travel in a preset or
+    /// to another photo.
     pub fn has_raster(&self) -> bool {
         self.components
             .iter()
-            .any(|c| matches!(c.shape, MaskShape::Bitmap(_)))
+            .any(|c| matches!(c.shape, MaskShape::Bitmap(_) | MaskShape::DepthRange { .. }))
     }
 }
-/// The rasters `groups` refer to, as they describe them: content ID, width, height.
+/// The 8-bit coverage rasters `groups` refer to, as they describe them: content ID, width, height.
 pub fn bitmap_refs(groups: &[MaskGroup]) -> impl Iterator<Item = (&str, u32, u32)> {
     groups
         .iter()
         .flat_map(|g| &g.components)
         .filter_map(|c| match &c.shape {
             MaskShape::Bitmap(b) => Some((b.id.as_str(), b.width, b.height)),
+            _ => None,
+        })
+}
+/// The 16-bit depth maps `groups` refer to, as they describe them: content ID, width, height.
+pub fn depth_refs(groups: &[MaskGroup]) -> impl Iterator<Item = (&str, u32, u32)> {
+    groups
+        .iter()
+        .flat_map(|g| &g.components)
+        .filter_map(|c| match &c.shape {
+            MaskShape::DepthRange { depth, .. } => {
+                Some((depth.id.as_str(), depth.width, depth.height))
+            }
             _ => None,
         })
 }
@@ -1283,6 +1350,7 @@ mod tests {
                     high: 0.5,
                     falloff: [0., 0.25],
                 },
+                MaskShape::EntireImage,
             ]
             .map(MaskComponent::new)
             .into(),
@@ -1316,6 +1384,7 @@ mod tests {
                 component("Add", serde_json::json!({"LuminanceRange": {
                     "low": 0.0, "high": 0.5, "falloff": [0.0, 0.25],
                 }})),
+                component("Add", serde_json::json!("EntireImage")),
             ],
             "invert": false,
             "amount": 1.0,

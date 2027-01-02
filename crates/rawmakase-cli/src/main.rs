@@ -206,6 +206,12 @@ fn command_line_raw_defaults() -> rawmakase_core::RawDefaults {
 }
 
 fn main() -> Result<()> {
+    // As the desktop's `main` does: ONNX Runtime's plugins report usage to Microsoft
+    // unless this is set before they load.
+    // SAFETY: the process has no other thread yet.
+    unsafe {
+        std::env::set_var("ORT_DISABLE_TELEMETRY", "1");
+    }
     let args = Args::parse();
     // Thumbnail runs before rayon and library setup, as file managers invoke it
     // once per file.

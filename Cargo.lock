@@ -4317,6 +4317,7 @@ dependencies = [
  "rawmakase-ctl",
  "rawmakase-decode",
  "rawmakase-denoise",
+ "rawmakase-depth",
  "rawmakase-dust",
  "rawmakase-editing",
  "rawmakase-engine",
@@ -4404,6 +4405,7 @@ dependencies = [
  "rawmakase-cli",
  "rawmakase-decode",
  "rawmakase-denoise",
+ "rawmakase-depth",
  "rawmakase-dust",
  "rawmakase-editing",
  "rawmakase-engine",
@@ -4579,6 +4581,17 @@ dependencies = [
  "rawmakase-engine",
  "rawmakase-inference",
  "rawmakase-model",
+ "rawmakase-pack",
+ "tempfile",
+]
+
+[[package]]
+name = "rawmakase-depth"
+version = "0.1.0"
+dependencies = [
+ "ort",
+ "rawmakase-cancel",
+ "rawmakase-inference",
  "rawmakase-pack",
  "tempfile",
 ]

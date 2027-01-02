@@ -915,6 +915,7 @@ impl Editor {
             let r = &mut draft;
             let step = &mut step;
             let metadata = metadata.as_ref();
+            let curve_top = r.curve_top(metadata);
             match category {
                 crate::model::panels::EditCategory::Basic => {
                     requests.add(panels::basic::show(ui, step, r, view, &basic_view));
@@ -924,16 +925,26 @@ impl Editor {
                         r,
                         view,
                         || {
-                            let shown = curve_histogram_due.and_then(|(key, image)| {
+                            // A hovered preset can have other axes than the edit, whose
+                            // curves show.
+                            let due = curve_histogram_due.filter(|(key, _)| key.top() == curve_top);
+                            let shown = due.and_then(|(key, image)| {
                                 curve_histogram_drawn = true;
                                 curve_histograms.shown(key, image)
                             });
+                            // Until it is measured, the shown photo's own stands in, but
+                            // not in HDR, whose curves go on above white.
+                            let output = if curve_top > 1. {
+                                crate::rendered::Histogram::EMPTY.bins
+                            } else {
+                                output_histogram
+                            };
                             panels::tone_curve::CurveBackdrop {
-                                histogram: shown
-                                    .map_or(output_histogram, |(histogram, _)| histogram.bins),
+                                histogram: shown.map_or(output, |(histogram, _)| histogram.bins),
                                 hover_rgb: shown.and_then(|(_, frame)| {
                                     crate::app::develop::sample_points::color_at(frame?, hover_at?)
                                 }),
+                                top: curve_top,
                             }
                         },
                         curve_grab,

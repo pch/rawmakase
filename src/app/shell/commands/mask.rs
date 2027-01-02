@@ -43,6 +43,7 @@ impl Editor {
             MaskSource::Subject | MaskSource::Sky | MaskSource::Background => {
                 Err(Error::new("invalid_request", "AI masks run asynchronously"))
             }
+            MaskSource::EntireImage => Ok(MaskShape::EntireImage),
             MaskSource::LuminanceRange { low, high, falloff } => {
                 Ok(MaskShape::LuminanceRange { low, high, falloff })
             }
@@ -186,6 +187,9 @@ impl Editor {
                 SelectionTarget::Component { mask: mask_id, op },
                 None,
             )?;
+            if self.selected_mask() == Some(mask_index) {
+                self.compose_selected_mask();
+            }
             return Ok(Outcome::Mask {
                 mask: Some(mask_index),
                 component: None,
@@ -211,6 +215,7 @@ impl Editor {
             }
         });
         self.select_mask(Some(mask_index), Some(component_index));
+        self.composed_selected_mask();
         Ok(Outcome::Mask {
             mask: Some(mask_index),
             component: Some(component_index),

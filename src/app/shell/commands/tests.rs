@@ -1992,6 +1992,7 @@ fn point_curve_edits_validate_preserve_channels_and_undo() {
         vec![[0.5, 0.], [0.5, 1.]],
         vec![[0., -1.], [1., 1.]],
         vec![[0., f32::NAN], [1., 1.]],
+        vec![[0., 0.], [1., 2.]],
     ] {
         assert_eq!(
             e.execute_command(
@@ -2214,10 +2215,27 @@ fn absolute_controls_preserve_endpoints_neutral_and_monotonicity() {
 }
 #[test]
 fn the_protocol_states_the_curve_limits_the_app_enforces() {
-    use crate::color::curve::{MAX_POINTS, MIN_INPUT_SPACING};
-    use rawmakase_protocol::curve::{MINIMUM_INPUT_SPACING, POINT_COUNT};
+    use crate::color::curve::{MAX_POINTS, MIN_INPUT_SPACING, TOP};
+    use rawmakase_protocol::curve::{MAXIMUM, MINIMUM_INPUT_SPACING, POINT_COUNT};
     assert_eq!(POINT_COUNT, [2, MAX_POINTS]);
     assert_eq!(MINIMUM_INPUT_SPACING, MIN_INPUT_SPACING);
+    assert_eq!(MAXIMUM, TOP);
+}
+/// The points of an HDR edit's curve that `state` reports, some of them above white, are
+/// taken back as they are.
+#[test]
+fn a_curve_above_white_is_set_as_state_reports_it() {
+    let (mut e, ctx) = editor();
+    let points = vec![[0., 0.], [1., 0.9], [crate::color::curve::TOP, 1.8]];
+    let set = |e: &mut Editor, points| {
+        let command = Command::new(Operation::Curve(CurveChannel::Rgb, points));
+        e.execute_command(command, &ctx).unwrap();
+    };
+    set(&mut e, points.clone());
+    let reported = json(e.command_state())["tone_curve"]["rgb"]["points"].clone();
+    let reported: Vec<[f32; 2]> = serde_json::from_value(reported).unwrap();
+    set(&mut e, reported);
+    assert_eq!(e.core.document.edit.recipe().curve.points, points);
 }
 #[test]
 fn panels_presets_opens_develops_tab_panel_in_a_narrow_window_as_the_rail_does() {
@@ -3469,7 +3487,11 @@ fn mask_commands_create_combine_invert_delete_and_undo() {
     assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     assert_eq!(e.core.document.edit.recipe().masks[0].name, "Highlights");
 
-    // 2. Subtract a Linear Gradient and Intersect a Radial Gradient on mask 0.
+    // 2. Subtract a Linear Gradient and Intersect a Radial Gradient on mask 0,
+    // which shows an adjusted mask in red again, as the Subtract menu does.
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.overlay_choice = Some(false);
     let target = fresh_target(&mut e, Some(0));
     let out = e
         .execute_command(
@@ -3487,6 +3509,7 @@ fn mask_commands_create_combine_invert_delete_and_undo() {
         )
         .unwrap();
     assert_eq!(serde_json::to_value(&out).unwrap()["component"], 1);
+    assert!(e.mask_overlay_on());
 
     let target = fresh_target(&mut e, Some(0));
     let out = e

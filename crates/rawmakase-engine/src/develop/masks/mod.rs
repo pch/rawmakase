@@ -15,7 +15,67 @@ mod range;
 pub use brush::LiveStroke;
 pub(crate) use eval::{MaskWeights, RasterCache, Selection, Weigher};
 pub(crate) use local::{LocalCurveLut, LocalDelta, LocalMath};
-pub use range::{area_luminance, area_sample, oklab};
+pub use range::{area_depth, area_luminance, area_sample, depth_histogram, oklab};
+
+/// Bilinear normalized depth (`0` = Near, `1` = Far) at image-space `p` (`[0, 1]²`).
+pub fn depth_at(bitmap: &rawmakase_model::storage::bitmaps::Bitmap, p: [f32; 2]) -> Option<f32> {
+    eval::raster_depth(bitmap, p)
+}
+
+/// Renders a depth map preview (`1.0` = Near / white, `0.0` = Far / black) aligned
+/// with the photo's geometry and lens corrections, for the "Show Depth Map" viewport
+/// overlay. Without a `region`, `out_w × out_h` covers the whole output. With one
+/// (`[x, y, width, height]` in full-size output pixels), `out_w × out_h` must be the
+/// region's own size, as for [`overlay_weights`]; any other size returns no weights.
+pub fn depth_overlay_weights(
+    image: &crate::camera_data::CameraImage,
+    recipe: &crate::model::recipe::Recipe,
+    bitmap: &rawmakase_model::storage::bitmaps::Bitmap,
+    out_w: u32,
+    out_h: u32,
+    region: Option<[u32; 4]>,
+) -> Vec<f32> {
+    use crate::develop::image_space::LensMap;
+    use crate::model::image_frame::ImageFrame;
+    use rayon::prelude::*;
+
+    let mut g = crate::develop::Geometry::new(image, recipe, 0);
+    let [x0, y0, w, h] = match region {
+        Some(r) if r[2] == out_w && r[3] == out_h => r,
+        Some(_) => return Vec::new(),
+        None => {
+            (g.width, g.height) = (out_w, out_h);
+            [0, 0, out_w, out_h]
+        }
+    };
+    if w == 0 || h == 0 || g.width == 0 || g.height == 0 {
+        return Vec::new();
+    }
+    let frame = ImageFrame::new(image);
+    let lens = LensMap::new(image, recipe);
+    let mut out = vec![0f32; w as usize * h as usize];
+    out.par_chunks_mut(w as usize)
+        .enumerate()
+        .for_each(|(row, dst)| {
+            let y = y0 + row as u32;
+            for x in 0..w {
+                let [sx, sy] = g.source(
+                    (x0 + x) as f32 / g.width as f32 + 0.5 / g.width as f32,
+                    (y as f32 + 0.5) / g.height as f32,
+                );
+                if g.outside(sx, sy) {
+                    continue;
+                }
+                let [sx, sy] = lens.as_ref().map_or([sx, sy], |l| l.forward(sx, sy));
+                let p = frame.to_image(sx, sy);
+                if let Some(d) = eval::raster_depth(bitmap, p) {
+                    // Near = bright (1.0), Far = dark (0.0).
+                    dst[x as usize] = (1. - d).clamp(0., 1.);
+                }
+            }
+        });
+    out
+}
 
 /// Single authoritative selector for masks that contribute to a render: visible,
 /// non-empty, positive amount, and either non-neutral built-in adjustments,
@@ -38,7 +98,7 @@ pub(crate) fn active_masks<'a>(
 /// is the render: the whole photo at its own size, or `region` of the full-size
 /// output. Range components read pre-filter developed colors (matching `mask_weights_for_key`)
 /// when `recipe` has active extension filters, or `out` directly otherwise. `None` when the
-/// mask does not exist or has no components.
+/// mask does not exist, has no components or has a raster that cannot be provided.
 pub fn overlay_weights(
     image: &crate::camera_data::CameraImage,
     recipe: &crate::model::recipe::Recipe,
@@ -60,7 +120,7 @@ pub fn overlay_weights(
             [0, 0, out.width, out.height]
         }
     };
-    let weigher = Weigher::new(image, &recipe.masks, Selection::One(index));
+    let weigher = Weigher::new(image, &recipe.masks, Selection::One(index)).ok()?;
     let pre_filter =
         if mask.components.iter().any(|c| c.shape.is_range()) && recipe.has_active_filters() {
             let mut plain = recipe.as_rendered().into_owned();
@@ -122,6 +182,9 @@ pub fn overlay_weights_at(
     rawmakase_model::storage::mask_assets::ensure_shaped(crate::model::masks::bitmap_refs(
         std::slice::from_ref(mask),
     ))?;
+    rawmakase_model::storage::mask_assets::ensure_depths(crate::model::masks::depth_refs(
+        std::slice::from_ref(mask),
+    ))?;
     let mut g = resolved_state.geometry;
     let (pw, ph) = crate::develop::quality::output_size(g.width, g.height, max_edge);
     (g.width, g.height) = (pw, ph);
@@ -160,7 +223,7 @@ pub fn overlay_weights_at(
     } else {
         None
     };
-    let weigher = Weigher::new(image, &resolved.masks, Selection::One(index));
+    let weigher = Weigher::new(image, &resolved.masks, Selection::One(index))?;
     let w = weigher.weights(image, resolved, &g, region, range_frame.as_ref());
     Ok(Some((pw, ph, std::sync::Arc::unwrap_or_clone(w.data))))
 }

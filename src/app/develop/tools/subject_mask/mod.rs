@@ -1028,6 +1028,15 @@ impl Selection {
             .as_ref()
             .is_some_and(|p| p.parts.made.is_none())
     }
+    /// Whether a part for `mask` is being found, picked on the photo, or waits
+    /// for its generator's setup.
+    pub(in crate::app) fn waits_to_add_to(&self, mask: MaskId) -> bool {
+        let adds =
+            |r: &Request| matches!(r.target, Target::Component { mask: id, .. } if id == mask);
+        self.running().is_some_and(adds)
+            || self.prompting.as_ref().is_some_and(|p| adds(&p.request))
+            || matches!(&self.prompt, Some(Prompt::Setup { request, .. }) if adds(request))
+    }
     /// The photo changed: nothing asked for the previous one applies.
     pub(in crate::app) fn clear_document(&mut self) {
         self.cancel_with("stale_target", "The photo changed while selecting");
@@ -2301,6 +2310,7 @@ impl Editor {
             return;
         };
         let request = pending.request;
+        let adds_part = matches!(request.target, Target::Component { .. });
         let aimed = pending.aimed;
         let job_id = pending.job_id;
         let custom_name = pending.custom_name;
@@ -2690,6 +2700,11 @@ impl Editor {
             self.view
                 .masking
                 .select_after_selection(id, component, &self.context);
+            // However the selection, History or the sliders moved while the part
+            // was found, it is new now; only O pressed meanwhile outweighs it.
+            if adds_part && self.view.masking.overlay_choice.is_none() {
+                self.composed_selected_mask();
+            }
             // The render the edit started was scheduled before the new mask was
             // selected, so it draws no overlay; with neutral sliders nothing else would
             // show the mask until some later change. Render again, now with it.

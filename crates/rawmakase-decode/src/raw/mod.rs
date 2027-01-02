@@ -61,8 +61,9 @@ pub fn version() -> String {
 /// 5: Full-size Bayer and X-Trans demosaics keep samples below black signed into the camera matrix (#1133).
 /// 6: Sony YCbCr small RAWs read AnalogBalance from SubIFD tag 0x7039 and apply residual white balance (#1615).
 /// 7: Isolated hot pixels are corrected on the mosaic before demosaicing.
+/// 8: DNG lens metadata includes WarpRectilinear2 corrections.
 pub fn developed() -> String {
-    "rawmakase-raw 7".into()
+    "rawmakase-raw 8".into()
 }
 /// Runs `work` on a thread of its own at background priority: a lower
 /// scheduling priority, and parallel work (RAWmakase's decoders) on two

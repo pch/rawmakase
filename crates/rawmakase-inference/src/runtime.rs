@@ -13,12 +13,14 @@
 use rawmakase_cancel::Cancel;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use ort::device::Device;
 use ort::environment::Environment;
 use ort::ep::{self, ExecutionProviderDispatch};
+use ort::memory::DeviceType;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::{RunOptions, Session as OrtSession};
 use ort::value::TensorRef;
@@ -105,6 +107,9 @@ pub enum Provider {
     /// (`neural_engine`, on Apple platforms only). Asked of ONNX Runtime, it is CoreML
     /// limited to the CPU and the Neural Engine.
     NeuralEngine,
+    /// Any GPU through ONNX Runtime's WebGPU plugin (Vulkan on Linux, DirectX 12 on
+    /// Windows), where the plugin is installed beside the runtime ([`webgpu_offered`]).
+    WebGpu,
 }
 impl Provider {
     /// The name ONNX Runtime gives it, for reporting what was registered.
@@ -114,6 +119,7 @@ impl Provider {
             Self::Cuda => "CUDA",
             Self::CoreML => "CoreML",
             Self::NeuralEngine => "NeuralEngine",
+            Self::WebGpu => "WebGPU",
         }
     }
     /// The providers to register, fastest first, with the CPU last as the
@@ -132,8 +138,99 @@ impl Provider {
                     .error_on_failure(),
                 cpu,
             ],
+            // A plugin is chosen by its device, not named here: `build_session_with`.
+            Self::WebGpu => vec![],
         }
     }
+}
+
+/// The WebGPU plugin's file name on this system.
+fn webgpu_plugin_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "onnxruntime_providers_webgpu.dll"
+    } else {
+        "libonnxruntime_providers_webgpu.so"
+    }
+}
+
+/// The WebGPU plugin beside the ONNX Runtime library `runtime`, if there is one.
+fn webgpu_plugin(runtime: &Path) -> Option<PathBuf> {
+    let plugin = runtime.with_file_name(webgpu_plugin_name());
+    plugin.is_file().then_some(plugin)
+}
+
+/// Whether to ask for [`Provider::WebGpu`]: the user put ONNX Runtime's WebGPU plugin
+/// beside one of the libraries in `runtime`. Nothing ships or downloads it. Apple's
+/// systems have CoreML instead. Opens nothing, so another of the libraries may be the
+/// one that loads, and the plugin may not load or find a GPU: loading a model then
+/// fails, and the services run it on the CPU.
+pub fn webgpu_offered(runtime: &[PathBuf]) -> bool {
+    !cfg!(target_vendor = "apple")
+        && runtime
+            .iter()
+            .any(|library| webgpu_plugin(library).is_some())
+}
+
+/// Held while a WebGPU session is made, run or dropped: with some ONNX Runtime versions
+/// the plugin needs its callers to keep these from overlapping on a device, and AI
+/// Denoise and AI Upscale have a thread each. `None` on other providers.
+fn webgpu_turn(provider: Provider) -> Option<MutexGuard<'static, ()>> {
+    static TURN: Mutex<()> = Mutex::new(());
+    (provider == Provider::WebGpu).then(|| TURN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Refuses WebGPU for a session handed out bare: nothing would make its runs and its drop
+/// take their turns ([`webgpu_turn`]), as [`Network`] does.
+fn without_turns(provider: Provider) -> Result<(), InferenceError> {
+    if provider == Provider::WebGpu {
+        return Err(failed("only AI Denoise and AI Upscale run on WebGPU"));
+    }
+    Ok(())
+}
+
+/// A model's session, dropped in its turn ([`webgpu_turn`]).
+struct Network {
+    /// `None` only while it is dropped.
+    session: Option<OrtSession>,
+    provider: Provider,
+}
+
+impl Network {
+    fn session(&mut self) -> &mut OrtSession {
+        self.session.as_mut().expect("kept until dropped")
+    }
+}
+
+impl Drop for Network {
+    fn drop(&mut self) {
+        let _turn = webgpu_turn(self.provider);
+        self.session = None;
+    }
+}
+
+/// The GPU the WebGPU plugin runs on, the plugin registered on first use.
+fn webgpu_device(environment: &Environment) -> Result<Device<'_>, InferenceError> {
+    /// Once, as the environment is.
+    static REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            let plugin = loaded_runtime()
+                .as_deref()
+                .and_then(webgpu_plugin)
+                .ok_or("no WebGPU plugin beside ONNX Runtime")?;
+            environment
+                .register_ep_library("rawmakase-webgpu", plugin)
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(failed)?;
+    environment
+        .devices()
+        .find(|device| {
+            device.ep().is_ok_and(|ep| ep == "WebGpuExecutionProvider")
+                && device.hardware_device().ty() == DeviceType::GPU
+        })
+        .ok_or_else(|| failed("ONNX Runtime found no GPU for WebGPU"))
 }
 
 /// How a model is loaded: [`Denoiser::load_with`] and the selection models'
@@ -164,8 +261,7 @@ pub fn default_threads() -> usize {
 /// The loaded AI Denoise model ([`RAWNIND`]). One tile at a time; dropping it releases the
 /// model's memory.
 pub struct Denoiser {
-    network: OrtSession,
-    provider: Provider,
+    network: Network,
 }
 
 impl Denoiser {
@@ -198,12 +294,16 @@ impl Denoiser {
         .map_err(|_| {
             InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
         })??;
-        Ok(Self { network, provider })
+        let network = Network {
+            session: Some(network),
+            provider,
+        };
+        Ok(Self { network })
     }
 
     /// The provider the runtime accepted.
     pub fn provider(&self) -> Provider {
-        self.provider
+        self.network.provider
     }
 }
 
@@ -218,7 +318,8 @@ impl TileModel for Denoiser {
                 4 * side * side
             )));
         }
-        let network = &mut self.network;
+        let _turn = webgpu_turn(self.network.provider);
+        let network = self.network.session();
         guarded(cancel, |options| {
             let tensor =
                 TensorRef::from_array_view(([1usize, 4, side, side], input)).map_err(failed)?;
@@ -246,8 +347,7 @@ impl TileModel for Denoiser {
 /// The loaded AI Upscale model ([`SPAN_X2`]). One static `512×512 → 1024×1024` tile at
 /// a time; dropping it releases the model's memory.
 pub struct Upscaler {
-    network: OrtSession,
-    provider: Provider,
+    network: Network,
 }
 
 impl Upscaler {
@@ -278,12 +378,16 @@ impl Upscaler {
         .map_err(|_| {
             InferenceError::Failed("ONNX Runtime panicked while loading the model".into())
         })??;
-        Ok(Self { network, provider })
+        let network = Network {
+            session: Some(network),
+            provider,
+        };
+        Ok(Self { network })
     }
 
     /// The provider the runtime accepted.
     pub fn provider(&self) -> Provider {
-        self.provider
+        self.network.provider
     }
 }
 
@@ -298,7 +402,8 @@ impl UpscaleTileModel for Upscaler {
                 3 * side * side
             )));
         }
-        let network = &mut self.network;
+        let _turn = webgpu_turn(self.network.provider);
+        let network = self.network.session();
         guarded(cancel, |options| {
             let tensor =
                 TensorRef::from_array_view(([1usize, 3, side, side], input)).map_err(failed)?;
@@ -419,7 +524,7 @@ pub fn check_files(dir: &Path, files: &[PinnedFile]) -> Result<(), InferenceErro
 
 /// A session for the model at `model_path` on `provider`, with the CPU as the fallback
 /// for nodes the provider does not take. Public for `rawmakase-selection`, which builds
-/// its own models' sessions with it.
+/// its own models' sessions with it. WebGPU is refused.
 pub fn build_session(
     environment: &Environment,
     model_path: &Path,
@@ -427,6 +532,7 @@ pub fn build_session(
     level: GraphOptimizationLevel,
     provider: Provider,
 ) -> Result<OrtSession, InferenceError> {
+    without_turns(provider)?;
     build_session_with(
         environment,
         Model::File(model_path),
@@ -447,6 +553,7 @@ pub fn build_session_from_memory(
     level: GraphOptimizationLevel,
     provider: Provider,
 ) -> Result<OrtSession, InferenceError> {
+    without_turns(provider)?;
     build_session_with(
         environment,
         Model::Bytes(model_path, model),
@@ -473,7 +580,8 @@ fn build_session_with(
     provider: Provider,
     providers: Vec<ExecutionProviderDispatch>,
 ) -> Result<OrtSession, InferenceError> {
-    let mut builder = OrtSession::builder(environment)
+    let _turn = webgpu_turn(provider);
+    let builder = OrtSession::builder(environment)
         .map_err(failed)?
         .with_optimization_level(level)
         .map_err(failed)?
@@ -484,9 +592,12 @@ fn build_session_with(
         .with_intra_op_spinning(false)
         .map_err(failed)?
         .with_memory_pattern(false)
-        .map_err(failed)?
-        .with_execution_providers(providers)
         .map_err(failed)?;
+    let mut builder = match provider {
+        Provider::WebGpu => builder.with_devices([webgpu_device(environment)?], None),
+        _ => builder.with_execution_providers(providers),
+    }
+    .map_err(failed)?;
     let (path, committed) = match model {
         Model::File(path) => (path, builder.commit_from_file(path)),
         Model::Bytes(path, bytes) => (path, builder.commit_from_memory(bytes)),
@@ -640,6 +751,26 @@ mod tests {
         if cfg!(target_vendor = "apple") {
             assert_eq!(runtime_file_names(), ["libonnxruntime.dylib"]);
         }
+    }
+
+    /// WebGPU is asked for where the plugin is beside any of the libraries: the first may
+    /// be missing or not load (a stale `RAWMAKASE_ORT_LIB`).
+    #[test]
+    fn webgpu_is_offered_by_a_plugin_beside_any_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = |folder: &str| {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            folder.join(runtime_file_names()[0])
+        };
+        let (with, without) = (library("with"), library("without"));
+        std::fs::write(with.with_file_name(webgpu_plugin_name()), b"").unwrap();
+        assert!(!webgpu_offered(&[]));
+        assert!(!webgpu_offered(std::slice::from_ref(&without)));
+        assert_eq!(
+            webgpu_offered(&[without, with]),
+            !cfg!(target_vendor = "apple")
+        );
     }
 
     #[test]

@@ -68,8 +68,8 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
     });
     let steps = editor.core.document.edit.history().steps().0.len();
     assert!(
-        editor.view.masking.overlay,
-        "new editors show masks by default"
+        editor.mask_overlay_on(),
+        "a new brush mask shows until it is adjusted"
     );
     assert!(matches!(editor.overlay(), Overlay::Mask { index: 0, .. }));
     let points = |editor: &Editor| match &editor.core.document.edit.recipe().masks[0].components[0]
@@ -132,7 +132,7 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
         vec![egui::Event::PointerMoved(a + (b - a) * 0.5)],
     );
     assert_eq!(points(&editor).len(), 2);
-    assert!(!editor.view.masking.overlay, "painting must preserve O off");
+    assert!(!editor.mask_overlay_on(), "painting must preserve O off");
     assert_eq!(editor.overlay(), Overlay::None);
     in_edit_frame(&ctx, &mut editor, |editor| editor.undo());
     frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
@@ -202,7 +202,7 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
     // Repeated painting and erasing keep the explicit overlay choice (#697).
     for (brush, overlay) in [(0, false), (2, false), (2, true)] {
         editor.view.masking.set_brush(brush);
-        editor.view.masking.overlay = overlay;
+        editor.view.masking.overlay_choice = Some(overlay);
         let count = points(&editor).len();
         let (a, b) = (Pos2::new(40., 60.), Pos2::new(160., 60.));
         frame(
@@ -211,10 +211,10 @@ fn a_mask_brush_paints_live_and_preserves_the_overlay_choice() {
         );
         frame(&mut editor, vec![egui::Event::PointerMoved(b)]);
         assert_eq!(points(&editor).len(), count + 1);
-        assert_eq!(editor.view.masking.overlay, overlay);
+        assert_eq!(editor.mask_overlay_on(), overlay);
         assert_eq!(matches!(editor.overlay(), Overlay::Mask { .. }), overlay);
         frame(&mut editor, vec![button(b, false)]);
-        assert_eq!(editor.view.masking.overlay, overlay);
+        assert_eq!(editor.mask_overlay_on(), overlay);
         let MaskShape::Brush { strokes } =
             &editor.core.document.edit.recipe().masks[0].components[0].shape
         else {
@@ -316,8 +316,8 @@ fn dragging_a_mask_pin_moves_the_mask() {
     let steps = editor.core.document.edit.history().steps().0.len();
     // Over the pin, the mask's overlay shows though Show Overlay is off; it goes when
     // the pointer leaves.
-    editor.view.masking.overlay = false;
-    assert!(!editor.view.masking.overlay);
+    editor.view.masking.overlay_choice = Some(false);
+    assert!(!editor.mask_overlay_on());
     frame(
         &mut editor,
         vec![egui::Event::PointerMoved(Pos2::new(62., 61.))],
@@ -672,7 +672,7 @@ fn a_mask_overlay_renders_the_rendition_its_ranges_select_from() {
     let pending = editor.preview.pending.recipe.as_ref().unwrap();
     assert_eq!(pending.hdr.sdr, Default::default());
     assert!(pending.hdr.enabled, "only the sliders are left out");
-    editor.view.masking.overlay = false;
+    editor.view.masking.overlay_choice = Some(false);
     editor.schedule_edit();
     let pending = editor.preview.pending.recipe.as_ref().unwrap();
     assert_eq!(pending.hdr.sdr.brightness, 0.5);
@@ -1840,6 +1840,32 @@ fn a_press_in_the_frame_of_the_key_that_drops_its_gradient_drags_nothing() {
             "{what}: a new press drags A"
         );
     }
+}
+
+/// An Entire Image part has nothing on the photo to edit, so a click zooms
+/// while it is selected and changes nothing.
+#[test]
+fn a_click_zooms_with_an_entire_image_part_selected() {
+    use crate::model::masks::{MaskComponent, MaskGroup, MaskShape};
+    let ctx = egui::Context::default();
+    let mut editor = masking_on_photo(
+        &ctx,
+        vec![MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::EntireImage)],
+            ..Default::default()
+        }],
+    );
+    editor.select_mask(Some(0), Some(0));
+    let before = editor.core.document.edit.recipe().masks.clone();
+    let at = Pos2::new(40., 160.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    photo_frame(&mut editor, vec![primary(at, false)]);
+    assert!(editor.view.zoom.on, "the click zooms");
+    assert_eq!(editor.core.document.edit.recipe().masks, before);
+    assert!(editor.selected_component().is_some(), "still selected");
 }
 
 /// The release of a spent press is no click: a click on the same spot right
@@ -4072,13 +4098,13 @@ fn double_clicking_a_mask_below_an_expanded_mask_opens_rename() {
 fn overlay_label_toggles_overlay() {
     use egui_kittest::kittest::Queryable;
     let mut h = masking_harness(vec![brush_mask("Face")]);
-    assert!(h.state().as_ref().unwrap().view.masking.overlay);
+    assert!(h.state().as_ref().unwrap().mask_overlay_on());
     h.get_by_label("Overlay").click();
     h.run_steps(4);
-    assert!(!h.state().as_ref().unwrap().view.masking.overlay);
+    assert!(!h.state().as_ref().unwrap().mask_overlay_on());
     h.get_by_label("Overlay").click();
     h.run_steps(4);
-    assert!(h.state().as_ref().unwrap().view.masking.overlay);
+    assert!(h.state().as_ref().unwrap().mask_overlay_on());
 }
 
 /// Clicking the pinned part settings card's header collapses and expands its
@@ -4637,6 +4663,29 @@ fn a_waiting_tools_hint_says_all_of_it_on_hover() {
         h.run_steps(40);
         assert!(h.query_by_label(full).is_some(), "{kind:?}");
     }
+}
+
+/// Entire Image is made by one click, as a new mask and as a part of one, and
+/// has no settings card: nothing of it is set beyond how it combines.
+#[test]
+fn entire_image_is_made_at_once_as_a_mask_and_as_a_part() {
+    use crate::model::masks::{MaskOp, MaskShape};
+    use egui_kittest::kittest::Queryable;
+    let mut h = masking_harness(Vec::new());
+    click_through(&mut h, &["New Entire Image mask"]);
+    let made = masks_of(&h);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].name, "Entire Image");
+    assert_eq!(made[0].components[0].shape, MaskShape::EntireImage);
+    assert!(h.query_by_label("Amount").is_some());
+
+    let mut h = masking_harness(vec![brush_mask("Subject")]);
+    click_through(&mut h, &["Intersect", "Entire Image"]);
+    let part = &masks_of(&h)[0].components[1];
+    assert_eq!(
+        (part.op, &part.shape),
+        (MaskOp::Intersect, &MaskShape::EntireImage)
+    );
 }
 
 /// Clicks each of `labels` in turn, letting the drawer settle after each.
@@ -5451,7 +5500,7 @@ fn turning_the_lights_down_or_clicking_done_hides_the_mask_palette() {
 
     h.get_by_label("Show Overlay").click();
     h.run_steps(2);
-    assert!(!h.state().as_ref().unwrap().view.masking.overlay);
+    assert!(!h.state().as_ref().unwrap().mask_overlay_on());
     h.get_by_label("Done").click();
     // Done is processed by the drawer during the same frame the canvas draws.
     h.step();

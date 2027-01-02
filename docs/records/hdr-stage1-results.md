@@ -322,7 +322,7 @@ from the encoding of 16, with the slope continuous). Fitted on the curve through
 alone 31.2, 0.27 stop), and the other eight curves as before (within 0.06 stop). It
 acts only on outputs above 16, which HDR limits of 4 or less roll off anyway: the
 twelve photos' brightening-curve captures score identically with and without it.
-A channel's curve is still held at 16.
+A channel's curve is still held at 16. (Above scene 16 it isn't, [measured later](#curves-above-white).)
 
 **Refine Saturation and curves that end left of white (2026-11-12).** Camera Raw 18.7
 rendered gray and color patches (saturations 0.3, 0.6 and 0.9, 0.125 to 8 times white,
@@ -408,6 +408,39 @@ the HS20EXR's curve on gray and color patches (HDR limits 8 and 4, and SDR). The
 extension renders them 0.013 / 0.095 stop and 2.49 mean ΔE_ITP from Camera Raw below
 0.9, and 0.067 / 0.160 above white (scene 16: 63 against Camera Raw's 49), where the
 SDR render is 0.005 / 0.043 and 1.00. They stay refused.
+
+### Curves above white
+
+Measured on 2026-12-31 with Camera Raw 19.1 on gray ramps (240 levels, sensor white +4
+stops, also with Exposure +1.5; linear profile curve, HDR limit 8) and on the color
+patches of [Looks](#looks), through `ExtendedToneCurvePV2012*` in the sidecar.
+
+- **Scale.** 255 is white and 500 is four stops above it: `hdr_look::encode` takes 16 times
+  white to 1.9608, which is 500 / 255. It is the parametric curve's axis, too.
+- **Shape.** The natural cubic spline through the points, in that encoding, continued
+  along its slope at the last one. Seventeen curves, with ends at 90, 300, 400 and 500, lifted
+  and crushed blacks and two or more points, are within 0.0013 stop of it between their
+  points and beyond them, but for one crushed to black (0.004). Nothing holds the
+  spline between its points: not white (a curve through (128, 220) overshoots it by 0.026
+  stop, in `ToneCurvePV2012` as well) nor 500 (one through (200, 480) by 0.9 stop).
+- **Precedence.** With an extended master curve in the file, `ToneCurvePV2012*` changes
+  nothing, the ordinary channel curves included, with HDR on or off. An extended channel
+  curve without an extended master one changes nothing.
+- **HDR off.** The extended curve cut at white, exactly (0.00005 of the encoded value);
+  the 16 points Camera Raw writes beside it are up to 0.016 off.
+- **Beyond 500.** A curve with a coordinate of 600 renders as none at all.
+- **Channels.** By the same rule, after the master curve. Up to an input of 500 a channel's
+  output stays within 500 (16 times white); above it the curve goes on along its slope, unless
+  it was held there: (0,0) (128,90) (255,255) renders 16 at every scene value from 8 up,
+  (0,0) (120,170) (300,360) (500,500) renders 21.1 at 24 and 31.2 at 40.
+- **RAWmakase against it.** Gray within 0.011 stop on all curves (0.004 without one), CPU
+  and GPU alike, but for the edge of a crushed black (up to 0.05). Colors that Camera Raw's
+  Rec.2020 file can hold: median 0.004 stop or less, as without a curve.
+- **Masks' curves** weren't measured above white, where they can have no points. Between
+  theirs they aren't held at white in HDR either, as `ToneCurvePV2012` isn't.
+
+The `ToneCurvePV2012*` Camera Raw writes beside it is the extended curve cut at white, to
+rounding: its points up to 255 where one lies there, else 16 even ones.
 
 ### Presence
 

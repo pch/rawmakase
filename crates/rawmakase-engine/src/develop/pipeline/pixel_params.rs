@@ -237,7 +237,7 @@ pub(crate) fn wgsl_prelude() -> String {
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
                  const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
                  const LOOK_OFFSET: f32 = {:?};\nconst LOOK_SCALE: f32 = {:?};\nconst LOOK_KNEE: f32 = {:?};\nconst LOOK_KNEE_ENCODED: f32 = {:?};\nconst LOOK_TOP_SLOPE: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
-                 const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\n\
+                 const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\nconst HDR_CURVE_TOP: f32 = {:?};\n\
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
                  const HDR_LUMINANCE_DARKEN: f32 = {:?};\nconst HDR_LUMINANCE_DARKEN_FROM: f32 = {:?};\n\
                  const HDR_LUMINANCE_LIFT: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_FROM: f32 = {:?};\nconst HDR_LUMINANCE_LIFT_CURVE: f32 = {:?};\n",
@@ -258,6 +258,7 @@ pub(crate) fn wgsl_prelude() -> String {
                 crate::develop::basic_tone::HDR_CONTRAST_SAMPLES,
                 crate::develop::basic_tone::HDR_CONTRAST_TOP,
                 crate::color::hdr_curve::CEILING,
+                crate::color::curve::TOP,
                 crate::develop::color_mixer::HDR_VALUE,
                 crate::develop::color_mixer::HDR_FADE,
                 crate::develop::color_mixer::HDR_LUMINANCE_FADE,
@@ -592,11 +593,14 @@ pub(crate) fn pixel_params_hdr_with(
         None => [0.; 5],
     };
     p.set(slot::HDR_CURVES, &curves);
-    // Per channel: 1 when its curve applies, where its extension starts, its value
-    // there and slope beyond.
+    // Per channel: 1 when its curve applies, 2 when it stays four stops above white beyond
+    // that, where its extension starts, its value there and slope beyond.
     let channels: [f32; 12] = match channels {
-        Some(curves) => std::array::from_fn(|i| match curves[i / 4] {
-            Some([start, value, slope]) => [1., start, value, slope][i % 4],
+        Some(curves) => std::array::from_fn(|i| match &curves[i / 4] {
+            Some(curve) => {
+                let [start, value, slope] = curve.extension;
+                [if curve.stays { 2. } else { 1. }, start, value, slope][i % 4]
+            }
             None => 0.,
         }),
         None => [0.; 12],

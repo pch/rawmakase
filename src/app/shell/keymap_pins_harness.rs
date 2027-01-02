@@ -789,7 +789,7 @@ impl Fixture {
                 m.brush(),
                 brush.size,
                 brush.feather,
-                m.overlay,
+                e.mask_overlay_on(),
                 e.selected_mask(),
                 e.selected_component().map(|(_, c)| c),
                 m.is_placing()

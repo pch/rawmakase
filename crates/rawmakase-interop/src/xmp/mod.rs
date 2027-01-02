@@ -124,19 +124,19 @@ pub(crate) const EXTENDED_CURVE_KEYS: [&str; 4] = [
     "ExtendedToneCurvePV2012Green",
     "ExtendedToneCurvePV2012Blue",
 ];
-/// Interprets an `ExtendedToneCurvePV2012*` point list in Camera Raw's 0–255+
-/// units.
+/// Interprets an `ExtendedToneCurvePV2012*` point list in Camera Raw's units: 255 is
+/// white, and 500 ([`crate::color::curve::TOP`]) four stops above it.
 ///
-/// - Points all within `0..=255` validate and normalize as a regular
-///   [`ToneCurve`]; Camera Raw 19.0.1 renders them identically to
-///   `ToneCurvePV2012*` and lets them override it.
+/// - It is a regular [`ToneCurve`], whose points can lie above white, and overrides
+///   `ToneCurvePV2012*`, which Camera Raw writes beside it cut at white, with HDR on or
+///   off (Camera Raw 19.1).
+/// - Any curve with a coordinate beyond `500`, a straight diagonal too, returns
+///   `Ok(None)` so strict callers refuse it and lenient/catalog callers warn and do as
+///   Camera Raw 19.1: with such a master curve they fall back to `ToneCurvePV2012*`, and
+///   with one such channel curve beside a valid master they use none of the channels'.
 /// - A strictly linear identity curve (`y == x` at every point, starting at
 ///   `(0, 0)` and reaching at least `255`) reduces to [`ToneCurve::default`]
-///   even when it carries an extra point beyond `255` (Camera Raw 19.0.1
-///   renders zero pixel difference).
-/// - Valid non-identity curves with any coordinate beyond `255` return
-///   `Ok(None)` so strict callers refuse them and lenient/catalog callers warn
-///   and fall back to `ToneCurvePV2012*`.
+///   (Camera Raw 19.0.1 renders zero pixel difference).
 /// - Malformed point lists (wrong count, non-finite, negative, or
 ///   non-increasing inputs) return `Err`.
 pub(crate) fn parse_extended_curve(raw: &[[f32; 2]]) -> anyhow::Result<Option<ToneCurve>> {
@@ -154,23 +154,23 @@ pub(crate) fn parse_extended_curve(raw: &[[f32; 2]]) -> anyhow::Result<Option<To
             .all(|p| (p[1][0] - p[0][0]) / 255. >= crate::color::curve::MIN_INPUT_SPACING),
         "Curve points must have distinct increasing inputs"
     );
-    if raw.iter().flatten().all(|&v| v <= 255.) {
-        let points = raw.iter().map(|&[x, y]| [x / 255., y / 255.]).collect();
-        let curve = ToneCurve {
-            points,
-            smooth: true,
-            natural: true,
-        };
-        curve.validate()?;
-        return Ok(Some(curve));
+    if raw.iter().flatten().any(|&v| v > 500.) {
+        return Ok(None);
     }
+    let above_white = raw.iter().flatten().any(|&v| v > 255.);
     let identity = raw[0] == [0., 0.]
         && raw.last().is_some_and(|p| p[0] >= 255.)
         && raw.iter().all(|&[x, y]| x == y);
-    if identity {
+    if above_white && identity {
         return Ok(Some(ToneCurve::default()));
     }
-    Ok(None)
+    let curve = ToneCurve {
+        points: raw.iter().map(|&[x, y]| [x / 255., y / 255.]).collect(),
+        smooth: true,
+        natural: true,
+    };
+    curve.validate_extended()?;
+    Ok(Some(curve))
 }
 impl Preset {
     /// AI Denoise Amount (`0..=100`) requested by an Enhance filter in this
@@ -204,6 +204,16 @@ impl Preset {
             ["ToneCurve", "ExtendedToneCurvePV2012", "ToneCurvePV2012"]
         } else {
             ["ExtendedToneCurvePV2012", "ToneCurvePV2012", "ToneCurve"]
+        }
+    }
+    /// The prefixes to look for a set with Red, Green and Blue curves under, in order: the
+    /// extended one alone where its master curve is the one used, since Camera Raw then
+    /// ignores the ordinary channel curves too.
+    pub fn channel_curve_keys(&self) -> Vec<&'static str> {
+        let keys = self.point_curve_keys();
+        match keys.iter().find(|k| self.curves.contains_key(**k)) {
+            Some(k) if k.starts_with("Extended") => vec![k],
+            _ => keys.to_vec(),
         }
     }
 }

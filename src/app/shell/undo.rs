@@ -137,6 +137,7 @@ impl Editor {
         };
         let redo = direction == Direction::Redo;
         let mut dropped = false;
+        let depth_parts = self.depth_target_parts();
         let applied = if AppCore::command_needs_flush_before_apply(&command)
             && !self.flush_without_thumbnail()
         {
@@ -167,9 +168,13 @@ impl Editor {
                 CoreUndoOutcome::NeedsFrontend => self.apply_frontend(&command, direction),
             }
         };
+        self.settle_depth_target(depth_parts);
         // Never to be applied: let go of, so the older steps can be undone.
         if dropped {
             return false;
+        }
+        if applied {
+            self.end_composing();
         }
         let log = &mut self.core.undo_log;
         match (direction, applied) {

@@ -66,6 +66,54 @@ fn read(path: &Path) -> Result<(Vec<f32>, Vec<u8>)> {
     Ok((pixels, icc))
 }
 
+/// An export's peak is that of the light in its file: a color saturated in ProPhoto has a
+/// brighter channel in a smaller gamut, and PQ and HLG end at 10,000 and 1,000 cd/m².
+#[test]
+fn the_peak_is_the_files_own() {
+    use HdrTransfer::*;
+    let white = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, [1.; 3]);
+    let peak = |pixel: [f32; 3], gamut, transfer| {
+        let master = crate::rendered::HdrImage {
+            width: 2,
+            height: 1,
+            pixels: vec![pixel, [0.2; 3]],
+            peak: 65_536.,
+        };
+        let output = HdrOutput {
+            gamut,
+            transfer,
+            gain_map: false,
+        };
+        crate::export::HdrPixels::encode(&master, output).brightest()
+    };
+    let near = |a: f32, b: f32| (a / b - 1.).abs() < 0.01;
+    let red = [8., 0., 0.];
+    let wider = peak(red, HdrGamut::Rec2020, Linear);
+    let smaller = peak(red, HdrGamut::Rec709, Linear);
+    assert!(
+        near(smaller, 8. * 2.034) && wider < smaller,
+        "{wider} {smaller}"
+    );
+    assert!(near(peak(red, HdrGamut::Rec709, Pq), smaller));
+    for (transfer, nits) in [(Pq, 10_000.), (Hlg, 1_000.)] {
+        let bright = peak(white.map(|v| v * 200.), HdrGamut::Rec2020, transfer);
+        assert!(
+            near(bright, nits / GRAPHICS_WHITE_NITS),
+            "{transfer:?} {bright}"
+        );
+        let gray = peak(white.map(|v| v * 3.), HdrGamut::Rec2020, transfer);
+        assert!(near(gray, 3.), "{transfer:?} {gray}");
+    }
+    // HLG's light follows the whole pixel: its fullest red is less of it than a gray whose
+    // signal is lower.
+    let red = crate::color::mul(
+        crate::color::inverse(HdrGamut::Rec2020.prophoto_to_rgb()),
+        [200., 0., 0.],
+    );
+    let red = peak(red, HdrGamut::Rec2020, Hlg);
+    assert!(red < 4., "{red}");
+}
+
 /// A PQ export carries light above graphics white as absolute luminance, no channel
 /// above the limit, and a profile whose CICP names Rec. 2020 PQ; a linear one the
 /// same light as floats.
@@ -534,7 +582,8 @@ fn an_hdr_export_checks_its_own_encoding_in_the_targets_format() -> Result<()> {
 fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let image = synthetic(96, 48);
-    let recipe = hdr_recipe(&image);
+    let mut recipe = hdr_recipe(&image);
+    recipe.hdr.limit = 8.;
     let photo = photo(image, &dir.path().join("in.dng"), dir.path(), recipe);
     let gain = HdrOutput {
         gamut: HdrGamut::Rec709,
@@ -573,10 +622,6 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
             / u32::from_be_bytes(meta[at + 4..at + 8].try_into().unwrap()) as f32
     };
     let (min, max) = (rational(21), rational(29));
-    assert!(
-        (rational(13) - 4.).abs() < 1e-3,
-        "the alternate's headroom is the limit"
-    );
     // The base is the SDR rendition, as the SDR JPEG export writes it.
     let mut sdr = settings(None);
     sdr.choose_format(Format::Jpeg);
@@ -600,12 +645,20 @@ fn a_gain_map_jpeg_rebuilds_the_master_from_its_sdr_base() -> Result<()> {
         .pixels()
         .zip(map.pixels())
         .map(|(b, g)| {
-            let lin = crate::color::srgb_decode(b.0[1] as f32 / 255.);
             let gain = (min + (max - min) * g.0[0] as f32 / 255.).exp2();
-            (lin + k) * gain - k
+            let lin = b.0.map(|v| crate::color::srgb_decode(v as f32 / 255.));
+            let [r, g, b] = lin.map(|v| (v + k) * gain - k);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
         })
         .fold(0f32, f32::max);
     assert!(peak > 2., "{peak}");
+    // The alternate's headroom is that light's, not the limit's 8 stops.
+    let headroom = rational(13);
+    assert!(
+        (headroom - peak.log2()).abs() < 0.05 && headroom < 7.,
+        "{headroom} {}",
+        peak.log2()
+    );
     Ok(())
 }
 

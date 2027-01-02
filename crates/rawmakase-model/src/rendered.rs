@@ -256,9 +256,13 @@ impl Rendered {
     }
     /// Its values counted as they are encoded.
     pub fn histogram(&self) -> Histogram {
+        self.histogram_to(1.)
+    }
+    /// [`Self::histogram`] over 0 to `top`, which a tone curve's input reaches in HDR.
+    pub fn histogram_to(&self, top: f32) -> Histogram {
         let mut h = Histogram::EMPTY;
         for p in &self.pixels {
-            h.add(*p);
+            h.add(p.map(|v| v / top));
         }
         h
     }
@@ -529,6 +533,15 @@ impl HdrHistogram {
 }
 
 impl HdrImage {
+    /// The photo's brightest channel (linear, 1 = graphics white), at most
+    /// [`HdrImage::peak`]; 0 of no pixels.
+    pub fn brightest(&self) -> f32 {
+        use rayon::prelude::*;
+        self.pixels
+            .par_iter()
+            .map(|p| p.iter().fold(0., |a: f32, v| a.max(*v)))
+            .reduce(|| 0., f32::max)
+    }
     /// The master's histogram ([`HdrHistogram`]).
     pub fn histogram(&self) -> HdrHistogram {
         let to_srgb = crate::color::hdr_output::HdrGamut::Rec709.prophoto_to_rgb();

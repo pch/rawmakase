@@ -102,8 +102,10 @@ impl Editor {
                 let Some(index) = self.core.document.edit.mask_index(id) else {
                     return;
                 };
-                draft.masks[index].curves.master = saved.curve.rgb;
-                draft.masks[index].curves.channels = saved.curve.channels;
+                // A mask's curves end at white.
+                let curves = &mut draft.masks[index].curves;
+                curves.master = saved.curve.rgb.cut_at_white();
+                curves.channels = saved.curve.channels.each_ref().map(|c| c.cut_at_white());
                 draft.panels.set(Panel::Masks, PanelState::On);
                 let mask_name = crate::model::masks::display_name(&draft.masks, index);
                 (format!("{mask_name}: Point Curve"), saved.name)

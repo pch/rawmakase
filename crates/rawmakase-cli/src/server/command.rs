@@ -126,8 +126,17 @@ pub fn build(options: &ServerOptions, env: &dyn Fn(&str) -> Option<String>) -> R
         .max(1);
     let memory = MemoryLimiter::new(max_memory_mib << 20, max_queue);
     let ai_denoise = file.ai_denoise_model.as_ref().map(|model| {
-        let service =
-            rawmakase_denoise::Service::new(AiCache::none(), crate::environment::onnx_runtime());
+        let runtime = crate::environment::onnx_runtime();
+        // Not WebGPU, installed or not: a job's identity names the CPU.
+        let service = if rawmakase_inference::webgpu_offered(&runtime) {
+            rawmakase_denoise::Service::on(
+                AiCache::none(),
+                rawmakase_inference::Provider::Cpu,
+                runtime,
+            )
+        } else {
+            rawmakase_denoise::Service::new(AiCache::none(), runtime)
+        };
         service.set_model(Some(model.clone()));
         service
     });

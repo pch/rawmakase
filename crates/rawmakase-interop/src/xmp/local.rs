@@ -37,6 +37,13 @@ const MASK_KEYS: [&str; 4] = [
     "CircularGradientBasedCorrections",
 ];
 
+/// Marks a luminance range over every tone as RAWmakase's Entire Image
+/// component. Camera Raw has no such component: it reads the range, which covers
+/// the same pixels, and an application that drops the mark leaves the range.
+const ENTIRE_IMAGE: &str = "EntireImage";
+/// [`ENTIRE_IMAGE`] as a [`Node::Record`] keeps it, apart from Camera Raw's keys.
+const ENTIRE_IMAGE_KEY: &str = "rawmakase:EntireImage";
+
 /// Adobe's nested settings as data: text, lists (`rdf:Seq`, Lua arrays) and records
 /// (`rdf:Description`, Lua keyed tables).
 #[derive(Clone, Debug, PartialEq)]
@@ -648,10 +655,16 @@ fn mask_shape(mask: &Node, frame: &Frame) -> Result<(MaskShape, bool)> {
                                 )
                             }
                         };
-                        MaskShape::LuminanceRange {
-                            low: low.clamp(0., 1.),
-                            high: high.clamp(0., 1.).max(low.clamp(0., 1.)),
-                            falloff: falloff.map(|f| f.clamp(0., 1.)),
+                        // Only while the range still covers every tone: one
+                        // narrowed in Lightroom since is the range it says.
+                        if mask.flag(ENTIRE_IMAGE_KEY) == Some(true) && low <= 0. && high >= 1. {
+                            MaskShape::EntireImage
+                        } else {
+                            MaskShape::LuminanceRange {
+                                low: low.clamp(0., 1.),
+                                high: high.clamp(0., 1.).max(low.clamp(0., 1.)),
+                                falloff: falloff.map(|f| f.clamp(0., 1.)),
+                            }
                         }
                     }
                     1 => bail!("Color range masks are not imported"),
@@ -828,8 +841,8 @@ fn parse_local_curve(node: &Node, key: &str) -> Result<crate::color::curve::Tone
 fn parse_local_extended_curve(node: &Node, key: &str) -> Result<crate::color::curve::ToneCurve> {
     let raw = parse_local_curve_raw(node, key, None)?;
     match crate::xmp::parse_extended_curve(&raw)? {
-        Some(curve) => Ok(curve),
-        None => bail!("{key} with points beyond 0–255 is not supported yet"),
+        Some(curve) if !curve.reaches_above_white() => Ok(curve),
+        _ => bail!("{key} with points beyond 0–255 is not supported yet"),
     }
 }
 fn local_curves(c: &Node) -> Result<LocalCurves> {
@@ -1124,12 +1137,16 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
                     strokes.iter().any(|s| !s.points.is_empty())
                         && strokes.iter().all(|s| !s.auto_mask)
                 }
-                MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+                MaskShape::EntireImage | MaskShape::Linear { .. } | MaskShape::Radial { .. } => {
+                    true
+                }
                 MaskShape::LuminanceRange { low, high, falloff } => {
                     (*low <= 0. || *low - falloff[0] >= -1e-6)
                         && (*high >= 1. || *high + falloff[1] <= 1. + 1e-6)
                 }
-                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => false,
+                MaskShape::ColorRange { .. }
+                | MaskShape::Bitmap(_)
+                | MaskShape::DepthRange { .. } => false,
             }
     });
     if !all_components_exact {
@@ -1178,7 +1195,8 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
     Some(de_morgan_invert)
 }
 
-/// Serializes procedural masks (Brush, Linear, Radial, Luminance Range) and
+/// Serializes procedural masks (Brush, Linear, Radial, Luminance Range, and
+/// Entire Image as a luminance range over every tone, [`ENTIRE_IMAGE`]) and
 /// their local adjustments, curves, and color grading as
 /// `<crs:MaskGroupBasedCorrections>`, or `None` when no group is losslessly
 /// representable in Camera Raw's XMP format. `photo_light` is the photo's Temperature and
@@ -1331,11 +1349,32 @@ pub(crate) fn write_mask_group_based_corrections(
                     );
                     mask_idx += 1;
                 }
-                MaskShape::LuminanceRange { low, high, falloff } => {
-                    let a = (*low - falloff[0]).clamp(0., 1.);
+                MaskShape::EntireImage | MaskShape::LuminanceRange { .. } => {
+                    let (low, high, falloff, mark) = match &comp.shape {
+                        MaskShape::LuminanceRange { low, high, falloff } => {
+                            (*low, *high, *falloff, String::new())
+                        }
+                        // Declared here: a packet merged into may not have the
+                        // prefix, or have it for another namespace. When that is
+                        // one this element uses, the mark takes another prefix.
+                        _ => {
+                            // Two prefixes can take at most two of the three.
+                            let prefix = ["rawmakase", "rawmakase1", "rawmakase2"]
+                                .into_iter()
+                                .find(|p| ![crs, rdf].contains(p))
+                                .unwrap_or("rawmakase");
+                            let mark = format!(
+                                "\n{indent}        xmlns:{prefix}=\"{}\"\n\
+                                 {indent}        {prefix}:{ENTIRE_IMAGE}=\"true\"",
+                                crate::xml::ns::RAWMAKASE
+                            );
+                            (0., 1., [0.; 2], mark)
+                        }
+                    };
+                    let a = (low - falloff[0]).clamp(0., 1.);
                     let b = low.clamp(0., 1.);
                     let c = high.clamp(b, 1.);
-                    let d = (*high + falloff[1]).clamp(c, 1.);
+                    let d = (high + falloff[1]).clamp(c, 1.);
                     let _ = write!(
                         masks_xml,
                         "{indent}      <{rdf}:li>\n\
@@ -1345,7 +1384,7 @@ pub(crate) fn write_mask_group_based_corrections(
                          {indent}        {crs}:MaskBlendMode=\"{blend_mode}\"\n\
                          {indent}        {crs}:MaskInverted=\"{inv_str}\"\n\
                          {indent}        {crs}:MaskSyncID=\"{}\"\n\
-                         {indent}        {crs}:MaskValue=\"1.000000\">\n\
+                         {indent}        {crs}:MaskValue=\"1.000000\"{mark}>\n\
                          {indent}       <{crs}:CorrectionRangeMask\n\
                          {indent}        {crs}:Version=\"2\"\n\
                          {indent}        {crs}:Type=\"2\"\n\
@@ -1360,7 +1399,9 @@ pub(crate) fn write_mask_group_based_corrections(
                     );
                     mask_idx += 1;
                 }
-                MaskShape::ColorRange { .. } | MaskShape::Bitmap(_) => {}
+                MaskShape::ColorRange { .. }
+                | MaskShape::Bitmap(_)
+                | MaskShape::DepthRange { .. } => {}
             }
         }
         if masks_xml.is_empty() {
@@ -1484,13 +1525,8 @@ pub(crate) fn write_mask_group_based_corrections(
                     return;
                 }
                 let _ = write!(out, "{indent}   <{crs}:{name}>\n{indent}    <{rdf}:Seq>\n");
-                for [x, y] in &c.points {
-                    let _ = writeln!(
-                        out,
-                        "{indent}     <{rdf}:li>{}, {}</{rdf}:li>",
-                        (x * 255.).round() as i32,
-                        (y * 255.).round() as i32,
-                    );
+                for [x, y] in super::write::steps(c) {
+                    let _ = writeln!(out, "{indent}     <{rdf}:li>{x}, {y}</{rdf}:li>");
                 }
                 let _ = write!(
                     out,

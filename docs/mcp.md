@@ -137,8 +137,8 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |
 | `set_crop` | Sets an explicit normalized `[left, top, right, bottom]` crop rectangle (`rect`) or fits the largest crop of a literal width/height ratio (`aspect`, with optional `center`), as one undo step |
 | `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
-| `create_mask` | Creates a mask from Select Subject, Sky or Background (waiting up to 60 seconds via AI Masks), luminance or color range, or a linear or radial gradient; returns the mask index and fresh state |
-| `add_mask_component` | Adds, subtracts or intersects a Subject, Sky, Background, range or gradient component on an existing `target.mask` |
+| `create_mask` | Creates a mask from Select Subject, Sky or Background (waiting up to 60 seconds via AI Masks), the entire image, a luminance or color range, or a linear or radial gradient; returns the mask index and fresh state |
+| `add_mask_component` | Adds, subtracts or intersects a Subject, Sky, Background, entire-image, range or gradient component on an existing `target.mask` |
 | `invert_mask` | Inverts `target.mask`, or one component when `component` is given, as one undo step |
 | `delete_mask` | Deletes `target.mask`, or one component when `component` is given (deleting the last component deletes the mask), as one undo step |
 | `list_presets` | Lists develop presets with ids, groups and how they fit the open photo |
@@ -164,8 +164,9 @@ listed by `get_capabilities`; Straighten and Detail parameters are global only
 (for `set_parameters`, every parameter in the batch must support masks).
 Parameter values clamp to the allowed range.
 Curve points instead reject invalid coordinates: 2–32 `[input, output]` pairs,
-both values in 0–1, inputs increasing by at least 0.00049. Curves use the editor's
-natural cubic interpolation. They are global; masks do not support curves.
+black at 0 and white at 1, inputs increasing by at least 0.00049. In an HDR edit
+they can go on above white, up to 500/255. Curves use the editor's natural cubic
+interpolation. They are global; masks do not support curves.
 `set_crop` uses normalized 0–1 coordinates of the straightened frame (`[left, top, right, bottom]`,
 width and height at least 0.01) or a literal width/height `aspect` (`"148:100"` or `1.48`)
 with an optional `[x, y]` `center` clamped inside the frame. `get_state` reports the stored

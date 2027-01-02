@@ -156,24 +156,67 @@ pub fn area_luminance(labs: &[[f32; 3]]) -> Option<(f32, f32)> {
     let at = |q: usize| l[(l.len() - 1) * q / 20];
     Some((at(1), at(19)))
 }
-/// Lightness in `[low, high]`, fading linearly over `falloff` outside it.
-pub(crate) fn luminance_weight(low: f32, high: f32, falloff: [f32; 2], lab: [f32; 3]) -> f32 {
-    let l = lab[0].clamp(0., 1.);
-    if l < low {
+/// The Depth Range an area's depth samples (`0` = Near, `1` = Far) make:
+/// from the 5th percentile to the 95th percentile, matching [`area_luminance`].
+/// `None` without samples.
+pub fn area_depth(depths: &[f32]) -> Option<(f32, f32)> {
+    if depths.is_empty() {
+        return None;
+    }
+    let mut d: Vec<f32> = depths.iter().map(|v| v.clamp(0., 1.)).collect();
+    d.sort_by(f32::total_cmp);
+    let at = |q: usize| d[(d.len() - 1) * q / 20];
+    Some((at(1), at(19)))
+}
+/// Scalar value in `[low, high]`, fading linearly over `falloff` outside it.
+pub(crate) fn scalar_range_weight(low: f32, high: f32, falloff: [f32; 2], value: f32) -> f32 {
+    let v = value.clamp(0., 1.);
+    if v < low {
         if falloff[0] <= 0. {
             0.
         } else {
-            (1. - (low - l) / falloff[0]).max(0.)
+            (1. - (low - v) / falloff[0]).max(0.)
         }
-    } else if l > high {
+    } else if v > high {
         if falloff[1] <= 0. {
             0.
         } else {
-            (1. - (l - high) / falloff[1]).max(0.)
+            (1. - (v - high) / falloff[1]).max(0.)
         }
     } else {
         1.
     }
+}
+/// Lightness in `[low, high]`, fading linearly over `falloff` outside it.
+pub(crate) fn luminance_weight(low: f32, high: f32, falloff: [f32; 2], lab: [f32; 3]) -> f32 {
+    scalar_range_weight(low, high, falloff, lab[0])
+}
+/// Normalized depth (`0` = Near, `1` = Far) in `[low, high]`, fading linearly
+/// over `falloff` outside it.
+pub(crate) fn depth_weight(low: f32, high: f32, falloff: [f32; 2], depth: f32) -> f32 {
+    scalar_range_weight(low, high, falloff, depth)
+}
+/// Normalized (`0..=1`) histogram of a 16-bit depth map across `bins` buckets,
+/// for drawing the depth distribution behind the range bar.
+pub fn depth_histogram(
+    bitmap: &rawmakase_model::storage::bitmaps::Bitmap,
+    bins: usize,
+) -> Vec<f32> {
+    if bins == 0 || bitmap.channels != 1 || bitmap.depth != 2 {
+        return Vec::new();
+    }
+    let mut counts = vec![0u32; bins];
+    for chunk in bitmap.data.as_chunks::<2>().0 {
+        let v = u16::from_le_bytes(*chunk) as f32 / 65_535.;
+        let b = ((v * bins as f32).floor() as usize).min(bins - 1);
+        counts[b] += 1;
+    }
+    let max = counts.iter().copied().max().unwrap_or(0);
+    if max == 0 {
+        return vec![0.; bins];
+    }
+    let inv = 1. / max as f32;
+    counts.into_iter().map(|c| c as f32 * inv).collect()
 }
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);

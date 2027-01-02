@@ -300,6 +300,7 @@ enum McpMaskKind {
     Subject,
     Sky,
     Background,
+    EntireImage,
     LuminanceRange,
     ColorRange,
     Linear,
@@ -435,6 +436,12 @@ fn build_mask_source(kind: McpMaskKind, i: MaskShapeInputs) -> Result<MaskSource
                 _ => unreachable!(),
             }
         }
+        McpMaskKind::EntireImage => {
+            if has_lum || has_color || has_linear || has_radial {
+                return extra("entire_image accepts no range or gradient parameters");
+            }
+            MaskSource::EntireImage
+        }
         McpMaskKind::LuminanceRange => {
             if has_color || has_linear || has_radial {
                 return extra("luminance_range accepts only low, high and falloff");
@@ -524,7 +531,7 @@ struct ToneCurve {
     // The doc comment is the schema's description, which MCP clients read as
     // written: its JSON example stays unescaped.
     #[allow(rustdoc::broken_intra_doc_links)]
-    /// 2–32 [input, output] points in 0–1, with strictly increasing inputs at least 0.00049 apart. Example gentle S: [[0,0],[0.25,0.2],[0.75,0.8],[1,1]].
+    /// 2–32 [input, output] points, black at 0 and white at 1, with strictly increasing inputs at least 0.00049 apart. Example gentle S: [[0,0],[0.25,0.2],[0.75,0.8],[1,1]]. In an HDR edit they can go on above white, up to 1.9607843 (four stops).
     points: Vec<[f32; 2]>,
     target: McpTarget,
 }
@@ -866,7 +873,7 @@ impl Server {
         self.send(request, Some(p.target)).await
     }
     #[tool(
-        description = "Replace the RGB, red, green or blue point curve with a natural cubic curve. Coordinates are normalized 0–1. Changes one channel as one undo step, preserving all other curves. Read get_state tone_curve before editing."
+        description = "Replace the RGB, red, green or blue point curve with a natural cubic curve. Coordinates are normalized, 0 black and 1 white; an HDR edit's can go on above white. Changes one channel as one undo step, preserving all other curves. Read get_state tone_curve before editing."
     )]
     async fn set_tone_curve(&self, Parameters(p): Parameters<ToneCurve>) -> CallToolResult {
         let request = Request::Curve {
@@ -1129,7 +1136,7 @@ impl Server {
         self.send(Request::Job { job_id: p.job_id }, None).await
     }
     #[tool(
-        description = "Create a new mask on the open photo as one undo step: subject, sky or background (via the AI Masks extension; waits up to 60 seconds until ready), luminance_range (low, high, optional falloff in 0–1), color_range (point [x, y] or area [x0, y0, x1, y1] in normalized 0–1 developed-photo coordinates matching preview_photo, plus optional amount), linear (from, to in normalized image coordinates -4..=4), or radial (center, radii, optional angle and feather). Returns the new mask index and fresh generation/revision in state."
+        description = "Create a new mask on the open photo as one undo step: subject, sky or background (via the AI Masks extension; waits up to 60 seconds until ready), entire_image (the whole photo), luminance_range (low, high, optional falloff in 0–1), color_range (point [x, y] or area [x0, y0, x1, y1] in normalized 0–1 developed-photo coordinates matching preview_photo, plus optional amount), linear (from, to in normalized image coordinates -4..=4), or radial (center, radii, optional angle and feather). Returns the new mask index and fresh generation/revision in state."
     )]
     async fn create_mask(
         &self,
@@ -1170,7 +1177,7 @@ impl Server {
             .await
     }
     #[tool(
-        description = "Add, subtract or intersect a component (subject, sky, background, luminance_range, color_range, linear or radial) on an existing mask named by target.mask (requires fresh generation and revision). For AI masks, waits up to 60 seconds until ready. Returns the mask and component indices and fresh state."
+        description = "Add, subtract or intersect a component (subject, sky, background, entire_image, luminance_range, color_range, linear or radial) on an existing mask named by target.mask (requires fresh generation and revision). For AI masks, waits up to 60 seconds until ready. Returns the mask and component indices and fresh state."
     )]
     async fn add_mask_component(
         &self,

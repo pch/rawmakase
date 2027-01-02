@@ -252,6 +252,7 @@ fn ran(asked: Provider, stored: impl Fn(Provider) -> bool) -> Provider {
         Provider::NeuralEngine => &[Provider::NeuralEngine, Provider::CoreML, Provider::Cpu],
         Provider::CoreML => &[Provider::CoreML, Provider::Cpu],
         Provider::Cuda => &[Provider::Cuda, Provider::Cpu],
+        Provider::WebGpu => &[Provider::WebGpu, Provider::Cpu],
         Provider::Cpu => &[Provider::Cpu],
     };
     down.iter().copied().find(|p| stored(*p)).unwrap_or(asked)

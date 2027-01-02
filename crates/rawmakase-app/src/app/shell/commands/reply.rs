@@ -255,7 +255,10 @@ pub struct Capabilities {
 pub struct CurveCapabilities {
     pub channels: [&'static str; 4],
     pub point_count: [usize; 2],
+    /// Black to white.
     pub coordinate_range: [u8; 2],
+    /// How far points can go above white, which shows in HDR edits.
+    pub maximum: f32,
     pub minimum_input_spacing: f32,
     pub interpolation: &'static str,
 }

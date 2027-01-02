@@ -1006,6 +1006,8 @@ struct CurveDrag {
     pointer: Pos2,
     /// Whether Alt/Option fine mode was held in the frame before.
     fine: bool,
+    /// How far the axes went when it was grabbed, which `at` is a place on.
+    top: f32,
 }
 /// How near a point, in points, a press grabs it.
 const CURVE_POINT_REACH: f32 = 9.;
@@ -1033,10 +1035,17 @@ pub(in crate::app) struct CurveMenu {
 pub(in crate::app) const CURVE_CHANNEL_NAMES: [&str; 4] = ["RGB", "Red", "Green", "Blue"];
 /// Corner radius of a curve's well.
 const CURVE_RADIUS: f32 = radius::CONTROL;
-/// A curve's well: a dark field with the photo's histogram behind the curve,
-/// grey for RGB and in the channel's color for R, G and B, a quarter grid and
-/// the identity diagonal. `channel` 0 is RGB, 1–3 are R, G, B.
-fn curve_backdrop(ui: &egui::Ui, rect: Rect, histogram: &[[u32; 256]; 3], channel: usize) {
+/// A curve's well: a dark field with the photo's `histogram` behind the curve, grey for
+/// RGB (`channel` 0) and in the channel's color for R, G and B (1–3), over its axis, black
+/// to `top` (above 1 in HDR); a grid of quarters up to white, brighter there, and of stops
+/// above it; and the identity diagonal.
+fn curve_backdrop(
+    ui: &egui::Ui,
+    rect: Rect,
+    histogram: &[[u32; 256]; 3],
+    channel: usize,
+    top: f32,
+) {
     let palette = theme::palette(ui.ctx());
     let painter = ui.painter();
     painter.rect_filled(rect, CURVE_RADIUS, palette.tone(Tone::DEEP));
@@ -1069,9 +1078,12 @@ fn curve_backdrop(ui: &egui::Ui, rect: Rect, histogram: &[[u32; 256]; 3], channe
         }
         painter.add(mesh);
     }
-    let grid = Stroke::new(1., Color32::from_white_alpha(14));
-    for i in 1..4 {
-        let t = i as f32 / 4.;
+    let quarters = (1..4).map(|i| (i as f32 / 4., 14));
+    let stops = (0..4).map(|i| crate::color::hdr_curve::encode((i as f32).exp2()));
+    let stops = stops.map(|e| (e, if e > 1. { 14 } else { 44 }));
+    for (e, alpha) in quarters.chain(stops.filter(|_| top > 1.)) {
+        let grid = Stroke::new(1., Color32::from_white_alpha(alpha));
+        let t = e / top;
         let x = rect.left() + t * rect.width();
         let y = rect.bottom() - t * rect.height();
         painter.line_segment(
@@ -1165,12 +1177,13 @@ pub(in crate::app) fn parametric_curve_ui(
     histogram: &[[u32; 256]; 3],
     targeted: Option<usize>,
     marks: PhotoMarks,
+    top: f32,
 ) {
     let palette = theme::palette(ui.ctx());
     let size = ui.available_width();
     let (outer, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
     let rect = outer.shrink(5.);
-    curve_backdrop(ui, rect, histogram, 0);
+    curve_backdrop(ui, rect, histogram, 0, top);
     let hover = response.hover_pos().filter(|p| rect.contains(*p));
     let hovered_region =
         hover.map(|p| effects.parametric_region((p.x - rect.left()) / rect.width()));
@@ -1298,7 +1311,10 @@ pub(in crate::app) fn parametric_curve_ui(
 /// point; right-click elsewhere opens the menu `menu` describes, and its choice
 /// is returned. `marks` are the photo's marks on the curve; `targeted_point` is
 /// the index of a point the Targeted Adjustment Tool is dragging, lit as one
-/// under the pointer is.
+/// under the pointer is. Both axes go from black to `top`: white, or four stops above
+/// it in HDR ([`crate::model::recipe::Recipe::curve_top`]). A point above it is shown at the
+/// top edge.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn tone_curve_ui(
     ui: &mut egui::Ui,
     curve: &mut crate::color::curve::ToneCurve,
@@ -1307,6 +1323,7 @@ pub(in crate::app) fn tone_curve_ui(
     menu: CurveMenu,
     marks: PhotoMarks,
     targeted_point: Option<usize>,
+    top: f32,
 ) -> Option<CurveMenuChoice> {
     let palette = theme::palette(ui.ctx());
     let id = ui.make_persistent_id("tone-curve-editor");
@@ -1327,6 +1344,14 @@ pub(in crate::app) fn tone_curve_ui(
     }
     state.selected = state.selected.filter(|i| *i < curve.points.len());
     state.dragging = state.dragging.filter(|d| d.point < curve.points.len());
+    // HDR switched meanwhile, by a dial say: the drag ends there, as its place on the
+    // other axes means another tone.
+    if state.dragging.is_some_and(|d| d.top != top) {
+        state.dragging = None;
+        clear_escape_drag(ui.ctx(), id);
+        ui.ctx()
+            .data_mut(|d| d.remove::<crate::color::curve::ToneCurve>(origin_id));
+    }
     let (outer, response) =
         ui.allocate_exact_size(Vec2::splat(ui.available_width()), Sense::click_and_drag());
     {
@@ -1348,15 +1373,19 @@ pub(in crate::app) fn tone_curve_ui(
     let rect = outer.shrink(5.);
     let screen = |p: [f32; 2]| {
         Pos2::new(
-            rect.left() + p[0] * rect.width(),
-            rect.bottom() - p[1] * rect.height(),
+            rect.left() + p[0] / top * rect.width(),
+            rect.bottom() - p[1] / top * rect.height(),
         )
     };
+    // With HDR off a point above white lies at the top edge, where the curve is cut, to be
+    // moved or removed; one right of white is past the axis and isn't shown.
+    let shown = |p: &[f32; 2]| p[0] <= top;
+    let held = |p: [f32; 2]| [p[0], p[1].min(top)];
     let snap = curve.natural;
     let value = |p: Pos2| {
         let p = [
-            (p.x - rect.left()) / rect.width(),
-            (rect.bottom() - p.y) / rect.height(),
+            (p.x - rect.left()) / rect.width() * top,
+            (rect.bottom() - p.y) / rect.height() * top,
         ];
         if snap {
             p.map(|v| (v * 255.).round() / 255.)
@@ -1371,7 +1400,7 @@ pub(in crate::app) fn tone_curve_ui(
         curve
             .points
             .iter()
-            .position(|q| screen(*q).distance(p) < CURVE_POINT_REACH)
+            .position(|q| shown(q) && screen(held(*q)).distance(p) < CURVE_POINT_REACH)
     });
     let (vertical, fine, ctrl_context) = ui.input(|i| {
         (
@@ -1423,14 +1452,13 @@ pub(in crate::app) fn tone_curve_ui(
                 let hit = curve
                     .points
                     .iter()
-                    .position(|q| screen(*q).distance(p) < CURVE_POINT_REACH);
-                let i = hit.unwrap_or_else(|| {
+                    .position(|q| shown(q) && screen(held(*q)).distance(p) < CURVE_POINT_REACH);
+                let i = hit.or_else(|| {
                     // With Alt, as in Lightroom, the point goes on the line, so
                     // adding it doesn't bend the curve.
                     let [x, y] = value(p);
                     let y = if fine {
-                        let line =
-                            crate::color::curve::CurveLut::new(curve).evaluate(x.clamp(0., 1.));
+                        let line = curve.evaluate_to(x.clamp(0., top), top);
                         if snap {
                             (line * 255.).round() / 255.
                         } else {
@@ -1439,19 +1467,22 @@ pub(in crate::app) fn tone_curve_ui(
                     } else {
                         y
                     };
-                    curve.insert([x, y]).index()
+                    let i = curve.insert_to([x, y], top).index();
+                    // The nearest point of a full curve can lie past the axis.
+                    shown(&curve.points[i]).then_some(i)
                 });
-                state.selected = Some(i);
-                if primary_drag_started {
+                state.selected = i;
+                if primary_drag_started && let Some(i) = i {
                     if let Some(snapshot) = pre_drag_curve {
                         ui.ctx().data_mut(|d| d.insert_temp(origin_id, snapshot));
                     }
                     register_escape_drag(ui.ctx(), id);
                     state.dragging = Some(CurveDrag {
                         point: i,
-                        at: screen(curve.points[i]),
+                        at: screen(held(curve.points[i])),
                         pointer: p,
                         fine,
+                        top,
                     });
                 }
             }
@@ -1464,7 +1495,7 @@ pub(in crate::app) fn tone_curve_ui(
         register_escape_drag(ui.ctx(), id);
         if fine && !drag.fine {
             let [vx, vy] = value(drag.at);
-            let [px, py] = curve.points[drag.point];
+            let [px, py] = held(curve.points[drag.point]);
             let actual = screen([px, py]);
             if vx != px {
                 drag.at.x = actual.x;
@@ -1490,7 +1521,8 @@ pub(in crate::app) fn tone_curve_ui(
         } else {
             x
         };
-        curve.move_point(drag.point, [x, y]);
+        let to = keeping_above(curve.points[drag.point], [x, y], top);
+        curve.move_point_to(drag.point, to, top.max(to[1]));
     }
     if response.drag_stopped() {
         state.dragging = None;
@@ -1502,6 +1534,7 @@ pub(in crate::app) fn tone_curve_ui(
         && response.has_focus()
         && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
         && let Some(i) = state.selected
+        && curve.points.get(i).is_some_and(shown)
         && curve.remove(i)
     {
         state.selected = None;
@@ -1513,13 +1546,15 @@ pub(in crate::app) fn tone_curve_ui(
     menu_at_pointer(&response, context && hit.is_none(), |ui| {
         chosen = curve_menu_items(ui, channel, !linear, menu);
     });
-    curve_backdrop(ui, rect, histogram, channel);
-    let plot = crate::color::curve::CurveLut::new(curve);
+    curve_backdrop(ui, rect, histogram, channel, top);
+    let on_curve = |x: f32| [x, curve.evaluate_to(x, top)];
     let color = curve_color(&palette, channel);
+    // In HDR nothing holds the curve at the axes' end: it goes on out of the well.
+    let drawn = if top > 1. { f32::MAX } else { top };
     let pts = (0..=256)
         .map(|i| {
-            let x = i as f32 / 256.;
-            screen([x, plot.evaluate(x)])
+            let x = i as f32 / 256. * top;
+            screen([x, curve.evaluate_to(x, drawn)])
         })
         .collect();
     ui.painter()
@@ -1528,8 +1563,8 @@ pub(in crate::app) fn tone_curve_ui(
     // Hollow handles, filled once selected, haloed while under the pointer or
     // dragged by the Targeted Adjustment Tool.
     let targeted_point = targeted_point.filter(|i| *i < curve.points.len());
-    for (i, p) in curve.points.iter().enumerate() {
-        let p = screen(*p);
+    for (i, p) in curve.points.iter().enumerate().filter(|(_, p)| shown(p)) {
+        let p = screen(held(*p));
         let selected = state.selected == Some(i) || targeted_point == Some(i);
         let hovered = hit == Some(i)
             || state.dragging.is_some_and(|d| d.point == i)
@@ -1549,25 +1584,24 @@ pub(in crate::app) fn tone_curve_ui(
             Stroke::new(1.5, color),
         );
     }
-    draw_photo_marks(ui.painter(), rect, marks, color, |x| {
-        screen([x, plot.evaluate(x)])
+    let on_axis = PhotoMarks {
+        guide: marks.guide.map(|x| x / top),
+        dot: marks.dot.map(|x| x / top),
+    };
+    draw_photo_marks(ui.painter(), rect, on_axis, color, |x| {
+        screen(on_curve(x * top))
     });
     let readout = state
         .dragging
-        .map(|d| curve.points[d.point])
-        .or_else(|| targeted_point.map(|i| curve.points[i]))
+        .map(|d| held(curve.points[d.point]))
+        .or_else(|| targeted_point.map(|i| held(curve.points[i])))
         .or_else(|| {
             pointer.filter(|p| rect.contains(*p)).map(|p| {
                 let [x, _] = value(p);
-                [x, plot.evaluate(x)]
+                on_curve(x)
             })
         })
-        .or_else(|| {
-            marks.dot.map(|x| {
-                let x = x.clamp(0., 1.);
-                [x, plot.evaluate(x)]
-            })
-        });
+        .or_else(|| marks.dot.map(|x| on_curve(x.clamp(0., top))));
     if let Some([x, y]) = readout {
         curve_overlay(ui, rect, &format!("{:.0} → {:.0}", x * 255., y * 255.));
     }
@@ -1585,16 +1619,18 @@ pub(in crate::app) fn tone_curve_ui(
     // The selected point's values, typed. The row stays while none is selected,
     // so selecting one never moves what lies below.
     ui.add_space(space::S);
-    let mut point = state.selected.map(|i| curve.points[i].map(|v| v * 255.));
+    let mut point =
+        (state.selected.map(|i| curve.points[i]).filter(shown)).map(|p| held(p).map(|v| v * 255.));
     let field = ui
         .allocate_ui_with_layout(
             Vec2::new(ui.available_width(), size::CONTROL),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let x = point_field(ui, "Input", point.as_mut().map(|p| &mut p[0]));
+                let most = (top * 255.).round();
+                let x = point_field(ui, "Input", most, point.as_mut().map(|p| &mut p[0]));
                 ui.add_space(space::M);
-                let y = point_field(ui, "Output", point.as_mut().map(|p| &mut p[1]));
+                let y = point_field(ui, "Output", most, point.as_mut().map(|p| &mut p[1]));
                 PointFieldResponse {
                     changed: x.changed || y.changed,
                     drag_started: x.drag_started || y.drag_started,
@@ -1615,7 +1651,8 @@ pub(in crate::app) fn tone_curve_ui(
         if field.changed
             && let (Some(i), Some(point)) = (state.selected, point)
         {
-            curve.move_point(i, point.map(|v| v / 255.));
+            let to = keeping_above(curve.points[i], point.map(|v| v / 255.), top);
+            curve.move_point_to(i, to, top.max(to[1]));
         }
     }
     if field.drag_stopped && !field.drag_started && !field.dragged && state.dragging.is_none() {
@@ -1631,7 +1668,18 @@ pub(in crate::app) fn tone_curve_ui(
     ui.ctx().data_mut(|d| d.insert_temp(id, state));
     chosen
 }
-/// Where the photo shows on a tone curve, as 0–1 inputs.
+/// Where a point at `from` moved to `to` goes, on axes that end at `top`. One whose output
+/// lay above them is shown at their edge, and keeps it until it leaves the edge.
+fn keeping_above(from: [f32; 2], to: [f32; 2], top: f32) -> [f32; 2] {
+    let x = to[0].min(top);
+    if from[1] > top && to[1] >= top {
+        [x, from[1]]
+    } else {
+        [x, to[1].min(top)]
+    }
+}
+/// Where the photo shows on a tone curve, as inputs: 0–1 over the parametric curve's axis,
+/// and up to a point curve's top.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(in crate::app) struct PhotoMarks {
     /// The pixel under the pointer on the photo: a faint vertical guide.
@@ -1724,7 +1772,12 @@ struct PointFieldResponse {
 }
 /// A curve point's Input or Output, 0–255: a quiet caption and a number field,
 /// blank and disabled while no point is selected.
-fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> PointFieldResponse {
+fn point_field(
+    ui: &mut egui::Ui,
+    label: &str,
+    most: f32,
+    value: Option<&mut f32>,
+) -> PointFieldResponse {
     let palette = theme::palette(ui.ctx());
     ui.label(
         egui::RichText::new(label)
@@ -1753,7 +1806,7 @@ fn point_field(ui: &mut egui::Ui, label: &str, value: Option<&mut f32>) -> Point
                     ui.add_sized(
                         size,
                         egui::DragValue::new(value)
-                            .range(0. ..=255.)
+                            .range(0. ..=most)
                             .update_while_editing(false)
                             .speed(1.)
                             .fixed_decimals(0),
