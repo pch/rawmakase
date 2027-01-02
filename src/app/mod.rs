@@ -752,6 +752,7 @@ impl Editor {
                     &session.crop_guides,
                 ),
                 histogram_shown: !session.histogram_hidden,
+                rail_order: session.rail_order.clone(),
                 before_match_lens_profile: session.before_match_lens_profile,
                 slider_keys: crate::app::develop::panels::slider_keys::SliderKeys::new(
                     session.slider_keys,
@@ -914,6 +915,7 @@ impl Editor {
                     self.view.crop_guides,
                 ),
                 histogram_hidden: !self.view.histogram_shown,
+                rail_order: self.view.rail_order.clone(),
                 before_match_lens_profile: self.view.before_match_lens_profile,
                 slider_keys: self.view.slider_keys.on,
                 vectorscope: crate::app::develop::vectorscope_editor::view_to_session(
@@ -1002,6 +1004,8 @@ enum Modal {
     RenamePreset(crate::app::presets::user_presets::PresetRename),
     /// Manage Presets: the groups' order, hidden presets, deleting and importing.
     ManagePresets(crate::app::presets::manager::PresetManager),
+    /// Customize Rail: the order of Develop's right rail and its separators.
+    CustomizeRail,
     /// The virtual copy waiting for the user to confirm its removal.
     RemoveCopy(PhotoId),
     /// A mask Auto Sync carries, waiting for the user to say whether the

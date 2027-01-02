@@ -96,7 +96,7 @@ impl Editor {
         self.core.panels.edit_category = category;
         self.save_panels();
     }
-    fn save_panels(&mut self) {
+    pub(in crate::app) fn save_panels(&mut self) {
         if let Err(e) = self.save_session() {
             self.core
                 .messages

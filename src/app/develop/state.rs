@@ -427,6 +427,8 @@ pub(in crate::app) struct ViewState {
     pub(in crate::app) compare: crate::app::develop::before_after::Compare,
     /// Whether Develop shows the histogram above its panels.
     pub(in crate::app) histogram_shown: bool,
+    /// The right rail's order (see `Session::rail_order`).
+    pub(in crate::app) rail_order: Vec<String>,
     /// The view Before was last shown in, alone, side by side or split, which
     /// the toolbar's Before shows it in again; Before alone at first.
     pub(in crate::app) before_view: crate::app::develop::before_after::Compare,
@@ -582,6 +584,7 @@ impl Default for ViewState {
             viewport: Vec2::ZERO,
             compare: Default::default(),
             histogram_shown: true,
+            rail_order: Vec::new(),
             before_view: crate::app::develop::before_after::Compare::BeforeOnly,
             before_match_lens_profile: false,
             before_peek: None,

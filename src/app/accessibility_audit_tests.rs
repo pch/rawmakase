@@ -654,6 +654,9 @@ fn dialogs_name_every_control_and_their_window() {
     check("Manage Presets", "Manage Presets", &|e, _| {
         e.modal = Some(Modal::ManagePresets(Default::default()));
     });
+    check("Customize Rail", "Customize Rail", &|e, _| {
+        e.modal = Some(Modal::CustomizeRail);
+    });
     check("Keyboard Shortcuts", "Keyboard Shortcuts", &|e, _| {
         e.view.shortcuts = true;
     });
