@@ -180,6 +180,11 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
     assert_eq!(editor.visualized_swatch(), None);
     editor.set_edit_category(crate::model::panels::EditCategory::Color);
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::PointColor;
+    // Nor while a tool's drawer, as Masking's, takes the tab's place.
+    assert_eq!(editor.visualized_swatch(), Some(0));
+    editor.view.set_tool(crate::app::develop::state::Tool::Mask);
+    assert_eq!(editor.visualized_swatch(), None);
+    editor.view.set_tool(crate::app::develop::state::Tool::None);
     // Nor in the Library.
     editor.core.module = Module::Library;
     assert_eq!(editor.visualized_swatch(), None);

@@ -487,18 +487,12 @@ impl Editor {
         let pc = &self.view.masking.point_color_view;
         let shown = pc.visualize
             && self.view.masking.point_color_shown
-            && self.view.is(crate::app::develop::state::Tool::Mask)
-            && self.core.module == crate::app::Module::Develop
+            && self.mask_point_color_available()
             && !self.view.picks_color()
-            && !self.view.compare.before_only()
             && self.view.alt_view.is_none();
         let m = self.selected_mask().filter(|_| shown)?;
-        let recipe = self.core.document.edit.recipe();
-        let mask = &recipe.masks[m];
-        let renders = !mask.hidden
-            && mask.amount > 0.
-            && !mask.components.is_empty()
-            && recipe.treatment() == crate::model::recipe::Treatment::Color;
+        let mask = &self.core.document.edit.recipe().masks[m];
+        let renders = !mask.hidden && mask.amount > 0. && !mask.components.is_empty();
         pc.selected
             .filter(|i| renders && *i < mask.point_colors.len())
             .map(|i| (m, i))

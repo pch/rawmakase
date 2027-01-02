@@ -7479,6 +7479,41 @@ fn swatch_editor(ctx: &egui::Context) -> Editor {
     editor
 }
 
+/// Shows Presets, Looks and History where Masking's drawer is, or puts them away again.
+fn toggle_presets(editor: &mut Editor) {
+    use crate::app::shell::panels::{PanelChange, WorkspacePanel};
+    assert!(editor.change_panels(PanelChange::Toggle(WorkspacePanel::Presets)));
+}
+
+/// The dropper goes with its section: with Presets in the drawer's place, or in black &
+/// white, it is put away, and it isn't out again once the section is back.
+#[test]
+fn a_masks_point_color_dropper_goes_with_its_section() {
+    let ctx = egui::Context::default();
+    type Act = fn(&mut Editor);
+    let acts: [(&str, Act, Act); 2] = [
+        ("Presets", toggle_presets, toggle_presets),
+        (
+            "black & white",
+            |e| e.core.document.edit.setup_mut().effects.monochrome = true,
+            |e| e.core.document.edit.setup_mut().effects.monochrome = false,
+        ),
+    ];
+    for (why, hide, show) in acts {
+        let mut editor = swatch_editor(&ctx);
+        let id = editor.core.document.edit.mask_id(0).unwrap();
+        editor.toggle_mask_point_color_pick(id);
+        editor.reconcile_view();
+        assert_eq!(editor.point_color_pick_mask(), Some(0), "{why}");
+        hide(&mut editor);
+        editor.reconcile_view();
+        assert!(!editor.view.picks_color(), "{why}");
+        show(&mut editor);
+        editor.reconcile_view();
+        assert_eq!(editor.point_color_pick_mask(), None, "{why}");
+    }
+}
+
 fn finish_sample(editor: &mut Editor, ctx: &egui::Context) {
     let start = std::time::Instant::now();
     while editor.core.document.point_color_pick.is_running() {
@@ -7538,7 +7573,11 @@ fn a_masks_point_color_sample_is_dropped_with_its_dropper() {
     use crate::app::develop::state::Tool;
     let ctx = egui::Context::default();
     type Act = fn(&mut Editor);
-    let acts: [(&str, Act); 6] = [
+    let acts: [(&str, Act); 8] = [
+        ("Presets", toggle_presets),
+        ("black & white", |e| {
+            e.core.document.edit.setup_mut().effects.monochrome = true
+        }),
         ("toggled", |e| {
             let id = e.core.document.edit.mask_id(0).unwrap();
             e.toggle_mask_point_color_pick(id);
@@ -7603,7 +7642,8 @@ fn a_masks_visualize_range_shows_with_its_section() {
     assert!(!editor.core.document.edit.recipe().visualizes_range());
 
     type Act = fn(&mut Editor);
-    let acts: [(&str, Act, Act); 5] = [
+    let acts: [(&str, Act, Act); 6] = [
+        ("Presets", toggle_presets, toggle_presets),
         (
             "folded",
             |e| e.view.masking.point_color_shown = false,

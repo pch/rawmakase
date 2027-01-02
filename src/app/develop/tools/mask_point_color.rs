@@ -42,14 +42,36 @@ pub(super) fn section(
 }
 
 impl Editor {
-    /// The mask whose Point Color dropper is out, where Masking shows the edited photo.
+    /// Whether Masking is where the photo is edited and a mask's Point Color can work:
+    /// Develop (not Before), the drawer showing (not Presets / Looks / History), and a
+    /// color photo. As [`Self::point_color_tab_shown`] says of the photo's own.
+    pub(in crate::app) fn mask_point_color_available(&self) -> bool {
+        self.view.is(Tool::Mask)
+            && self.core.module == crate::app::Module::Develop
+            && !self.view.compare.before_only()
+            && !self
+                .core
+                .panels
+                .of(crate::app::Module::Develop)
+                .shown(crate::app::shell::panels::WorkspacePanel::Presets)
+            && self.core.document.edit.recipe().treatment()
+                == crate::model::recipe::Treatment::Color
+    }
+    /// The mask whose Point Color dropper is out, where its section can show.
     pub(in crate::app) fn point_color_pick_mask(&self) -> Option<usize> {
-        let id = self.view.masking.point_color_pick().filter(|_| {
-            self.view.is(Tool::Mask)
-                && self.core.module == crate::app::Module::Develop
-                && !self.view.compare.before_only()
-        })?;
+        let id = self
+            .view
+            .masking
+            .point_color_pick()
+            .filter(|_| self.mask_point_color_available())?;
         self.core.document.edit.mask_index(id)
+    }
+    /// Puts a mask's Point Color dropper away where its section can't show, so a click
+    /// never adds a hidden swatch.
+    pub(in crate::app) fn settle_mask_point_color_pick(&mut self) {
+        if self.view.masking.point_color_pick().is_some() && !self.mask_point_color_available() {
+            self.view.masking.drop_eyedropper(&self.context);
+        }
     }
     /// Takes up the dropper for `mask`'s swatches, or puts it away.
     pub(super) fn toggle_mask_point_color_pick(&mut self, mask: MaskId) {

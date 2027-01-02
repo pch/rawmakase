@@ -70,6 +70,7 @@ impl Editor {
         {
             self.view.set_tool(crate::app::develop::state::Tool::None);
         }
+        self.settle_mask_point_color_pick();
         // Defringe's fringe color selector goes with Lens Corrections › Manual:
         // switching to Profile, another Edit category, or Presets/Looks/History
         // puts it away so a click never edits hidden Defringe sliders.
