@@ -232,16 +232,6 @@ impl HdrTransfer {
     }
 }
 
-impl HdrTransfer {
-    /// The highest level a file with this transfer holds, 1 being graphics white.
-    pub fn most(self) -> f32 {
-        match self {
-            Self::Pq => 10_000. / GRAPHICS_WHITE_NITS,
-            Self::Hlg => HLG_PEAK_NITS / GRAPHICS_WHITE_NITS,
-            Self::Linear => f32::INFINITY,
-        }
-    }
-}
 impl HdrOutput {
     /// Encodes one pixel of an HDR master (linear ProPhoto, 1 = graphics white) whose
     /// channels may reach `peak`: in the gamut, out-of-gamut channels clipped at 0 and
@@ -265,18 +255,25 @@ impl HdrOutput {
 }
 
 impl HdrOutput {
-    /// The light an encoded pixel holds: its transfer inverted, then its gamut's
-    /// linear RGB converted to linear ProPhoto (D50), 1 = graphics white, signed
+    /// The light an encoded pixel holds, 1 = graphics white, in its gamut's RGB: its
+    /// transfer inverted.
+    pub fn light(self, signal: [f32; 3]) -> [f32; 3] {
+        match self.transfer {
+            HdrTransfer::Pq => signal.map(|v| pq_decode(v) / GRAPHICS_WHITE_NITS),
+            HdrTransfer::Hlg => hlg_decode(signal, self.gamut.luminance()),
+            HdrTransfer::Linear => signal,
+        }
+    }
+    /// The light an encoded pixel holds ([`Self::light`]), converted from its gamut's
+    /// linear RGB to linear ProPhoto (D50), 1 = graphics white, signed
     /// values kept. The inverse of [`HdrOutput::encode`] inside what it represents;
     /// what `encode` clipped (out-of-gamut channels, PQ above 10,000 cd/m², HLG
     /// channels above 1 after its inverse OOTF) and rolled off doesn't come back.
     pub fn decode(self, signal: [f32; 3]) -> [f32; 3] {
-        let rgb = match self.transfer {
-            HdrTransfer::Pq => signal.map(|v| pq_decode(v) / GRAPHICS_WHITE_NITS),
-            HdrTransfer::Hlg => hlg_decode(signal, self.gamut.luminance()),
-            HdrTransfer::Linear => signal,
-        };
-        super::mul(super::inverse(self.gamut.prophoto_to_rgb()), rgb)
+        super::mul(
+            super::inverse(self.gamut.prophoto_to_rgb()),
+            self.light(signal),
+        )
     }
 }
 
@@ -384,23 +381,6 @@ pub fn hlg_inverse_oetf(signal: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The most a transfer holds is its full signal, and a little less isn't.
-    #[test]
-    fn the_most_a_transfer_holds_is_its_full_signal() {
-        for transfer in [HdrTransfer::Pq, HdrTransfer::Hlg] {
-            let output = HdrOutput {
-                gamut: HdrGamut::Rec2020,
-                transfer,
-                gain_map: false,
-            };
-            let white = crate::color::mul(crate::camera_profiles::RGB_TO_PRO, [1.; 3]);
-            let at = |level: f32| output.encode(white.map(|v| v * level), f32::INFINITY)[1];
-            assert!((at(transfer.most()) - 1.).abs() < 1e-3, "{transfer:?}");
-            assert!(at(0.9 * transfer.most()) < 0.999, "{transfer:?}");
-        }
-        assert_eq!(HdrTransfer::Linear.most(), f32::INFINITY);
-    }
 
     /// The construction from chromaticities gives the gamuts' own published
     /// matrices for their chromaticities, and every other primaries' white comes out

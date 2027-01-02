@@ -81,7 +81,7 @@ pub struct Noted {
     pub over_limit: Option<super::OverLimit>,
     /// The size of the image written, in pixels.
     pub size: (u32, u32),
-    /// An HDR export's highest level, 1 being graphics white.
+    /// How bright an HDR export gets ([`Prepared::hdr_peak`]).
     pub hdr_peak: Option<f32>,
     /// Extension filter notices (missing, incompatible, HDR-skipped, or runtime faults).
     pub filters: Vec<crate::develop::filters::FilterNotice>,
@@ -277,7 +277,8 @@ pub struct Prepared {
     pub embed: Embed,
     /// What the export has to say besides "Exported".
     pub notice: Option<String>,
-    /// An HDR master's highest level, 1 being graphics white.
+    /// How bright an HDR export gets, 1 being graphics white: the brightest channel of its
+    /// pixels' light in their gamut, or the headroom a gain map states.
     pub hdr_peak: Option<f32>,
     /// Extension filter notices captured at resolution time or raised during rendering.
     pub filter_notices: Vec<crate::develop::filters::FilterNotice>,
@@ -574,8 +575,9 @@ fn prepare_inner(
                     }
                     w.apply(&mut base);
                 }
-                hdr_peak = Some(master.brightest());
-                super::Pixels::GainMap(super::GainMapPixels::new(base, &master)?)
+                let pair = super::GainMapPixels::new(base, &master)?;
+                hdr_peak = Some(pair.metadata.peak());
+                super::Pixels::GainMap(pair)
             } else {
                 let (mut master, rt_notices) = backend.render_hdr_with_filters(
                     &image,
@@ -592,8 +594,9 @@ fn prepare_inner(
                     notice =
                         Some("the watermark's text has no characters its font can draw".into());
                 }
-                hdr_peak = Some(master.brightest().min(output.transfer.most()));
-                super::Pixels::Hdr(super::HdrPixels::encode(&master, output))
+                let pixels = super::HdrPixels::encode(&master, output);
+                hdr_peak = Some(pixels.brightest());
+                super::Pixels::Hdr(pixels)
             }
         }
         None => {

@@ -224,8 +224,9 @@ pub struct Exported {
     pub width: u32,
     /// Its height in pixels.
     pub height: u32,
-    /// An HDR export's highest level, 1 being graphics white: how far above
-    /// SDR white its brightest pixel is. `None` for an SDR export.
+    /// How bright an HDR export gets, 1 being graphics white: the brightest channel of its
+    /// light in the file's gamut, before it is rounded to the file's samples or compressed,
+    /// or the headroom a gain map states. `None` for an SDR export.
     pub hdr_peak: Option<f32>,
     /// What the export has to say about the file, in the order it found it:
     /// most exports have nothing to say.

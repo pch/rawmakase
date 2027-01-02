@@ -118,6 +118,16 @@ impl HdrPixels {
             output,
         }
     }
+    /// The brightest channel of the light the file holds, 1 = graphics white: in its gamut,
+    /// where a saturated color's can be above the master's, and as far as its transfer
+    /// reaches.
+    pub fn brightest(&self) -> f32 {
+        use rayon::prelude::*;
+        self.pixels
+            .par_iter()
+            .map(|p| self.output.light(*p).into_iter().fold(0., f32::max))
+            .reduce(|| 0., f32::max)
+    }
 }
 impl Pixels {
     pub fn width(&self) -> u32 {

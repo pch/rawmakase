@@ -1142,8 +1142,9 @@ fn developer_output(
                     cancel,
                 )?
             };
-            let (w, h, peak) = (master.width, master.height, master.brightest());
-            let pixels = export::Pixels::GainMap(export::GainMapPixels::new(base, &master)?);
+            let pair = export::GainMapPixels::new(base, &master)?;
+            let (w, h, peak) = (master.width, master.height, pair.metadata.peak());
+            let pixels = export::Pixels::GainMap(pair);
             (w, h, peak, pixels, notices)
         } else {
             let (master, notices) = backend.render_hdr_with_filters(
@@ -1155,8 +1156,9 @@ fn developer_output(
                 cancel,
             )?;
             let (w, h) = (master.width, master.height);
-            let peak = master.brightest().min(encoding.transfer.most());
-            let pixels = export::Pixels::Hdr(export::HdrPixels::encode(&master, encoding));
+            let pixels = export::HdrPixels::encode(&master, encoding);
+            let peak = pixels.brightest();
+            let pixels = export::Pixels::Hdr(pixels);
             (w, h, peak, pixels, notices)
         };
         for notice in &notices {

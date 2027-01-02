@@ -46,6 +46,10 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    /// The alternate's headroom as a multiple of graphics white.
+    pub fn peak(&self) -> f32 {
+        self.alternate_headroom.exp2()
+    }
     /// The metadata as ISO 21496-1 serialises it: versions, flags (base color space,
     /// one channel, a denominator per value), then the headrooms and the channel's
     /// minimum, maximum, gamma and offsets, each a numerator and a denominator.
