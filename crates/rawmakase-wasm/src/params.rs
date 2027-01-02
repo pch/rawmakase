@@ -15,7 +15,7 @@ use rawmakase_cancel::Cancel;
 use rawmakase_engine::develop;
 use rawmakase_model::{
     camera_data::{CameraImage, Metadata},
-    color::curve::ToneCurve,
+    color::curve::{TOP, ToneCurve},
     model::{
         color_grading::{
             Region, hue_degrees, hue_from_degrees, luminance_from_percent, saturation_from_percent,
@@ -137,7 +137,8 @@ pub struct ColorGradingPatch {
     pub balance: Option<f32>,
 }
 
-/// Point curves for Master RGB and individual R/G/B channels (`[[x, y], ...]` in `0..=1`).
+/// Point curves for Master RGB and individual R/G/B channels (`[[x, y], ...]`, black at 0
+/// and white at 1; an HDR edit's can go on above white, to 500/255).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurvesState {
@@ -911,7 +912,7 @@ fn sanitize_curve(raw: &[[f32; 2]]) -> Result<ToneCurve> {
     let mut points: Vec<[f32; 2]> = raw
         .iter()
         .filter(|p| p[0].is_finite() && p[1].is_finite())
-        .map(|p| [p[0].clamp(0., 1.), p[1].clamp(0., 1.)])
+        .map(|p| p.map(|v| v.clamp(0., TOP)))
         .collect();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
     // Deduplicate points closer than MIN_INPUT_SPACING.
@@ -935,7 +936,7 @@ fn sanitize_curve(raw: &[[f32; 2]]) -> Result<ToneCurve> {
         smooth: true,
         natural: true,
     };
-    curve.validate()?;
+    curve.validate_extended()?;
     Ok(curve)
 }
 

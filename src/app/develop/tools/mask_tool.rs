@@ -4419,6 +4419,7 @@ impl Editor {
                                 menu,
                                 marks,
                                 None,
+                                1.,
                             )
                         })
                         .inner;
@@ -5083,6 +5084,8 @@ fn mask_curve_menu_choice(
             let Some((from, curve)) = copied_curve.clone() else {
                 return;
             };
+            // A mask's curves end at white.
+            let curve = curve.cut_at_white();
             let dst = target(curves, channel);
             if *dst == curve {
                 return;

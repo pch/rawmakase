@@ -11,7 +11,7 @@
 //!   the render interpolates them.
 //!
 //! The band most involved moves with the pointer and the others in proportion.
-use crate::color::curve::{CurveLut, Inserted, ToneCurve};
+use crate::color::curve::{Inserted, ToneCurve};
 use crate::develop::effects::EffectsRendering;
 use crate::model::panels::{Panel, PanelState};
 use crate::model::recipe::Recipe;
@@ -71,10 +71,13 @@ impl HslChannel {
 /// A pixel as the controls the tool drives see it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TargetSample {
-    /// The parametric curve's input luma, 0–1.
+    /// The parametric curve's input luma, 0–1 over its axis.
     pub tone: f32,
-    /// Encoded ProPhoto RGB entering the tone curves, 0–1.
+    /// Encoded ProPhoto RGB entering the tone curves, 0–1, or above 1 for an HDR edit's
+    /// light above white.
     pub curve_input: [f32; 3],
+    /// How far the tone curves' axes go for the photo ([`Recipe::curve_top`]).
+    pub curve_top: f32,
     /// Linear ProPhoto RGB where the color mixer works.
     pub mixer: [f32; 3],
     /// Oklab where the black & white mix takes the hue.
@@ -82,21 +85,27 @@ pub struct TargetSample {
 }
 
 /// The Rec. 601 luma of an encoded RGB triple (0–1), as the tone curves use it.
-pub fn curve_luma([r, g, b]: [f32; 3]) -> f32 {
-    (0.299 * r + 0.587 * g + 0.114 * b).clamp(0., 1.)
+pub fn curve_luma(rgb: [f32; 3]) -> f32 {
+    luma(rgb, 1.)
+}
+/// [`curve_luma`] of a triple within 0–`top`.
+fn luma([r, g, b]: [f32; 3], top: f32) -> f32 {
+    (0.299 * r + 0.587 * g + 0.114 * b).clamp(0., top)
 }
 
-/// The input coordinate (0–1) of a pixel on `mode`, given its encoded ProPhoto
-/// RGB entering the tone curves (`curve_input`) and the current [`Recipe`].
-pub fn curve_input_value(curve_input: [f32; 3], mode: CurveMode, r: &Recipe) -> f32 {
+/// The input coordinate of a pixel on `mode`, given its encoded ProPhoto RGB entering
+/// the tone curves (`curve_input`), the current [`Recipe`] and how far the curves' axes go
+/// (`top`, [`Recipe::curve_top`]): 0–`top` on a point curve, and 0–1 over the parametric
+/// curve's whole axis.
+pub fn curve_input_value(curve_input: [f32; 3], mode: CurveMode, r: &Recipe, top: f32) -> f32 {
     match mode {
-        CurveMode::Parametric => curve_luma(curve_input),
+        CurveMode::Parametric => luma(curve_input, top) / top,
         CurveMode::Point(channel) => {
-            let (rgb, channels) = super::pipeline::point_curve_inputs(curve_input, r);
+            let (rgb, channels) = super::pipeline::point_curve_inputs(curve_input, r, top > 1.);
             if channel == 0 {
-                curve_luma(rgb)
+                luma(rgb, top)
             } else {
-                channels[(channel - 1).min(2)].clamp(0., 1.)
+                channels[(channel - 1).min(2)].clamp(0., top)
             }
         }
     }
@@ -154,14 +163,16 @@ fn point_curve_mut(r: &mut Recipe, channel: usize) -> &mut ToneCurve {
 pub struct PointCurveDrag {
     /// 0 is RGB, 1–3 are Red, Green and Blue.
     pub channel: usize,
-    /// Input coordinate of the dragged point (0–1).
+    /// Input coordinate of the dragged point, 0–`top`.
     pub input: f32,
-    /// Output coordinate of the dragged point (0–1) before this drag.
+    /// Output coordinate of the dragged point before this drag.
     pub start_output: f32,
     /// Index of the point in the curve while this drag is applied.
     pub point_index: usize,
     /// Whether this drag inserts a new point (rather than moving an existing one).
     pub added: bool,
+    /// How far the curve's axes go ([`TargetSample::curve_top`]).
+    pub top: f32,
 }
 
 impl PointCurveDrag {
@@ -172,10 +183,11 @@ impl PointCurveDrag {
     /// the curve doesn't move instead.
     pub fn new(channel: usize, sample: &TargetSample, start: &Recipe) -> Option<Self> {
         let channel = channel.min(3);
-        let raw_x = curve_input_value(sample.curve_input, CurveMode::Point(channel), start);
+        let top = sample.curve_top;
+        let raw_x = curve_input_value(sample.curve_input, CurveMode::Point(channel), start, top);
         let start_curve = point_curve(start, channel);
         let snap = |v: f32| {
-            let v = v.clamp(0., 1.);
+            let v = v.clamp(0., top);
             if start_curve.natural {
                 (v * 255.).round() / 255.
             } else {
@@ -187,33 +199,39 @@ impl PointCurveDrag {
             .points
             .iter()
             .enumerate()
-            .filter(|(_, p)| (p[0] - x).abs() <= POINT_SNAP_DISTANCE)
+            .filter(|(_, p)| p[0] <= top && (p[0] - x).abs() <= POINT_SNAP_DISTANCE)
             .min_by(|(_, a), (_, b)| (a[0] - x).abs().total_cmp(&(b[0] - x).abs()))
         {
             return Some(Self {
                 channel,
                 input: pt[0],
-                start_output: pt[1],
+                // One above white lies at white where the curve is cut there.
+                start_output: pt[1].min(top),
                 point_index: i,
                 added: false,
+                top,
             });
         }
-        let start_output = snap(CurveLut::new(start_curve).evaluate(x));
+        let start_output = snap(start_curve.evaluate_to(x, top));
         let mut probe = start_curve.clone();
-        match probe.insert([x, start_output]) {
+        match probe.insert_to([x, start_output], top) {
             Inserted::Added(i) => Some(Self {
                 channel,
                 input: x,
                 start_output,
                 point_index: i,
                 added: true,
+                top,
             }),
+            // Past the axis, just beyond white: out of reach here.
+            Inserted::Existing(i) if start_curve.points[i][0] > top => None,
             Inserted::Existing(i) => Some(Self {
                 channel,
                 input: start_curve.points[i][0],
-                start_output: start_curve.points[i][1],
+                start_output: start_curve.points[i][1].min(top),
                 point_index: i,
                 added: false,
+                top,
             }),
             Inserted::Full(_) => None,
         }
@@ -233,7 +251,8 @@ impl PointCurveDrag {
                 v
             }
         };
-        let y = snap((self.start_output + amount).clamp(0., 1.));
+        let top = self.top;
+        let y = snap((self.start_output + amount).clamp(0., top));
         // Back where it started (or not moved yet): the curve and the panel as
         // they were. Moving a point would turn the panel on and make a legacy
         // straight-segment curve smooth, which would be an edit nobody made. A
@@ -248,9 +267,9 @@ impl PointCurveDrag {
         r.panels.set(Panel::ToneCurve, PanelState::On);
         let mut curve = start_curve.clone();
         if self.added {
-            curve.insert([self.input, self.start_output]);
+            curve.insert_to([self.input, self.start_output], top);
         }
-        curve.move_point(self.point_index, [self.input, y]);
+        curve.move_point_to(self.point_index, [self.input, y], top);
         *point_curve_mut(r, self.channel) = curve;
     }
 
@@ -477,6 +496,7 @@ mod tests {
         TargetSample {
             tone: 0.5,
             curve_input: [0.5; 3],
+            curve_top: 1.,
             mixer: [0.5; 3],
             color,
         }
@@ -718,6 +738,63 @@ mod tests {
         }
     }
 
+    /// In HDR a drag on light above white takes hold of the point curve there, and the
+    /// parametric curve's axis goes just as far.
+    #[test]
+    fn a_drag_on_light_above_white_moves_the_curve_there() {
+        let mut r = Recipe::default();
+        let bright = TargetSample {
+            tone: 0.8,
+            curve_input: [1.5; 3],
+            ..sample([0.9, 0., 0.])
+        };
+        let sdr = PointCurveDrag::new(0, &bright, &r).unwrap();
+        assert_eq!((sdr.input, sdr.added), (1., false));
+        r.hdr.enabled = true;
+        let top = r.curve_top(None);
+        assert_eq!(top, crate::color::curve::TOP);
+        let bright = TargetSample {
+            curve_top: top,
+            ..bright
+        };
+        let drag = PointCurveDrag::new(0, &bright, &r).unwrap();
+        assert!(
+            drag.added && (drag.input - 1.5).abs() < 1. / 255.,
+            "{drag:?}"
+        );
+        assert!((drag.start_output - 1.5).abs() < 1. / 255., "{drag:?}");
+        let mut lowered = r.clone();
+        drag.apply(&r, -0.2, &mut lowered);
+        assert!((lowered.curve.points[2][1] - 1.3).abs() < 1. / 255.);
+        lowered.checked().unwrap();
+        // The red curve takes in what the master curve gives.
+        let red = curve_input_value([1.5; 3], CurveMode::Point(1), &lowered, top);
+        assert!((red - 1.3).abs() < 0.01, "{red}");
+        let x = curve_input_value([1.5; 3], CurveMode::Parametric, &r, top);
+        assert!((x - 1.5 / top).abs() < 1e-5, "{x}");
+        // With HDR off the curve is cut at white, and a point that goes above it is dragged
+        // from there.
+        r.curve.points = vec![[0., 0.], [0.5, 1.25], [1., 1.], [top, top]];
+        r.hdr.enabled = false;
+        let gray = TargetSample {
+            curve_input: [0.5; 3],
+            curve_top: r.curve_top(None),
+            ..bright
+        };
+        let drag = PointCurveDrag::new(0, &gray, &r).unwrap();
+        assert_eq!((drag.point_index, drag.start_output), (1, 1.));
+        let mut nudged = r.clone();
+        drag.apply(&r, -0.2, &mut nudged);
+        assert!((nudged.curve.points[1][1] - 0.8).abs() < 1. / 255.);
+        // One just past white isn't there to take hold of, near as it is.
+        r.curve.points = vec![[0., 0.], [1.0005, 1.4], [top, top]];
+        let white = TargetSample {
+            curve_input: [1.; 3],
+            ..gray
+        };
+        assert_eq!(PointCurveDrag::new(0, &white, &r), None);
+    }
+
     #[test]
     fn curve_input_value_follows_preceding_curves_per_channel() {
         let mut r = Recipe::default();
@@ -725,10 +802,10 @@ mod tests {
         r.effects.parametric = [0., 0., 0.5, 0.];
         r.curve.points = vec![[0., 0.], [0.5, 0.65], [1., 1.]];
         let rgb = [0.7, 0.5, 0.3];
-        let param_x = curve_input_value(rgb, CurveMode::Parametric, &r);
-        let rgb_x = curve_input_value(rgb, CurveMode::Point(0), &r);
-        let red_x = curve_input_value(rgb, CurveMode::Point(1), &r);
-        let blue_x = curve_input_value(rgb, CurveMode::Point(3), &r);
+        let param_x = curve_input_value(rgb, CurveMode::Parametric, &r, 1.);
+        let rgb_x = curve_input_value(rgb, CurveMode::Point(0), &r, 1.);
+        let red_x = curve_input_value(rgb, CurveMode::Point(1), &r, 1.);
+        let blue_x = curve_input_value(rgb, CurveMode::Point(3), &r, 1.);
         // Parametric lights lift the input seen by the RGB point curve.
         assert!(rgb_x > param_x, "rgb_x={rgb_x} param_x={param_x}");
         // Red channel sees a higher input than Blue channel.

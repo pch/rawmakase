@@ -77,13 +77,17 @@ pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
 /// render at 1×.
 pub const AI_UPSCALE_SCHEMA: u32 = 22;
+/// The version a recipe whose point curves have points above white is written as:
+/// releases before those read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather than
+/// fail on a point they call invalid.
+pub const EXTENDED_CURVES_SCHEMA: u32 = 23;
 /// The version a recipe with an Entire Image mask component is written as in
 /// saved envelopes (native presets, legacy sidecars, CLI `--recipe`): releases
-/// before it read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather than fail on
-/// the unknown [`MaskShape`](crate::model::masks::MaskShape). Version-7 catalogs
-/// store masks without an envelope; their earlier readers fail to read the mask
-/// and keep the edit's rows as stored.
-pub const ENTIRE_IMAGE_SCHEMA: u32 = 23;
+/// before it read up to [`EXTENDED_CURVES_SCHEMA`] and refuse it rather than
+/// fail on the unknown [`MaskShape`](crate::model::masks::MaskShape). Version-7
+/// catalogs store masks without an envelope; their earlier readers fail to read
+/// the mask and keep the edit's rows as stored.
+pub const ENTIRE_IMAGE_SCHEMA: u32 = 24;
 /// The newest version this release reads.
 pub const NEWEST: u32 = ENTIRE_IMAGE_SCHEMA;
 
@@ -91,6 +95,8 @@ pub const NEWEST: u32 = ENTIRE_IMAGE_SCHEMA;
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
     if recipe.uses_entire_image_mask() {
         ENTIRE_IMAGE_SCHEMA
+    } else if recipe.uses_extended_curves() {
+        EXTENDED_CURVES_SCHEMA
     } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
     } else if recipe.uses_local_curves() {
@@ -287,14 +293,39 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] {
+        for version in 12..=24 {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 24, "pipeline": 24, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 25, "pipeline": 25, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
+    }
+    /// A point curve that goes on above white is saved in a version earlier releases refuse,
+    /// and read back as it was; any other keeps its version.
+    #[test]
+    fn curves_above_white_need_their_own_version() {
+        use crate::model::recipe::Recipe;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        r.curve.points = vec![[0., 0.], [1., 0.9]];
+        assert_eq!(super::schema_for(&r), super::HDR_SCHEMA);
+        r.curve.points.push([crate::color::curve::TOP; 2]);
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        assert_eq!(
+            super::from_text(&super::to_text(&r)).unwrap().curve,
+            r.curve
+        );
+        r.checked().unwrap();
+        let mut r = Recipe::default();
+        r.effects.channels[2].points = vec![[0., 0.], [0.5, 1.2]];
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        r.checked().unwrap();
+        // A mask's curves end at white.
+        let mut mask = crate::model::masks::MaskGroup::default();
+        mask.curves.master.points = vec![[0., 0.], [0.5, 1.2]];
+        assert!(mask.curves.validate().is_err());
     }
     /// A recipe saved by an earlier release, with every setting that chose its engine
     /// or an operator: they are dropped, its sliders and a newer release's setting kept.
@@ -591,20 +622,18 @@ mod tests {
         const { assert!(super::AI_UPSCALE_SCHEMA > super::LOCAL_CURVES_SCHEMA) };
     }
 
-    /// An Entire Image mask needs schema 23, over every other setting's, and a
-    /// release that reads up to 22 refuses it; without one the version stays.
+    /// An Entire Image mask needs schema 24, over every other setting's, and a
+    /// release that reads up to 23 refuses it; without one the version stays.
     #[test]
     fn an_entire_image_mask_is_saved_as_its_own_schema() {
         use super::super::{
-            ai_upscale::AiUpscale,
             masks::{MaskComponent, MaskGroup, MaskShape},
             recipe::Recipe,
         };
-        let mut r = Recipe {
-            ai_upscale: AiUpscale { enabled: true },
-            ..Default::default()
-        };
-        assert_eq!(super::schema_for(&r), super::AI_UPSCALE_SCHEMA);
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        r.curve.points = vec![[0., 0.], [1., 0.9], [crate::color::curve::TOP; 2]];
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
         r.masks = vec![MaskGroup {
             components: vec![MaskComponent::new(MaskShape::EntireImage)],
             ..Default::default()
@@ -612,7 +641,7 @@ mod tests {
         assert_eq!(super::schema_for(&r), super::ENTIRE_IMAGE_SCHEMA);
         let text = super::to_text(&r);
         let saved = serde_json::from_str(&text).unwrap();
-        assert!(!super::reads(&saved, super::AI_UPSCALE_SCHEMA));
+        assert!(!super::reads(&saved, super::EXTENDED_CURVES_SCHEMA));
         assert!(super::reads(&saved, super::NEWEST));
         let read = super::from_text(&text).unwrap();
         assert_eq!(read.masks, r.masks);

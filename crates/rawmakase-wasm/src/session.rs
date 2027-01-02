@@ -1530,6 +1530,27 @@ mod tests {
         assert!(!manual.active_preset.as_ref().unwrap().supports_amount);
     }
 
+    /// A curve that goes on above white, as an HDR preset's, comes back from the page as
+    /// it went out.
+    #[test]
+    fn a_curve_above_white_round_trips_through_the_page() {
+        let mut session = Session::new();
+        session
+            .open_photo(sample_jpeg_bytes(), "curve.jpg", 800)
+            .unwrap();
+        let points = vec![[0., 0.], [1., 180. / 255.], [500. / 255., 476. / 255.]];
+        let state = session
+            .set_params(ParamsPatch {
+                curves: Some(crate::params::CurvesPatch {
+                    master: Some(points.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(state.params.curves.master, points);
+    }
+
     #[test]
     fn drag_gesture_records_single_undo_step_back_to_pre_drag_state() {
         let mut session = Session::new();

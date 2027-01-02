@@ -531,7 +531,7 @@ struct ToneCurve {
     // The doc comment is the schema's description, which MCP clients read as
     // written: its JSON example stays unescaped.
     #[allow(rustdoc::broken_intra_doc_links)]
-    /// 2–32 [input, output] points in 0–1, with strictly increasing inputs at least 0.00049 apart. Example gentle S: [[0,0],[0.25,0.2],[0.75,0.8],[1,1]].
+    /// 2–32 [input, output] points, black at 0 and white at 1, with strictly increasing inputs at least 0.00049 apart. Example gentle S: [[0,0],[0.25,0.2],[0.75,0.8],[1,1]]. In an HDR edit they can go on above white, up to 1.9607843 (four stops).
     points: Vec<[f32; 2]>,
     target: McpTarget,
 }
@@ -873,7 +873,7 @@ impl Server {
         self.send(request, Some(p.target)).await
     }
     #[tool(
-        description = "Replace the RGB, red, green or blue point curve with a natural cubic curve. Coordinates are normalized 0–1. Changes one channel as one undo step, preserving all other curves. Read get_state tone_curve before editing."
+        description = "Replace the RGB, red, green or blue point curve with a natural cubic curve. Coordinates are normalized, 0 black and 1 white; an HDR edit's can go on above white. Changes one channel as one undo step, preserving all other curves. Read get_state tone_curve before editing."
     )]
     async fn set_tone_curve(&self, Parameters(p): Parameters<ToneCurve>) -> CallToolResult {
         let request = Request::Curve {

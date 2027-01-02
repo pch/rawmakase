@@ -264,6 +264,15 @@ pub fn check_resolved_recipe(r: &super::recipe::Recipe) -> Result<()> {
     check(r, false)
 }
 
+/// Whether the edit renders an HDR master, and not its SDR rendition alone, as far as its
+/// settings say ([`check_recipe`]). Asked every frame by the tone curve's axes: a look's
+/// settings are added up only when it has any.
+pub fn renders(r: &super::recipe::Recipe) -> bool {
+    let look = r.profile.as_ref().and_then(|p| p.enhanced.as_ref());
+    let adds = look.is_some_and(|l| l.clarity != 0. || !l.settings.is_default());
+    r.hdr.is_active() && check(r, adds).is_ok()
+}
+
 /// [`check_recipe`], adding a look's settings to the user's when `fold`.
 fn check(r: &super::recipe::Recipe, fold: bool) -> Result<()> {
     // What renders: a switched-off panel's adjustments do not.
@@ -441,11 +450,6 @@ pub fn check_for(r: &super::recipe::Recipe, m: &crate::camera_data::Metadata) ->
 pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadata) -> Result<()> {
     let r = r.as_rendered();
     let d = super::recipe::Recipe::for_rendered(m);
-    let identity_curve = |c: &crate::color::curve::ToneCurve| {
-        c.points.first() == Some(&[0., 0.])
-            && c.points.last() == Some(&[1., 1.])
-            && c.points.iter().all(|p| p[0] == p[1])
-    };
     let refused: [(&str, bool); 17] = [
         // The master renders the file's light with Exposure applied first
         // (`quality::hdr_file_scene`); a conversion reading it after would take a
@@ -478,7 +482,7 @@ pub fn check_hdr_file(r: &super::recipe::Recipe, m: &crate::camera_data::Metadat
         ),
         (
             "The Tone Curve",
-            !identity_curve(&r.curve) || r.curve_saturation != d.curve_saturation,
+            !r.curve.is_identity() || r.curve_saturation != d.curve_saturation,
         ),
         (
             "Color",
@@ -1137,6 +1141,15 @@ mod tests {
         for amount in [0., 0.5, 1., 1.5, 2.] {
             r.profile_amount = amount;
             check_recipe(&r).unwrap();
+        }
+        // Its Clarity counts with the user's, which renders up to +50.
+        let mut p = CameraProfile::creative_for_test(&m);
+        p.enhanced.as_mut().unwrap().clarity = 0.1;
+        r.profile = Some(Arc::new(p));
+        r.profile_amount = 1.;
+        for (clarity, both) in [(0.35, true), (0.45, false)] {
+            r.effects.clarity = clarity;
+            assert_eq!(renders(&r), both, "{clarity}");
         }
     }
 

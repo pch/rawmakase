@@ -23,6 +23,7 @@ fn curve_pointer_add_drag_and_remove() {
                     Default::default(),
                     Default::default(),
                     None,
+                    1.,
                 );
             },
         );
@@ -62,6 +63,8 @@ fn curve_pointer_add_drag_and_remove() {
 struct CurveHarness {
     ctx: egui::Context,
     curve: crate::color::curve::ToneCurve,
+    /// Where its axes end.
+    top: f32,
     /// The input's clock, a twentieth of a second a frame, so two clicks a
     /// few frames apart make a double-click.
     time: f64,
@@ -71,6 +74,7 @@ impl CurveHarness {
         let mut harness = Self {
             ctx: egui::Context::default(),
             curve: Default::default(),
+            top: 1.,
             time: 0.,
         };
         harness.frame(vec![], egui::Modifiers::NONE);
@@ -78,7 +82,7 @@ impl CurveHarness {
     }
     fn frame(&mut self, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
-        let curve = &mut self.curve;
+        let (curve, top) = (&mut self.curve, self.top);
         self.time += 0.05;
         let mut output = self.ctx.run_ui(
             egui::RawInput {
@@ -96,6 +100,7 @@ impl CurveHarness {
                     Default::default(),
                     Default::default(),
                     None,
+                    top,
                 );
             },
         );
@@ -105,7 +110,7 @@ impl CurveHarness {
     fn area(&mut self) -> Rect {
         self.ctx.enable_accesskit();
         let mut events = vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)];
-        let curve = &mut self.curve;
+        let (curve, top) = (&mut self.curve, self.top);
         self.time += 0.05;
         let mut output = self.ctx.run_ui(
             egui::RawInput {
@@ -123,6 +128,7 @@ impl CurveHarness {
                     Default::default(),
                     Default::default(),
                     None,
+                    top,
                 );
             },
         );
@@ -189,6 +195,93 @@ fn plain_rise(at: Pos2, dy: f32) -> f32 {
     let before = h.curve.points[i];
     h.drag(at, &[(at + Vec2::new(0., -dy), egui::Modifiers::NONE)]);
     h.curve.points[i][1] - before[1]
+}
+
+/// In HDR the curve's axes go four stops above white, where points are added, dragged,
+/// and stay off SDR's axes, which end at white.
+#[test]
+fn a_curves_points_go_above_white_in_hdr() {
+    use crate::color::curve::TOP;
+    let mut h = CurveHarness::new();
+    h.top = TOP;
+    let area = h.area();
+    let at = |x: f32, y: f32| on_screen(area, x / TOP, y / TOP);
+    let i = 2;
+    h.click(at(400. / 255., 380. / 255.), egui::Modifiers::NONE);
+    assert_eq!(h.curve.points.len(), 3);
+    let near = |p: [f32; 2], want: [f32; 2]| {
+        assert!((p[0] * 255. - want[0]).abs() < 2., "{p:?} {want:?}");
+        assert!((p[1] * 255. - want[1]).abs() < 2., "{p:?} {want:?}");
+    };
+    near(h.curve.points[i], [400., 380.]);
+    // The last point goes up to the axes' end, not past it.
+    let end = at(TOP * 1.2, 300. / 255.);
+    h.drag(
+        at(400. / 255., 380. / 255.),
+        &[(end, egui::Modifiers::NONE)],
+    );
+    near(h.curve.points[i], [500., 300.]);
+    h.curve.validate_extended().unwrap();
+    // With Alt, on the line beyond the last point.
+    h.curve.points = vec![[0., 0.], [1., 200. / 255.]];
+    h.click(at(300. / 255., 0.1), ALT);
+    near(h.curve.points[i], [300., 235.]);
+    // SDR shows the same curve up to white, and no point above it.
+    h.top = 1.;
+    h.curve.points = vec![[0., 0.], [1., 0.8], [TOP, TOP]];
+    let before = h.curve.clone();
+    h.drag(
+        on_screen(area, 1., 0.8),
+        &[(on_screen(area, 1.3, 1.4), SHIFT)],
+    );
+    assert_eq!(h.curve.points[1], [1., 1.]);
+    assert_eq!(h.curve.points[2], before.points[2]);
+}
+
+/// With HDR off a point whose output is above white lies at the top edge. Moved along it,
+/// it keeps that output for when HDR is on again; pulled off the edge it takes a new one.
+#[test]
+fn a_point_above_white_keeps_its_output_along_the_top_edge() {
+    use crate::color::curve::TOP;
+    let mut h = CurveHarness::new();
+    let area = h.area();
+    let above = [180. / 255., 350. / 255.];
+    h.curve.points = vec![[0., 0.], above, [TOP, TOP]];
+    let edge = |x: f32| on_screen(area, x, 1.);
+    h.drag(edge(above[0]), &[(edge(0.6), egui::Modifiers::NONE)]);
+    let moved = h.curve.points[1];
+    assert!((moved[0] - 0.6).abs() < 0.01, "{moved:?}");
+    assert_eq!(moved[1], above[1]);
+    let lower = on_screen(area, 0.6, 0.7);
+    h.drag(edge(moved[0]), &[(lower, egui::Modifiers::NONE)]);
+    let pulled = h.curve.points[1];
+    assert!((pulled[1] - 0.7).abs() < 0.01, "{pulled:?}");
+    // Past the axis' end it stops there, where it can still be reached.
+    h.curve.points[1] = above;
+    h.drag(edge(above[0]), &[(edge(1.3), egui::Modifiers::NONE)]);
+    assert_eq!(h.curve.points[1], [1., above[1]]);
+}
+
+/// HDR switched while a point is dragged ends the drag: where the pointer is means another
+/// tone on the other axes.
+#[test]
+fn a_curve_drag_ends_when_its_axes_change() {
+    use crate::color::curve::TOP;
+    let mut h = CurveHarness::new();
+    h.top = TOP;
+    let area = h.area();
+    h.curve.points = vec![[0., 0.], [1.5, 1.4], [TOP, TOP]];
+    let at = |x: f32, y: f32| on_screen(area, x / TOP, y / TOP);
+    h.button(at(1.5, 1.4), true, egui::Modifiers::NONE);
+    let moved = |to: Pos2| vec![egui::Event::PointerMoved(to)];
+    h.frame(moved(at(1.5, 1.2)), egui::Modifiers::NONE);
+    let dragged = h.curve.clone();
+    assert!((dragged.points[1][1] - 1.2).abs() < 0.01, "{dragged:?}");
+    h.top = 1.;
+    h.frame(moved(at(1.4, 1.)), egui::Modifiers::NONE);
+    h.frame(moved(at(1.3, 0.8)), egui::Modifiers::NONE);
+    h.button(at(1.3, 0.8), false, egui::Modifiers::NONE);
+    assert_eq!(h.curve, dragged);
 }
 
 #[test]
@@ -510,6 +603,7 @@ fn point_curve_input_and_output_labels_align_with_their_fields() {
                     Default::default(),
                     Default::default(),
                     None,
+                    1.,
                 );
             },
         );

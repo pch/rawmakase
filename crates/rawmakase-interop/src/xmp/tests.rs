@@ -4981,13 +4981,149 @@ fn lightroom_bookkeeping_keys_do_not_block_strict_or_catalog_apply() -> Result<(
     Ok(())
 }
 
-/// `ExtendedToneCurvePV2012*` takes precedence over `ToneCurvePV2012*` in Camera
-/// Raw 19.0.1: curves inside `0..=255` and strictly linear identity curves apply
-/// directly, while non-identity curves with points beyond `255` block strict
-/// application and warn + fall back to `ToneCurvePV2012*` in lenient / catalog
-/// conversion (#1617).
+/// Camera Raw 19.1's files of edits with curves above white: the extended curves are
+/// read, and written back with the same ordinary ones beside them.
 #[test]
-fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond_255() -> Result<()>
+fn curves_above_white_are_read_and_written_as_camera_raw_does() -> Result<()> {
+    let none = crate::lens::lensfun::installed::Handle::none();
+    let list = |tag: &str, pts: &[[i32; 2]]| {
+        let items = pts.iter().map(|[x, y]| format!("<r:li>{x}, {y}</r:li>"));
+        format!(
+            "<c:{tag}><r:Seq>{}</r:Seq></c:{tag}>",
+            items.collect::<String>()
+        )
+    };
+    // The extended curve, and the ordinary one Camera Raw wrote beside it.
+    type Points<'a> = &'a [[i32; 2]];
+    let cases: [(Points, Points); 3] = [
+        (&[[0, 0], [255, 255], [500, 476]], &[[0, 0], [255, 255]]),
+        (
+            &[[0, 0], [132, 110], [255, 255], [500, 433]],
+            &[[0, 0], [132, 110], [255, 255]],
+        ),
+        (
+            &[[0, 0], [94, 105], [192, 257], [340, 388], [500, 476]],
+            &[
+                [0, 0],
+                [17, 17],
+                [34, 34],
+                [51, 52],
+                [68, 71],
+                [85, 93],
+                [102, 117],
+                [119, 143],
+                [136, 170],
+                [153, 197],
+                [170, 225],
+                [187, 250],
+                [204, 255],
+                [221, 255],
+                [238, 255],
+                [255, 255],
+            ],
+        ),
+    ];
+    let points = |c: &ToneCurve| -> Vec<[i32; 2]> {
+        let units = |p: &[f32; 2]| p.map(|v| (v * 255.).round() as i32);
+        c.points.iter().map(units).collect()
+    };
+    let linear: &[[i32; 2]] = &[[0, 0], [255, 255]];
+    for (extended, ordinary) in cases {
+        let mut body =
+            list("ExtendedToneCurvePV2012", extended) + &list("ToneCurvePV2012", ordinary);
+        for c in ["Red", "Green", "Blue"] {
+            body += &list(&format!("ExtendedToneCurvePV2012{c}"), linear);
+            body += &list(&format!("ToneCurvePV2012{c}"), linear);
+        }
+        let text = xml(r#"c:ProcessVersion="15.4" c:HDREditMode="1""#, &body);
+        let r = parse_photo_settings(Path::new("s.xmp"), &text)?.apply(
+            &Recipe::default(),
+            &Metadata::default(),
+            &[],
+            None,
+            &none,
+        )?;
+        assert_eq!(points(&r.curve), extended);
+        r.checked()?;
+        // A saved curve's file and a preset's go through the same writer.
+        let saved = super::preset_write::point_curve(&r.curve, &r.effects.channels);
+        let parsed = parse(Path::new("c.xmp"), &saved)?;
+        assert!(parsed.blockers.is_empty(), "{:?}", parsed.blockers);
+        assert_eq!(points(&parsed.curves["ExtendedToneCurvePV2012"]), extended);
+        assert_eq!(points(&parsed.curves["ToneCurvePV2012"]), ordinary);
+        for c in ["Red", "Green", "Blue"] {
+            for tag in ["ExtendedToneCurvePV2012", "ToneCurvePV2012"] {
+                assert_eq!(points(&parsed.curves[&format!("{tag}{c}")]), linear);
+            }
+        }
+    }
+    // An extended master curve alone replaces the ordinary set whole, its channels too.
+    let red: &[[i32; 2]] = &[[0, 0], [128, 180], [255, 255]];
+    let mut body = list("ExtendedToneCurvePV2012", cases[0].0) + &list("ToneCurvePV2012", linear);
+    for c in ["Red", "Green", "Blue"] {
+        body += &list(&format!("ToneCurvePV2012{c}"), red);
+    }
+    let text = xml(r#"c:ProcessVersion="15.4" c:HDREditMode="1""#, &body);
+    let r = parse_photo_settings(Path::new("s.xmp"), &text)?.apply(
+        &Recipe::default(),
+        &Metadata::default(),
+        &[],
+        None,
+        &none,
+    )?;
+    assert_eq!(points(&r.curve), cases[0].0);
+    assert_eq!(r.effects.channels, Recipe::default().effects.channels);
+    // Curves up to white are written as before, without an extended set.
+    let plain = super::preset_write::point_curve(&ToneCurve::default(), &Default::default());
+    assert!(!plain.contains("Extended"));
+    Ok(())
+}
+
+/// Points nearer to each other than a file's whole steps, as one dragged against its
+/// neighbour, are written a step apart: two on the same input couldn't be read back.
+#[test]
+fn curve_points_on_the_same_step_are_written_apart() -> Result<()> {
+    let curve = |points: &[[f32; 2]]| ToneCurve {
+        points: points.iter().map(|p| p.map(|v| v / 255.)).collect(),
+        ..Default::default()
+    };
+    let written = |c: &ToneCurve, key: &str| -> Result<Vec<[i32; 2]>> {
+        c.validate_extended()?;
+        let text = super::preset_write::point_curve(c, &Default::default());
+        let parsed = parse(Path::new("c.xmp"), &text)?;
+        assert!(parsed.blockers.is_empty(), "{:?}", parsed.blockers);
+        let units = |p: &[f32; 2]| p.map(|v| (v * 255.).round() as i32);
+        Ok(parsed.curves[key].points.iter().map(units).collect())
+    };
+    let near = curve(&[[0., 0.], [128., 90.], [128.1275, 140.], [255., 255.]]);
+    assert_eq!(
+        written(&near, "ToneCurvePV2012")?,
+        [[0, 0], [128, 90], [129, 140], [255, 255]]
+    );
+    let end = curve(&[[0., 0.], [254.7, 200.], [254.87, 230.], [255., 255.]]);
+    assert_eq!(
+        written(&end, "ToneCurvePV2012")?,
+        [[0, 0], [253, 200], [254, 230], [255, 255]]
+    );
+    let above = curve(&[[0., 0.], [300., 290.], [300.1275, 380.], [500., 500.]]);
+    assert_eq!(
+        written(&above, "ExtendedToneCurvePV2012")?,
+        [[0, 0], [300, 290], [301, 380], [500, 500]]
+    );
+    // All of a full curve's within its first steps.
+    let packed: Vec<[f32; 2]> = (0..32).map(|i| [i as f32 * 0.13, i as f32]).collect();
+    let packed = written(&curve(&packed), "ToneCurvePV2012")?;
+    assert_eq!(packed.len(), 32);
+    assert_eq!((packed[0], packed[31]), ([0, 0], [31, 31]));
+    Ok(())
+}
+
+/// `ExtendedToneCurvePV2012*` takes precedence over `ToneCurvePV2012*` in Camera
+/// Raw 19.0.1: curves inside `0..=500` apply directly, while curves with points beyond
+/// `500`, a straight diagonal too, block strict application and warn + fall back to
+/// `ToneCurvePV2012*` in lenient / catalog conversion (#1617).
+#[test]
+fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond_500() -> Result<()>
 {
     let none = crate::lens::lensfun::installed::Handle::none();
     let seq = |tag: &str, pts: &[&str]| {
@@ -5043,11 +5179,12 @@ fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond
         assert_eq!(r.curve, ToneCurve::default(), "{ext_pts:?}");
     }
 
-    // 3. Non-identity point beyond 255 (or shifted black point with extended point)
-    // is refused strictly, and warns + falls back to ToneCurvePV2012 leniently.
+    // 3. A curve beyond 500, which Camera Raw ignores, is refused strictly, and warns +
+    // falls back to ToneCurvePV2012 leniently.
     for ext_pts in [
-        &["0, 0", "128, 180", "255, 255", "300, 320"][..],
-        &["10, 10", "255, 255", "300, 300"][..],
+        &["0, 0", "128, 180", "255, 255", "500, 520"][..],
+        &["10, 10", "255, 255", "501, 501"][..],
+        &["0, 0", "255, 255", "501, 501"][..],
     ] {
         let body = format!(
             "{}{}",
@@ -5079,13 +5216,42 @@ fn extended_tone_curve_overrides_standard_curve_and_refuses_active_points_beyond
         assert!((lenient.curve.points[1][1] - 180. / 255.).abs() < 1e-6);
     }
 
+    // A channel's curve beyond 500 beside a valid master leaves all three channels straight,
+    // and the ordinary ones aren't used, as in Camera Raw 19.1.
+    let bent = &["0, 0", "128, 180", "255, 255"][..];
+    let straight = &["0, 0", "255, 255"][..];
+    let body = [
+        seq("ToneCurvePV2012", bent),
+        seq("ToneCurvePV2012Red", bent),
+        seq("ToneCurvePV2012Green", straight),
+        seq("ToneCurvePV2012Blue", straight),
+        seq("ExtendedToneCurvePV2012", &["0, 0", "128, 90", "300, 300"]),
+        seq("ExtendedToneCurvePV2012Red", &["0, 0", "501, 501"]),
+        seq("ExtendedToneCurvePV2012Green", bent),
+        seq("ExtendedToneCurvePV2012Blue", straight),
+    ]
+    .concat();
+    let (r, warnings) = parse_photo_settings(
+        Path::new("red.xmp"),
+        &xml(r#"c:ProcessVersion="15.4""#, &body),
+    )?
+    .apply_lenient(&Recipe::default(), &Metadata::default(), &[], None, &none)?;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("ExtendedToneCurvePV2012Red")),
+        "{warnings:?}"
+    );
+    assert!((r.curve.points[1][1] - 90. / 255.).abs() < 1e-6);
+    assert!(r.effects.channels.iter().all(ToneCurve::is_identity));
+
     // 4. Lightroom catalog Lua records handle ExtendedToneCurvePV2012 the same way.
     let lua_ok = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 255, 255 } }"#;
     let (r_ok, w_ok) = crate::lr_develop::convert_develop(lua_ok, &Metadata::default(), &[], None)?;
     assert_eq!(r_ok.curve, ToneCurve::default());
     assert!(w_ok.is_empty(), "{w_ok:?}");
 
-    let lua_ext = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 128, 180, 255, 255, 300, 320 } }"#;
+    let lua_ext = r#"s = { ProcessVersion = "15.4", ToneCurvePV2012 = { 0, 0, 128, 180, 255, 255 }, ExtendedToneCurvePV2012 = { 0, 0, 128, 180, 255, 255, 501, 320 } }"#;
     let (r_ext, w_ext) =
         crate::lr_develop::convert_develop(lua_ext, &Metadata::default(), &[], None)?;
     assert!(
