@@ -217,7 +217,7 @@ a menu is open or a control has the focus. An item still on its own menu key
 (Cmd+Shift+E, Cmd+, or Cmd+/) works as it always has, while you type too. Plain keys aren't shown in the menu but work as listed.
 The File menu's Open Catalog…, Add Folder… and Close Window and the Edit menu's
 Undo, Redo, Cut, Copy, Paste and Select All keep their keys. File › Open Recent
-lists the catalogs opened last and has no keys.
+lists the catalogs opened last, with Clear Menu below them; they have no keys.
 
 ## Windows
 

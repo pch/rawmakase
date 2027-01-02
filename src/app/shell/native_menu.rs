@@ -984,9 +984,20 @@ mod tests {
 
     #[test]
     fn menu_commands_recheck_busy_and_modal_state() -> anyhow::Result<()> {
-        let (_dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
+        let (dir, mut editor, _) = editor_with_catalog(&["one.ARW"])?;
         let ctx = editor.context.clone();
         editor.onboarding.visible = false;
+        // Open Recent has a catalog to offer, so only the work and the window
+        // in front disable it.
+        let recent = [Action::OpenRecent(0), Action::ClearRecent];
+        editor.core.session.recent_catalogs =
+            crate::app::preferences::recent_catalogs::RecentCatalogs::from_session(&[dir
+                .path()
+                .join("other.rawmakase")
+                .into()]);
+        for action in recent {
+            assert!(editor.menu_state(action, &ctx).0, "{action:?}");
+        }
         assert!(editor.core.activity.begin_folder_change());
         for action in [
             Action::NewCatalog,
@@ -1033,7 +1044,13 @@ mod tests {
         assert!(!editor.view.shortcuts);
         assert!(editor.core.activity.is_changing_folder());
         editor.core.activity.finish_dialog();
+        for action in recent {
+            assert!(editor.menu_state(action, &ctx).0, "{action:?}");
+        }
         editor.view.shortcuts = true;
+        for action in recent {
+            assert!(!editor.menu_state(action, &ctx).0, "{action:?}");
+        }
         assert!(!editor.menu_state(Action::OpenCatalog, &ctx).0);
         assert!(
             editor.menu_state(Action::Close, &ctx).0,

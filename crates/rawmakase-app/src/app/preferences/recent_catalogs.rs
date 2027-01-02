@@ -50,7 +50,10 @@ impl RecentCatalogs {
     /// JSON can't hold it, and the whole session would fail to save.
     pub fn opened(&mut self, path: &Path) {
         self.open = listed(path);
-        if let Some(catalog) = self.open.clone() {
+        if let Some(mut catalog) = self.open.clone() {
+            if let Some(before) = self.catalogs.iter().find(|c| same(c, &catalog)) {
+                catalog.unknown = before.unknown.clone();
+            }
             self.put_first(catalog);
         }
     }
@@ -107,7 +110,10 @@ fn listed(path: &Path) -> Option<SavedCatalog> {
         .canonicalize()
         .ok()
         .filter(|file| *file != path && file.to_str().is_some());
-    Some(SavedCatalog { path, file })
+    Some(SavedCatalog {
+        file,
+        ..path.into()
+    })
 }
 
 /// Whether `a` and `b` are one catalog: opened by the same path, or by paths
@@ -303,6 +309,21 @@ mod tests {
             assert_eq!(recent.to_session()[0].path, link.join("c.rawmakase"));
         }
         Ok(())
+    }
+
+    /// What a later release adds to a catalog's entry is kept when this one
+    /// saves the list, and when it opens that catalog again.
+    #[test]
+    fn what_this_release_does_not_know_of_a_catalog_is_kept() {
+        let entry = |name: &str| serde_json::json!({ "path": at(name), "color": name });
+        let text = serde_json::json!([entry("a.rawmakase"), entry("b.rawmakase")]).to_string();
+        let read: Vec<SavedCatalog> = serde_json::from_str(&text).unwrap();
+        let mut recent = RecentCatalogs::from_session(&read);
+        recent.opened(&at("b.rawmakase"));
+        assert_eq!(
+            serde_json::to_value(recent.to_session()).unwrap(),
+            serde_json::json!([entry("b.rawmakase"), entry("a.rawmakase")])
+        );
     }
 
     #[test]

@@ -530,11 +530,19 @@ pub struct SavedCatalog {
         skip_serializing_if = "Option::is_none"
     )]
     pub file: Option<PathBuf>,
+    /// What a later release keeps about the catalog, written back as it was
+    /// read, as [`Session::unknown`] is.
+    #[serde(flatten)]
+    pub unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl From<PathBuf> for SavedCatalog {
     fn from(path: PathBuf) -> Self {
-        Self { path, file: None }
+        Self {
+            path,
+            file: None,
+            unknown: Default::default(),
+        }
     }
 }
 
@@ -1706,6 +1714,7 @@ mod external_editing_tests {
                 SavedCatalog {
                     path: "/link.rawmakase".into(),
                     file: Some("/b.rawmakase".into()),
+                    unknown: Default::default(),
                 },
                 PathBuf::from("/a.rawmakase").into(),
             ],
