@@ -151,6 +151,8 @@ pub struct Document {
     /// AI Film Dust Removal healing the photo off the UI thread when no render has
     /// produced the current sensitivity's regions yet.
     pub film_dust_heal: Task,
+    /// Depth Range monocular depth estimation running off the UI thread.
+    pub depth_generate: Task,
     pub film_dust_heal_for: Option<(Option<u32>, crate::develop::retouch::film_dust::ApplyKey)>,
     /// Non-cancelled failure from the last background AI film dust heal, keyed by
     /// `(ir_key, film_dust_key)` so a missing/corrupt asset stops retrying.
@@ -560,6 +562,7 @@ impl Document {
         self.film_dust_heal.invalidate();
         self.film_dust_heal_for = None;
         self.film_dust_heal_failed = None;
+        self.depth_generate.invalidate();
     }
     /// The AI Denoise source a render of `image` with `setting` uses: the latest result,
     /// partial or final, when the setting renders AI Denoise and `image` is this

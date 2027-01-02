@@ -81,12 +81,18 @@ pub const AI_UPSCALE_SCHEMA: u32 = 22;
 /// releases before those read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather than
 /// fail on a point they call invalid.
 pub const EXTENDED_CURVES_SCHEMA: u32 = 23;
+/// The version a recipe holding a Depth Range mask component is written as:
+/// releases before Depth Range read up to [`EXTENDED_CURVES_SCHEMA`] and refuse
+/// it rather than failing to read the unknown `MaskShape::DepthRange` variant.
+pub const DEPTH_RANGE_SCHEMA: u32 = 24;
 /// The newest version this release reads.
-pub const NEWEST: u32 = EXTENDED_CURVES_SCHEMA;
+pub const NEWEST: u32 = DEPTH_RANGE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_extended_curves() {
+    if recipe.uses_depth_range() {
+        DEPTH_RANGE_SCHEMA
+    } else if recipe.uses_extended_curves() {
         EXTENDED_CURVES_SCHEMA
     } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
@@ -284,14 +290,51 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in 12..=23 {
+        for version in 12..=super::NEWEST {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 24, "pipeline": 24, "recipe": {}});
+        let future = super::NEWEST + 1;
+        let mut v = serde_json::json!({"schema": future, "pipeline": future, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
+    }
+    #[test]
+    fn depth_range_is_saved_as_its_own_schema_only_when_set() {
+        use crate::model::masks::{
+            BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskShape,
+        };
+        let plain = crate::model::recipe::Recipe::default();
+        assert!(super::schema_for(&plain) < super::DEPTH_RANGE_SCHEMA);
+
+        let mut with_depth = crate::model::recipe::Recipe::default();
+        with_depth.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::DepthRange {
+                low: 0.1,
+                high: 0.6,
+                falloff: [0.05, 0.15],
+                depth: BitmapMask {
+                    id: "deadbeef".repeat(8),
+                    width: 64,
+                    height: 64,
+                    sampling: BITMAP_SAMPLING,
+                    source: None,
+                },
+            })],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&with_depth), super::DEPTH_RANGE_SCHEMA);
+        let json = serde_json::to_value(&with_depth).unwrap();
+        let mut envelope = serde_json::json!({
+            "schema": super::DEPTH_RANGE_SCHEMA,
+            "pipeline": super::DEPTH_RANGE_SCHEMA,
+            "recipe": json,
+        });
+        super::migrate_recipe(&mut envelope).unwrap();
+        let back: crate::model::recipe::Recipe =
+            serde_json::from_value(envelope["recipe"].clone()).unwrap();
+        assert!(back.uses_depth_range());
     }
     /// A point curve that goes on above white is saved in a version earlier releases refuse,
     /// and read back as it was; any other keeps its version.

@@ -47,6 +47,7 @@ fastframe_icons::icons! {
         Brush => "brush",
         Palette => "palette",
         Sun => "sun",
+        Depth => "mountain",
         MaskTool => "circle-dot-dashed",
         History => "history",
         Edit => "sliders-horizontal",

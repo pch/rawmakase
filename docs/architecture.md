@@ -38,6 +38,7 @@ flowchart TD
     inference[rawmakase-inference]
     selection[rawmakase-selection]
     dust[rawmakase-dust]
+    depth[rawmakase-depth]
     faces[rawmakase-faces]
     install[rawmakase-install]
     denoise[rawmakase-denoise]
@@ -56,7 +57,7 @@ flowchart TD
     app --> appcore & cli & ctl
     app -->|render, render-batch| core
     appcore --> export & decode & catalog & engine & interop & model & editing
-    appcore --> denoise & dust & faces & fs & exthost & hdrmerge & pack & pano & cli
+    appcore --> denoise & dust & depth & faces & fs & exthost & hdrmerge & pack & pano & cli
     cli --> core & export & decode & denoise & engine & fs & inference & install & interop & model & pack & protocol & s3
     s3 --> cancel
     core --> export & editing
@@ -79,6 +80,7 @@ flowchart TD
     remote --> selection
     selection --> inference
     dust --> inference
+    depth --> inference & pack & cancel
     faces --> inference & pack
     inference --> cancel & pack
     install --> model & pack
@@ -123,6 +125,7 @@ link `rawmakase-s3-upload`, whose program sends exports to a bucket.)
 | `rawmakase-inference` | The lazily loaded ONNX Runtime, opened from the first of the paths its caller lists that loads and recorded, so a second one is refused with the reason (finding them is each program's: the app's `environment`, the AI masks extension and the remote worker, over its `runtime_candidates` and `dirs_beside`, which read nothing), the provider choice and the session helpers every model shares, `InferenceError`, and AI Denoise's model (its files named as `rawmakase-pack`'s `PinnedFile`): its contract, tiler and gain fit, packed mosaic in, denoised camera RGB out; on Apple platforms its Neural Engine form, run through Core ML by the converted-model loader (`core_ml`) that Sky's GPU form shares | Every workspace crate but `rawmakase-cancel` and `rawmakase-pack` |
 | `rawmakase-selection` | The selection models (Subject, Background and Sky): their pinned contracts, the image and coverage mappings, automatic selection, edge refinement and their sessions, run through inference's runtime, and on Apple platforms Sky's network converted for Core ML, run through inference's converted-model loader: pixels in, coverage out. Each network's input and answer are values too (`networks`), which the sessions feed and read through, so an app that runs a network its own way hands its answer back and gets the same coverage. The AI masks extension's program runs them; the app never links them | Everything but inference and the pack record |
 | `rawmakase-dust` | AI Film Dust Removal: the pinned `gradusnikov/film-dust` `v0.7.0` (`r26-dual-v7`, 3-channel RGB + monochrome) model pack, linear scanner/camera RGB and intensity preprocessing, tiled ONNX session through `rawmakase-inference`, and mask-aware blocked contrast filter emitting sparse candidates. Saved dust maps render in `rawmakase-engine` without this crate or ONNX Runtime | Everything but `rawmakase-inference`, `rawmakase-pack` and `rawmakase-cancel` |
+| `rawmakase-depth` | Depth Range masks: the pinned `onnx-community/depth-anything-v2-small-ONNX` (Depth Anything V2 Small, Apache-2.0) model pack, aspect-preserving multiple-of-14 preprocessing, ONNX session through `rawmakase-inference`, and disparity-to-16-bit normalized near-to-far depth map conversion. Saved depth maps render in `rawmakase-engine` without this crate or ONNX Runtime | Everything but `rawmakase-inference`, `rawmakase-pack` and `rawmakase-cancel` |
 | `rawmakase-faces` | Finding people in photos ([People](people.md)): the face models' pinned contracts (YuNet to find faces and their landmarks, SFace to tell them apart) and their pack (its files and folder), the detector's input and its answer read back as faces, alignment to the embedder's template, embeddings as unit vectors, the two sessions run through inference's runtime, and grouping faces into people (incremental density clustering and suggestions for named people, pure and deterministic): pixels in, faces out; faces in, groups and suggestions out. Where faces are stored, when photos are scanned and installing its pack are its callers' | Everything but inference, the pack record and the cancellation token |
 | `rawmakase-denoise` | AI Denoise's service, shared by the app and the command line (re-exported as `rawmakase::ai_denoise`): the queue, the worker and its ONNX session, job keys, the finished-result lookup, `AiBase` for export, and which files its model pack holds and where (`pack`); installing it is the app's. Its callers pass the cache, the model's folder, the runtime libraries to try and the cancel in | The app, the catalog, export, the installer, an HTTP client, the selection models and the GUI; it reaches wgpu only through the renderer, whose `AiSource` it hands on |
 | `rawmakase-install` | What RAWmakase downloads on request, checked and put in a folder its caller names. `models`: installing a model pack, a folder and its files (`rawmakase-pack`'s records), downloaded resumably or copied from a folder, each checked against its size and SHA-256, the receipt that makes a pack installed (whose format and reading are `rawmakase-pack`'s), and the lock across instances; which packs exist, and their folders, are its callers'. `lensfun`: installing, updating and removing Lensfun's lens database, over HTTPS alone (Lensfun publishes no digest), within the archive's limits, published as a version folder and an atomic manifest, under a lock that gives up after five minutes | Everything but the model and `rawmakase-pack` |

@@ -702,6 +702,15 @@ impl Recipe {
     pub fn uses_film_dust(&self) -> bool {
         !self.film_dust.is_default()
     }
+    /// Whether any mask holds a Depth Range component, requiring
+    /// [`crate::model::saved_format::DEPTH_RANGE_SCHEMA`].
+    pub fn uses_depth_range(&self) -> bool {
+        self.masks.iter().any(|g| {
+            g.components
+                .iter()
+                .any(|c| matches!(c.shape, crate::model::masks::MaskShape::DepthRange { .. }))
+        })
+    }
     /// The recipe as saved, without spots and masks, and those apart.
     pub fn split_local(&self) -> (Recipe, LocalEdits) {
         let mut saved = self.clone();

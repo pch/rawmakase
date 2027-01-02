@@ -52,7 +52,7 @@ use rawmakase_model::camera_profiles::{CameraProfile, ProfileLibrary, ProfileSna
 use rawmakase_model::color::OutputSpace;
 use rawmakase_model::color::hdr_output::{HdrGamut, HdrOutput, HdrTransfer};
 use rawmakase_model::lens::lensfun::installed::Handle as LensfunHandle;
-use rawmakase_model::model::masks::bitmap_refs;
+use rawmakase_model::model::masks::{bitmap_refs, depth_refs};
 use rawmakase_model::model::recipe::Recipe;
 use rawmakase_model::model::retouch::patch_ids;
 use rawmakase_model::model::saved_format;
@@ -771,7 +771,7 @@ fn heals_infrared_dust(base_recipe: Option<&Recipe>) -> bool {
 /// Checks that `recipe` references no raster mask bitmaps, generated retouch
 /// patches, sparse film dust maps, or active extension filters (none of which a headless job carries).
 pub fn validate_no_uncarried_mask_assets(recipe: &Recipe) -> Result<(), CaptureError> {
-    let bitmap_count = bitmap_refs(&recipe.masks).count();
+    let bitmap_count = bitmap_refs(&recipe.masks).count() + depth_refs(&recipe.masks).count();
     let patch_count = patch_ids(&recipe.retouch).count();
     let dust_map_count = usize::from(recipe.film_dust.asset.is_some());
     if bitmap_count > 0 || patch_count > 0 || dust_map_count > 0 {

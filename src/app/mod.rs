@@ -490,6 +490,8 @@ impl Editor {
         editor.core.film_dust_model = crate::app::develop::model_installer::Installer::film_dust(
             models.path().join("film-dust"),
         );
+        editor.core.depth_model =
+            crate::app::develop::model_installer::Installer::depth(models.path().join("depth"));
         editor.core.faces_model =
             crate::app::develop::model_installer::Installer::faces(models.path().join("faces"));
         editor.test_models = Some(models);

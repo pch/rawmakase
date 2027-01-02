@@ -61,6 +61,15 @@ pub(crate) const FILM_DUST: Pack = Pack {
     removed: Event::FilmDustModelRemoved,
 };
 
+/// Depth Range masks' monocular depth model.
+pub(crate) const DEPTH: Pack = Pack {
+    files: rawmakase_depth::pack::files,
+    bytes: rawmakase_depth::pack::bytes,
+    is_installed_in: rawmakase_depth::pack::is_installed_in,
+    finished: Event::DepthModelInstalled,
+    removed: Event::DepthModelRemoved,
+};
+
 /// The pack on disk and the install in progress, if any.
 pub struct Installer {
     pack: Pack,
@@ -104,6 +113,11 @@ impl Installer {
     /// ([`crate::app::develop::film_dust::model_dir`] in the app).
     pub fn film_dust(dir: PathBuf) -> Self {
         Self::of(FILM_DUST, dir)
+    }
+    /// Depth Range masks' pack in `dir`
+    /// ([`crate::app::develop::depth_mask::model_dir`] in the app).
+    pub fn depth(dir: PathBuf) -> Self {
+        Self::of(DEPTH, dir)
     }
     /// Keeps the thread of a run of the model, for a removal and the exit sequence
     /// to wait for.

@@ -382,6 +382,7 @@ fn part(c: &MaskComponent, frames: Frames) -> Part {
             None | Some(FEATURE_SUBJECT | FEATURE_SKY) => Part::Model,
             Some(_) => Part::Stays(LeftOff::StaysOnPhoto),
         },
+        MaskShape::DepthRange { .. } => Part::Stays(LeftOff::StaysOnPhoto),
         _ => Part::AsIs,
     }
 }

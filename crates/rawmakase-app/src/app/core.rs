@@ -180,6 +180,8 @@ pub struct AppCore {
     pub ai_upscale_model: ModelInstaller,
     /// AI Film Dust Removal's model pack installer.
     pub film_dust_model: ModelInstaller,
+    /// Depth Range masks' model pack installer.
+    pub depth_model: ModelInstaller,
     /// The face models finding people runs: installed, or being installed.
     pub faces_model: ModelInstaller,
     /// The ONNX Runtime libraries the face models are run on, tried in order, as
@@ -345,6 +347,7 @@ impl AppCore {
             ai_denoise_model: init.ai_denoise_model,
             ai_upscale_model: init.ai_upscale_model,
             film_dust_model: ModelInstaller::film_dust(crate::app::develop::film_dust::model_dir()),
+            depth_model: ModelInstaller::depth(crate::app::develop::depth_mask::model_dir()),
             faces_model: init.faces_model,
             onnx_runtime: init.onnx_runtime,
             ai_loupe: init.ai_loupe,

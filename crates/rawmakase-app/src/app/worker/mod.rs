@@ -85,6 +85,9 @@ pub enum Event {
     /// AI Film Dust Removal's model pack finished installing or removing.
     FilmDustModelInstalled(Result<(), crate::model_install::InstallError>),
     FilmDustModelRemoved(Result<(), String>),
+    /// Depth Range's model pack finished installing or removing.
+    DepthModelInstalled(Result<(), crate::model_install::InstallError>),
+    DepthModelRemoved(Result<(), String>),
     /// The face models finding people runs finished installing, or why not.
     FaceModelInstalled(Result<(), crate::model_install::InstallError>),
     /// A Lensfun database job finished (`app::develop::lensfun`).
@@ -238,6 +241,12 @@ pub enum Event {
         id: u64,
         generation: u64,
         error: Option<String>,
+    },
+    /// Monocular depth estimation finished for the photo loaded as `id`.
+    DepthGenerated {
+        id: u64,
+        generation: u64,
+        result: Result<crate::app::develop::depth_mask::Generated, String>,
     },
     /// An Auto estimate for the photo loaded as `id`; for the Negative panel's, whether
     /// the crop seems to hold part of the film holder.
