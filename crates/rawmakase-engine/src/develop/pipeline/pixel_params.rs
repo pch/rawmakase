@@ -155,7 +155,7 @@ pub(crate) mod slot {
         // ProPhoto channels back toward achromatic before the tone stage, else 0.
         OPEN_GAMUT_CLAMP: 1,
         // An HDR master's look curve (`hdr_look::LookTone`): 0 without a look, 1 Lifted
-        // (until, lift), 2 Extended (slope, 0).
+        // (until, its table `Lifted::gpu`), 2 Extended (slope, 0).
         HDR_LOOK: 3,
         // An HDR master's look channel curves, after the user's (`tone::LookChannels`):
         // per channel as `HDR_LOOK`, all 0 where the curve is the identity; their samples
@@ -234,7 +234,7 @@ pub(crate) fn wgsl_prelude() -> String {
                  const RENDERED_WHITE: vec3<f32> = vec3({:?}, {:?}, {:?});\nconst RENDERED_TONE: u32 = {}u;\n\
                  const HDR_IDENTITY_FROM: f32 = {IDENTITY_FROM:?};\n\
                  const HDR_PER_CHANNEL: vec2<f32> = vec2({:?}, {:?});\nconst HDR_TABLE_FADE: f32 = {:?};\nconst HDR_TABLE_FLOOR: f32 = {:?};\n\
-                 const LOOK_OFFSET: f32 = {:?};\nconst LOOK_SCALE: f32 = {:?};\nconst LOOK_KNEE: f32 = {:?};\nconst LOOK_KNEE_ENCODED: f32 = {:?};\nconst LOOK_TOP_SLOPE: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\n\
+                 const LOOK_OFFSET: f32 = {:?};\nconst LOOK_SCALE: f32 = {:?};\nconst LOOK_KNEE: f32 = {:?};\nconst LOOK_KNEE_ENCODED: f32 = {:?};\nconst LOOK_TOP_SLOPE: f32 = {:?};\nconst LOOK_PEAK: f32 = {:?};\nconst LOOK_INTERVALS: f32 = {}.0;\n\
                  const HDR_CONTRAST_SAMPLES: f32 = {}.0;\nconst HDR_CONTRAST_TOP: f32 = {:?};\nconst HDR_CURVE_CEILING: f32 = {:?};\n\
                  const HDR_MIX_VALUE: f32 = {:?};\nconst HDR_MIX_FADE: f32 = {:?};\nconst HDR_LUMINANCE_FADE: f32 = {:?};\nconst HDR_LUMINANCE_VALUE: f32 = {:?};\n\
                  const HDR_LUMINANCE_DARKEN: f32 = {:?};\nconst HDR_LUMINANCE_DARKEN_FROM: f32 = {:?};\n\
@@ -253,6 +253,7 @@ pub(crate) fn wgsl_prelude() -> String {
                 crate::camera_profiles::hdr_look::KNEE_ENCODED,
                 crate::camera_profiles::hdr_look::TOP_SLOPE,
                 crate::camera_profiles::hdr_look::PEAK,
+                crate::camera_profiles::hdr_look::INTERVALS,
                 crate::develop::basic_tone::HDR_CONTRAST_SAMPLES,
                 crate::develop::basic_tone::HDR_CONTRAST_TOP,
                 crate::color::hdr_curve::CEILING,
@@ -612,19 +613,21 @@ pub(crate) fn pixel_params_hdr_with(
     };
     p.set(slot::HDR, &hdr_rule);
     use crate::camera_profiles::hdr_look::LookTone;
-    let tone = |t: Option<LookTone>| match t {
+    let tone = |p: &mut PixelParams, t: Option<LookTone>| match t {
         None => [0., 0., 0.],
-        Some(LookTone::Lifted { until, lift }) => [1., until, lift],
+        Some(LookTone::Lifted(lifted)) => [1., lifted.until, p.push(lifted.gpu())],
         Some(LookTone::Extended { slope }) => [2., slope, 0.],
     };
-    p.set(slot::HDR_LOOK, &tone(profile.hdr_look()));
+    let look_tone = tone(&mut p, profile.hdr_look());
+    p.set(slot::HDR_LOOK, &look_tone);
     // The look's channel curves follow the user's (`tone::LookChannels`).
     if let Some((curves, tones)) = look {
         let samples = curves
             .each_ref()
             .map(|c| p.push(c.values().iter().copied()));
         p.set(slot::ENH_CHANNELS, &samples);
-        p.set(slot::HDR_LOOK_CHANNELS, tones.map(tone).as_flattened());
+        let tones = tones.map(|t| tone(&mut p, t));
+        p.set(slot::HDR_LOOK_CHANNELS, tones.as_flattened());
     }
     Some(p)
 }

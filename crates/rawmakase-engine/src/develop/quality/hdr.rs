@@ -1913,10 +1913,11 @@ mod tests {
                 );
             }
         }
-        // Red and green end at white and hold at 16; blue ends at 230 and goes on.
+        // Red and green end at white with strong lifts, which hold where Camera Raw's
+        // fall, at or a little above 16; blue ends at 230 and goes on.
         let top = at(&out, 5);
         assert!(
-            (top[0] - 16.).abs() < 1e-3 && (top[1] - 16.).abs() < 1e-3,
+            (16. ..16.5).contains(&top[0]) && (16. ..16.5).contains(&top[1]),
             "{top:?}"
         );
         assert!(top[2] > at(&out, 4)[2] * 1.5, "{top:?}");

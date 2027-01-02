@@ -32,6 +32,14 @@ use anyhow::{Result, ensure};
 use rawmakase_cancel::Cancel;
 use rayon::prelude::*;
 
+/// How an HDR edit's light and the SDR rendition made from it render, for the identity of
+/// previews that show it: changed whenever either changes, so they are made again.
+///
+/// 2: HDR looks go on above 16 times white.
+pub fn hdr_rendered() -> &'static str {
+    "sdr rendition 2"
+}
+
 /// Log2 luminance floor for the 512 px tone-map grid (`2^-10`).
 const LOG_FLOOR: f32 = -10.0;
 const LUM_FLOOR: f32 = 1.0 / 1024.0;

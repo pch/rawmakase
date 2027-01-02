@@ -928,9 +928,8 @@ impl CameraProfile {
         }
     }
     /// How this profile's look curve renders in HDR; `None` without a look, or when its
-    /// curve is the identity. Camera Raw 18.7 renders a look whose curve is the
-    /// identity (a `.cube` look's) unchanged up to 32 times white, not held at
-    /// [`hdr_look::PEAK`] as a curve that ends at white is.
+    /// curve is the identity: Camera Raw 18.7 renders such a look (a `.cube` look's)
+    /// unchanged up to 32 times white.
     pub fn hdr_look(&self) -> Option<hdr_look::LookTone> {
         let curve = self.enhanced.as_ref()?.curve();
         (!curve.is_identity()).then(|| hdr_look::LookTone::of(curve))
