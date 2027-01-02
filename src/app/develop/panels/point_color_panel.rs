@@ -1,11 +1,13 @@
 //! The Color Mixer's Point Color tab: the dropper, up to eight swatches, the selected
 //! swatch's shifts, Variance, Range and hue, saturation and luminance ranges, and
-//! Visualize Range. Each gesture is one History step.
-use crate::app::develop::state::{PointColorView, Tool, ViewState};
+//! Visualize Range. Each gesture is one History step. A mask's Point Color section
+//! (`tools::mask_point_color`) shows the same panel for its own swatches.
+use crate::app::develop::state::{PointColorView, Tool};
 use crate::app::develop::step_name::StepName;
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::theme;
 use crate::app::ui::widgets::{SLIDER_GAP, SLIDER_LABEL, set_edit_context, slider_with};
+use crate::model::masks::MaskId;
 use crate::model::point_color::{Handle, MAX_SWATCHES, PointColor, Range};
 use crate::model::recipe::Recipe;
 use crate::{
@@ -33,9 +35,25 @@ impl crate::app::Editor {
             && self.view.mixer_tab == crate::app::develop::state::MixerTab::PointColor
             && r.treatment() == crate::model::recipe::Treatment::Color
     }
-    /// Point Color's dropper at (`u`, `v`) of the shown photo: samples the color there
-    /// off the UI thread (the render it needs can take a while on a large photo); the
-    /// sample arrives as [`Event::PointColorSample`]. Ignored while one is running.
+    /// Whether the dropper that adds swatches to `mask`, or to the photo's list, is out
+    /// where its panel shows.
+    fn point_color_dropper_out(&self, mask: Option<MaskId>) -> bool {
+        match mask {
+            Some(_) => {
+                self.point_color_pick_mask().is_some()
+                    && self.view.masking.point_color_pick() == mask
+            }
+            None => self.view.is(Tool::PointColor) && self.point_color_tab_shown(),
+        }
+    }
+    /// Whether the photo's Point Color dropper or a mask's is out.
+    pub(in crate::app) fn samples_point_color(&self) -> bool {
+        self.point_color_dropper_out(None) || self.point_color_pick_mask().is_some()
+    }
+    /// The Point Color dropper that is out, at (`u`, `v`) of the shown photo: samples the
+    /// color there off the UI thread (the render it needs can take a while on a large
+    /// photo), as the photo's next swatch or the mask's sees it; the sample arrives as
+    /// [`Event::PointColorSample`]. Ignored while one is running.
     ///
     /// [`Event::PointColorSample`]: crate::app::worker::Event::PointColorSample
     pub(in crate::app) fn start_point_color_sample(&mut self, u: f32, v: f32) {
@@ -47,23 +65,25 @@ impl crate::app::Editor {
         }
         let (generation, cancel) = self.core.document.point_color_pick.start();
         let id = self.core.document.load_id();
+        let index = self.point_color_pick_mask();
+        let mask = index.and(self.view.masking.point_color_pick());
         let sampled = self.core.document.edit.recipe().clone();
         let on_panic = sampled.clone();
         crate::app::task::spawn(
             self.core.tx.clone(),
             self.core.wake.clone(),
             move |tx| {
-                let result = crate::develop::quality::point_color_pick(
-                    &im,
-                    &sampled,
-                    u,
-                    v,
-                    Cancel::new(&cancel),
-                )
+                use crate::develop::quality::{mask_point_color_pick, point_color_pick};
+                let cancel = Cancel::new(&cancel);
+                let result = match index {
+                    Some(m) => mask_point_color_pick(&im, &sampled, m, u, v, cancel),
+                    None => point_color_pick(&im, &sampled, u, v, cancel),
+                }
                 .map_err(|e| format!("Cannot sample a color: {e:#}"));
                 let _ = tx.send(crate::app::worker::Event::PointColorSample {
                     id,
                     generation,
+                    mask,
                     sampled: Box::new(sampled),
                     result,
                 });
@@ -73,6 +93,7 @@ impl crate::app::Editor {
                 let _ = tx.send(crate::app::worker::Event::PointColorSample {
                     id,
                     generation,
+                    mask,
                     sampled: Box::new(on_panic),
                     result: Err("Cannot sample a color: sampling failed unexpectedly".to_owned()),
                 });
@@ -80,16 +101,19 @@ impl crate::app::Editor {
         );
     }
 
-    /// Adds the sampled swatch as one History step, selects it and puts the dropper
-    /// away; or says why not. A sample of a photo edited since is dropped.
+    /// Adds the sampled swatch to `mask`'s list, or the photo's, as one History step,
+    /// selects it and puts the dropper away; or says why not. A sample of a photo edited
+    /// since is dropped.
     pub(in crate::app) fn point_color_sample_ready(
         &mut self,
+        mask: Option<MaskId>,
         sampled: &Recipe,
         result: Result<[f32; 3], String>,
     ) {
         self.core.document.point_color_pick.invalidate();
-        // The dropper was put away meanwhile (another tab or module, or clicked off).
-        if !self.view.is(Tool::PointColor) || !self.point_color_tab_shown() {
+        // The dropper was put away meanwhile (another tab, mask or module, or clicked
+        // off).
+        if !self.point_color_dropper_out(mask) {
             return;
         }
         if *sampled != *self.core.document.edit.recipe() {
@@ -109,39 +133,58 @@ impl crate::app::Editor {
         if self.core.document.edit.history().in_gesture() {
             self.finish_gesture();
         }
-        let mut swatches = self.core.document.edit.recipe().point_colors.clone();
+        let recipe = self.core.document.edit.recipe();
+        let index = mask.and_then(|id| self.core.document.edit.mask_index(id));
+        let (mut swatches, name) = match index {
+            Some(m) => (
+                recipe.masks[m].point_colors.clone(),
+                crate::app::develop::tools::mask_point_color::step_name(
+                    &crate::model::masks::display_name(&recipe.masks, m),
+                ),
+            ),
+            None => (recipe.point_colors.clone(), "Point Color".to_owned()),
+        };
         match add_sample(&mut swatches, source) {
             Ok(i) => {
                 // Selected, with the dropper put away, before the render is
                 // scheduled: Visualize Range shows the new swatch.
-                self.view.point_color.selected = Some(i);
-                self.view.set_tool(Tool::None);
-                let step = crate::app::history::Step::new("Point Color", "Add Swatch");
-                self.change_edit(Some(step), |r| r.point_colors = swatches);
+                let step = crate::app::history::Step::new(name, "Add Swatch");
+                match index {
+                    // Masking stays open.
+                    Some(m) => {
+                        self.view.masking.point_color_view.selected = Some(i);
+                        self.view.masking.put_eyedropper_away();
+                        self.change_edit(Some(step), |r| r.masks[m].point_colors = swatches);
+                    }
+                    None => {
+                        self.view.point_color.selected = Some(i);
+                        self.view.set_tool(Tool::None);
+                        self.change_edit(Some(step), |r| r.point_colors = swatches);
+                    }
+                }
             }
             Err(refusal) => self.core.messages.warn(refusal.message()),
         }
     }
 }
 
-/// The tab's contents. `list` is the photo's swatches.
+/// The panel's contents for the swatches in `list`, the photo's or a mask's. `name` is
+/// what its History steps start with, and `picking` whether its dropper is out. Returns
+/// whether the dropper was clicked.
 pub(in crate::app) fn point_color_panel(
     ui: &mut egui::Ui,
     step: &mut StepName,
     list: &mut Vec<PointColor>,
-    view: &mut ViewState,
-) {
-    set_edit_context(ui, "Point Color");
-    let pc = &mut view.point_color;
+    pc: &mut PointColorView,
+    name: &str,
+    picking: bool,
+) -> bool {
+    set_edit_context(ui, name);
     pc.selected = pc.selected.filter(|i| *i < list.len());
-    let picking = view.tool() == Tool::PointColor;
-    if swatch_row(ui, step, list, &mut view.point_color, picking) {
-        view.toggle(Tool::PointColor);
-    }
-    let pc = &mut view.point_color;
+    let dropper_clicked = swatch_row(ui, step, list, pc, name, picking);
     let Some(i) = pc.selected else {
         hint(ui, "Click the dropper, then a color in the photo");
-        return;
+        return dropper_clicked;
     };
     let swatch = &mut list[i];
     comparison(ui, swatch);
@@ -183,7 +226,7 @@ pub(in crate::app) fn point_color_panel(
         );
         disclosure(ui, &mut pc.ranges);
         if pc.ranges {
-            ranges(ui, step, swatch);
+            ranges(ui, step, swatch, name);
             ui.add_space(space::XS);
         }
         ui.horizontal(|ui| {
@@ -191,6 +234,7 @@ pub(in crate::app) fn point_color_panel(
                 .on_hover_text("Show the colors this swatch selects; everything else turns gray");
         });
     });
+    dropper_clicked
 }
 
 /// The dropper and the swatches. Returns whether the dropper was clicked.
@@ -199,6 +243,7 @@ fn swatch_row(
     step: &mut StepName,
     list: &mut Vec<PointColor>,
     pc: &mut PointColorView,
+    name: &str,
     picking: bool,
 ) -> bool {
     let palette = theme::palette(ui.ctx());
@@ -272,12 +317,12 @@ fn swatch_row(
         Some(Some(slot)) => {
             list.remove(slot);
             pc.selected = (!list.is_empty()).then(|| slot.min(list.len() - 1));
-            step.name("Point Color".into(), "Delete Swatch".into());
+            step.name(name.into(), "Delete Swatch".into());
         }
         Some(None) => {
             list.clear();
             pc.selected = None;
-            step.name("Point Color".into(), "Delete All Swatches".into());
+            step.name(name.into(), "Delete All Swatches".into());
         }
         None => {}
     }
@@ -302,17 +347,17 @@ fn comparison(ui: &mut egui::Ui, swatch: &PointColor) {
 }
 
 /// The Hue, Saturation and Luminance ranges, as four points each.
-fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor) {
+fn ranges(ui: &mut egui::Ui, step: &mut StepName, swatch: &mut PointColor, name: &str) {
     let [h, s, v] = swatch.source;
     let hue = h / 6. * std::f32::consts::TAU;
     let window = crate::develop::point_color::HUE_WINDOW;
-    range_points(ui, step, swatch, Range::Hue, &|t| {
+    range_points(ui, step, swatch, name, Range::Hue, &|t| {
         hsv(hue + (t - 0.5) * 2. * window, s.max(0.5), v.max(0.5))
     });
-    range_points(ui, step, swatch, Range::Saturation, &|t| {
+    range_points(ui, step, swatch, name, Range::Saturation, &|t| {
         hsv(hue, t, v.max(0.5))
     });
-    range_points(ui, step, swatch, Range::Luminance, &|t| {
+    range_points(ui, step, swatch, name, Range::Luminance, &|t| {
         hsv(hue, s, crate::color::srgb_decode(t))
     });
 }
@@ -343,6 +388,7 @@ fn range_points(
     ui: &mut egui::Ui,
     step: &mut StepName,
     swatch: &mut PointColor,
+    name: &str,
     range: Range,
     color: &dyn Fn(f32) -> Color32,
 ) {
@@ -678,7 +724,7 @@ fn range_points(
     let points = swatch.range_points(range);
     if points != before {
         let named = crate::app::history::point_color_range_step(range, points);
-        step.name(named.name, named.value);
+        step.name(named.name.replacen("Point Color", name, 1), named.value);
     }
 }
 

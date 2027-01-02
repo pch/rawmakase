@@ -555,7 +555,7 @@ HDR reference family):
 | Dehaze | −100 to +100: the SDR operator, with the photo's haze, unclipped, as in SDR (negative Dehaze uses Camera Raw 19.0.1's geometric slider law `p · (I_100 / p)^m`, transmission `t_100 = (1 − 0.86 d)^4.7`, and additive smoothstep-tapered Exposure-invariant veil floor `0.0295 · mean(Y / sensor_white)`). |
 | Post-crop vignette | Darkening in Highlight Priority runs in S3 (`CurveSet::set_vignette`, keyed on `max(R, G, B) / 2^(exposure + camera_exposure)`) and in Color Priority runs in S4 (`CameraProfile::finish_hdr_with`, before the profile tone curve, `white = 1.0`), both with full `Highlights` protection; Paint Overlay (both signs) and Highlight/Color Priority lightening run after sharpening in `hdr_spatial_finish` on linear values, unclipped ([Vignette and grain](#vignette-and-grain)). |
 | Grain | After the vignette: SDR's grain added to sRGB-curve-encoded values extended above 1, its strength going on above white and fading out by 16 times white. |
-| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity (−100 to +50), Dehaze (−100 to +100) and Texture through the same stages as their global sliders, weighted by the mask (negative Clarity composing multiplicatively at `0.75×` mask attenuation; negative mask Dehaze scaling at `1.25×` and clamping combined negative Dehaze at `−100`); Contrast below white only, Color fading out by white, Whites, Blacks, Saturation and Hue (at any Amount and overlapping), Sharpness and Noise on the encoded master; Point Tone Curves (0–200% Amount for `[0, 1]` curves, 0–100% for curves ending left of white) and Color Grading (at any Amount) sequentially per mask in linear ProPhoto RGB ([Masks](#masks)). |
+| Masks | Temp, Tint, Exposure, Shadows, Highlights, Clarity (−100 to +50), Dehaze (−100 to +100) and Texture through the same stages as their global sliders, weighted by the mask (negative Clarity composing multiplicatively at `0.75×` mask attenuation; negative mask Dehaze scaling at `1.25×` and clamping combined negative Dehaze at `−100`); Contrast below white only, Color fading out by white, Whites, Blacks, Saturation and Hue (at any Amount and overlapping), Sharpness and Noise on the encoded master; Point Tone Curves (0–200% Amount for `[0, 1]` curves, 0–100% for curves ending left of white) and Color Grading (at any Amount) sequentially per mask in linear ProPhoto RGB; Point Color after the photo's and Grain with the photo's ([Masks](#masks)). |
 | HDR limit | Each channel rolled off to 2^limit from 97% of it (`model::hdr::roll_off`), last. |
 | Sharpening, resizing | On sRGB-curve-encoded values of the master's primaries, unclipped, with ProPhoto luminance; the limit applies after them. |
 
@@ -770,6 +770,9 @@ Raw's SDR one ([record](records/hdr-stage1-results.md#masks)):
   symmetrically by chord length
   `n = 2 |sin(θ/2)|`. Level-independent across stops above white; verified at Amount
   100–200% and overlapping `+30° + +60°` on validation and holdout photos.
+- **Point Color and Grain**: the photo's own HDR operators, each mask's swatches after
+  the photo's and blended by the mask in linear ProPhoto RGB, and its Grain added to the
+  photo's Amount. The operators are measured; what masks do with them is not.
 - **Sharpness and Noise**: SDR's operators on the master's encoded values, as global
   sharpening is; they change detail, not tone.
 - **Whites**: Camera Raw's HDR mask Whites, a gain over brightness of one measured

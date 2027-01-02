@@ -2218,3 +2218,155 @@ fn a_mask_light_round_trips_beside_lightrooms_relative_values() {
     recipe.masks[0].adjust.white_balance = None;
     assert!(!write(&recipe, &m).contains("LocalWhiteBalance"));
 }
+
+/// Point Color and Grain in a mask use Lightroom's own names and units, and what
+/// Lightroom writes for them reads back: its empty selection as no swatches.
+#[test]
+fn mask_point_color_and_grain_round_trip_in_lightrooms_fields() {
+    use crate::camera_data::Metadata;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape};
+    use crate::model::point_color::PointColor;
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        cam_xyz: [
+            [1.1434, -0.4948, -0.121],
+            [-0.3746, 1.2042, 0.1903],
+            [-0.0666, 0.1479, 0.52],
+        ],
+        ..Default::default()
+    };
+    let recipe = Recipe {
+        masks: vec![MaskGroup {
+            name: "Sky".into(),
+            adjust: LocalAdjust {
+                grain: -0.25,
+                ..Default::default()
+            },
+            point_colors: vec![
+                PointColor {
+                    shift: [0.25, -0.5, 0.125],
+                    variance: 0.75,
+                    ..PointColor::sampled([3.5, 0.5, 0.25])
+                },
+                PointColor {
+                    shift: [0., 0.5, 0.],
+                    variance: -0.5,
+                    ..PointColor::sampled([1., 0.75, 0.5])
+                },
+            ],
+            components: vec![MaskComponent::new(MaskShape::Linear {
+                from: [0.1, 0.5],
+                to: [0.9, 0.5],
+            })],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let write = |recipe: &Recipe| {
+        write_new(&SidecarMetadata {
+            now: "2027-01-01T12:00:00Z".into(),
+            develop: Some(DevelopAction::Settings(crate::xmp::write::sidecar_develop(
+                recipe, &m, "SKY.ARW", None,
+            ))),
+            ..Default::default()
+        })
+    };
+    let read = |xml: &str| {
+        crate::xmp::parse_photo_settings(Path::new("sky.xmp"), xml)
+            .unwrap()
+            .apply(
+                &Recipe::default(),
+                &m,
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap()
+    };
+    let mut recipe = recipe;
+    // Size and Roughness are the photo's, and shape a mask's Grain with no Amount set.
+    recipe.effects.grain_size = 0.75;
+    recipe.effects.grain_roughness = 0.25;
+    recipe.effects.grain_seed = 7;
+    let xml = write(&recipe);
+    assert!(xml.contains("crs:LocalGrain=\"-0.250000\""), "{xml}");
+    assert!(xml.contains("<crs:LocalPointColors>"), "{xml}");
+    assert!(xml.contains("<rdf:li>0.750000</rdf:li>"), "{xml}");
+    let back = read(&xml);
+    assert_eq!(back.masks.len(), 1);
+    assert_eq!(back.masks[0].adjust, recipe.masks[0].adjust);
+    let shape = |r: &Recipe| [r.effects.grain_size, r.effects.grain_roughness];
+    assert_eq!(shape(&back), shape(&recipe));
+    assert_eq!(back.effects.grain_seed, 7);
+    assert!(back.point_colors.is_empty(), "the photo's own stay apart");
+    let close = |a: &PointColor, b: &PointColor| {
+        let all = |p: &PointColor| {
+            [
+                &p.source[..],
+                &p.shift,
+                &p.hue_range,
+                &p.saturation_range,
+                &p.luminance_range,
+                &[p.range, p.variance],
+            ]
+            .concat()
+        };
+        all(a).iter().zip(all(b)).all(|(a, b)| (a - b).abs() < 1e-5)
+    };
+    let (a, b) = (&back.masks[0].point_colors, &recipe.masks[0].point_colors);
+    assert!(
+        a.len() == 2 && a.iter().zip(b).all(|(a, b)| close(a, b)),
+        "{a:?}"
+    );
+
+    // Neither is written for a mask without it.
+    let mut plain = recipe.clone();
+    plain.masks[0].adjust.grain = 0.;
+    plain.masks[0].adjust.exposure = 0.5;
+    plain.masks[0].point_colors.clear();
+    let xml = write(&plain);
+    assert!(
+        !xml.contains("LocalGrain") && !xml.contains("LocalPointColors"),
+        "{xml}"
+    );
+    // Lightroom's empty selection.
+    let empty = format!(
+        "<crs:LocalPointColors><rdf:Seq><rdf:li>{}</rdf:li></rdf:Seq></crs:LocalPointColors>\
+         <crs:LocalColorVariance><rdf:Seq><rdf:li>-50.000000</rdf:li></rdf:Seq></crs:LocalColorVariance>\
+         <crs:CorrectionMasks>",
+        ["-1.000000"; 19].join(", ")
+    );
+    let back = read(&xml.replacen("<crs:CorrectionMasks>", &empty, 1));
+    assert_eq!(back.masks.len(), 1);
+    assert!(back.masks[0].point_colors.is_empty());
+
+    // A Lightroom catalog names the values.
+    let lua = r#"{ { CorrectionName = "Sky", CorrectionAmount = 1, LocalGrain = 0.5,
+        LocalPointColors = { { SrcHue = 3.5, SrcSat = 0.5, SrcLum = 0.25,
+            HueShift = 0.25, SatScale = 0, LumScale = 0, RangeAmount = 0.5,
+            HueRange = { LowerNone = 0, LowerFull = 0.3, UpperFull = 0.7, UpperNone = 1 },
+            SatRange = { LowerNone = 0, LowerFull = 0.3, UpperFull = 0.7, UpperNone = 1 },
+            LumRange = { LowerNone = 0, LowerFull = 0.3, UpperFull = 0.7, UpperNone = 1 } } },
+        LocalColorVariance = { 0.4 },
+        CorrectionMasks = { { What = "Mask/Gradient", MaskBlendMode = 0,
+            FullX = 0.5, FullY = 0, ZeroX = 0.5, ZeroY = 1 } } } }"#;
+    let local = [(
+        "MaskGroupBasedCorrections".to_string(),
+        crate::xmp::local::Node::from_lua(lua).unwrap(),
+    )]
+    .into();
+    let converted = crate::xmp::local::convert(
+        &local,
+        crate::model::image_frame::ImageFrame::for_metadata(&m),
+    );
+    assert!(converted.skipped.is_empty(), "{:?}", converted.skipped);
+    let mask = &converted.masks.unwrap()[0];
+    assert_eq!(mask.adjust.grain, 0.5);
+    assert_eq!(mask.point_colors[0].shift, [0.25, 0., 0.]);
+    assert_eq!(mask.point_colors[0].variance, 0.4);
+}

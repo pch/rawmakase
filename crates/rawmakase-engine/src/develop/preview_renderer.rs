@@ -611,16 +611,12 @@ impl PreviewRenderer {
     /// the swatches as they adjust the photo, as an export does, since Visualize
     /// Range draws on sRGB values.
     fn shown<'a>(&self, recipe: &'a Recipe) -> std::borrow::Cow<'a, Recipe> {
-        use crate::model::point_color::{SwatchView, without_visualization};
-        let visualized = recipe
-            .point_colors
-            .iter()
-            .any(|p| p.view != SwatchView::Adjust);
+        let visualized = recipe.visualizes_range();
         if self.space() == crate::color::OutputSpace::Srgb || !visualized {
             return std::borrow::Cow::Borrowed(recipe);
         }
         let mut recipe = recipe.clone();
-        without_visualization(&mut recipe.point_colors);
+        recipe.without_visualization();
         std::borrow::Cow::Owned(recipe)
     }
     /// Notes a threshold view's render that made a CPU noise-reduced copy: `denoised`
@@ -991,16 +987,13 @@ impl PreviewRenderer {
         // the normal SDR path, while ProPhoto-only requests (`judge`, `judge_histogram`,
         // SDR threshold views) strip visualization as `Self::shown` does so histograms
         // and clipping warnings stay in Camera Raw SDR mode.
-        let visualized = rendered
-            .point_colors
-            .iter()
-            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+        let visualized = rendered.visualizes_range();
         if need_srgb && visualized {
             return Ok(None);
         }
         let stripped = (!need_srgb && visualized).then(|| {
             let mut r = rendered.as_ref().clone();
-            crate::model::point_color::without_visualization(&mut r.point_colors);
+            r.without_visualization();
             r
         });
         let recipe = stripped.as_ref().unwrap_or(rendered.as_ref());
@@ -2144,11 +2137,7 @@ impl Backend {
 /// Whether `recipe` actively visualizes a Point Color swatch range once panel
 /// bypasses (`Recipe::as_rendered`) are applied.
 fn has_visualize_range(recipe: &Recipe) -> bool {
-    recipe
-        .as_rendered()
-        .point_colors
-        .iter()
-        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust)
+    recipe.as_rendered().visualizes_range()
 }
 
 /// Resamples `src` to `(width, height)` when a reduced Camera Raw judging pass

@@ -210,26 +210,6 @@ impl HdrCurves {
         }
     }
 }
-/// Point Color on an HDR master's linear display RGB (1 = graphics white). Camera Raw
-/// 18.7 applies its swatches to each channel taken into color grading's HDR domain
-/// (`color_grade_curves::to_hdr_domain`, 16 times white at 1) and back, where they
-/// clip at 1 as SDR's clip at white (docs/hdr.md#point-color). A pixel brighter than 16
-/// is taken with its brightest channel at 16 and scaled back.
-fn point_colors_hdr(p: &crate::develop::point_color::PointColors, rgb: [f32; 3]) -> [f32; 3] {
-    use crate::develop::color_grade_curves::{HDR_TOP, from_hdr_domain, to_hdr_domain};
-    let pro = mul(crate::camera_profiles::RGB_TO_PRO, rgb);
-    let k = pro.into_iter().fold(HDR_TOP, f32::max) / HDR_TOP;
-    let u = pro.map(|v| if v > 0. { to_hdr_domain(v / k) } else { v / k });
-    let out = p.render_prophoto(u).color;
-    let pro = out.map(|u| {
-        if u > 0. {
-            from_hdr_domain(u.min(1.)) * k
-        } else {
-            u * k
-        }
-    });
-    mul(crate::camera_profiles::PRO_TO_RGB, pro)
-}
 /// What the HDR master of `r` renders a neutral of scene value `x` as (linear
 /// ProPhoto entering the scene tone stage, after Exposure), as its luminance: the scene
 /// tone stage's global curves, its toe and its Whites and Blacks, then the profile, its
@@ -504,6 +484,13 @@ impl HdrFinish {
         }
         let pro = self.curves.as_ref().map_or(pro, |c| c.apply(pro));
         let local_blacks = local_delta.filter(|d| d[slot::BLACKS] != 0.);
+        let mask_points = local.and_then(|l| l.points);
+        let in_prophoto = |rgb: [f32; 3], apply: &dyn Fn([f32; 3]) -> [f32; 3]| {
+            mul(
+                crate::camera_profiles::PRO_TO_RGB,
+                apply(mul(crate::camera_profiles::RGB_TO_PRO, rgb)),
+            )
+        };
         // The color mixer and the black & white mix follow Contrast and the tone
         // curves, as in SDR's color stage. A mask's Blacks runs right after a look's
         // RGB table (and B&W gray conversion) and before global Color Grading and
@@ -513,6 +500,7 @@ impl HdrFinish {
             && lut.rgb_table.is_none()
             && lut.grade.is_none()
             && lut.gray_grid.is_none()
+            && mask_points.is_none()
         {
             match local_blacks {
                 Some(d) => local::blacks_hdr(d[slot::BLACKS], pro),
@@ -529,7 +517,11 @@ impl HdrFinish {
             let rgb = lut
                 .point_colors
                 .as_ref()
-                .map_or(rgb, |p| point_colors_hdr(p, rgb));
+                .map_or(rgb, |p| in_prophoto(rgb, &|pro| p.apply_hdr_prophoto(pro)));
+            // The masks' own swatches follow the photo's, as in SDR.
+            let rgb = mask_points.map_or(rgb, |(weights, pixel)| {
+                in_prophoto(rgb, &|pro| weights.apply_point_colors_hdr(pixel, pro))
+            });
             let toning = |rgb: [f32; 3]| {
                 // A look's RGB table follows the mixer, as in SDR, on overrange-encoded
                 // values.

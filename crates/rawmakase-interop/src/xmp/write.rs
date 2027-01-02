@@ -432,7 +432,8 @@ fn settings_with_frame(r: &Recipe, frame: ImageFrame, photo: Option<Frame<'_>>) 
     }
     s.put(crs::SHADOW_TINT, r.effects.shadow_tint, 0, true);
     s.put(crs::GRAIN_AMOUNT, r.effects.grain, 0, false);
-    if r.effects.grain > 0. {
+    // A mask's Grain takes the photo's Size, Roughness and seed, whatever its Amount.
+    if r.effects.grain > 0. || r.masks.iter().any(|m| m.adjust.grain != 0.) {
         s.put(crs::GRAIN_SIZE, r.effects.grain_size, 0, false);
         s.put(crs::GRAIN_FREQUENCY, r.effects.grain_roughness, 0, false);
         s.text("GrainSeed", r.effects.grain_seed.to_string());
@@ -672,10 +673,26 @@ fn point_colors_with(
     } else {
         format_list(&r.point_colors)
     };
-    for (name, items) in [
-        ("PointColors", text.points),
-        ("ColorVariance", text.variances),
-    ] {
+    swatch_lists(
+        out,
+        indent,
+        crs,
+        rdf,
+        ["PointColors", "ColorVariance"],
+        text,
+    );
+}
+
+/// Point Color swatches and their variances as two `crs` lists with these names.
+pub(super) fn swatch_lists(
+    out: &mut String,
+    indent: &str,
+    crs: &str,
+    rdf: &str,
+    [points, variances]: [&str; 2],
+    text: crate::model::point_color::ListText,
+) {
+    for (name, items) in [(points, text.points), (variances, text.variances)] {
         let _ = write!(out, "{indent}<{crs}:{name}>\n{indent} <{rdf}:Seq>\n");
         for item in items {
             let _ = writeln!(out, "{indent}  <{rdf}:li>{item}</{rdf}:li>");

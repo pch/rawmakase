@@ -1,4 +1,5 @@
 use super::panels::PanelSwitches;
+use crate::model::point_color::{PointColor, SwatchView};
 use crate::model::white_balance::{estimate_temperature, illuminant_camera, rendered_controls};
 use crate::{camera_data::Metadata, color::curve::ToneCurve};
 use anyhow::{Result, ensure};
@@ -798,6 +799,34 @@ impl Recipe {
     /// [`crate::model::saved_format::MASK_WHITE_BALANCE_SCHEMA`].
     pub fn uses_mask_white_balance(&self) -> bool {
         self.masks.iter().any(|m| m.adjust.white_balance.is_some())
+    }
+    /// Whether a Point Color swatch that renders, the photo's or a mask's, shows its
+    /// selection in place of the finished photo (Visualize Range).
+    pub fn visualizes_range(&self) -> bool {
+        let shows = |list: &[PointColor]| list.iter().any(|p| p.view != SwatchView::Adjust);
+        shows(&self.point_colors)
+            || self
+                .masks
+                .iter()
+                .any(|m| m.is_active() && shows(&m.point_colors))
+    }
+    /// Turns Visualize Range off for every swatch, the photo's and the masks', so that
+    /// they only adjust the photo, as an export or a range mask sees it.
+    pub fn without_visualization(&mut self) {
+        for p in self
+            .point_colors
+            .iter_mut()
+            .chain(self.masks.iter_mut().flat_map(|m| &mut m.point_colors))
+        {
+            p.view = SwatchView::Adjust;
+        }
+    }
+    /// Whether a mask has Point Color swatches or Grain, requiring
+    /// [`crate::model::saved_format::MASK_POINT_COLOR_GRAIN_SCHEMA`].
+    pub fn uses_mask_point_color_or_grain(&self) -> bool {
+        self.masks
+            .iter()
+            .any(|m| !m.point_colors.is_empty() || m.adjust.grain != 0.)
     }
     /// Whether any mask holds non-default local point curves or Refine Saturation,
     /// requiring [`crate::model::saved_format::LOCAL_CURVES_SCHEMA`].

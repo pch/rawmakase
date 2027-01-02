@@ -78,7 +78,8 @@ impl Key {
     /// global Tone Curve panel enabled (local curves run after it) and clears local
     /// curves and local Color Grading on `mask_index` and every mask after it so
     /// earlier masks `0..mask_index` (whose Point Curves and Color Grading run before
-    /// `mask_index`) still feed into `mask_index`'s curve input.
+    /// `mask_index`) still feed into `mask_index`'s curve input. Every mask's Point
+    /// Color stays: it runs before all Color Grading and curves.
     pub fn for_mask(
         image: &Arc<CameraImage>,
         recipe: &Recipe,

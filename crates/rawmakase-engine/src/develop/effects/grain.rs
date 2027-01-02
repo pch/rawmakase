@@ -96,6 +96,15 @@ impl GrainField {
             seed: e.grain_seed,
         }
     }
+    /// The same grain at the Amount `masks` leave at a pixel: the photo's own plus the
+    /// summed Grain of the masks over it, within the slider's 0 to 1. The photo's Size
+    /// and Roughness, and the pattern, stay, as Lightroom's mask Grain has no others.
+    pub(crate) fn with_masks(self, masks: f32) -> Self {
+        Self {
+            amount: (self.amount + masks).clamp(0., 1.),
+            ..self
+        }
+    }
     /// The grain at full-resolution position `x`, `y` for an output of `scale` pixels
     /// per full-resolution pixel (a preview pixel averages several grains) over encoded
     /// luminance `l`.

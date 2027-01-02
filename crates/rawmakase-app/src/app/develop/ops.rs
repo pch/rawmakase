@@ -82,6 +82,7 @@ pub fn local_parameter_id(id: ParameterId) -> Option<LocalParameterId> {
         Clarity => LocalParameterId::Clarity,
         Dehaze => LocalParameterId::Dehaze,
         Saturation => LocalParameterId::Saturation,
+        GrainAmount => LocalParameterId::Grain,
         _ => return None,
     })
 }

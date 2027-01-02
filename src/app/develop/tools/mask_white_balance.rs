@@ -4,6 +4,7 @@
 use crate::app::Editor;
 use crate::app::develop::state::Tool;
 use crate::app::develop::step_name::StepName;
+use crate::app::develop::tools::mask_tool::MaskEyedropper;
 use crate::app::ui::design::{Tone, radius, space, text};
 use crate::app::ui::icons::{self, Icon};
 use crate::app::ui::{theme, widgets};
@@ -215,15 +216,13 @@ impl Editor {
     /// Takes up the eyedropper for `mask`'s light, or puts it away.
     pub(super) fn toggle_light_pick(&mut self, mask: MaskId) {
         let pick = (self.view.masking.light_pick() != Some(mask)).then_some(mask);
-        self.view.masking.drop_waiting(&self.context);
-        self.view.masking.end_drag();
-        self.view.masking.set_light_pick(pick);
+        self.take_mask_eyedropper(pick.map(MaskEyedropper::WhiteBalance));
     }
     /// Gives the mask the eyedropper is out for the light that makes the photo neutral at
     /// (`u`, `v`) of the rendered frame, and puts the eyedropper away. Masking stays open.
     pub(in crate::app) fn pick_mask_light(&mut self, u: f32, v: f32) {
         let mask = self.light_pick_mask();
-        self.view.masking.set_light_pick(None);
+        self.view.masking.put_eyedropper_away();
         let (Some(m), Some(im)) = (mask, self.core.document.full().cloned()) else {
             return;
         };

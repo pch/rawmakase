@@ -58,7 +58,7 @@ fn p(i: u32) -> f32 {
 }
 
 // masks::local: the pixel's summed mask adjustments, and whether any mask reaches it.
-const LOCAL_LEN: u32 = 19u;
+const LOCAL_LEN: u32 = 20u;
 const L_TEMPERATURE: u32 = 0u;
 const L_TINT: u32 = 1u;
 const L_EXPOSURE: u32 = 2u;
@@ -72,7 +72,7 @@ const L_HUE: u32 = 11u;
 const L_SATURATION: u32 = 12u;
 const L_COLOR: u32 = 15u;
 const L_HUE_MAX: u32 = 18u;
-var<private> delta: array<f32, 19>;
+var<private> delta: array<f32, 20>;
 var<private> masked: bool;
 // masks::light: how much of the pixel the masks' own lights take, and their camera
 // stage (the rows of camera RGB to linear RGB, and the HueSatMaps' blend), each light
@@ -2213,14 +2213,49 @@ fn point_color(p0: vec3<f32>, w: i32, base: i32) -> vec3<f32> {
     let out = hsv_to_rgb(h2, v2, s2) + (v2 - v2 * s2);
     return min(out, max(q, vec3(1.0))) + (p0 - q);
 }
-// Swatches apply in turn, each to the result of the ones before.
-fn point_colors(rgb: vec3<f32>) -> vec3<f32> {
-    let base = offset(P_POINT);
-    var q = RGB_TO_PRO * rgb;
-    for (var i = 0u; i < u32(p(P_POINT + 1u)); i++) {
-        q = point_color(q, base + POINT_CONSTANTS + i32(i) * POINT_SWATCH, base);
+// Swatches apply in turn, each to the result of the ones before, on linear ProPhoto RGB.
+fn point_swatches(pro: vec3<f32>, base: i32, count: i32) -> vec3<f32> {
+    var q = pro;
+    for (var i = 0; i < count; i++) {
+        q = point_color(q, base + POINT_CONSTANTS + i * POINT_SWATCH, base);
     }
-    return PRO_TO_RGB * q;
+    return q;
+}
+fn point_colors(rgb: vec3<f32>) -> vec3<f32> {
+    return PRO_TO_RGB * point_swatches(RGB_TO_PRO * rgb, offset(P_POINT), i32(p(P_POINT + 1u)));
+}
+// MaskWeights::apply_point_colors: each mask's own swatches in turn, blended by its weight.
+fn mask_point_colors(rgb: vec3<f32>, i: u32) -> vec3<f32> {
+    let n = u32(p(P_MASKS));
+    let words = u32(p(P_MASK_WORDS));
+    let points = offset(P_MASK_POINTS);
+    // Where no mask reaches, the visualized swatch selects nothing.
+    if table(points) != 0.0 {
+        point_selection = 0.0;
+    }
+    var pro = vec3(0.0);
+    var changed = false;
+    for (var g = 0u; g < n; g++) {
+        let byte = (weights[i * words + g / 4u] >> (8u * (g % 4u))) & 255u;
+        let base = i32(table(points + 1 + i32(g) * 2));
+        if byte == 0u || base < 0 {
+            continue;
+        }
+        if !changed {
+            pro = RGB_TO_PRO * rgb;
+            changed = true;
+        }
+        let w = f32(byte) / 255.0;
+        let before = point_selection;
+        point_selection = -1.0;
+        let out = point_swatches(pro, base, i32(table(points + 2 + i32(g) * 2)));
+        point_selection = select(before, point_selection * w, point_selection >= 0.0);
+        pro += (out - pro) * w;
+    }
+    if !changed {
+        return rgb;
+    }
+    return PRO_TO_RGB * pro;
 }
 // camera_profiles::rgb_table: a look's RGB table, in its own primaries and encoding.
 const REC2020_ALPHA: f32 = 1.0992968;
@@ -2859,6 +2894,9 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     if V_COLOR && offset(P_POINT) >= 0 {
         rgb = point_colors(rgb);
     }
+    if V_MASKS && V_LOCAL_POINTS && offset(P_MASK_POINTS) >= 0 {
+        rgb = mask_point_colors(rgb, i);
+    }
     // Black & white: the gray first, then a look's table, global grading and
     // mask Color Grading tone it, as `black_white_stage` (#1187).
     let black_white = V_COLOR && offset(P_GRAY_GRID) >= 0;
@@ -2971,7 +3009,7 @@ fn process_pixel(i: u32, pos: vec2<f32>) -> vec3<f32> {
     }
     // Visualize Range grays the sRGB photo shown; a render in another space (an
     // export, or the ProPhoto render the histogram and warnings judge) never shows it.
-    if V_COLOR && V_OUTPUT_SPACE == 0u && point_selection >= 0.0 {
+    if (V_COLOR || V_LOCAL_POINTS) && V_OUTPUT_SPACE == 0u && point_selection >= 0.0 {
         out = visualize(out);
     }
     return out;

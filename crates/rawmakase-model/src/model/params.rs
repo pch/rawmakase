@@ -785,6 +785,7 @@ pub enum LocalParameterId {
     Texture,
     Clarity,
     Dehaze,
+    Grain,
     /// In degrees.
     Hue,
     Saturation,
@@ -795,7 +796,7 @@ pub enum LocalParameterId {
     ColorSaturation,
 }
 
-const LOCAL_DESCRIPTORS: [Descriptor<LocalParameterId>; 17] = [
+const LOCAL_DESCRIPTORS: [Descriptor<LocalParameterId>; 18] = [
     percent(LocalParameterId::Temperature, "Temp"),
     percent(LocalParameterId::Tint, "Tint"),
     Descriptor {
@@ -815,6 +816,7 @@ const LOCAL_DESCRIPTORS: [Descriptor<LocalParameterId>; 17] = [
     percent(LocalParameterId::Texture, "Texture"),
     percent(LocalParameterId::Clarity, "Clarity"),
     percent(LocalParameterId::Dehaze, "Dehaze"),
+    percent(LocalParameterId::Grain, "Grain"),
     Descriptor {
         id: LocalParameterId::Hue,
         label: "Hue",
@@ -845,7 +847,7 @@ const LOCAL_DESCRIPTORS: [Descriptor<LocalParameterId>; 17] = [
 impl LocalParameterId {
     /// In Lightroom's order.
     #[cfg(test)]
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::Temperature,
         Self::Tint,
         Self::Exposure,
@@ -857,6 +859,7 @@ impl LocalParameterId {
         Self::Texture,
         Self::Clarity,
         Self::Dehaze,
+        Self::Grain,
         Self::Hue,
         Self::Saturation,
         Self::Sharpness,
@@ -881,6 +884,7 @@ impl LocalParameterId {
             Self::Texture => &mut a.texture,
             Self::Clarity => &mut a.clarity,
             Self::Dehaze => &mut a.dehaze,
+            Self::Grain => &mut a.grain,
             Self::Hue => &mut a.hue,
             Self::Saturation => &mut a.saturation,
             Self::Sharpness => &mut a.sharpness,

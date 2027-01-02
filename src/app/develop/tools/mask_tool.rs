@@ -8,9 +8,9 @@ use crate::app::develop::tools::mask_gradient::{
     HANDLE_REACH, Handle, clamp_delta, clamp_pos, cursor, draw_shape, grip, handles, move_handle,
     new_shape, pivot, shifted,
 };
-use crate::app::develop::tools::mask_white_balance;
 use crate::app::develop::tools::overlay;
 use crate::app::develop::tools::spent_press::SpentPress;
+use crate::app::develop::tools::{mask_point_color, mask_white_balance};
 use crate::app::image_buffer::Rect2;
 use crate::app::ui::design::{Tone, inset, radius, size, space, text};
 use crate::app::ui::icons::{self, Icon};
@@ -141,6 +141,14 @@ enum Drag {
         target: SampleTarget,
     },
 }
+/// An eyedropper out in Masking, and the mask it picks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum MaskEyedropper {
+    /// Picks the light that makes the clicked spot neutral.
+    WhiteBalance(MaskId),
+    /// Adds a Point Color swatch of the clicked color.
+    PointColor(MaskId),
+}
 
 pub(in crate::app) struct MaskTool {
     /// The selected mask, by its identity in the edit session: an Undo, a
@@ -184,9 +192,14 @@ pub(in crate::app) struct MaskTool {
     hovered_row: Option<usize>,
     /// The part of [`Self::hovered_row`]'s mask whose own row the pointer is over.
     hovered_part: Option<usize>,
-    /// The mask whose White Balance selector is out: the photo's next click picks
-    /// its light instead of working on its shapes.
-    light_pick: Option<MaskId>,
+    /// The eyedropper that is out and its mask: the photo's next click picks for it
+    /// instead of working on the mask's shapes.
+    eyedropper: Option<MaskEyedropper>,
+    /// The selected mask's Point Color panel: its selected swatch and view options.
+    pub(in crate::app) point_color_view: crate::app::develop::state::PointColorView,
+    /// Whether the selected mask's Point Color section was drawn open, where Visualize
+    /// Range is offered.
+    pub(in crate::app) point_color_shown: bool,
     /// Whether the pointer is over, pressing, or clicking a mask row's
     /// visibility eye button, which hides all mask overlays so before/after
     /// toggling shows the photo itself.
@@ -368,7 +381,9 @@ impl Default for MaskTool {
             hovered_pin: None,
             hovered_row: None,
             hovered_part: None,
-            light_pick: None,
+            eyedropper: None,
+            point_color_view: Default::default(),
+            point_color_shown: false,
             hovered_eye: false,
             focused_eye: false,
             live: None,
@@ -459,7 +474,7 @@ impl MaskTool {
     /// [`ViewState::set_tool`]: crate::app::develop::state::ViewState::set_tool
     pub(in crate::app) fn left(&mut self) {
         self.exits += 1;
-        let picking = self.light_pick.take().is_some();
+        let picking = self.eyedropper.take().is_some();
         if self.pending.take().is_some()
             || picking
             || matches!(self.drag, Drag::Create { .. } | Drag::Sample { .. })
@@ -498,7 +513,9 @@ impl MaskTool {
         self.composing = None;
         self.pending = None;
         self.spent = SpentPress::default();
-        self.light_pick = None;
+        self.eyedropper = None;
+        self.point_color_view.selected = None;
+        self.point_color_shown = false;
         self.drag = Drag::None;
         self.renaming = None;
         self.last_row_click = None;
@@ -595,23 +612,38 @@ impl MaskTool {
         self.hovered_row = index;
         self.hovered_part = None;
     }
-    /// Whether the pointer is over, pressing, or clicking a mask row's eye button.
+    /// The eyedropper that is out, and its mask.
+    pub(in crate::app) fn eyedropper(&self) -> Option<MaskEyedropper> {
+        self.eyedropper
+    }
+    /// The mask whose White Balance selector is out.
     pub(in crate::app) fn light_pick(&self) -> Option<MaskId> {
-        self.light_pick
+        match self.eyedropper {
+            Some(MaskEyedropper::WhiteBalance(mask)) => Some(mask),
+            _ => None,
+        }
+    }
+    /// The mask whose Point Color dropper is out.
+    pub(in crate::app) fn point_color_pick(&self) -> Option<MaskId> {
+        match self.eyedropper {
+            Some(MaskEyedropper::PointColor(mask)) => Some(mask),
+            _ => None,
+        }
+    }
+    /// Puts the eyedropper away after it picked.
+    pub(in crate::app) fn put_eyedropper_away(&mut self) {
+        self.eyedropper = None;
     }
 
-    pub(in crate::app) fn set_light_pick(&mut self, mask: Option<MaskId>) {
-        self.light_pick = mask;
-    }
-
-    /// Puts the White Balance selector away with nothing picked. A press under way was
-    /// made to pick with it, so it is spent ([`SpentPress::spend`]).
-    pub(in crate::app) fn drop_light_pick(&mut self, ctx: &egui::Context) {
-        if self.light_pick.take().is_some() {
+    /// Puts the eyedropper away with nothing picked. A press under way was made to pick
+    /// with it, so it is spent ([`SpentPress::spend`]).
+    pub(in crate::app) fn drop_eyedropper(&mut self, ctx: &egui::Context) {
+        if self.eyedropper.take().is_some() {
             self.spent.spend(ctx);
         }
     }
 
+    /// Whether the pointer is over, pressing, or clicking a mask row's eye button.
     pub(in crate::app) fn hovered_eye(&self) -> bool {
         self.hovered_eye
     }
@@ -651,10 +683,10 @@ impl MaskTool {
     }
     /// Drops the shape waiting to be drawn, if any. The press under way was
     /// made to draw it, so it is spent ([`SpentPress::spend`]).
-    /// A gradient or range box being drawn for it is drawn no further. The White
-    /// Balance selector, which waits for the photo's next click too, goes with it.
+    /// A gradient or range box being drawn for it is drawn no further. An eyedropper,
+    /// which waits for the photo's next click too, goes with it.
     pub(in crate::app) fn drop_waiting(&mut self, ctx: &egui::Context) {
-        self.drop_light_pick(ctx);
+        self.drop_eyedropper(ctx);
         if self.pending.take().is_some() {
             self.spent.spend(ctx);
             self.end_pending_drag();
@@ -681,18 +713,33 @@ impl MaskTool {
                 self.drop_waiting(ctx);
             }
         }
+        if mask != self.selected {
+            self.point_color_view.selected = None;
+            self.point_color_shown = false;
+        }
         if mask != self.selected || component != self.component {
             self.part_collapsed = false;
         }
         self.selected = mask;
         self.component = component;
-        self.drop_light_pick(ctx);
+        self.drop_eyedropper(ctx);
         self.renaming = None;
         self.auto_select = false;
     }
 }
 
 impl Editor {
+    /// Whether an eyedropper is out for one of the photo's masks.
+    pub(in crate::app) fn mask_eyedropper_out(&self) -> bool {
+        self.light_pick_mask().is_some() || self.point_color_pick_mask().is_some()
+    }
+    /// Takes up `eyedropper`, in place of anything else waiting for a click on the photo,
+    /// or puts the one that is out away.
+    pub(super) fn take_mask_eyedropper(&mut self, eyedropper: Option<MaskEyedropper>) {
+        self.view.masking.drop_waiting(&self.context);
+        self.view.masking.end_drag();
+        self.view.masking.eyedropper = eyedropper;
+    }
     /// Selects mask `mask` of the masks as they are now, and its
     /// `component`, or none.
     pub(in crate::app) fn select_mask(&mut self, mask: Option<usize>, component: Option<usize>) {
@@ -955,7 +1002,7 @@ impl Editor {
     /// and the wheel size it.
     pub(in crate::app) fn mask_brush_shown(&self) -> bool {
         self.waiting_shape().is_none()
-            && self.light_pick_mask().is_none()
+            && !self.mask_eyedropper_out()
             && self.selected_component().is_some_and(|(m, c)| {
                 matches!(
                     self.core.document.edit.recipe().masks[m].components[c].shape,
@@ -979,7 +1026,7 @@ impl Editor {
         self.view.set_tool(crate::app::develop::state::Tool::Mask);
         // A gradient or range box being drawn is not made of what is chosen now.
         self.view.masking.end_pending_drag();
-        self.view.masking.drop_light_pick(&self.context);
+        self.view.masking.drop_eyedropper(&self.context);
         let op = op.filter(|_| self.selected_mask().is_some());
         // Refused before a gradient or range is drawn for it.
         if op.is_some()
@@ -1704,8 +1751,8 @@ impl Editor {
             // selection, closes the Refine Edge popover, stops a tile or menu
             // waiting for its first part, or drops a shape waiting to be drawn;
             // the next closes Masking.
-            if self.light_pick_mask().is_some() {
-                self.view.masking.drop_light_pick(&self.context);
+            if self.mask_eyedropper_out() {
+                self.view.masking.drop_eyedropper(&self.context);
             } else if self.selection.running().is_some() {
                 self.cancel_selection();
             } else if self.close_active_edge_popover() {
@@ -1760,7 +1807,7 @@ impl Editor {
         };
         // The eyedropper takes the photo's clicks, and no shape covers what it picks
         // from (`viewport_ui` picks).
-        if self.light_pick_mask().is_some() {
+        if self.mask_eyedropper_out() {
             self.egui_views.mask_overlay = true;
             self.view.masking.hovered_pin = None;
             return false;
@@ -3753,6 +3800,7 @@ impl Editor {
                         mask.amount = 1.;
                         mask.adjust = LocalAdjust::default();
                         mask.curves = LocalCurves::default();
+                        mask.point_colors.clear();
                         mask.filters.clear();
                     }
                 });
@@ -5060,6 +5108,10 @@ impl Editor {
             mask_white_balance::PhotoLight::of(&draft, self.core.document.metadata.as_ref());
         let picking_light = self.light_pick_mask() == Some(m);
         let mut light_pick_clicked = false;
+        let picking_color = self.point_color_pick_mask() == Some(m);
+        let mut color_pick_clicked = false;
+        let mut points_open = false;
+        let renders_color = draft.treatment() == crate::model::recipe::Treatment::Color;
         let mut step = crate::app::develop::step_name::StepName::default();
         crate::app::ui::widgets::take_peeked(ui);
         let drag_before = crate::app::ui::widgets::slider_drag_active(ui.ctx());
@@ -5097,11 +5149,16 @@ impl Editor {
             .any(|group| widgets::section_is_open(ui, group.key));
         let grading_explicitly_open =
             widgets::section_is_open_or(ui, MASK_COLOR_GRADING_SECTION_KEY, false);
+        let points_explicitly_open =
+            widgets::section_is_open_or(ui, MASK_POINT_COLOR_SECTION_KEY, false);
         let curve_explicitly_open = widgets::section_is_open_or(ui, MASK_CURVE_SECTION_KEY, false);
         if filters_shown
             && has_mask_filters_before
             && widgets::solo_mode_active(ui)
-            && (any_local_group_open || grading_explicitly_open || curve_explicitly_open)
+            && (any_local_group_open
+                || points_explicitly_open
+                || grading_explicitly_open
+                || curve_explicitly_open)
         {
             widgets::set_section_open_explicit(
                 ui,
@@ -5185,6 +5242,7 @@ impl Editor {
                 ui.add_space(if prev_open { space::M } else { space::XS });
                 let other_open_in_solo = widgets::solo_mode_active(ui)
                     && (filters_open
+                        || points_open
                         || grading_open
                         || LOCAL_GROUPS
                             .iter()
@@ -5485,13 +5543,70 @@ impl Editor {
                     );
                 }
             }
-            // Place Color Grading directly after Color (before Curve, Presence and Detail).
+            // Place Point Color and Color Grading directly after Color (before Curve,
+            // Presence and Detail).
             if g == 1 {
+                ui.add_space(if prev_open { space::M } else { space::XS });
+                let has_points = !draft.masks[m].point_colors.is_empty();
+                let other_open_in_solo = widgets::solo_mode_active(ui)
+                    && (filters_open
+                        || grading_explicitly_open
+                        || curve_explicitly_open
+                        || LOCAL_GROUPS
+                            .iter()
+                            .any(|group| widgets::section_is_open(ui, group.key)));
+                if other_open_in_solo {
+                    widgets::clear_section_expanded(ui, MASK_POINT_COLOR_SECTION_KEY);
+                }
+                points_open = widgets::section_is_open_or(
+                    ui,
+                    MASK_POINT_COLOR_SECTION_KEY,
+                    has_points && !other_open_in_solo,
+                );
+                if adjustment_group_header(
+                    ui,
+                    "Point Color",
+                    MASK_POINT_COLOR_SECTION_KEY,
+                    GroupDefault::OpenWhenEdited,
+                    &mut points_open,
+                    has_points,
+                    solo,
+                ) {
+                    draft.masks[m].point_colors.clear();
+                    if points_open {
+                        widgets::set_section_open_explicit(ui, MASK_POINT_COLOR_SECTION_KEY, true);
+                    }
+                    step.name(format!("{mask_name}: Reset Point Color"), String::new());
+                }
+                prev_open = points_open;
+                if points_open {
+                    ui.add_space(space::XS);
+                    let had_points = !draft.masks[m].point_colors.is_empty();
+                    color_pick_clicked = ui
+                        .push_id(("mask-point-color", mask_id), |ui| {
+                            mask_point_color::section(
+                                ui,
+                                &mut step,
+                                &mut draft.masks[m],
+                                &mut self.view.masking.point_color_view,
+                                &mask_name,
+                                renders_color,
+                                picking_color,
+                            )
+                        })
+                        .inner;
+                    set_edit_context(ui, &format!("{mask_name}:"));
+                    // Deleting the last swatch leaves the section open under the pointer.
+                    if had_points && draft.masks[m].point_colors.is_empty() {
+                        widgets::set_section_open_explicit(ui, MASK_POINT_COLOR_SECTION_KEY, true);
+                    }
+                }
                 let a = &mut draft.masks[m].adjust;
                 ui.add_space(if prev_open { space::M } else { space::XS });
                 let has_grading = !a.grading.is_default();
                 let other_open_in_solo = widgets::solo_mode_active(ui)
                     && (filters_open
+                        || points_open
                         || curve_explicitly_open
                         || LOCAL_GROUPS
                             .iter()
@@ -5584,6 +5699,13 @@ impl Editor {
         if light_pick_clicked && let Some(id) = mask_id {
             self.toggle_light_pick(id);
         }
+        self.view.masking.point_color_shown = points_open;
+        if color_pick_clicked && let Some(id) = mask_id {
+            self.toggle_mask_point_color_pick(id);
+        } else if picking_color && !(points_open && renders_color) {
+            // The dropper goes with its section, so a click never adds a hidden swatch.
+            self.view.masking.drop_eyedropper(&self.context);
+        }
         if let Some(choice) = curve_choice {
             self.choose_point_curve(choice);
             if curve_open_with_edits
@@ -5645,7 +5767,11 @@ fn part_has_settings(part: &MaskComponent) -> bool {
 }
 /// Whether two masks adjust alike, in all that [`mask_has_edits`] asks about.
 fn same_edits(a: &MaskGroup, b: &MaskGroup) -> bool {
-    a.amount == b.amount && a.adjust == b.adjust && a.curves == b.curves && a.filters == b.filters
+    a.amount == b.amount
+        && a.adjust == b.adjust
+        && a.curves == b.curves
+        && a.point_colors == b.point_colors
+        && a.filters == b.filters
 }
 /// Whether `mask` shows in red without being asked to: only while nothing else
 /// tells where it is. A gradient's outline is on the photo and the whole photo
@@ -5661,11 +5787,12 @@ fn shows_overlay_unasked(mask: &MaskGroup) -> bool {
     };
     !plain && !mask_has_edits(mask)
 }
-/// Whether `mask` has any non-default adjustment sliders, amount, curves, or extension filters to reset.
+/// Whether `mask` has any non-default adjustment sliders, amount, curves, Point Color swatches, or extension filters to reset.
 fn mask_has_edits(mask: &MaskGroup) -> bool {
     (mask.amount - 1.).abs() > f32::EPSILON
         || mask.adjust != LocalAdjust::default()
         || !mask.curves.is_default()
+        || !mask.point_colors.is_empty()
         || !mask.filters.is_empty()
 }
 /// Minimum height of the scrollable adjustments pane before the drawer unpins
@@ -5914,7 +6041,7 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
         LocalGroup {
             title: "Presence",
             key: "Mask: Presence",
-            sliders: &[Texture, Clarity, Dehaze],
+            sliders: &[Texture, Clarity, Dehaze, Grain],
         },
         LocalGroup {
             title: "Detail",
@@ -5925,6 +6052,9 @@ const LOCAL_GROUPS: [LocalGroup; 4] = {
 };
 /// Section key for the mask Color Grading subsection (collapsed by default when empty).
 pub(in crate::app) const MASK_COLOR_GRADING_SECTION_KEY: &str = "Mask: Color Grading";
+
+/// Section key for the mask Point Color subsection (collapsed by default when empty).
+pub(in crate::app) const MASK_POINT_COLOR_SECTION_KEY: &str = "Mask: Point Color";
 
 #[derive(Clone, Copy)]
 struct LocalSoloContext {
@@ -5943,7 +6073,7 @@ enum GroupDefault {
 /// Only touches `"Mask: Filters"` when that subsection is actually shown; on
 /// empty masks, only clears any explicit expansion so Solo Mode does not
 /// pollute `collapsed` and defeat the non-empty-open default on edited masks.
-/// `"Mask: Color Grading"` and `"Mask: Curve"` never write to `collapsed` on
+/// `"Mask: Point Color"`, `"Mask: Color Grading"` and `"Mask: Curve"` never write to `collapsed` on
 /// behalf of Solo Mode so turning Solo Mode off immediately restores their
 /// open-when-edited defaults.
 fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
@@ -5959,6 +6089,9 @@ fn close_other_local_groups(ui: &egui::Ui, keep: &str, solo: LocalSoloContext) {
         } else {
             widgets::clear_section_expanded(ui, filters_key);
         }
+    }
+    if keep != MASK_POINT_COLOR_SECTION_KEY {
+        widgets::clear_section_expanded(ui, MASK_POINT_COLOR_SECTION_KEY);
     }
     if keep != MASK_COLOR_GRADING_SECTION_KEY {
         widgets::clear_section_expanded(ui, MASK_COLOR_GRADING_SECTION_KEY);

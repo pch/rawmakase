@@ -1928,6 +1928,7 @@ fn shaders_are_valid_wgsl() {
     let lean = super::develop::Variant {
         masks: false,
         local_curves: false,
+        local_points: false,
         color: false,
         local: false,
         dehaze: false,
@@ -7749,7 +7750,7 @@ fn mask_color_grading_keeps_s1_camera_color_and_sets_mask_grades() {
 
 #[test]
 #[ignore = "Requires a hardware compute adapter; run explicitly on supported machines"]
-fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
+fn gpu_matches_cpu_mask_color_grading_and_point_color() -> Result<()> {
     use crate::camera_data::{CameraImage, Metadata};
     use crate::camera_profiles::CameraProfile;
     use crate::develop::{
@@ -7760,6 +7761,7 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
     use crate::model::{
         color_grading::ColorGrading,
         masks::{LocalAdjust, MaskComponent, MaskGroup, MaskShape},
+        point_color::PointColor,
         recipe::Recipe,
     };
     use std::sync::Arc;
@@ -7817,7 +7819,22 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
     let mut gpu = Processor::new(&Default::default())?;
     let source = Source::new(&image);
 
-    let cases: [(&str, Recipe); 9] = [
+    let swatch = |source, shift, variance| PointColor {
+        shift,
+        variance,
+        ..PointColor::sampled(source)
+    };
+    let swatches = [
+        swatch([1.5, 0.3, 0.3], [0.6, 0.5, -0.4], 0.3),
+        swatch([0.5, 0.4, 0.5], [-0.7, -0.6, 0.5], -0.5),
+    ];
+    let point_mask = |list: &[PointColor], amount| MaskGroup {
+        components: vec![grad([0.1, 0.5], [0.9, 0.5])],
+        amount,
+        point_colors: list.to_vec(),
+        ..Default::default()
+    };
+    let cases: [(&str, Recipe); 13] = [
         // 1. Single mask with V_COLOR == false (no global color adjustments).
         ("single-no-global-color", {
             let mut r = base.clone();
@@ -7982,6 +7999,46 @@ fn gpu_matches_cpu_mask_color_grading() -> Result<()> {
                 },
                 ..Default::default()
             });
+            r
+        }),
+        // Masks' Point Color alone, without any global color adjustment.
+        ("point-color-alone", {
+            let mut r = base.clone();
+            r.masks = vec![point_mask(&swatches[..1], 1.)];
+            r
+        }),
+        // After the photo's own swatches, several masks in order, one without any.
+        ("point-color-after-global", {
+            let mut r = base.clone();
+            r.point_colors = vec![swatches[0]];
+            r.masks = vec![
+                point_mask(&swatches, 2.),
+                MaskGroup {
+                    components: vec![grad([0.5, 0.], [0.5, 1.])],
+                    adjust: LocalAdjust {
+                        exposure: 0.3,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                point_mask(&swatches[1..], 0.5),
+            ];
+            r
+        }),
+        ("point-color-black-and-white", {
+            let mut r = base.clone();
+            r.effects.monochrome = true;
+            r.masks = vec![point_mask(&swatches, 1.)];
+            r
+        }),
+        // Visualize Range grays the pixels no mask reaches too.
+        ("point-color-visualized", {
+            let mut r = base.clone();
+            let shown = crate::model::point_color::visualize_range(&swatches, 1).unwrap();
+            r.masks = vec![MaskGroup {
+                components: vec![grad([0.3, 0.5], [0.6, 0.5])],
+                ..point_mask(&shown, 1.)
+            }];
             r
         }),
         // 9. Feathered SDR Mask Hue at Amount = 2.0 (caps coverage * amount per mask on CPU and GPU).

@@ -7471,3 +7471,178 @@ fn the_white_balance_menu_switches_a_mask_to_kelvin_and_back() {
         );
     }
 }
+
+/// An editor as [`lit_editor`]'s, with the first mask's Point Color section open.
+fn swatch_editor(ctx: &egui::Context) -> Editor {
+    let mut editor = lit_editor(ctx);
+    editor.view.masking.point_color_shown = true;
+    editor
+}
+
+fn finish_sample(editor: &mut Editor, ctx: &egui::Context) {
+    let start = std::time::Instant::now();
+    while editor.core.document.point_color_pick.is_running() {
+        assert!(start.elapsed().as_secs() < 60, "sampling did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.events(ctx);
+    }
+}
+
+/// A mask's Point Color dropper adds a swatch of the clicked color to that mask, in one
+/// History step, selects it and leaves Masking open; the photo's own list stays as it was.
+#[test]
+fn a_masks_point_color_dropper_adds_a_swatch_to_the_mask() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    let mut editor = swatch_editor(&ctx);
+    let before = editor.core.document.edit.recipe().clone();
+    let id = editor.core.document.edit.mask_id(0).unwrap();
+    editor.toggle_mask_point_color_pick(id);
+    assert!(editor.view.picks_color());
+    assert!(!editor.mask_brush_shown());
+    assert_eq!(editor.view.loupe_prompt(), "Pick a color to adjust");
+    assert_eq!(editor.overlay(), crate::app::worker::Overlay::None);
+    // The click waits for the preview to show what it samples, as the photo's does.
+    editor.preview.samples_recipe = Some(editor.effective_recipe());
+    editor.preview.task.invalidate();
+    let at = Pos2::new(100., 100.);
+    photo_frame(
+        &mut editor,
+        vec![egui::Event::PointerMoved(at), primary(at, true)],
+    );
+    editor.preview.samples_recipe = Some(editor.effective_recipe());
+    editor.preview.task.invalidate();
+    photo_frame(&mut editor, vec![primary(at, false)]);
+    finish_sample(&mut editor, &ctx);
+
+    let recipe = editor.core.document.edit.recipe().clone();
+    assert_eq!(recipe.masks[0].point_colors.len(), 1);
+    let mut expected = before.clone();
+    expected.masks[0].point_colors = recipe.masks[0].point_colors.clone();
+    assert_eq!(recipe, expected, "nothing else moved");
+    assert_eq!(editor.view.masking.point_color_view.selected, Some(0));
+    assert!(editor.view.is(Tool::Mask), "Masking stays open");
+    assert!(!editor.view.picks_color(), "one click puts it away");
+    let (steps, applied) = editor.core.document.edit.history().steps();
+    let step = &steps[applied - 1];
+    assert!(step.name.ends_with(": Point Color"), "{}", step.name);
+    assert_eq!(step.value, "Add Swatch");
+    editor.undo();
+    assert_eq!(*editor.core.document.edit.recipe(), before, "one step");
+}
+
+/// A sample still being taken is dropped with the dropper: put away, taken up for another
+/// mask, or with Masking or Develop left.
+#[test]
+fn a_masks_point_color_sample_is_dropped_with_its_dropper() {
+    use crate::app::develop::state::Tool;
+    let ctx = egui::Context::default();
+    type Act = fn(&mut Editor);
+    let acts: [(&str, Act); 6] = [
+        ("toggled", |e| {
+            let id = e.core.document.edit.mask_id(0).unwrap();
+            e.toggle_mask_point_color_pick(id);
+        }),
+        ("another mask", |e| e.select_mask(Some(1), None)),
+        ("deleted", |e| {
+            e.delete_mask_direct(0);
+            e.settle_mask_selection();
+        }),
+        ("the photo's dropper", |e| e.view.toggle(Tool::PointColor)),
+        ("the Library", |e| {
+            e.core.module = crate::app::Module::Library
+        }),
+        ("Before", |e| {
+            e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly
+        }),
+    ];
+    for (why, act) in acts {
+        let mut editor = swatch_editor(&ctx);
+        let id = editor.core.document.edit.mask_id(0).unwrap();
+        editor.toggle_mask_point_color_pick(id);
+        let sampled = editor.core.document.edit.recipe().clone();
+        editor.start_point_color_sample(0.5, 0.5);
+        assert!(editor.core.document.point_color_pick.is_running(), "{why}");
+        act(&mut editor);
+        let left = editor.core.document.edit.recipe().clone();
+        editor.events(&ctx);
+        assert!(!editor.core.document.point_color_pick.is_running(), "{why}");
+        // Nor does one that had already arrived land anywhere.
+        editor.point_color_sample_ready(Some(id), &sampled, Ok([2., 0.6, 0.3]));
+        assert_eq!(*editor.core.document.edit.recipe(), left, "{why}");
+    }
+    // Taken up for the other mask at once, the first mask's sample is not the second's.
+    let mut editor = swatch_editor(&ctx);
+    let [a, b] = [0, 1].map(|m| editor.core.document.edit.mask_id(m).unwrap());
+    editor.toggle_mask_point_color_pick(b);
+    let sampled = editor.core.document.edit.recipe().clone();
+    editor.point_color_sample_ready(Some(a), &sampled, Ok([2., 0.6, 0.3]));
+    assert_eq!(*editor.core.document.edit.recipe(), sampled);
+}
+
+/// Visualize Range on a mask's swatch renders that swatch's range, without the mask's
+/// overlay, and only while the mask's Point Color section shows it.
+#[test]
+fn a_masks_visualize_range_shows_with_its_section() {
+    use crate::model::point_color::{PointColor, SwatchView};
+    let ctx = egui::Context::default();
+    let mut editor = swatch_editor(&ctx);
+    editor.core.document.edit.setup_mut().masks[0].point_colors =
+        vec![PointColor::sampled([2., 0.6, 0.3])];
+    editor.view.masking.point_color_view.selected = Some(0);
+    assert_eq!(editor.visualized_range(), None);
+    editor.view.masking.point_color_view.visualize = true;
+    assert_eq!(editor.visualized_range(), Some((Some(0), 0)));
+    assert_eq!(editor.overlay(), crate::app::worker::Overlay::None);
+    editor.schedule();
+    let pending = editor.preview.pending.recipe.as_ref().unwrap();
+    assert_eq!(
+        pending.masks[0].point_colors[0].view,
+        SwatchView::VisualizeRange
+    );
+    assert!(!editor.core.document.edit.recipe().visualizes_range());
+
+    type Act = fn(&mut Editor);
+    let acts: [(&str, Act, Act); 5] = [
+        (
+            "folded",
+            |e| e.view.masking.point_color_shown = false,
+            |e| e.view.masking.point_color_shown = true,
+        ),
+        (
+            "hidden",
+            |e| e.core.document.edit.setup_mut().masks[0].hidden = true,
+            |e| e.core.document.edit.setup_mut().masks[0].hidden = false,
+        ),
+        (
+            "black & white",
+            |e| e.core.document.edit.setup_mut().effects.monochrome = true,
+            |e| e.core.document.edit.setup_mut().effects.monochrome = false,
+        ),
+        (
+            "Before",
+            |e| e.view.compare = crate::app::develop::before_after::Compare::BeforeOnly,
+            |e| e.view.compare = crate::app::develop::before_after::Compare::Off,
+        ),
+        (
+            "an eyedropper",
+            |e| {
+                let id = e.core.document.edit.mask_id(0).unwrap();
+                e.toggle_light_pick(id);
+            },
+            |e| {
+                let id = e.core.document.edit.mask_id(0).unwrap();
+                e.toggle_light_pick(id);
+            },
+        ),
+    ];
+    for (why, hide, show) in acts {
+        hide(&mut editor);
+        assert_eq!(editor.visualized_range(), None, "{why}");
+        show(&mut editor);
+        assert_eq!(editor.visualized_range(), Some((Some(0), 0)), "{why}");
+    }
+    // Another mask starts with none of its swatches selected.
+    editor.select_mask(Some(1), None);
+    assert_eq!(editor.visualized_range(), None);
+}

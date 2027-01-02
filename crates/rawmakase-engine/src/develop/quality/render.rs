@@ -7,7 +7,7 @@ fn mask_needs_cpu_samples(r: &Recipe, filters: &crate::develop::filters::Resolve
     crate::develop::masks::active_masks(&r.masks, filters).any(|(_, m)| {
         let a = &m.adjust;
         m.components.iter().any(|c| c.shape.is_range())
-            || [a.texture, a.clarity, a.sharpness, a.noise]
+            || [a.texture, a.clarity, a.sharpness, a.noise, a.grain]
                 .iter()
                 .any(|v| *v != 0.)
     })
@@ -612,11 +612,9 @@ pub(crate) fn render_level_for(
         finish.full,
         finish.scale,
         space,
+        weights.as_deref(),
     );
-    let visualize_range = r
-        .point_colors
-        .iter()
-        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    let visualize_range = r.visualizes_range();
     if !visualize_range && filters.has_finish() {
         filters.apply_cpu_finish_sdr(
             &mut out.pixels,
@@ -915,11 +913,10 @@ pub fn render_export_with_sharpening(
         params.validate()?;
     }
     let (im, ai) = crate::develop::effective_base(im, r, ai);
-    use crate::model::point_color::{SwatchView, without_visualization};
     let (stripped, checked);
-    let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {
+    let r = if r.visualizes_range() {
         let mut recipe = (**r).clone();
-        without_visualization(&mut recipe.point_colors);
+        recipe.without_visualization();
         stripped = recipe;
         checked = stripped.checked()?;
         &checked
@@ -969,11 +966,10 @@ pub fn render_measure_with_filters(
     Vec<crate::develop::filters::FilterNotice>,
     Option<String>,
 )> {
-    use crate::model::point_color::{SwatchView, without_visualization};
     let (stripped, checked);
-    let r = if r.point_colors.iter().any(|p| p.view != SwatchView::Adjust) {
+    let r = if r.visualizes_range() {
         let mut recipe = (**r).clone();
-        without_visualization(&mut recipe.point_colors);
+        recipe.without_visualization();
         stripped = recipe;
         checked = stripped.checked()?;
         &checked
@@ -1170,7 +1166,7 @@ pub(crate) fn render_preview(
     )?;
     let local_finish = weights
         .as_ref()
-        .is_some_and(|w| w.uses(&[slot::SHARPNESS, slot::NOISE]));
+        .is_some_and(|w| w.uses(&develop::masks::local::FINISH_SLOTS));
     let spatial = r.effects.grain != 0.
         || crate::develop::effects::PostCropVignette::is_paint_overlay_active(&r.effects)
         || local_finish
@@ -1203,11 +1199,9 @@ pub(crate) fn render_preview(
         [g.width, g.height],
         scale,
         space,
+        weights.as_deref(),
     );
-    let visualize_range = r
-        .point_colors
-        .iter()
-        .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+    let visualize_range = r.visualizes_range();
     if !visualize_range && filters.has_finish() {
         filters.apply_cpu_finish_sdr(
             &mut out.pixels,

@@ -18,7 +18,7 @@ fn a_swatch_added_while_visualize_range_is_on_is_visualized_at_once() {
         .view
         .toggle(crate::app::develop::state::Tool::PointColor);
     let sampled = editor.core.document.edit.recipe().clone();
-    editor.point_color_sample_ready(&sampled, Ok([2., 0.6, 0.3]));
+    editor.point_color_sample_ready(None, &sampled, Ok([2., 0.6, 0.3]));
     assert_eq!(editor.view.point_color.selected, Some(0));
     // The render scheduled with the swatch shows its range, with no other change.
     let pending = editor.preview.pending.recipe.as_ref().unwrap();
@@ -115,7 +115,7 @@ fn point_colors_dropper_adds_a_selected_swatch_as_one_step_and_visualizes_it() {
     // A sample of a photo edited meanwhile is dropped.
     let mut changed = editor.core.document.edit.recipe().clone();
     changed.exposure = 1.;
-    editor.point_color_sample_ready(&changed, Ok([2., 0.6, 0.3]));
+    editor.point_color_sample_ready(None, &changed, Ok([2., 0.6, 0.3]));
     assert_eq!(editor.core.document.edit.recipe().point_colors.len(), 1);
     editor.view.set_tool(crate::app::develop::state::Tool::None);
     editor.view.mixer_tab = crate::app::develop::state::MixerTab::Mixer;

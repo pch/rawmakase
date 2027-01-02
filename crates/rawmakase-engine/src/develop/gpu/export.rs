@@ -61,13 +61,7 @@ use crate::{
         sharpening::Sharpener,
         texture,
     },
-    model::{
-        filters::FilterStage,
-        masks::MaskShape,
-        point_color::{SwatchView, without_visualization},
-        recipe::Recipe,
-        valid::ValidRecipe,
-    },
+    model::{filters::FilterStage, masks::MaskShape, recipe::Recipe, valid::ValidRecipe},
 };
 use anyhow::{Result, ensure};
 use rawmakase_cancel::Cancel;
@@ -615,13 +609,9 @@ impl ExportBackend {
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
         let (stripped, checked);
-        let recipe = if recipe
-            .point_colors
-            .iter()
-            .any(|p| p.view != SwatchView::Adjust)
-        {
+        let recipe = if recipe.visualizes_range() {
             let mut r = (**recipe).clone();
-            without_visualization(&mut r.point_colors);
+            r.without_visualization();
             stripped = r;
             checked = stripped.checked()?;
             &checked
@@ -997,13 +987,9 @@ impl ExportBackend {
 
         // Strip Point Color's Visualize Range before both GPU and CPU paths.
         let (stripped, checked);
-        let recipe = if recipe
-            .point_colors
-            .iter()
-            .any(|p| p.view != SwatchView::Adjust)
-        {
+        let recipe = if recipe.visualizes_range() {
             let mut r = (**recipe).clone();
-            without_visualization(&mut r.point_colors);
+            r.without_visualization();
             stripped = r;
             checked = stripped.checked()?;
             &checked
@@ -1295,7 +1281,7 @@ fn unsupported_recipe_reason(r: &Recipe, filters: &ResolvedFilters) -> Option<&'
         if m.components.iter().any(|c| c.shape.is_range()) {
             return Some("Range masks fall back to CPU");
         }
-        if [a.texture, a.clarity, a.sharpness, a.noise]
+        if [a.texture, a.clarity, a.sharpness, a.noise, a.grain]
             .iter()
             .any(|&v| v != 0.)
         {

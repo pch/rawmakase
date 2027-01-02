@@ -97,13 +97,6 @@ pub fn visualize_range(list: &[PointColor], index: usize) -> Option<Vec<PointCol
     Some(out)
 }
 
-/// The swatches as they adjust the photo, without Visualize Range.
-pub fn without_visualization(list: &mut [PointColor]) {
-    for p in list {
-        p.view = SwatchView::Adjust;
-    }
-}
-
 impl PointColor {
     /// A swatch sampled from a color, with Lightroom's default ranges and no shifts.
     pub fn sampled(source: [f32; 3]) -> Self {
@@ -150,6 +143,21 @@ impl PointColor {
     /// Whether the swatch changes anything.
     pub fn is_active(&self) -> bool {
         self.shift != [0.; 3] || self.variance != 0.
+    }
+    /// Whether the swatch changes the picture as it is now viewed: it is active, or
+    /// it shows its selection ([`SwatchView::VisualizeRange`]).
+    pub fn renders(&self) -> bool {
+        self.is_active() || self.view != SwatchView::Adjust
+    }
+    /// The swatch with its shifts and Variance times a mask's Amount (0–2), kept
+    /// within the sliders' reach. What it selects stays.
+    pub fn scaled(&self, amount: f32) -> Self {
+        let scale = |v: f32| (v * amount).clamp(-1., 1.);
+        Self {
+            shift: self.shift.map(scale),
+            variance: scale(self.variance),
+            ..*self
+        }
     }
 }
 

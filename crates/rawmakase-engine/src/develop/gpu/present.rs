@@ -1540,10 +1540,7 @@ impl Processor {
         let can_dual = wants_judged
             && params.space == crate::color::OutputSpace::Srgb
             && dual_output_allowed(n, &limits);
-        let visualize = recipe
-            .point_colors
-            .iter()
-            .any(|p| p.view != crate::model::point_color::SwatchView::Adjust);
+        let visualize = recipe.visualizes_range();
         let run_display = filter_in.filters.has_display() && !visualize;
         let run_finish = filter_in.filters.has_finish() && !visualize;
         let mut filter_sub = FilterSubmission::default();

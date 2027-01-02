@@ -127,7 +127,7 @@ pub fn overlay_weights(
             plain.masks.clear();
             plain.filters.clear();
             plain.sharpening = 0.;
-            crate::model::point_color::without_visualization(&mut plain.point_colors);
+            plain.without_visualization();
             plain.hdr.enabled = false;
             plain.hdr.sdr = Default::default();
             // Resolve before clearing vignette and grain so enhanced-profile looks cannot
@@ -198,7 +198,7 @@ pub fn overlay_weights_at(
         plain.sharpening = 0.;
         plain.effects.vignette = 0.;
         plain.effects.grain = 0.;
-        crate::model::point_color::without_visualization(&mut plain.point_colors);
+        plain.without_visualization();
         plain.hdr.enabled = false;
         plain.hdr.sdr = Default::default();
         let plain_resolved = crate::develop::quality::Resolved {

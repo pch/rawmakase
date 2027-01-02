@@ -615,6 +615,7 @@ fn with_settings(target: &MaskGroup, source: &MaskGroup, name: &str) -> MaskGrou
         amount: source.amount,
         adjust: source.adjust,
         curves: source.curves.clone(),
+        point_colors: source.point_colors.clone(),
         hidden: source.hidden,
         filters: source.filters.clone(),
     }

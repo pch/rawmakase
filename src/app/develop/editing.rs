@@ -20,7 +20,7 @@ impl Editor {
             before_match_lens_profile: self.view.compare.shows_before()
                 && self.view.before_match_lens_profile,
             zoom: self.view.zoom.on,
-            visualized: self.visualized_swatch(),
+            visualized: self.visualized_range(),
         }
     }
     /// Applies a remembered crop aspect to an uncropped photo before the next
@@ -89,9 +89,7 @@ impl Editor {
         // The Targeted Adjustment Tool goes with its panel's treatment.
         self.keep_targeted_tool();
         // A sample still being taken is dropped with the dropper.
-        if !self.view.is(crate::app::develop::state::Tool::PointColor)
-            && self.core.document.point_color_pick.is_running()
-        {
+        if self.core.document.point_color_pick.is_running() && !self.samples_point_color() {
             self.core.document.point_color_pick.invalidate();
         }
         // Any change but the Amount's own ends the preset Amount, whether or not the
