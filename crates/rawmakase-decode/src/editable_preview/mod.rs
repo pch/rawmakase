@@ -45,6 +45,8 @@ pub struct EditablePreview {
     /// The photo's default Camera Look (fitted), for a camera without color
     /// data: its fit needs the original, so offline it comes only from here.
     pub default_look: Option<CameraProfile>,
+    /// The [`record::VERSION`] header read from this copy's DNGPrivateData.
+    pub record_version: u16,
 }
 
 /// The editable preview at `path`, opened as its photo: see [`EditablePreview`].
@@ -56,7 +58,7 @@ pub fn open(
     lenses: &crate::photo::LensProfiles,
     cancel: Cancel<'_>,
 ) -> Result<EditablePreview> {
-    let record = read_record(path)?;
+    let (record_version, record) = read_record(path)?;
     let mut metadata = record.metadata()?;
     let default_look = record.default_look(&metadata)?;
     let decoded = crate::photo::open(path, lenses)
@@ -91,12 +93,13 @@ pub fn open(
     Ok(EditablePreview {
         image,
         default_look,
+        record_version,
     })
 }
 
 /// The record in the DNGPrivateData of the DNG at `path`, read on its own, at
 /// most [`record::MAX_RECORD`] bytes of it.
-fn read_record(path: &Path) -> Result<Record> {
+fn read_record(path: &Path) -> Result<(u16, Record)> {
     let mut file = std::fs::File::open(path)?;
     let size = file.metadata()?.len();
     let entry = {
@@ -135,5 +138,5 @@ fn read_record(path: &Path) -> Result<Record> {
         file.seek(SeekFrom::Start(at))?;
         file.read_exact(&mut bytes)?;
     }
-    Record::parse(&bytes)
+    Record::parse_with_version(&bytes)
 }

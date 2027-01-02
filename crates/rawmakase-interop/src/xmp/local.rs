@@ -788,8 +788,8 @@ fn parse_local_curve(node: &Node, key: &str) -> Result<crate::color::curve::Tone
 fn parse_local_extended_curve(node: &Node, key: &str) -> Result<crate::color::curve::ToneCurve> {
     let raw = parse_local_curve_raw(node, key, None)?;
     match crate::xmp::parse_extended_curve(&raw)? {
-        Some(curve) => Ok(curve),
-        None => bail!("{key} with points beyond 0–255 is not supported yet"),
+        Some(curve) if !curve.reaches_above_white() => Ok(curve),
+        _ => bail!("{key} with points beyond 0–255 is not supported yet"),
     }
 }
 fn local_curves(c: &Node) -> Result<LocalCurves> {
@@ -1425,13 +1425,8 @@ pub(crate) fn write_mask_group_based_corrections(
                     return;
                 }
                 let _ = write!(out, "{indent}   <{crs}:{name}>\n{indent}    <{rdf}:Seq>\n");
-                for [x, y] in &c.points {
-                    let _ = writeln!(
-                        out,
-                        "{indent}     <{rdf}:li>{}, {}</{rdf}:li>",
-                        (x * 255.).round() as i32,
-                        (y * 255.).round() as i32,
-                    );
+                for [x, y] in super::write::steps(c) {
+                    let _ = writeln!(out, "{indent}     <{rdf}:li>{x}, {y}</{rdf}:li>");
                 }
                 let _ = write!(
                     out,

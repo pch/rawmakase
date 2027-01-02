@@ -420,15 +420,20 @@ mod tests {
                 PhotoInfo::from_metadata(&header),
                 PhotoInfo::from_metadata(&whole.metadata),
             );
-            if header_info == whole_info && header.camera_look == whole.metadata.camera_look {
+            if header_info == whole_info
+                && header.camera_look == whole.metadata.camera_look
+                && header.aspect_marker == whole.metadata.aspect_marker
+            {
                 counts[0] += 1;
             } else {
                 counts[1] += 1;
                 eprintln!(
-                    "another: {}\n  info: {header_info:?} vs {whole_info:?}\n  camera_look: {:?} vs {:?}",
+                    "another: {}\n  info: {header_info:?} vs {whole_info:?}\n  camera_look: {:?} vs {:?}\n  aspect_marker: {:?} vs {:?}",
                     path.display(),
                     header.camera_look,
-                    whole.metadata.camera_look
+                    whole.metadata.camera_look,
+                    header.aspect_marker,
+                    whole.metadata.aspect_marker
                 );
                 differ.push(path.display().to_string());
             }

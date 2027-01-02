@@ -314,11 +314,12 @@ enum Command {
         args: Vec<String>,
     },
     /// Replace the RGB, red, green or blue point curve with 2–32 normalized
-    /// 0–1 `X,Y` points (strictly increasing inputs)
+    /// `X,Y` points (strictly increasing inputs)
     Curve {
         #[arg(value_enum)]
         channel: CurveChannel,
-        /// Normalized `input,output` pairs in 0–1, e.g. `0,0 0.25,0.2 0.75,0.8 1,1`
+        /// Normalized `input,output` pairs, black at 0 and white at 1, e.g.
+        /// `0,0 0.25,0.2 0.75,0.8 1,1`. An HDR edit's can go on above white, to 1.96
         #[arg(
             required = true,
             num_args = 2..=32,
@@ -436,7 +437,8 @@ impl From<CurveChannel> for rawmakase_protocol::CurveChannel {
     }
 }
 
-/// Parses one `X,Y` curve point: two finite numbers in 0..=1 separated by a comma.
+/// Parses one `X,Y` curve point: two finite numbers from 0 to
+/// [`rawmakase_protocol::curve::MAXIMUM`] separated by a comma.
 fn parse_curve_point(s: &str) -> Result<[f32; 2], String> {
     let Some((x, y)) = s.split_once(',') else {
         return Err(format!(
@@ -447,9 +449,10 @@ fn parse_curve_point(s: &str) -> Result<[f32; 2], String> {
         let value: f32 = part
             .parse()
             .map_err(|_| format!("\"{s}\" is not a valid X,Y curve point"))?;
-        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        let max = rawmakase_protocol::curve::MAXIMUM;
+        if !value.is_finite() || !(0.0..=max).contains(&value) {
             return Err(format!(
-                "\"{s}\" is outside 0–1 (curve inputs and outputs must be finite numbers in 0..=1)"
+                "\"{s}\" is outside 0–{max:.2} (curve inputs and outputs must be finite numbers, black at 0 and white at 1)"
             ));
         }
         Ok(if value == 0.0 { 0.0 } else { value })
@@ -2154,7 +2157,7 @@ mod tests {
             vec!["rawmakase-ctl", "curve", "rgb", "0,0"],
             vec!["rawmakase-ctl", "curve", "rgb", "0.5", "1,1"],
             vec!["rawmakase-ctl", "curve", "rgb", "0,0,0", "1,1"],
-            vec!["rawmakase-ctl", "curve", "rgb", "0,1.1", "1,1"],
+            vec!["rawmakase-ctl", "curve", "rgb", "0,1.97", "1,1"],
             vec!["rawmakase-ctl", "curve", "rgb", "0,-0.1", "1,1"],
             vec!["rawmakase-ctl", "curve", "rgb", "--", "-0.1,0", "1,1"],
             vec!["rawmakase-ctl", "curve", "rgb", "NaN,0", "1,1"],
@@ -2162,6 +2165,10 @@ mod tests {
         ] {
             assert!(Cli::try_parse_from(&bad).is_err(), "{bad:?}");
         }
+
+        // Above white, as an HDR edit's.
+        let above = ["rawmakase-ctl", "curve", "rgb", "0,0", "1,1.1", "1.96,1.8"];
+        assert!(requests(&Cli::try_parse_from(above).unwrap().command).is_ok());
 
         // 32 points succeed; 33 points are rejected.
         let mut max_args = vec!["rawmakase-ctl".to_owned(), "curve".into(), "rgb".into()];

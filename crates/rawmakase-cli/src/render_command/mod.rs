@@ -471,6 +471,7 @@ pub fn library_raw_defaults(desktop: &raw_defaults::RawDefaults) -> RawDefaults 
             .collect(),
         lens_profile_corrections: desktop.lens_profile_corrections,
         remove_chromatic_aberration: desktop.remove_chromatic_aberration,
+        apply_aspect_marker: desktop.apply_aspect_marker,
     }
 }
 

@@ -1,6 +1,8 @@
 //! The Tone Curve panel's histogram: what the tone curves take in, not what they
 //! give out, so a curve being dragged moves over a histogram that stays put.
 //!
+//! In HDR it goes on above white, as the curves do ([`Recipe::curve_top`]).
+//!
 //! It is measured from the whole photo [`EDGE`] pixels long
 //! ([`crate::develop::quality::curve_input_histogram`]), on a latest-only worker of
 //! its own, keyed by the photo and the edit with its tone curves left out
@@ -42,6 +44,8 @@ pub struct Key {
     recipe: Recipe,
     ai: Option<crate::develop::AiSource>,
     target: Target,
+    /// How far the histogram's axis goes: as far as the curve's ([`Recipe::curve_top`]).
+    top: f32,
 }
 impl Key {
     /// The key of `recipe`'s global histogram: `recipe` with the Tone Curve panel's
@@ -54,13 +58,21 @@ impl Key {
     ) -> Self {
         let mut recipe = recipe.clone();
         recipe.panels.set(Panel::ToneCurve, PanelState::Off);
+        // Nor do the HDR limit and the SDR rendition's sliders, which follow the curves.
+        let default = crate::model::hdr::HdrSettings::default();
+        (recipe.hdr.limit, recipe.hdr.sdr) = (default.limit, default.sdr);
         let recipe = recipe.as_rendered().into_owned();
         Self {
             image: Arc::downgrade(image),
+            top: recipe.curve_top(Some(&image.metadata)),
             recipe,
             ai: ai.cloned(),
             target: Target::Global,
         }
+    }
+    /// How far the histogram's axis goes, and the curve's.
+    pub fn top(&self) -> f32 {
+        self.top
     }
     /// The key of a mask's local point curve histogram and hover frame: keeps the
     /// global Tone Curve panel enabled (local curves run after it) and clears local
@@ -86,6 +98,7 @@ impl Key {
             recipe,
             ai: ai.cloned(),
             target: Target::Mask(mask_index, mask_id),
+            top: 1.,
         }
     }
     fn same_photo(&self, other: &Self) -> bool {
@@ -223,13 +236,11 @@ impl CurveHistograms {
         image: Arc<CameraImage>,
     ) -> Option<(&Histogram, Option<&Rendered>)> {
         self.collect();
-        // Another photo's or another curve target's histogram is never shown,
-        // so it isn't kept either.
-        if self
-            .measured
-            .as_ref()
-            .is_some_and(|m| !m.key.same_photo(&key) || m.key.target != key.target)
-        {
+        // Another photo's or another curve target's histogram is never shown, nor one
+        // over another axis (HDR was switched), so it isn't kept either.
+        if self.measured.as_ref().is_some_and(|m| {
+            !m.key.same_photo(&key) || m.key.target != key.target || m.key.top != key.top
+        }) {
             self.measured = None;
         }
         let current = self.measured.as_ref().is_some_and(|m| m.key == key);
@@ -310,7 +321,7 @@ fn render(job: &Job) -> anyhow::Result<Measured> {
         Target::Global => {
             let frame =
                 crate::develop::quality::curve_input_frame(&job.image, &recipe, ai, EDGE, cancel)?;
-            let histogram = frame.histogram();
+            let histogram = frame.histogram_to(job.key.top);
             (frame, histogram)
         }
         Target::Mask(mask_index, _) => {
@@ -353,6 +364,41 @@ mod tests {
             hdr: Default::default(),
             infrared: Default::default(),
         })
+    }
+
+    /// An HDR edit's histogram is of what its curves take in: light above white lies above
+    /// white's place on their axis, where SDR has it all below its end.
+    #[test]
+    fn an_hdr_edits_histogram_goes_on_above_white() {
+        let image = photo();
+        let mut recipe = Recipe {
+            exposure: 2.5,
+            ..Default::default()
+        };
+        let brightest = |recipe: &Recipe| {
+            let job = Job {
+                key: Key::new(&image, recipe, None),
+                attempt: 1,
+                image: image.clone(),
+                cancel: Arc::default(),
+            };
+            let measured = render(&job).unwrap();
+            let bins = measured.input.histogram.bins[2];
+            let frame = measured.input.frame.pixels[0][2];
+            (bins.iter().rposition(|n| *n > 0).unwrap(), frame)
+        };
+        let (_, sdr) = brightest(&recipe);
+        assert!(sdr <= 1., "{sdr}");
+        recipe.hdr.enabled = true;
+        let (bin, hdr) = brightest(&recipe);
+        assert!(hdr > 1.2, "{hdr}");
+        let place = hdr / crate::color::curve::TOP * 255.;
+        assert!((bin as f32 - place).abs() <= 1., "{bin} {place}");
+        // The limit and the SDR rendition's sliders come after the curves.
+        let mut limited = recipe.clone();
+        limited.hdr.limit = 2.;
+        limited.hdr.sdr.brightness = 0.5;
+        assert!(Key::new(&image, &limited, None) == Key::new(&image, &recipe, None));
     }
 
     /// Waits at most ten seconds for the worker's result.
@@ -428,6 +474,44 @@ mod tests {
         assert!(input.bins.iter().flatten().any(|n| *n > 0));
         assert_eq!(histogram(&dark).bins, input.bins);
         assert_ne!(output(&dark).bins, output(&plain).bins, "the curve renders");
+    }
+
+    /// An HDR edit of a photo without color data has no profile to render its HDR master
+    /// with, only its SDR rendition: the curves' axis, so the histogram's, and a sampled
+    /// pixel's end at white.
+    #[test]
+    fn curves_end_at_white_where_no_hdr_master_renders() {
+        let mut bare = Arc::into_inner(photo()).unwrap();
+        bare.metadata.cam_xyz = [[0.; 3]; 3];
+        let mut r = Recipe {
+            exposure: 2.5,
+            ..Default::default()
+        };
+        r.hdr.enabled = true;
+        for (image, top) in [(photo(), crate::color::curve::TOP), (Arc::new(bare), 1.)] {
+            assert_eq!(Key::new(&image, &r, None).top(), top);
+            let cancel = rawmakase_cancel::Cancel::NEVER;
+            let sample = crate::develop::quality::targeted_sample(&image, &r, 0.5, 0.5, cancel);
+            assert_eq!(sample.unwrap().curve_top, top);
+        }
+    }
+
+    /// Switching HDR changes the curves' axis: the histogram over the other one doesn't
+    /// stand in while the new one renders.
+    #[test]
+    fn a_histogram_over_another_axis_never_shows() {
+        let image = photo();
+        let mut h = CurveHistograms::new(crate::app::shell::host::noop_wake());
+        let _ = h.worker.stop();
+        let sdr = Key::new(&image, &Recipe::default(), None);
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        let hdr = Key::new(&image, &r, None);
+        assert_eq!((sdr.top(), hdr.top()), (1., crate::color::curve::TOP));
+        h.shown(sdr.clone(), image.clone());
+        *h.done.lock().unwrap() = Some((1, Ok(measured(&sdr, 1))));
+        assert!(h.shown(sdr, image.clone()).is_some());
+        assert!(h.shown(hdr, image).is_none());
     }
 
     /// A request renders once per key; a result of an earlier request is dropped,

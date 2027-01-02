@@ -77,6 +77,11 @@ pub struct RawInfo {
     pub frame: [u32; 4],
     /// The camera's aspect-ratio crop, as [`RawInfo::frame`] gives the default.
     pub aspect: [u32; 4],
+    /// The viewfinder aspect-ratio framing guide recorded by the camera (Sony
+    /// MakerNote tag `0x2049`, Aspect Marker), as long-over-short width/height
+    /// ratio (for example `2.35` for 2.35:1, `1.0` for 1:1). `None` when off or
+    /// absent.
+    pub aspect_marker: Option<f32>,
     /// How much smaller than the sensor's the frame's diagonal is, when the camera
     /// recorded only part of its sensor in a crop mode (Canon's APS-C and APS-H
     /// modes); `None` for the whole sensor or when not known.
@@ -270,6 +275,7 @@ pub(crate) fn base(variant: Variant) -> RawInfo {
         super_ccd: None,
         frame: [UNSET, UNSET, 0, 0],
         aspect: [UNSET, UNSET, 0, 0],
+        aspect_marker: None,
         sensor_borders: None,
         recommended_crop: None,
         flip: 0,

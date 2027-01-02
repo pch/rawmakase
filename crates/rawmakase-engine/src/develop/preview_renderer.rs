@@ -361,6 +361,12 @@ impl PreviewRenderer {
             return Ok(None);
         }
         let ca_applied = d.applies_ca();
+        // These pixels are sampled with `recovered`'s lateral CA, the plain image's, and
+        // AI Denoise's source has a measurement of its own (`AiSource::recover`): the CPU
+        // copy carries that one.
+        if d.ai.is_some() && resolved.recipe.lens_ca && !ca_applied {
+            return Ok(None);
+        }
         if self.retouch.has_denoised(&recovered, &d)
             || !self
                 .backend

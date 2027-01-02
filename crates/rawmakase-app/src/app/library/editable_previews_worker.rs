@@ -116,9 +116,11 @@ fn build_one(item: &Item, copies: &Copies, cancel: Cancel<'_>) -> Outcome {
     if let Some(recorded) = &item.recorded
         && !recorded.out_of_date
         && recorded.original.same_photo(&identity)
-        && recorded
-            .path_in(&item.folder)
-            .is_some_and(|path| copies.open(&path, cancel).is_ok())
+        && recorded.path_in(&item.folder).is_some_and(|path| {
+            copies
+                .open(&path, cancel)
+                .is_ok_and(|copy| copy.current_version)
+        })
     {
         return Outcome::Unchanged;
     }
@@ -486,5 +488,107 @@ mod tests {
         assert!(!builds.settled(), "its file is not an orphan yet");
         tx.send(finished).unwrap();
         assert!(!builds.settled(), "sent, not taken");
+    }
+
+    #[test]
+    fn build_one_rebuilds_readable_legacy_record_versions() {
+        use crate::app::worker::editable_preview::{CopyFiles, OpenedCopy};
+        use crate::camera_data::{CameraImage, Metadata};
+        use std::path::Path;
+
+        struct VersionedCopies {
+            current: AtomicBool,
+            rebuilt: AtomicBool,
+        }
+        impl CopyFiles for VersionedCopies {
+            fn open(&self, _path: &Path, _cancel: Cancel<'_>) -> anyhow::Result<OpenedCopy> {
+                Ok(OpenedCopy {
+                    image: CameraImage {
+                        recovered: Default::default(),
+                        width: 4,
+                        height: 4,
+                        pixels: vec![[0.2; 3]; 16].into(),
+                        metadata: Metadata {
+                            width: 4,
+                            height: 4,
+                            ..Default::default()
+                        },
+                        fast: true,
+                        scale_factor: 1.,
+                        scale_clipped: 0,
+                        hdr: Default::default(),
+                        infrared: Default::default(),
+                    },
+                    default_look: None,
+                    current_version: self.current.load(Ordering::Relaxed),
+                })
+            }
+            fn build(
+                &self,
+                _input: &BuildInput<'_>,
+                dest: &Path,
+                _cancel: Cancel<'_>,
+            ) -> anyhow::Result<()> {
+                self.rebuilt.store(true, Ordering::Relaxed);
+                std::fs::write(dest, b"v3")?;
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("photo.ARW");
+        std::fs::write(&original, b"raw-bytes").unwrap();
+        let identity = Identity::read(&original).unwrap();
+        let folder = dir.path().join("copies");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = crate::catalog::editable_preview_file_name(PhotoId(1), &identity);
+        std::fs::write(folder.join(&file), b"v2").unwrap();
+
+        let item = Item {
+            catalog: CatalogLocation::File(dir.path().join("cat.rawmakase")),
+            photo: PhotoId(1),
+            name: "photo.ARW".into(),
+            path: original,
+            demosaic: Demosaic::default(),
+            decode_cache: crate::decode_cache::DecodeCache::none(),
+            folder,
+            recorded: Some(EditablePreview {
+                master: PhotoId(1),
+                file: file.clone(),
+                format: "rawmakase-dng-1".into(),
+                original: identity.clone(),
+                out_of_date: false,
+                built_at: "2026-12-30 00:00:00".into(),
+            }),
+            discards: 0,
+        };
+
+        // Older record version still opens, yet Build Editable Previews rebuilds it.
+        let legacy = Arc::new(VersionedCopies {
+            current: AtomicBool::new(false),
+            rebuilt: AtomicBool::new(false),
+        });
+        let legacy_copies: Copies = legacy.clone();
+        let outcome = build_one(&item, &legacy_copies, Cancel::NEVER);
+        assert_eq!(
+            outcome,
+            Outcome::Built {
+                file,
+                original: identity,
+            }
+        );
+        assert!(legacy.rebuilt.load(Ordering::Relaxed));
+
+        // Current record version is left unchanged without rebuilding.
+        let fresh = Arc::new(VersionedCopies {
+            current: AtomicBool::new(true),
+            rebuilt: AtomicBool::new(false),
+        });
+        let fresh_copies: Copies = fresh.clone();
+        assert_eq!(
+            build_one(&item, &fresh_copies, Cancel::NEVER),
+            Outcome::Unchanged
+        );
+        assert!(!fresh.rebuilt.load(Ordering::Relaxed));
     }
 }

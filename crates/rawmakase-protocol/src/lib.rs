@@ -63,6 +63,9 @@ pub mod curve {
     pub const POINT_COUNT: [usize; 2] = [2, 32];
     /// How far apart consecutive inputs must be, strictly increasing.
     pub const MINIMUM_INPUT_SPACING: f32 = 0.00049;
+    /// The highest input and output a point can have. White is 1; what lies above it, up
+    /// to four stops, shows in HDR edits.
+    pub const MAXIMUM: f32 = 500. / 255.;
 }
 
 /// What a `crop` command's rectangle and aspect ratio must satisfy.

@@ -164,8 +164,9 @@ listed by `get_capabilities`; Straighten and Detail parameters are global only
 (for `set_parameters`, every parameter in the batch must support masks).
 Parameter values clamp to the allowed range.
 Curve points instead reject invalid coordinates: 2–32 `[input, output]` pairs,
-both values in 0–1, inputs increasing by at least 0.00049. Curves use the editor's
-natural cubic interpolation. They are global; masks do not support curves.
+black at 0 and white at 1, inputs increasing by at least 0.00049. In an HDR edit
+they can go on above white, up to 500/255. Curves use the editor's natural cubic
+interpolation. They are global; masks do not support curves.
 `set_crop` uses normalized 0–1 coordinates of the straightened frame (`[left, top, right, bottom]`,
 width and height at least 0.01) or a literal width/height `aspect` (`"148:100"` or `1.48`)
 with an optional `[x, y]` `center` clamped inside the frame. `get_state` reports the stored

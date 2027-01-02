@@ -45,7 +45,7 @@ const MAX_PIXELS: u64 = 150_000_000;
 /// Bumped when highlight recovery or the decode cache payload changes its
 /// output. Changes to RAW decoding or demosaicing bump [`crate::raw::developed`],
 /// which is also included in [`decode_version`].
-pub const DECODE_VERSION: u32 = 2;
+pub const DECODE_VERSION: u32 = 3;
 /// Cache scope shared by release builds of the desktop app and CLI.
 pub const RELEASE_BUILD: &str = "release";
 /// Prefix of cache scopes used by debug/development builds, so dev and release
@@ -203,6 +203,7 @@ impl CachedMetadata {
             crop_left: _,
             crop_top: _,
             camera_crop: _,
+            aspect_marker: _,
             flip: _,
             rendered_orientation: _,
             xtrans: _,
@@ -1573,6 +1574,7 @@ mod tests {
         a.metadata.focus_distance = f32::INFINITY;
         a.metadata.matrix_source = MatrixSource::AdobeDng;
         a.metadata.camera_look = Some("Standard".into());
+        a.metadata.aspect_marker = Some(2.35);
         a.metadata.embedded_profile_status = EmbeddedProfileStatus::Usable;
         a.metadata.distortion_correction_already_applied = true;
         a.metadata.levels = Some([512, 15360, 16383]);
@@ -1592,6 +1594,7 @@ mod tests {
         assert!(m.focus_distance.is_infinite() && m.focus_distance.is_sign_positive());
         assert_eq!(m.matrix_source, MatrixSource::AdobeDng);
         assert_eq!(m.camera_look.as_deref(), Some("Standard"));
+        assert_eq!(m.aspect_marker, Some(2.35));
         assert_eq!(m.embedded_profile_status, EmbeddedProfileStatus::Usable);
         assert!(m.distortion_correction_already_applied);
         assert_eq!(m.levels, Some([512, 15360, 16383]));

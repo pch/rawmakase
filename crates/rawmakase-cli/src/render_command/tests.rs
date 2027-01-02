@@ -1247,6 +1247,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
         styles: vec![],
         lens_profile_corrections: false,
         remove_chromatic_aberration: false,
+        apply_aspect_marker: false,
     };
     desktop.set_style(
         "Fujifilm X-T5",
@@ -1268,6 +1269,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
     let mut profile_desktop = raw_defaults::RawDefaults {
         lens_profile_corrections: true,
         remove_chromatic_aberration: true,
+        apply_aspect_marker: true,
         ..Default::default()
     };
     profile_desktop.set_style(
@@ -1281,6 +1283,7 @@ fn render_applies_a_picture_style_raw_default_rule() {
     let profile_mapped = library_raw_defaults(&profile_desktop);
     assert!(profile_mapped.lens_profile_corrections);
     assert!(profile_mapped.remove_chromatic_aberration);
+    assert!(profile_mapped.apply_aspect_marker);
     let recipe_path = dir.path().join("profile-recipe.json");
     let options = Render {
         input: photo,
@@ -1444,8 +1447,8 @@ fn render_treats_beside_raw_xmp_without_sidecar_attr_as_photo_settings() {
 
 /// Lightroom Classic sidecars with Auto Tone digests, AutoWhiteVersion,
 /// ToggleStyle provenance, leftover PV2003/2010 keys on PV2012+, or an in-range
-/// ExtendedToneCurvePV2012 render through `render --xmp`, while an active
-/// ExtendedToneCurvePV2012 with points beyond 255 is still refused (#1617).
+/// ExtendedToneCurvePV2012 render through `render --xmp`, while one with points beyond
+/// 500, which Camera Raw ignores, is refused (#1617).
 #[test]
 fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curve() {
     let dir = tempfile::tempdir().unwrap();
@@ -1506,7 +1509,7 @@ fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curv
     assert!(ok.result.is_ok(), "{:?}: {}", ok.result, ok.err);
     assert!(out_ok.is_file());
 
-    // An active ExtendedToneCurvePV2012 with points beyond 255 is still refused strictly.
+    // An ExtendedToneCurvePV2012 with points beyond 500 is refused strictly.
     std::fs::write(
         &sidecar_ok,
         r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
@@ -1518,7 +1521,7 @@ fn render_accepts_lightroom_sidecar_bookkeeping_and_refuses_active_extended_curv
              <rdf:li>0, 0</rdf:li>
              <rdf:li>128, 180</rdf:li>
              <rdf:li>255, 255</rdf:li>
-             <rdf:li>300, 320</rdf:li>
+             <rdf:li>300, 520</rdf:li>
             </rdf:Seq>
            </crs:ExtendedToneCurvePV2012>
           </rdf:Description>

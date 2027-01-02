@@ -163,6 +163,7 @@ impl Editor {
                         channels: ["rgb", "red", "green", "blue"],
                         point_count: rawmakase_protocol::curve::POINT_COUNT,
                         coordinate_range: [0, 1],
+                        maximum: rawmakase_protocol::curve::MAXIMUM,
                         minimum_input_spacing: rawmakase_protocol::curve::MINIMUM_INPUT_SPACING,
                         interpolation: "natural_cubic",
                     },
@@ -547,7 +548,7 @@ impl Editor {
                     ..Default::default()
                 };
                 curve
-                    .validate()
+                    .validate_extended()
                     .map_err(|e| Error::new("invalid_curve", e.to_string()))?;
                 let mut draft = self.core.document.edit.recipe().clone();
                 if let Some(step) =

@@ -21,11 +21,28 @@ enum Kind {
     Upscale(Arc<CameraImage>),
 }
 
+/// How Remove Chromatic Aberration renders with AI Denoise's result, for the identity of
+/// previews that show both: changed whenever that changes, so they are made again.
+///
+/// 1: measured on AI Denoise's result.
+pub fn ca_rendered_with_ai() -> &'static str {
+    "ca1"
+}
+
 impl AiSource {
     /// Recovers the highlights of `image`, the assembled AI Denoise source
     /// (`rawmakase_decode::ai::denoise::assemble`), in its own buffer; its
     /// unrecovered pixels are let go.
-    pub fn recover(image: CameraImage, cancel: Cancel<'_>) -> Result<Self> {
+    ///
+    /// Remove Chromatic Aberration's measurement is made on `image` itself, and renders
+    /// with this source use it in place of the plain image's: at high ISO noise hides
+    /// the color fringes from a measurement of the plain image, and denoising then
+    /// shows them. It is made here, before highlights are recovered and before any
+    /// reduced copy exists, as [`crate::lens::auto_ca::prime`] asks (0.1 s at 24 MP).
+    pub fn recover(mut image: CameraImage, cancel: Cancel<'_>) -> Result<Self> {
+        image.metadata.lateral_ca = Default::default();
+        crate::lens::auto_ca::prime(&image);
+        cancel.check("Render superseded")?;
         let image = super::quality::with_recovered(image, cancel)?;
         Ok(Self(Kind::Denoise(super::quality::recovered(
             &image, cancel,
@@ -208,7 +225,8 @@ impl AiBlend {
     /// and avoids amplifying noisier red/blue channels. In deep shadows where the AI
     /// luminance is too small to scale safely, neutral luminance is blended instead
     /// of raw channels so deep-shadow color noise does not return. At Amount 1 the
-    /// AI source itself.
+    /// AI source itself. Lateral chromatic aberration is the AI source's measurement
+    /// at every Amount ([`AiSource::recover`]).
     pub(crate) fn apply(&self, plain: &Arc<CameraImage>) -> Arc<CameraImage> {
         let ai = self.source.image();
         if self.amount >= 1. {
@@ -277,7 +295,10 @@ impl AiBlend {
             width: plain.width,
             height: plain.height,
             pixels,
-            metadata: plain.metadata.clone(),
+            metadata: crate::camera_data::Metadata {
+                lateral_ca: ai.metadata.lateral_ca.clone(),
+                ..plain.metadata.clone()
+            },
             fast: plain.fast,
             scale_factor: plain.scale_factor,
             scale_clipped: plain.scale_clipped,
@@ -332,6 +353,75 @@ mod tests {
         let plain_recovered =
             crate::develop::quality::recover_highlights(&plain, Cancel::NEVER).unwrap();
         assert_ne!(source.image().pixels, plain_recovered.pixels);
+    }
+
+    /// Remove Chromatic Aberration is measured on the AI source, where noise doesn't hide
+    /// the fringes, and renders with it use that measurement at every Amount, also in
+    /// Color noise reduction. The plain image keeps its own.
+    #[test]
+    fn lateral_ca_is_measured_on_the_ai_source() {
+        // Soft dots whose red is magnified about the centre by 0.08% and blue shrunk by
+        // 0.05%, clean in the AI source and under strong noise in the plain image.
+        let (w, h) = (1500u32, 1000u32);
+        let value = |x: f32, y: f32| {
+            let (gx, gy) = ((x / 37.).fract() - 0.5, (y / 37.).fract() - 0.5);
+            let d = (gx * gx + gy * gy).sqrt() * 37.;
+            0.1 + 0.3 * (1. / (1. + ((d - 11.) / 1.2).exp()))
+        };
+        let photo = |noise: f32| {
+            let mut state = 1u32;
+            let mut random = move || {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 8) as f32 / (1u32 << 24) as f32 - 0.5
+            };
+            let mut im = image([0.2; 3]);
+            (im.width, im.height) = (w, h);
+            (im.metadata.width, im.metadata.height) = (w, h);
+            im.pixels = (0..w * h)
+                .map(|i| {
+                    let (dx, dy) = ((i % w) as f32 + 0.5 - 750., (i / w) as f32 + 0.5 - 500.);
+                    [1.0008f32, 1., 0.9995]
+                        .map(|k| value(dx / k + 1000., dy / k + 1000.) + noise * random())
+                })
+                .collect();
+            im
+        };
+        let plain = Arc::new(photo(1.5));
+        let mut clean = photo(0.);
+        // As `assemble` leaves it: sharing the plain image's measurement.
+        clean.metadata.lateral_ca = plain.metadata.lateral_ca.clone();
+        let source = AiSource::recover(clean, Cancel::NEVER).unwrap();
+        assert!(plain.metadata.lateral_ca.get().is_none());
+        crate::lens::auto_ca::prime(&plain);
+
+        // The scale of red and blue at a radius most tiles measure.
+        let scales = |im: &CameraImage| {
+            crate::lens::auto_ca::measured(im).map(|ca| ca.each_ref().map(|c| c.eval(0.5)))
+        };
+        let right = |s: [f32; 2]| (s[0] - 1.0008).abs() < 1e-4 && (s[1] - 0.9995).abs() < 1e-4;
+        let [red, blue] = scales(source.image()).expect("the AI source shows the fringes");
+        assert!(right([red, blue]), "{red} {blue}");
+        assert!(
+            !scales(&plain).is_some_and(right),
+            "noise hides them in the plain image"
+        );
+
+        let mut r = Recipe {
+            lens_ca: true,
+            noise_chroma: 0.25,
+            ..Default::default()
+        };
+        for amount in [0.5, 1.] {
+            r.ai_denoise = AiDenoise {
+                enabled: true,
+                amount,
+            };
+            let denoise = r.denoise_for(&plain, Some(&source)).unwrap();
+            let before_color_noise = denoise.chromatic.as_ref().unwrap();
+            assert_eq!(before_color_noise.chromatic[0].eval(0.5), red, "{amount}");
+            let rendered = denoise.apply(&plain, Cancel::NEVER).unwrap();
+            assert_eq!(scales(&rendered), Some([red, blue]), "{amount}");
+        }
     }
 
     /// Off, or at Amount 0, nothing changes; at 100 the AI source is the base; a new

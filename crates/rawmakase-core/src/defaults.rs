@@ -28,6 +28,9 @@ pub struct RawDefaults {
     /// default for unedited RAW photos, layered on top of the resolved raw
     /// default.
     pub remove_chromatic_aberration: bool,
+    /// Apply the camera's viewfinder Aspect Marker (for example Sony's
+    /// `0x2049`) as the starting crop on unedited RAW photos. Off by default.
+    pub apply_aspect_marker: bool,
 }
 
 /// What a photo starts from.
@@ -155,6 +158,7 @@ impl RawDefaults {
                 .collect(),
             lens_profile_corrections: self.lens_profile_corrections,
             remove_chromatic_aberration: self.remove_chromatic_aberration,
+            apply_aspect_marker: self.apply_aspect_marker,
         }
     }
 }
@@ -195,6 +199,7 @@ impl Defaults {
                 .collect(),
             lens_profile_corrections: settings.lens_profile_corrections,
             remove_chromatic_aberration: settings.remove_chromatic_aberration,
+            apply_aspect_marker: settings.apply_aspect_marker,
         }
     }
 }

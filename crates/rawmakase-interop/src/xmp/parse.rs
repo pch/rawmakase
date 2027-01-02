@@ -364,9 +364,7 @@ fn parse_descriptions(
                 Some(curve) => {
                     curves.insert(name.to_string(), curve);
                 }
-                None => blockers.push(format!(
-                    "{name} with points beyond 0–255 is not supported yet"
-                )),
+                None => blockers.push(format!("{name} with points beyond 0–500 is not supported")),
             }
         } else if super::local::KEYS.contains(&name) {
             let value = super::local::Node::from_xml(node);

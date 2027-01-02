@@ -1818,12 +1818,12 @@ mod tests {
     }
 
     /// A channel's point curve renders in the master after the master curve, on that
-    /// channel of encoded ProPhoto RGB, along its end slope above white and held at
-    /// 16 (`hdr_curve::channel`); the other channels keep the master curve's output.
+    /// channel of encoded ProPhoto RGB, along its end slope above white and within 16
+    /// (`HdrChannelCurve`); the other channels keep the master curve's output.
     #[test]
     fn channel_curves_render_on_their_own_channel_after_the_master_curve() -> anyhow::Result<()> {
         use crate::color::curve::ToneCurve;
-        use crate::color::hdr_curve::{HdrPointCurve, channel, encode};
+        use crate::color::hdr_curve::{HdrChannelCurve, decode, encode};
         let im = grays(&[0.2, 0.5, 1.2, 4., 16.]);
         let mut r = hdr_recipe(&im);
         r.curve.points = vec![[0., 0.], [0.5, 0.55], [1., 1.]];
@@ -1842,13 +1842,13 @@ mod tests {
         r.effects.channels[0] = red.clone();
         r.effects.channels[2] = blue.clone();
         let out = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
-        let curves = [HdrPointCurve::new(&red), HdrPointCurve::new(&blue)];
+        let curves = [&red, &blue].map(HdrChannelCurve::new);
         for i in 0..5 {
             let (p, q) = (at(&plain, i), at(&out, i));
             let want = [
-                channel(&curves[0], encode(p[0])),
+                decode(curves[0].evaluate(encode(p[0]))),
                 p[1],
-                channel(&curves[1], encode(p[2])),
+                decode(curves[1].evaluate(encode(p[2]))),
             ];
             for c in 0..3 {
                 assert!(
@@ -1861,7 +1861,7 @@ mod tests {
         }
         // The darkening blue curve ends steeper than the identity, and holds at 16.
         assert!(at(&out, 3)[2] > at(&plain, 3)[2]);
-        assert!((at(&out, 4)[2] - 16.).abs() < 1e-3, "{:?}", at(&out, 4));
+        assert!((at(&out, 4)[2] - 16.).abs() < 0.01, "{:?}", at(&out, 4));
         Ok(())
     }
 

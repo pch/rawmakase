@@ -332,9 +332,8 @@ pub fn convert_develop(
                         Ok(Some(curve)) => {
                             preset.curves.insert(key.clone(), curve);
                         }
-                        Ok(None) => warnings.push(format!(
-                            "{key} with points beyond 0–255 is not supported yet"
-                        )),
+                        Ok(None) => warnings
+                            .push(format!("{key} with points beyond 0–500 is not supported")),
                         Err(e) => warnings.push(format!("{key}: {e:#}")),
                     }
                 }

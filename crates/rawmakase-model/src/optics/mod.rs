@@ -184,8 +184,8 @@ pub struct LensCorrection {
     /// Additional source radius scale for red and blue relative to green (1 = none).
     pub chromatic: Option<[Radial; 2]>,
     /// `chromatic` is a function of green's source radius (after distortion), as
-    /// Lensfun's lateral CA is, rather than of the output radius. Corrections with it
-    /// are made while rendering and never saved.
+    /// Lensfun's lateral CA and a DNG's WarpRectilinear2 for it are, rather than of the
+    /// output radius.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chromatic_at_source: bool,
     /// Gain per channel over the image, before distortion, as a DNG's OpcodeList3
@@ -458,7 +458,7 @@ mod tests {
         };
         let [r, g, _] = output.radial_scale_with(1., 1.);
         assert!((r / g - 1.1).abs() < 1e-6);
-        // Never saved: corrections that are saved don't have it.
+        // Saved only where it is set: other corrections stay as they were.
         assert!(
             !serde_json::to_string(&output)
                 .unwrap()

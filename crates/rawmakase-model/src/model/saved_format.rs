@@ -77,10 +77,14 @@ pub const LOCAL_CURVES_SCHEMA: u32 = 21;
 /// an envelope; earlier builds preserve `"ai_upscale"` in `Recipe::unknown` and
 /// render at 1×.
 pub const AI_UPSCALE_SCHEMA: u32 = 22;
+/// The version a recipe whose point curves have points above white is written as:
+/// releases before those read up to [`AI_UPSCALE_SCHEMA`] and refuse it rather than
+/// fail on a point they call invalid.
+pub const EXTENDED_CURVES_SCHEMA: u32 = 23;
 /// The version a recipe holding a Depth Range mask component is written as:
-/// releases before Depth Range read up to [`AI_UPSCALE_SCHEMA`] and refuse it
-/// rather than failing to read the unknown `MaskShape::DepthRange` variant.
-pub const DEPTH_RANGE_SCHEMA: u32 = 23;
+/// releases before Depth Range read up to [`EXTENDED_CURVES_SCHEMA`] and refuse
+/// it rather than failing to read the unknown `MaskShape::DepthRange` variant.
+pub const DEPTH_RANGE_SCHEMA: u32 = 24;
 /// The newest version this release reads.
 pub const NEWEST: u32 = DEPTH_RANGE_SCHEMA;
 
@@ -88,6 +92,8 @@ pub const NEWEST: u32 = DEPTH_RANGE_SCHEMA;
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
     if recipe.uses_depth_range() {
         DEPTH_RANGE_SCHEMA
+    } else if recipe.uses_extended_curves() {
+        EXTENDED_CURVES_SCHEMA
     } else if !recipe.ai_upscale.is_default() {
         AI_UPSCALE_SCHEMA
     } else if recipe.uses_local_curves() {
@@ -329,6 +335,31 @@ mod tests {
         let back: crate::model::recipe::Recipe =
             serde_json::from_value(envelope["recipe"].clone()).unwrap();
         assert!(back.uses_depth_range());
+    }
+    /// A point curve that goes on above white is saved in a version earlier releases refuse,
+    /// and read back as it was; any other keeps its version.
+    #[test]
+    fn curves_above_white_need_their_own_version() {
+        use crate::model::recipe::Recipe;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        r.curve.points = vec![[0., 0.], [1., 0.9]];
+        assert_eq!(super::schema_for(&r), super::HDR_SCHEMA);
+        r.curve.points.push([crate::color::curve::TOP; 2]);
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        assert_eq!(
+            super::from_text(&super::to_text(&r)).unwrap().curve,
+            r.curve
+        );
+        r.checked().unwrap();
+        let mut r = Recipe::default();
+        r.effects.channels[2].points = vec![[0., 0.], [0.5, 1.2]];
+        assert_eq!(super::schema_for(&r), super::EXTENDED_CURVES_SCHEMA);
+        r.checked().unwrap();
+        // A mask's curves end at white.
+        let mut mask = crate::model::masks::MaskGroup::default();
+        mask.curves.master.points = vec![[0., 0.], [0.5, 1.2]];
+        assert!(mask.curves.validate().is_err());
     }
     /// A recipe saved by an earlier release, with every setting that chose its engine
     /// or an operator: they are dropped, its sliders and a newer release's setting kept.

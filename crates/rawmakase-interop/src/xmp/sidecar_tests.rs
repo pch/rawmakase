@@ -918,7 +918,7 @@ fn develop_local_edits_round_trip_and_skip_ai_only_items() {
         local_adj.grading.shadows = [0.5, 0.3, 0.1];
         local_adj.grading.blending = 0.65;
         local_adj.grading.balance = -0.2;
-        let local_curves = LocalCurves {
+        let mut local_curves = LocalCurves {
             master: ToneCurve {
                 points: vec![[0., 0.], [0.5, 0.6], [1., 1.]],
                 smooth: true,
@@ -927,6 +927,8 @@ fn develop_local_edits_round_trip_and_skip_ai_only_items() {
             channels: Default::default(),
             refine_saturation: 0.8,
         };
+        // Two points nearer than a step of the file's.
+        local_curves.channels[0].points = vec![[0., 0.], [0.5, 0.4], [0.5005, 0.6], [1., 1.]];
         recipe.masks = vec![
             MaskGroup {
                 name: "Sky & Radial".into(),
@@ -1092,6 +1094,7 @@ fn develop_local_edits_round_trip_and_skip_ai_only_items() {
         assert!((g0.adjust.grading.blending - 0.65).abs() < 1e-3);
         assert!((g0.curves.refine_saturation - 0.8).abs() < 1e-3);
         assert_eq!(g0.curves.master.points.len(), 3);
+        assert_eq!(g0.curves.channels[0].points.len(), 4);
         assert_eq!(g0.components.len(), 3);
         match &g0.components[1].shape {
             MaskShape::Radial {

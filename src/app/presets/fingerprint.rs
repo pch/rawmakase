@@ -953,13 +953,13 @@ fn paint_mini_curve(
             Color32::from_rgba_unmultiplied(92, 146, 228, 165),
         ];
         for (tc, color) in channels.iter().zip(colors) {
-            if !tc.is_identity() && tc.validate().is_ok() {
+            if !tc.is_identity() && tc.validate_extended().is_ok() {
                 plot_curve(tc, Stroke::new(1.15, color));
             }
         }
     }
     if let Some(master) = &curve.master
-        && master.validate().is_ok()
+        && master.validate_extended().is_ok()
     {
         plot_curve(master, Stroke::new(1.65, palette.tone(Tone::BRIGHT)));
     }
@@ -981,11 +981,11 @@ fn extract_curve(preset: &Preset) -> Option<MiniCurve> {
         .iter()
         .copied()
         .find_map(|p| preset.curves.get(p))
-        .filter(|c| !c.is_identity() && c.validate().is_ok())
+        .filter(|c| !c.is_identity() && c.validate_extended().is_ok())
         .cloned();
-    let channels = keys
-        .iter()
-        .copied()
+    let channels = preset
+        .channel_curve_keys()
+        .into_iter()
         .find_map(|prefix| {
             preset.curves.get(prefix)?;
             let r = preset.curves.get(&format!("{prefix}Red"))?;
@@ -994,7 +994,7 @@ fn extract_curve(preset: &Preset) -> Option<MiniCurve> {
             Some([r, g, b])
         })
         .and_then(|[r, g, b]| {
-            let valid = r.validate().is_ok() && g.validate().is_ok() && b.validate().is_ok();
+            let valid = [r, g, b].iter().all(|c| c.validate_extended().is_ok());
             let any = !r.is_identity() || !g.is_identity() || !b.is_identity();
             (valid && any).then(|| [r.clone(), g.clone(), b.clone()])
         });
@@ -1221,8 +1221,10 @@ mod tests {
         assert_eq!(narrow, vec!["Profile", "+6 more"]);
     }
 
+    /// Camera Raw 19.1 ignores the ordinary channel curves beside an extended master curve,
+    /// so a preset with both shows, and sets, none.
     #[test]
-    fn identity_extended_master_does_not_hide_complete_pv2012_rgb_curves() {
+    fn an_extended_master_curve_hides_the_ordinary_rgb_curves() {
         let p = preset_with(
             &[("ProcessVersion", "15.4")],
             &[
@@ -1239,11 +1241,7 @@ mod tests {
                 ),
             ],
         );
-        let fp = PresetFingerprint::from_preset(&p).expect("PV2012 RGB curves apply");
-        let curve = fp.curve.expect("RGB mini curve");
-        assert!(curve.master.is_none());
-        assert!(curve.channels.is_some());
-        assert_eq!(curve.label, "RGB Curves");
+        assert!(PresetFingerprint::from_preset(&p).is_none());
     }
 
     #[test]

@@ -188,6 +188,20 @@ impl Editor {
                                 );
                                 ui.close();
                             }
+                            let marker_enabled =
+                                self.batch_target_count() > 0 && !self.core.activity.is_busy();
+                            if menu_item(
+                                ui,
+                                "Apply Camera Aspect Marker",
+                                "",
+                                marker_enabled,
+                                false,
+                            ) {
+                                self.start_batch(
+                                    crate::app::library::sync::BatchChange::ApplyAspectMarker,
+                                );
+                                ui.close();
+                            }
                             let reset = format!("{cmd}{shift}R");
                             if menu_item(ui, "Reset All Settings", &reset, true, false) {
                                 self.reset_settings();

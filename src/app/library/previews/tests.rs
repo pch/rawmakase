@@ -1092,6 +1092,29 @@ fn thumbnails_no_longer_shown_are_skipped() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Only previews that show AI Denoise's result with Remove Chromatic Aberration name how
+/// that renders. The others, which an offline photo couldn't make again, keep their tags.
+#[test]
+fn only_previews_of_ai_denoises_result_name_how_chromatic_aberration_renders() {
+    use crate::model::panels::{Panel, PanelState};
+    let shown = |r: &Recipe| {
+        let source = EditSource::saved(r.clone());
+        let family = source.tag();
+        [PreviewAi::Plain, PreviewAi::Finished].map(|ai| {
+            let tag = source.preview_tag_of(ai, "model");
+            tag.strip_prefix(&family).unwrap().to_owned()
+        })
+    };
+    let mut recipe = Recipe::default();
+    recipe.ai_denoise.enabled = true;
+    assert_eq!(shown(&recipe), ["-fit-noai", "-fit-ai-model"]);
+    recipe.lens_ca = true;
+    let ca = format!("-fit-ai-model-{}", crate::develop::ca_rendered_with_ai());
+    assert_eq!(shown(&recipe), ["-fit-noai", ca.as_str()]);
+    recipe.panels.set(Panel::LensCorrections, PanelState::Off);
+    assert_eq!(shown(&recipe), ["-fit-noai", "-fit-ai-model"]);
+}
+
 /// An edit's preview is kept under one tag whether it comes from Develop or from
 /// the catalog: with spots and masks or without, freshly saved or upgraded from a
 /// catalog that held its profile inline.
