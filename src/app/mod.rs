@@ -1225,9 +1225,9 @@ fn run_window(
         // share the UI's wgpu device.
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_options(),
-        // egui's dithering hides the rounding to 8 bits. A surface of half floats rounds
-        // nothing and would show the noise itself, its black a mix of 0 and values above it.
-        dithering: !float_surface(),
+        // egui's dithering hides the rounding to 8 bits. A surface of half floats rounds far
+        // more finely and would show the noise itself, its black a mix of 0 and values above it.
+        dithering: !presents_floats(),
         ..Default::default()
     };
     // eframe::run_native, with window events passing through SurfaceGate.
@@ -1436,6 +1436,17 @@ fn float_surface() -> bool {
     #[cfg(not(any(target_os = "linux", windows)))]
     let shows_light = cfg!(target_os = "macos");
     shows_light
+}
+/// Whether the window presents those floats, as far as it can be told when it opens, which is
+/// when egui takes its dithering: on Windows a display with HDR off gets the surface's 8-bit
+/// format (`present_sdr`). HDR switched on or off later leaves the dithering as it was, and
+/// beside a display with HDR on, one with it off goes without.
+fn presents_floats() -> bool {
+    #[cfg(windows)]
+    let on = crate::window_platform::display::any_display_has_hdr_on();
+    #[cfg(not(windows))]
+    let on = true;
+    on && float_surface()
 }
 /// The UI's wgpu device also renders previews (see `develop::gpu`): prefer the
 /// discrete GPU (egui's default, unless `WGPU_POWER_PREF` says otherwise) and ask
