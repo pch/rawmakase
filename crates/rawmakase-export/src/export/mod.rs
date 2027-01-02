@@ -81,7 +81,7 @@ impl GainMapPixels {
             .par_iter()
             .map(|p| p.map(|v| crate::color::srgb_decode(v.clamp(0., 1.))))
             .collect();
-        let (map, metadata) = gain_map::compute(&sdr, &hdr, master.peak)?;
+        let (map, metadata) = gain_map::compute(&sdr, &hdr)?;
         Ok(Self {
             base,
             map,
@@ -117,6 +117,16 @@ impl HdrPixels {
                 .collect(),
             output,
         }
+    }
+    /// The brightest channel of the light the file holds, 1 = graphics white: in its gamut,
+    /// where a saturated color's can be above the master's, and as far as its transfer
+    /// reaches.
+    pub fn brightest(&self) -> f32 {
+        use rayon::prelude::*;
+        self.pixels
+            .par_iter()
+            .map(|p| self.output.light(*p).into_iter().fold(0., f32::max))
+            .reduce(|| 0., f32::max)
     }
 }
 impl Pixels {
