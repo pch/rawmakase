@@ -233,6 +233,7 @@ pub static COMMANDS: &[Command] = &[
     command("mask:new_radial", "New radial gradient mask"),
     command("mask:new_color_range", "New color range mask"),
     command("mask:new_luminance_range", "New luminance range mask"),
+    command("mask:new_entire_image", "New entire image mask"),
     command("mask:new_object", "New object mask"),
     command("mask:new_subject", "New subject mask"),
     command("mask:new_sky", "New sky mask"),
@@ -840,6 +841,7 @@ pub mod bindings {
         NEW_RADIAL_MASK = b("mask:new_radial", Develop, &[d(&[Key::M], SHIFT)]);
         NEW_COLOR_RANGE_MASK = b("mask:new_color_range", Develop, &[d(&[Key::J], SHIFT)]);
         NEW_LUMINANCE_RANGE_MASK = b("mask:new_luminance_range", Develop, &[]);
+        NEW_ENTIRE_IMAGE_MASK = b("mask:new_entire_image", Develop, &[]);
         NEW_OBJECT_MASK = b("mask:new_object", Develop, &[]);
         NEW_SUBJECT_MASK = b("mask:new_subject", Develop, &[]);
         NEW_SKY_MASK = b("mask:new_sky", Develop, &[]);
@@ -1013,6 +1015,7 @@ pub mod bindings {
         std::ptr::eq(binding, &CLOSE_MASKING)
             || std::ptr::eq(binding, &MASK_INVERT)
             || std::ptr::eq(binding, &NEW_LUMINANCE_RANGE_MASK)
+            || std::ptr::eq(binding, &NEW_ENTIRE_IMAGE_MASK)
             || std::ptr::eq(binding, &NEW_OBJECT_MASK)
             || std::ptr::eq(binding, &NEW_SUBJECT_MASK)
             || std::ptr::eq(binding, &NEW_SKY_MASK)

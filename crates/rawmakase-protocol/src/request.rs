@@ -715,6 +715,8 @@ pub enum MaskSource {
     Sky,
     /// Select Background (asynchronous, via the bundled AI Masks extension).
     Background,
+    /// The whole photo, every pixel at full coverage.
+    EntireImage,
     /// Display luminance between `low` and `high` (`0..=1`), fading over
     /// `falloff` (`[low_falloff, high_falloff]`, each `0..=1`, default `[0.15, 0]`).
     LuminanceRange {
@@ -794,7 +796,7 @@ impl MaskSource {
     /// enforce on their own (such as `low <= high` and 1–5 color samples).
     pub fn validate(&self) -> Result<(), &'static str> {
         match self {
-            Self::Subject | Self::Sky | Self::Background => Ok(()),
+            Self::Subject | Self::Sky | Self::Background | Self::EntireImage => Ok(()),
             Self::LuminanceRange { low, high, falloff } => {
                 if !is_unit(*low) || !is_unit(*high) || falloff.iter().any(|f| !is_unit(*f)) {
                     return Err("luminance_range low, high and falloff must be in 0..=1");
@@ -2649,6 +2651,13 @@ mod tests {
                 Request::CreateMask {
                     name: None,
                     source: MaskSource::Background,
+                },
+            ),
+            (
+                json!({"cmd":"create_mask","name":"Base grade","kind":"entire_image"}),
+                Request::CreateMask {
+                    name: Some("Base grade".into()),
+                    source: MaskSource::EntireImage,
                 },
             ),
             (

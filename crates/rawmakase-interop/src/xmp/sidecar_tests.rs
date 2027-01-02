@@ -1336,6 +1336,141 @@ fn develop_merge_preserves_foreign_tags_reuses_custom_prefix_and_clears_cleanly(
     );
 }
 
+/// An Entire Image component goes to a sidecar as the luminance range over
+/// every tone Camera Raw reads, marked so it comes back as itself. Without the
+/// mark, or once narrowed in Lightroom, it is the range it says; a full
+/// luminance range of the user's own stays one.
+#[test]
+fn entire_image_masks_round_trip_as_a_marked_full_luminance_range() {
+    use crate::camera_data::Metadata;
+    use crate::model::masks::{LocalAdjust, MaskComponent, MaskGroup, MaskOp, MaskShape};
+    use crate::model::recipe::Recipe;
+    use std::path::Path;
+
+    let m = Metadata {
+        width: 3000,
+        height: 2000,
+        wb: [2., 1., 1.5],
+        daylight_wb: [2., 1., 1.5],
+        ..Default::default()
+    };
+    let base = Recipe::with_profiles(&m, &[]);
+    let full_range = MaskShape::LuminanceRange {
+        low: 0.,
+        high: 1.,
+        falloff: [0.; 2],
+    };
+    let mut recipe = base.clone();
+    recipe.masks = vec![
+        MaskGroup {
+            name: "Look".into(),
+            amount: 0.5,
+            adjust: LocalAdjust {
+                contrast: 0.25,
+                ..Default::default()
+            },
+            components: vec![
+                MaskComponent::new(MaskShape::EntireImage),
+                MaskComponent {
+                    op: MaskOp::Subtract,
+                    ..MaskComponent::new(MaskShape::Linear {
+                        from: [0.5, 0.1],
+                        to: [0.5, 0.4],
+                    })
+                },
+            ],
+            ..Default::default()
+        },
+        MaskGroup {
+            name: "Nothing".into(),
+            invert: true,
+            components: vec![MaskComponent::new(MaskShape::EntireImage)],
+            ..Default::default()
+        },
+        MaskGroup {
+            name: "Range".into(),
+            components: vec![MaskComponent::new(full_range.clone())],
+            ..Default::default()
+        },
+    ];
+    let data = SidecarMetadata {
+        creator_tool: "RAWmakase 0.14.0".into(),
+        now: "2026-12-25T12:00:00Z".into(),
+        develop: Some(DevelopAction::Settings(crate::xmp::write::sidecar_develop(
+            &recipe,
+            &m,
+            "LOCAL.ARW",
+            None,
+        ))),
+        ..Default::default()
+    };
+    let read = |xml: &str| {
+        crate::xmp::parse_photo_settings(Path::new("local.xmp"), xml)
+            .unwrap()
+            .apply(
+                &base,
+                &m,
+                &[],
+                None,
+                &crate::lens::lensfun::installed::Handle::none(),
+            )
+            .unwrap()
+            .masks
+    };
+    let xml = write_new(&data);
+    assert_eq!(xml.matches(r#"rawmakase:EntireImage="true""#).count(), 2);
+    assert_eq!(
+        xml.matches(r#"LumRange="0.000000 0.000000 1.000000 1.000000""#)
+            .count(),
+        3,
+        "{xml}"
+    );
+    assert_eq!(
+        merge(&xml, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap(),
+        MergeOutcome::Unchanged
+    );
+    // Merged into a sidecar that never declared the `rawmakase` prefix.
+    let other = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="0.00"/></rdf:RDF></x:xmpmeta>"#;
+    let MergeOutcome::Written(merged) =
+        merge(other, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap()
+    else {
+        panic!("the masks are new to it");
+    };
+    // Into one that has the prefix for Camera Raw's own namespace, and the
+    // next one for RDF's.
+    let taken = other
+        .replace("rdf:", "rawmakase1:")
+        .replace("xmlns:rdf=", "xmlns:rawmakase1=")
+        .replace("xmlns:crs=", "xmlns:rawmakase=")
+        .replace("crs:Exposure2012", "rawmakase:Exposure2012");
+    let MergeOutcome::Written(aliased) =
+        merge(&taken, &data, SidecarFields::ALL_WITH_DEVELOP).unwrap()
+    else {
+        panic!("the masks are new to it");
+    };
+    for xml in [&xml, &merged, &aliased] {
+        let back = read(xml);
+        assert_eq!(back.len(), 3);
+        assert_eq!(back[0].components[0], recipe.masks[0].components[0]);
+        assert_eq!(back[0].components[1].op, MaskOp::Subtract);
+        assert_eq!((back[0].amount, back[0].adjust.contrast), (0.5, 0.25));
+        // The mask's inversion comes back on its one part, as any other's does.
+        assert_eq!(back[1].components[0].shape, MaskShape::EntireImage);
+        assert!(back[1].components[0].invert);
+        assert_eq!(back[2].components[0].shape, full_range);
+    }
+    let unmarked = xml.replace(r#"rawmakase:EntireImage="true""#, "");
+    assert_eq!(read(&unmarked)[0].components[0].shape, full_range);
+    let narrowed = xml.replace(
+        "0.000000 0.000000 1.000000 1.000000",
+        "0.200000 0.300000 1.000000 1.000000",
+    );
+    assert!(matches!(
+        read(&narrowed)[0].components[0].shape,
+        MaskShape::LuminanceRange { low, .. } if (low - 0.3).abs() < 1e-6
+    ));
+}
+
 #[test]
 fn masks_skip_inexact_groups_handle_demorgan_add_intersect_and_strip_control_chars() {
     use crate::camera_data::Metadata;

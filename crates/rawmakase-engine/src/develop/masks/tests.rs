@@ -388,6 +388,46 @@ fn auto_mask_stops_at_edges() {
     assert!(w[50 * 200 + 90] > 0.99);
     assert!(w[50 * 200 + 110] < 0.01);
 }
+/// Entire Image covers every pixel without developed colors, and combines as
+/// any other component: Subtract takes a shape out of it, Intersect keeps the
+/// mask as it was, and inverted it covers nothing.
+#[test]
+fn entire_image_covers_every_pixel_and_combines() {
+    let im = image(200, 100);
+    let entire = || MaskComponent::new(MaskShape::EntireImage);
+    let radial = || {
+        MaskComponent::new(MaskShape::Radial {
+            center: [0.5, 0.5],
+            radii: [0.2, 0.2],
+            angle: 0.,
+            feather: 0.5,
+        })
+    };
+    let all = |w: Vec<f32>, v: f32| w.len() == 200 * 100 && w.iter().all(|w| *w == v);
+    assert!(all(weights(&im, group(vec![entire()]), None), 1.));
+    let inverted = MaskComponent {
+        invert: true,
+        ..entire()
+    };
+    assert!(all(weights(&im, group(vec![inverted]), None), 0.));
+    let with = |first: MaskComponent, op, second: MaskComponent| {
+        weights(
+            &im,
+            group(vec![first, MaskComponent { op, ..second }]),
+            None,
+        )
+    };
+    let alone = weights(&im, group(vec![radial()]), None);
+    let cut = with(entire(), MaskOp::Subtract, radial());
+    assert!(
+        cut.iter()
+            .zip(&alone)
+            .all(|(c, a)| (c - (1. - a)).abs() < 0.005)
+    );
+    assert_eq!((cut[50 * 200 + 100], cut[0]), (0., 1.));
+    assert_eq!(with(radial(), MaskOp::Intersect, entire()), alone);
+    assert!(all(with(radial(), MaskOp::Add, entire()), 1.));
+}
 /// Weights of `m` over the whole image, with brush rasters from `cache`.
 fn cached_weights(im: &Arc<CameraImage>, m: &MaskGroup, cache: &mut RasterCache) -> Vec<f32> {
     let r = Recipe::default();

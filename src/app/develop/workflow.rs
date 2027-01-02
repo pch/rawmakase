@@ -507,18 +507,18 @@ impl Editor {
             {
                 Overlay::None
             }
-            Tool::Mask => match self
-                .view
-                .masking
-                .hovered()
-                .or(self.selected_mask().filter(|_| {
-                    self.view.masking.overlay
-                        && !self.view.masking.focused_eye()
-                        && !self.view.masking.eye_suppressed()
-                })) {
+            Tool::Mask => match self.view.masking.hovered().or(self
+                .selected_mask()
+                .filter(|_| self.mask_overlay_on() && !self.view.masking.focused_eye()))
+            {
                 Some(index) if index < self.core.document.edit.recipe().masks.len() => {
+                    let masking = &self.view.masking;
+                    let parts = self.core.document.edit.recipe().masks[index]
+                        .components
+                        .len();
                     Overlay::Mask {
                         index,
+                        component: masking.hovered_part().filter(|c| *c < parts),
                         color: [230, 40, 40],
                         opacity: 0.5,
                     }

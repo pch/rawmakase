@@ -158,15 +158,17 @@ fn a_keypad_arrow_moves_without_labelling() -> anyhow::Result<()> {
 fn shift_o_then_o_in_one_frame_still_turns_the_mask_overlay() {
     use crate::app::develop::state::Tool;
     let mut e = develop_editor();
+    e.change_edit(None, |r| r.masks.push(Default::default()));
     tap(&mut e, Key::W, Modifiers::SHIFT);
     assert!(e.view.is(Tool::Mask));
-    let overlay = e.view.masking.overlay;
+    e.select_mask(Some(0), None);
+    let overlay = e.mask_overlay_on();
     let mut events = vec![egui::Event::ModifiersChanged(Modifiers::SHIFT)];
     events.extend(typed(Key::O, Key::O, Modifiers::SHIFT));
     events.push(egui::Event::ModifiersChanged(Modifiers::NONE));
     events.extend(typed(Key::O, Key::O, Modifiers::NONE));
     frame(&mut e, events);
-    assert!(e.view.masking.overlay != overlay);
+    assert!(e.mask_overlay_on() != overlay);
 }
 
 #[test]

@@ -58,9 +58,11 @@ pub enum Overlay {
     /// Visualize Spots with its threshold (0–1).
     Spots(f32),
     /// The mask at this index of the recipe's masks, tinted with this color and
-    /// opacity.
+    /// opacity; or what its `component` alone covers
+    /// ([`MaskGroup::only_component`](crate::model::masks::MaskGroup::only_component)).
     Mask {
         index: usize,
+        component: Option<usize>,
         color: [u8; 3],
         opacity: f32,
     },
@@ -947,14 +949,21 @@ fn render(
                     }
                     Overlay::Mask {
                         index,
+                        component,
                         color,
                         opacity,
                     } => {
                         let (base, _) =
                             develop::effective_base(&job.image, &job.recipe, job.ai.as_ref());
+                        let part = component.and_then(|c| {
+                            let only = job.recipe.masks.get(index)?.only_component(c)?;
+                            let mut recipe = job.recipe.clone();
+                            recipe.masks[index] = only;
+                            Some(recipe)
+                        });
                         let weights = develop::masks::overlay_weights(
                             base,
-                            &job.recipe,
+                            part.as_ref().unwrap_or(&job.recipe),
                             index,
                             &out,
                             job.region,
@@ -2027,6 +2036,75 @@ mod tests {
         let cropped = fit(5, &recipe, 1100);
         assert_eq!(cropped.len(), 2);
         assert_eq!(cropped[0].0, RenderStage::Draft);
+    }
+    /// A part's overlay tints what that part alone covers: here one that is
+    /// subtracted from the whole photo, leaving the mask itself nothing to tint.
+    #[test]
+    fn a_parts_overlay_tints_what_the_part_alone_covers() {
+        use crate::model::masks::{MaskComponent, MaskGroup, MaskOp, MaskShape};
+        let (worker, rx) = cpu_renderer();
+        let image = image_of(60, 40);
+        let whole = MaskComponent::new(MaskShape::EntireImage);
+        let recipe = Recipe {
+            masks: vec![MaskGroup {
+                components: vec![
+                    whole.clone(),
+                    MaskComponent {
+                        op: MaskOp::Subtract,
+                        ..whole
+                    },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let shown = |id, overlay| {
+            worker.submit(RenderJob {
+                drafts: false,
+                id,
+                pane: Pane::After,
+                image: image.clone(),
+                max_edge: 60,
+                cancel: Default::default(),
+                recipe: recipe.clone(),
+                region: None,
+                monitor: None,
+                clipping: crate::rendered::ClipOverlay::NONE,
+                navigator: false,
+                thumbnail: false,
+                samples: false,
+                scope: false,
+                overlay,
+                ai: None,
+                hdr: None,
+                measure_crop: None,
+                filters: Arc::new(develop::filters::ResolvedFilters::none()),
+                sdr_rendition: Default::default(),
+            });
+            loop {
+                match rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() {
+                    RenderEvent::Rendered {
+                        id: of,
+                        preview: PreviewSurface::CpuRgb8 { display_rgb, .. },
+                        ..
+                    } if of == id => return display_rgb,
+                    RenderEvent::Failed { error, .. } => panic!("{error}"),
+                    _ => {}
+                }
+            }
+        };
+        let of = |component| Overlay::Mask {
+            index: 0,
+            component,
+            color: [230, 40, 40],
+            opacity: 0.5,
+        };
+        let plain = shown(1, Overlay::None);
+        assert_eq!(shown(2, of(None)), plain);
+        let part = shown(3, of(Some(1)));
+        assert_ne!(part, plain);
+        assert_eq!(shown(4, of(Some(0))), part, "both cover the whole photo");
+        assert_eq!(shown(5, of(Some(2))), plain, "no such part");
     }
     /// With reduced previews off (Preferences > General > Develop), an edit shows its
     /// full render alone, at Fit and at 100%, on a renderer slow enough to want them.

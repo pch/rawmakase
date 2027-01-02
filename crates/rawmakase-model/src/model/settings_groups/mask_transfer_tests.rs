@@ -126,6 +126,28 @@ fn a_mask_replaces_the_one_of_its_name_and_is_added_where_there_is_none() {
     );
 }
 
+/// A look on an Entire Image mask syncs to a photo of another shape, over the
+/// look it had there, and leaves the photo's other masks and global sliders.
+#[test]
+fn an_entire_image_mask_goes_to_a_photo_of_any_shape() {
+    let look = mask("Look", vec![MaskShape::EntireImage], 0.5);
+    assert!(travels(&look));
+    let face = mask("Face", vec![brush()], 0.2);
+    let target = [
+        mask("Look", vec![MaskShape::EntireImage], -1.),
+        face.clone(),
+    ];
+    let out = sync_between(
+        std::slice::from_ref(&look),
+        &target,
+        &masking(),
+        &photo(6000, 4000),
+        &photo(4000, 5000),
+    );
+    assert_eq!(out.recipe.masks, [look, face]);
+    assert_eq!(outcomes(&out), [("Look", MaskOutcome::Replaced)]);
+}
+
 /// Of repeated names on the target, the first is the match; the rest stay.
 #[test]
 fn of_repeated_names_the_first_is_the_match() {

@@ -596,6 +596,21 @@ fn mask_tools_create_combine_invert_delete_and_wait_for_ai_selections() {
     assert_ne!(add["result"]["isError"], true, "{add}");
     assert_eq!(add["result"]["structuredContent"]["result"]["component"], 1);
 
+    // entire_image takes no shape parameters, and refuses another kind's.
+    let entire = client.tool(
+        "add_mask_component",
+        json!({"op":"intersect","kind":"entire_image","target":mask_target}),
+    );
+    assert_ne!(entire["result"]["isError"], true, "{entire}");
+    let mixed = client.tool(
+        "add_mask_component",
+        json!({"op":"add","kind":"entire_image","low":0.5,"target":mask_target}),
+    );
+    assert_eq!(
+        mixed["result"]["structuredContent"]["code"],
+        "invalid_request"
+    );
+
     let inv = client.tool("invert_mask", json!({"target":mask_target}));
     assert_ne!(inv["result"]["isError"], true, "{inv}");
 

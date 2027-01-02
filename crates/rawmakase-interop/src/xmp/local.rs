@@ -36,6 +36,13 @@ const MASK_KEYS: [&str; 4] = [
     "CircularGradientBasedCorrections",
 ];
 
+/// Marks a luminance range over every tone as RAWmakase's Entire Image
+/// component. Camera Raw has no such component: it reads the range, which covers
+/// the same pixels, and an application that drops the mark leaves the range.
+const ENTIRE_IMAGE: &str = "EntireImage";
+/// [`ENTIRE_IMAGE`] as a [`Node::Record`] keeps it, apart from Camera Raw's keys.
+const ENTIRE_IMAGE_KEY: &str = "rawmakase:EntireImage";
+
 /// Adobe's nested settings as data: text, lists (`rdf:Seq`, Lua arrays) and records
 /// (`rdf:Description`, Lua keyed tables).
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +92,8 @@ impl Node {
         }
     }
     /// A CRS element's value: a list for `rdf:Seq`/`Bag`/`Alt`, a record for an
-    /// `rdf:Description` or an element with CRS attributes, text otherwise.
+    /// `rdf:Description` or an element with CRS attributes, text otherwise. Its
+    /// own [`ENTIRE_IMAGE_KEY`] is kept beside them, under its prefix.
     pub(crate) fn from_xml(node: roxmltree::Node<'_, '_>) -> Node {
         use crate::xml::ns::{CRS, RDF};
         if let Some(seq) = node.children().find(|n| {
@@ -121,6 +129,9 @@ impl Node {
             .into_iter()
             .map(|a| (a.name().to_string(), Node::Text(a.value().to_string())))
             .collect();
+        if let Some(v) = node.attribute((crate::xml::ns::RAWMAKASE, ENTIRE_IMAGE)) {
+            record.insert(ENTIRE_IMAGE_KEY.into(), Node::Text(v.to_string()));
+        }
         for c in children {
             record.insert(c.tag_name().name().to_string(), Node::from_xml(c));
         }
@@ -638,10 +649,16 @@ fn mask_shape(mask: &Node, frame: &Frame) -> Result<(MaskShape, bool)> {
                                 )
                             }
                         };
-                        MaskShape::LuminanceRange {
-                            low: low.clamp(0., 1.),
-                            high: high.clamp(0., 1.).max(low.clamp(0., 1.)),
-                            falloff: falloff.map(|f| f.clamp(0., 1.)),
+                        // Only while the range still covers every tone: one
+                        // narrowed in Lightroom since is the range it says.
+                        if mask.flag(ENTIRE_IMAGE_KEY) == Some(true) && low <= 0. && high >= 1. {
+                            MaskShape::EntireImage
+                        } else {
+                            MaskShape::LuminanceRange {
+                                low: low.clamp(0., 1.),
+                                high: high.clamp(0., 1.).max(low.clamp(0., 1.)),
+                                falloff: falloff.map(|f| f.clamp(0., 1.)),
+                            }
                         }
                     }
                     1 => bail!("Color range masks are not imported"),
@@ -1084,7 +1101,9 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
                     strokes.iter().any(|s| !s.points.is_empty())
                         && strokes.iter().all(|s| !s.auto_mask)
                 }
-                MaskShape::Linear { .. } | MaskShape::Radial { .. } => true,
+                MaskShape::EntireImage | MaskShape::Linear { .. } | MaskShape::Radial { .. } => {
+                    true
+                }
                 MaskShape::LuminanceRange { low, high, falloff } => {
                     (*low <= 0. || *low - falloff[0] >= -1e-6)
                         && (*high >= 1. || *high + falloff[1] <= 1. + 1e-6)
@@ -1140,7 +1159,8 @@ fn group_xmp_invert_mode(group: &MaskGroup) -> Option<bool> {
     Some(de_morgan_invert)
 }
 
-/// Serializes procedural masks (Brush, Linear, Radial, Luminance Range) and
+/// Serializes procedural masks (Brush, Linear, Radial, Luminance Range, and
+/// Entire Image as a luminance range over every tone, [`ENTIRE_IMAGE`]) and
 /// their local adjustments, curves, and color grading as
 /// `<crs:MaskGroupBasedCorrections>`, or `None` when no group is losslessly
 /// representable in Camera Raw's XMP format.
@@ -1290,11 +1310,32 @@ pub(crate) fn write_mask_group_based_corrections(
                     );
                     mask_idx += 1;
                 }
-                MaskShape::LuminanceRange { low, high, falloff } => {
-                    let a = (*low - falloff[0]).clamp(0., 1.);
+                MaskShape::EntireImage | MaskShape::LuminanceRange { .. } => {
+                    let (low, high, falloff, mark) = match &comp.shape {
+                        MaskShape::LuminanceRange { low, high, falloff } => {
+                            (*low, *high, *falloff, String::new())
+                        }
+                        // Declared here: a packet merged into may not have the
+                        // prefix, or have it for another namespace. When that is
+                        // one this element uses, the mark takes another prefix.
+                        _ => {
+                            // Two prefixes can take at most two of the three.
+                            let prefix = ["rawmakase", "rawmakase1", "rawmakase2"]
+                                .into_iter()
+                                .find(|p| ![crs, rdf].contains(p))
+                                .unwrap_or("rawmakase");
+                            let mark = format!(
+                                "\n{indent}        xmlns:{prefix}=\"{}\"\n\
+                                 {indent}        {prefix}:{ENTIRE_IMAGE}=\"true\"",
+                                crate::xml::ns::RAWMAKASE
+                            );
+                            (0., 1., [0.; 2], mark)
+                        }
+                    };
+                    let a = (low - falloff[0]).clamp(0., 1.);
                     let b = low.clamp(0., 1.);
                     let c = high.clamp(b, 1.);
-                    let d = (*high + falloff[1]).clamp(c, 1.);
+                    let d = (high + falloff[1]).clamp(c, 1.);
                     let _ = write!(
                         masks_xml,
                         "{indent}      <{rdf}:li>\n\
@@ -1304,7 +1345,7 @@ pub(crate) fn write_mask_group_based_corrections(
                          {indent}        {crs}:MaskBlendMode=\"{blend_mode}\"\n\
                          {indent}        {crs}:MaskInverted=\"{inv_str}\"\n\
                          {indent}        {crs}:MaskSyncID=\"{}\"\n\
-                         {indent}        {crs}:MaskValue=\"1.000000\">\n\
+                         {indent}        {crs}:MaskValue=\"1.000000\"{mark}>\n\
                          {indent}       <{crs}:CorrectionRangeMask\n\
                          {indent}        {crs}:Version=\"2\"\n\
                          {indent}        {crs}:Type=\"2\"\n\

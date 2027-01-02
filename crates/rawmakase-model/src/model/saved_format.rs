@@ -85,12 +85,21 @@ pub const EXTENDED_CURVES_SCHEMA: u32 = 23;
 /// releases before Depth Range read up to [`EXTENDED_CURVES_SCHEMA`] and refuse
 /// it rather than failing to read the unknown `MaskShape::DepthRange` variant.
 pub const DEPTH_RANGE_SCHEMA: u32 = 24;
+/// The version a recipe with an Entire Image mask component is written as in
+/// saved envelopes (native presets, legacy sidecars, CLI `--recipe`): releases
+/// before it read up to [`DEPTH_RANGE_SCHEMA`] and refuse it rather than fail
+/// on the unknown [`MaskShape`](crate::model::masks::MaskShape). Version-7
+/// catalogs store masks without an envelope; their earlier readers fail to read
+/// the mask and keep the edit's rows as stored.
+pub const ENTIRE_IMAGE_SCHEMA: u32 = 25;
 /// The newest version this release reads.
-pub const NEWEST: u32 = DEPTH_RANGE_SCHEMA;
+pub const NEWEST: u32 = ENTIRE_IMAGE_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_depth_range() {
+    if recipe.uses_entire_image_mask() {
+        ENTIRE_IMAGE_SCHEMA
+    } else if recipe.uses_depth_range() {
         DEPTH_RANGE_SCHEMA
     } else if recipe.uses_extended_curves() {
         EXTENDED_CURVES_SCHEMA
@@ -654,6 +663,45 @@ mod tests {
         assert!(read.unknown.is_empty());
         assert!(read.validate().is_ok());
         const { assert!(super::AI_UPSCALE_SCHEMA > super::LOCAL_CURVES_SCHEMA) };
+    }
+
+    /// An Entire Image mask needs schema 25, over every other setting's, and a
+    /// release that reads up to 24 refuses it; without one the version stays.
+    #[test]
+    fn an_entire_image_mask_is_saved_as_its_own_schema() {
+        use super::super::{
+            masks::{BITMAP_SAMPLING, BitmapMask, MaskComponent, MaskGroup, MaskShape},
+            recipe::Recipe,
+        };
+        let mut r = Recipe::default();
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::DepthRange {
+                low: 0.1,
+                high: 0.6,
+                falloff: [0.05, 0.15],
+                depth: BitmapMask {
+                    id: "deadbeef".repeat(4),
+                    width: 64,
+                    height: 64,
+                    sampling: BITMAP_SAMPLING,
+                    source: None,
+                },
+            })],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&r), super::DEPTH_RANGE_SCHEMA);
+        r.masks.push(MaskGroup {
+            components: vec![MaskComponent::new(MaskShape::EntireImage)],
+            ..Default::default()
+        });
+        assert_eq!(super::schema_for(&r), super::ENTIRE_IMAGE_SCHEMA);
+        let text = super::to_text(&r);
+        let saved = serde_json::from_str(&text).unwrap();
+        assert!(!super::reads(&saved, super::DEPTH_RANGE_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read = super::from_text(&text).unwrap();
+        assert_eq!(read.masks, r.masks);
+        assert!(read.validate().is_ok());
     }
 
     /// HDR on needs schema 14, over AI Denoise's 13, and a release that reads up to 13

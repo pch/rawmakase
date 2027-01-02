@@ -137,8 +137,8 @@ there is no separate MCP authentication flow. MCP opens no network listener.
 | `set_tone_curve` | Sets RGB, red, green or blue point curves; one channel per undo step |
 | `set_crop` | Sets an explicit normalized `[left, top, right, bottom]` crop rectangle (`rect`) or fits the largest crop of a literal width/height ratio (`aspect`, with optional `center`), as one undo step |
 | `reset_crop` | Resets the crop rectangle to `[0, 0, 1, 1]` as one undo step, leaving straighten and orientation unchanged |
-| `create_mask` | Creates a mask from Select Subject, Sky or Background (waiting up to 60 seconds via AI Masks), luminance or color range, or a linear or radial gradient; returns the mask index and fresh state |
-| `add_mask_component` | Adds, subtracts or intersects a Subject, Sky, Background, range or gradient component on an existing `target.mask` |
+| `create_mask` | Creates a mask from Select Subject, Sky or Background (waiting up to 60 seconds via AI Masks), the entire image, a luminance or color range, or a linear or radial gradient; returns the mask index and fresh state |
+| `add_mask_component` | Adds, subtracts or intersects a Subject, Sky, Background, entire-image, range or gradient component on an existing `target.mask` |
 | `invert_mask` | Inverts `target.mask`, or one component when `component` is given, as one undo step |
 | `delete_mask` | Deletes `target.mask`, or one component when `component` is given (deleting the last component deletes the mask), as one undo step |
 | `list_presets` | Lists develop presets with ids, groups and how they fit the open photo |

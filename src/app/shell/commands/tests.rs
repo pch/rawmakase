@@ -3487,7 +3487,11 @@ fn mask_commands_create_combine_invert_delete_and_undo() {
     assert_eq!(e.core.document.edit.recipe().masks.len(), 1);
     assert_eq!(e.core.document.edit.recipe().masks[0].name, "Highlights");
 
-    // 2. Subtract a Linear Gradient and Intersect a Radial Gradient on mask 0.
+    // 2. Subtract a Linear Gradient and Intersect a Radial Gradient on mask 0,
+    // which shows an adjusted mask in red again, as the Subtract menu does.
+    e.change_edit(None, |r| r.masks[0].adjust.exposure = 0.5);
+    e.select_mask(Some(0), Some(0));
+    e.view.masking.overlay_choice = Some(false);
     let target = fresh_target(&mut e, Some(0));
     let out = e
         .execute_command(
@@ -3505,6 +3509,7 @@ fn mask_commands_create_combine_invert_delete_and_undo() {
         )
         .unwrap();
     assert_eq!(serde_json::to_value(&out).unwrap()["component"], 1);
+    assert!(e.mask_overlay_on());
 
     let target = fresh_target(&mut e, Some(0));
     let out = e
