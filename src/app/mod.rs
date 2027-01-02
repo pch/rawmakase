@@ -30,6 +30,10 @@ pub(crate) struct Editor {
     /// ([`Editor::menu_actions`]).
     #[cfg(any(target_os = "macos", test))]
     menu_later: Vec<crate::platform::menu::Action>,
+    /// What Open Recent offered when the menu was last updated: a choice made
+    /// from it names a place in this list.
+    #[cfg(any(target_os = "macos", test))]
+    menu_recent: Vec<preferences::recent_catalogs::RecentCatalog>,
     view: Box<ViewState>,
     preview: Box<PreviewState>,
     context: egui::Context,
@@ -730,6 +734,8 @@ impl Editor {
             menu_commands: Vec::new(),
             #[cfg(any(target_os = "macos", test))]
             menu_later: Vec::new(),
+            #[cfg(any(target_os = "macos", test))]
+            menu_recent: Vec::new(),
             view: Box::new(ViewState {
                 monitor: crate::app::preferences::monitor::MonitorProfile::from_session(
                     session.monitor,

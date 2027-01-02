@@ -5,6 +5,11 @@ pub enum Action {
     Preferences,
     NewCatalog,
     OpenCatalog,
+    /// File › Open Recent: a catalog by its place in the list offered, which
+    /// has [`OFFERED`](crate::app::preferences::recent_catalogs::OFFERED) at most.
+    OpenRecent(usize),
+    /// File › Open Recent › Clear Menu
+    ClearRecent,
     AddFolder,
     /// File › Import Photos…
     ImportPhotos,
@@ -62,11 +67,14 @@ pub struct KeyEquivalent {
 }
 
 impl Action {
-    /// Every item, in the menus' order.
-    pub const ALL: [Self; 31] = [
+    /// Every item, in the menus' order; Open Recent's first catalog stands for
+    /// the others.
+    pub const ALL: [Self; 33] = [
         Self::Preferences,
         Self::NewCatalog,
         Self::OpenCatalog,
+        Self::OpenRecent(0),
+        Self::ClearRecent,
         Self::AddFolder,
         Self::ImportPhotos,
         Self::FindMissingPhotos,
@@ -154,6 +162,8 @@ impl Action {
                 | Self::Close
                 | Self::NewCatalog
                 | Self::OpenCatalog
+                | Self::OpenRecent(_)
+                | Self::ClearRecent
                 | Self::AddFolder
                 | Self::FindMissingPhotos
                 | Self::MergeHdr

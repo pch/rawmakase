@@ -159,6 +159,28 @@ impl Editor {
     fn ready_to_leave_photo(&mut self) -> bool {
         !self.core.activity.is_busy() && self.flush_for_navigation()
     }
+    /// Puts the open catalog first in Open Recent; the caller saves the session.
+    pub(in crate::app) fn remember_open_catalog(&mut self) {
+        if let Some(library) = &self.core.library {
+            let CatalogLocation::File(path) = library.session.catalog().location();
+            self.core.session.recent_catalogs.opened(path);
+        }
+    }
+    /// The catalogs Open Recent offers: the last opened, without the open one.
+    pub(in crate::app) fn recent_catalogs(
+        &self,
+    ) -> Vec<crate::app::preferences::recent_catalogs::RecentCatalog> {
+        self.core.session.recent_catalogs.offered()
+    }
+    /// Open Recent › Clear Menu: forgets the list, never the catalogs' files.
+    pub(in crate::app) fn clear_recent_catalogs(&mut self) {
+        self.core.session.recent_catalogs.clear();
+        if let Err(e) = self.save_session() {
+            self.core
+                .messages
+                .fail(format!("Recent catalogs not saved: {e:#}"));
+        }
+    }
     pub(in crate::app) fn load_catalog(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.open_catalog_file(path, false, ctx);
     }
@@ -1573,6 +1595,8 @@ pub(in crate::app) mod folder_sync;
 #[cfg(test)]
 mod import_catalog_tests;
 pub(in crate::app) mod onboarding;
+#[cfg(test)]
+mod recent_catalogs_tests;
 pub(crate) use rawmakase_app::app::catalog::types;
 
 /// Opens the catalog the user chose (Open, New, the one opened last), then

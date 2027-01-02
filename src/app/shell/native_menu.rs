@@ -152,6 +152,8 @@ impl Editor {
             Action::Preferences | Action::NewCatalog | Action::OpenCatalog | Action::Shortcuts => {
                 free
             }
+            Action::OpenRecent(index) => free && index < self.recent_catalogs().len(),
+            Action::ClearRecent => free && !self.recent_catalogs().is_empty(),
             Action::AddFolder | Action::ImportPhotos => free && library,
             Action::FindMissingPhotos => {
                 free && library
@@ -341,6 +343,12 @@ impl Editor {
             Action::Preferences => self.open_preferences(crate::app::preferences::Tab::General),
             Action::NewCatalog => self.catalog_dialog(CatalogDialog::Create, ctx),
             Action::OpenCatalog => self.catalog_dialog(CatalogDialog::Open, ctx),
+            Action::OpenRecent(index) => {
+                if let Some(catalog) = self.recent_catalogs().into_iter().nth(index) {
+                    self.load_catalog(catalog.path, ctx);
+                }
+            }
+            Action::ClearRecent => self.clear_recent_catalogs(),
             Action::AddFolder => self.catalog_dialog(CatalogDialog::Folder(FolderAction::Add), ctx),
             Action::ImportPhotos => self.request_import(),
             Action::FindMissingPhotos => self.find_missing_photos(),
@@ -422,6 +430,7 @@ impl Editor {
     /// while one still waits for its frame.
     pub(in crate::app) fn menu_actions(&mut self, chosen: Vec<Action>, ctx: &egui::Context) {
         self.menu_later.extend(chosen);
+        self.sync_menu_recent();
         if !self.menu_commands.is_empty() || self.menu_later.is_empty() {
             return;
         }
@@ -435,6 +444,18 @@ impl Editor {
         self.menu_later.extend(actions);
         if !self.menu_later.is_empty() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Takes the list Open Recent offers now as the one the menu's choices name
+    /// places in. When another catalog opened meanwhile, a choice still waiting
+    /// is dropped: its place may be another catalog's now.
+    fn sync_menu_recent(&mut self) {
+        let recent = self.recent_catalogs();
+        if self.menu_recent != recent {
+            self.menu_recent = recent;
+            self.menu_later
+                .retain(|a| !matches!(a, Action::OpenRecent(_)));
         }
     }
 
@@ -452,6 +473,16 @@ impl Editor {
         if self.native_menu {
             self.sync_undo();
             crate::window_platform::menu::set_key_equivalents(&self.menu_keys());
+            self.sync_menu_recent();
+            crate::window_platform::menu::set_recent(
+                self.menu_recent
+                    .iter()
+                    .map(|r| {
+                        let path = crate::app::ui::widgets::pretty_path(&r.path);
+                        (r.label.clone(), path)
+                    })
+                    .collect(),
+            );
             crate::window_platform::menu::update(|action| self.menu_state(action, ctx));
         }
     }
@@ -960,6 +991,8 @@ mod tests {
         for action in [
             Action::NewCatalog,
             Action::OpenCatalog,
+            Action::OpenRecent(0),
+            Action::ClearRecent,
             Action::AddFolder,
             Action::ImportPhotos,
             Action::FindMissingPhotos,
@@ -1007,6 +1040,20 @@ mod tests {
             "close still uses the save guard"
         );
         Ok(())
+    }
+
+    #[test]
+    fn open_recent_has_an_item_for_each_catalog_it_offers() {
+        let slots: Vec<usize> = crate::window_platform::menu::MENUS
+            .iter()
+            .flat_map(|(_, _, entries)| entries.iter())
+            .filter_map(|(action, _)| match action {
+                Action::OpenRecent(index) => Some(*index),
+                _ => None,
+            })
+            .collect();
+        let offered = crate::app::preferences::recent_catalogs::OFFERED;
+        assert_eq!(slots, (0..offered).collect::<Vec<_>>());
     }
 
     #[test]
