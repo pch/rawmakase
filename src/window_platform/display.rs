@@ -238,7 +238,13 @@ pub(crate) fn windows_hdr(monitor: Monitor) -> Option<WindowsHdr> {
 /// Whether any display the desktop shows on can show HDR, its switch on or not.
 #[cfg(windows)]
 pub(crate) fn any_display_supports_hdr() -> bool {
-    windows::any_display_supports_hdr()
+    windows::any_display(|color| color.hdr_supported)
+}
+
+/// Whether any display the desktop shows on has HDR on.
+#[cfg(windows)]
+pub(crate) fn any_display_has_hdr_on() -> bool {
+    windows::any_display(|color| color.hdr_on)
 }
 
 #[cfg(windows)]
@@ -286,11 +292,12 @@ mod windows {
         ))
     }
 
-    pub(super) fn any_display_supports_hdr() -> bool {
+    /// Whether what Windows says of any active display's color passes `has`.
+    pub(super) fn any_display(has: impl Fn(AdvancedColor) -> bool) -> bool {
         active_paths().is_some_and(|paths| {
             paths.iter().any(|path| {
                 let target = Target(path.targetInfo.adapterId, path.targetInfo.id);
-                advanced_color(target).is_some_and(|c| c.hdr_supported)
+                advanced_color(target).is_some_and(&has)
             })
         })
     }
@@ -386,13 +393,17 @@ mod windows {
         })
     }
 
-    struct AdvancedColor {
+    pub(super) struct AdvancedColor {
         /// Windows converts sRGB to the display itself: automatic color
         /// management, or HDR.
         active: bool,
         /// The display can show HDR, on or not.
-        hdr_supported: bool,
+        pub(super) hdr_supported: bool,
+        /// HDR is on.
+        pub(super) hdr_on: bool,
     }
+    /// `active_color_mode` with HDR on (`DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR`).
+    const COLOR_MODE_HDR: i32 = 2;
 
     fn advanced_color(Target(adapter, id): Target) -> Option<AdvancedColor> {
         let mut info = AdvancedColor2 {
@@ -410,6 +421,7 @@ mod windows {
             return Some(AdvancedColor {
                 active: info.value & 0b10 != 0,
                 hdr_supported: info.value & 0b1_0000 != 0,
+                hdr_on: info.active_color_mode == COLOR_MODE_HDR,
             });
         }
         // Before 24H2: advancedColorSupported, then advancedColorEnabled (HDR) or
@@ -431,6 +443,7 @@ mod windows {
         Some(AdvancedColor {
             active: value & 0b110 != 0,
             hdr_supported: value & 0b1 != 0,
+            hdr_on: value & 0b110 == 0b10,
         })
     }
 
