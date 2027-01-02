@@ -22,12 +22,19 @@ const MAX_TEXT_BYTES: usize = 1 << 20;
 /// Lightroom stores history snapshots either as text or as a 4-byte
 /// big-endian length followed by a zlib stream.
 pub(in crate::catalog) fn decode_history_text(bytes: &[u8]) -> Option<String> {
-    if bytes.len() > 6 && bytes[4] == 0x78 {
+    decode_text(bytes, MAX_TEXT_BYTES)
+}
+/// Text Lightroom may have compressed as it does history snapshots, refused
+/// when its declared length is over `max`.
+pub(in crate::catalog) fn decode_text(bytes: &[u8], max: usize) -> Option<String> {
+    // Every length accepted is under 2^24, so its first byte is zero, which no
+    // text starts with.
+    if bytes.len() > 6 && bytes[0] == 0 && bytes[4] == 0x78 {
         use std::io::Read;
         // The prefix declares the decompressed length, so it bounds the read and
         // a snapshot that expands past it is corrupt and refused.
         let expected = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
-        if expected > MAX_TEXT_BYTES {
+        if expected > max {
             return None;
         }
         let mut text = String::new();

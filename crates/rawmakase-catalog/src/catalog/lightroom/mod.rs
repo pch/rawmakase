@@ -487,6 +487,7 @@ fn copy_tables(lr: &mut LightroomWrite<'_>) -> Result<()> {
     }
     super::info::copy_lightroom_info(lr)?;
     super::sidecar::copy_lightroom_metadata(lr)?;
+    super::sidecar::copy_lightroom_captions(lr)?;
     copy_sidecars(lr)?;
     if lr.has_table("AgLibraryKeywordImage")? {
         lr.execute_sqlite(

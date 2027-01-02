@@ -909,6 +909,17 @@ fn lightroom_history_text_decodes_plain_and_compressed() {
         super::lightroom::history::decode_history_text(text.as_bytes()).as_deref(),
         Some(text)
     );
+    // An `x` where the stream would start doesn't make text compressed.
+    for text in [
+        "\u{feff}<x:xmpmeta/>",
+        "<!--x --><x:xmpmeta/>",
+        "<!--x^--><x:xmpmeta/>",
+    ] {
+        assert_eq!(
+            super::lightroom::history::decode_history_text(text.as_bytes()).as_deref(),
+            Some(text)
+        );
+    }
 }
 #[test]
 fn lightroom_history_text_is_bounded_by_its_declared_length() {
@@ -1405,9 +1416,20 @@ fn lightroom_import_reads_each_photos_descriptive_metadata() -> Result<()> {
                 </rdf:Description></rdf:RDF></x:xmpmeta>"#
             )
         };
+        // Lightroom Classic stores it as it does history: the length, big-endian,
+        // then a zlib stream. Plain text is read too.
+        let compressed = |text: &str| -> Vec<u8> {
+            use std::io::Write;
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            encoder.write_all(text.as_bytes()).unwrap();
+            let mut blob = (text.len() as u32).to_be_bytes().to_vec();
+            blob.extend(encoder.finish().unwrap());
+            blob
+        };
         db.execute(
             "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?), (2, 41, ?)",
-            params![packet("Master"), packet("Copy")],
+            params![compressed(&packet("Master")), packet("Copy")],
         )?;
     }
     let destination = d.path().join("descriptive.rawmakase");
@@ -1428,6 +1450,190 @@ fn lightroom_import_reads_each_photos_descriptive_metadata() -> Result<()> {
         photos.iter().find(|p| p.id == PhotoId(40)).unwrap().rating,
         4
     );
+    Ok(())
+}
+/// An XMP packet holding only `property`.
+fn lightroom_packet(property: &str) -> String {
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+          {property}
+        </rdf:Description></rdf:RDF></x:xmpmeta>"#
+    )
+}
+/// A catalog from before Lightroom's caption table had both columns still imports.
+#[test]
+fn lightroom_import_reads_a_caption_table_without_copyright() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("old.lrcat");
+    fixture(&source)?;
+    Connection::open(&source)?.execute_batch(
+        "CREATE TABLE AgLibraryIPTC(id_local INTEGER, image INTEGER, caption);
+         INSERT INTO AgLibraryIPTC VALUES(1, 40, 'Table');",
+    )?;
+    let destination = d.path().join("old.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let read = Catalog::open(&destination)?.descriptive(PhotoId(40))?;
+    assert_eq!(read.caption, Some(Value::Set(LangAlt::new("Table"))));
+    assert_eq!(read.copyright, None);
+    Ok(())
+}
+/// More captions than one read takes, and one too large to be a caption.
+#[test]
+fn lightroom_import_reads_captions_in_bounded_batches() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("batches.lrcat");
+    fixture(&source)?;
+    Connection::open(&source)?.execute_batch(
+        "CREATE TABLE AgLibraryIPTC(id_local INTEGER, image INTEGER, caption, copyright);
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 40)
+         INSERT INTO AgLibraryIPTC SELECT i, 41, 'Copy', NULL FROM n;
+         INSERT INTO AgLibraryIPTC VALUES
+             (41, 40, 'After the first batches', NULL),
+             (42, 42, printf('%.*c', 1048577, 'x'), 'Example');
+         INSERT INTO Adobe_images(id_local,rootFile,masterImage) VALUES (42,30,40);",
+    )?;
+    let destination = d.path().join("batches.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let cat = Catalog::open(&destination)?;
+    let set = |text| Some(Value::Set(LangAlt::new(text)));
+    assert_eq!(
+        cat.descriptive(PhotoId(40))?.caption,
+        set("After the first batches")
+    );
+    assert_eq!(cat.descriptive(PhotoId(41))?.caption, set("Copy"));
+    let oversized = cat.descriptive(PhotoId(42))?;
+    assert_eq!(oversized.caption, None);
+    assert_eq!(oversized.copyright, set("Example"));
+    Ok(())
+}
+/// Lightroom's own table says when a photo was taken, in the catalog and on
+/// export; its XMP adds to that only when both say the same second, or the
+/// table says nothing.
+#[test]
+fn lightroom_import_keeps_the_capture_time_of_lightrooms_table() -> Result<()> {
+    let import_xmp = |table: &str, xmp: &str| -> Result<(Option<String>, String)> {
+        let d = tempfile::tempdir()?;
+        let source = d.path().join("capture.lrcat");
+        fixture(&source)?;
+        {
+            let db = Connection::open(&source)?;
+            db.execute_batch(
+                "CREATE TABLE Adobe_AdditionalMetadata(id_local INTEGER, image INTEGER, xmp TEXT);",
+            )?;
+            db.execute(
+                "UPDATE Adobe_images SET captureTime=? WHERE id_local=40",
+                params![table],
+            )?;
+            db.execute(
+                "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?)",
+                params![lightroom_packet(&format!(
+                    "<exif:DateTimeOriginal>{xmp}</exif:DateTimeOriginal>"
+                ))],
+            )?;
+        }
+        let destination = d.path().join("capture.rawmakase");
+        import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+        let capture = Catalog::open(&destination)?
+            .descriptive(PhotoId(40))?
+            .capture;
+        let captured: String = Connection::open(&destination)?.query_row(
+            "SELECT captured FROM photos WHERE id=40",
+            [],
+            |r| r.get(0),
+        )?;
+        // What an export writes says the same as the catalog.
+        let capture = capture.expect("a capture time of the catalog's own");
+        assert!(
+            captured.starts_with(&capture.captured),
+            "{capture:?} {captured}"
+        );
+        Ok((capture.offset, captured))
+    };
+    let import = |table: &str| import_xmp(table, "2024-05-01T12:30:00.25+02:00");
+    let offset = || Some("+02:00".to_string());
+    let xmp = || "2024-05-01T12:30:00.250".to_string();
+    assert_eq!(import("2024-05-01T12:30:00.25")?, (offset(), xmp()));
+    assert_eq!(import("2024-05-01T12:30")?, (offset(), xmp()));
+    // A time without seconds is on the minute, not anywhere within it.
+    assert_eq!(
+        import_xmp("2024-05-01T12:30", "2024-05-01T12:30:45+02:00")?,
+        (None, "2024-05-01T12:30:00.000".to_string())
+    );
+    assert_eq!(import("")?, (offset(), xmp()));
+    // The table's subseconds stay where the XMP has none.
+    assert_eq!(
+        import_xmp("2024-05-01T12:30:00.5", "2024-05-01T12:30:00+02:00")?,
+        (offset(), "2024-05-01T12:30:00.500".to_string())
+    );
+    assert_eq!(
+        import("2023-05-01T12:30:00")?,
+        (None, "2023-05-01T12:30:00.000".to_string())
+    );
+    Ok(())
+}
+/// Lightroom gives a file with no capture date its modification time. That sorts
+/// the photo, but an export must not write it as the date it was taken.
+#[test]
+fn lightroom_import_leaves_a_photo_without_a_capture_date_undated() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("undated.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE Adobe_AdditionalMetadata(id_local INTEGER, image INTEGER, xmp TEXT);",
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?)",
+            params![lightroom_packet(
+                r#"<dc:description><rdf:Alt><rdf:li xml:lang="x-default">XMP</rdf:li></rdf:Alt></dc:description>"#
+            )],
+        )?;
+    }
+    let destination = d.path().join("undated.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let read = Catalog::open(&destination)?.descriptive(PhotoId(40))?;
+    assert_eq!(read.caption, Some(Value::Set(LangAlt::new("XMP"))));
+    assert_eq!(read.capture, None);
+    let captured: String = Connection::open(&destination)?.query_row(
+        "SELECT captured FROM photos WHERE id=40",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(captured, "2021-06-06T10:00:00");
+    Ok(())
+}
+/// Lightroom's caption table fills what the photo's XMP lacks, and only that.
+#[test]
+fn lightroom_import_takes_captions_its_xmp_lacks_from_the_iptc_table() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let source = d.path().join("iptc.lrcat");
+    fixture(&source)?;
+    {
+        let db = Connection::open(&source)?;
+        db.execute_batch(
+            "CREATE TABLE Adobe_AdditionalMetadata(id_local INTEGER, image INTEGER, xmp TEXT);
+             CREATE TABLE AgLibraryIPTC(id_local INTEGER, image INTEGER, caption, copyright);
+             INSERT INTO AgLibraryIPTC VALUES(1, 40, 'Table', 'Example'), (2, 41, 'Copy', ' ');",
+        )?;
+        db.execute(
+            "INSERT INTO Adobe_AdditionalMetadata VALUES(1, 40, ?)",
+            params![lightroom_packet(
+                r#"<dc:description><rdf:Alt><rdf:li xml:lang="x-default">XMP</rdf:li></rdf:Alt></dc:description>"#
+            )],
+        )?;
+    }
+    let destination = d.path().join("iptc.rawmakase");
+    import_lightroom(&crate::catalog::Opener::for_tests(), &source, &destination)?;
+    let cat = Catalog::open(&destination)?;
+    let set = |text| Some(Value::Set(LangAlt::new(text)));
+    let master = cat.descriptive(PhotoId(40))?;
+    assert_eq!(master.caption, set("XMP"));
+    assert_eq!(master.copyright, set("Example"));
+    let copy = cat.descriptive(PhotoId(41))?;
+    assert_eq!(copy.caption, set("Copy"));
+    assert_eq!(copy.copyright, None);
     Ok(())
 }
 #[test]
